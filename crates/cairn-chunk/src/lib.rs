@@ -1,0 +1,302 @@
+#![no_std]
+#![forbid(unsafe_code)]
+//! Erasure-coded chunking of a small object into LoRa-sized pieces.
+//!
+//! A [`Chunker`] splits an object into `k` data chunks and derives parity chunks
+//! from them with a systematic Reed-Solomon code over GF(2^8). A [`Reassembler`]
+//! rebuilds the object from any `k` distinct chunks. Chunks are not authenticated
+//! here; a later layer wraps each one in an encrypted frame.
+//!
+//! Chunk wire format: `object_id u16 BE | k u8 | index u8 | object_len u16 BE |
+//! payload`. Indices `0..k` are data, `k..255` are parity. Every chunk of an
+//! object has the same payload length, taken by the receiver from the first chunk.
+
+extern crate alloc;
+
+use alloc::vec::Vec;
+use reed_solomon_erasure::galois_8::ReedSolomon;
+
+/// Bytes before the payload: object_id u16 BE, k u8, index u8, object_len u16 BE.
+pub const CHUNK_HEADER_LEN: usize = 6;
+/// Most data chunks one object may have.
+pub const MAX_K: u8 = 64;
+/// Chunks one object can emit: indices 0 to 254.
+pub const MAX_CHUNKS: u16 = 255;
+/// Largest object in bytes.
+pub const MAX_OBJECT_LEN: usize = 16_384;
+
+/// Smallest and largest chunk payload the chunker accepts.
+const MIN_PAYLOAD_LEN: usize = 32;
+const MAX_PAYLOAD_LEN: usize = 249;
+/// Completed object ids remembered so late chunks are not a second delivery.
+const COMPLETED_MEMORY: usize = 16;
+const TOTAL_SHARDS: usize = MAX_CHUNKS as usize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChunkError {
+    ObjectEmpty,
+    ObjectTooLarge,
+    PayloadLenOutOfRange,
+    /// A received chunk is malformed on its own.
+    BadHeader,
+    /// A received chunk disagrees with earlier chunks of the same object.
+    InconsistentHeader,
+    /// Every slot for an object in progress is taken.
+    BufferFull,
+}
+
+/// Header of one chunk, validated.
+#[derive(Debug, Clone, Copy)]
+struct Header {
+    object_id: u16,
+    k: u8,
+    index: u8,
+    object_len: u16,
+    payload_len: usize,
+}
+
+fn rs_for(k: u8) -> Result<ReedSolomon, ChunkError> {
+    let data = usize::from(k);
+    ReedSolomon::new(data, TOTAL_SHARDS - data).map_err(|_| ChunkError::InconsistentHeader)
+}
+
+/// Splits one object into chunks, data first and then parity.
+pub struct Chunker {
+    object_id: u16,
+    object_len: u16,
+    k: u8,
+    payload_len: usize,
+    /// The object, zero-padded to `k * payload_len`.
+    data: Vec<u8>,
+    /// All parity shards, computed the first time a parity chunk is asked for.
+    parity: Vec<Vec<u8>>,
+    next_index: u16,
+}
+
+impl Chunker {
+    /// `chunk_payload_len` must be 32 to 249 bytes.
+    pub fn new(
+        object_id: u16,
+        object: &[u8],
+        chunk_payload_len: usize,
+    ) -> Result<Self, ChunkError> {
+        if !(MIN_PAYLOAD_LEN..=MAX_PAYLOAD_LEN).contains(&chunk_payload_len) {
+            return Err(ChunkError::PayloadLenOutOfRange);
+        }
+        if object.is_empty() {
+            return Err(ChunkError::ObjectEmpty);
+        }
+        if object.len() > MAX_OBJECT_LEN {
+            return Err(ChunkError::ObjectTooLarge);
+        }
+        let k = object.len().div_ceil(chunk_payload_len);
+        if k > usize::from(MAX_K) {
+            return Err(ChunkError::ObjectTooLarge);
+        }
+        let object_len = u16::try_from(object.len()).map_err(|_| ChunkError::ObjectTooLarge)?;
+        let mut data = Vec::with_capacity(k * chunk_payload_len);
+        data.extend_from_slice(object);
+        data.resize(k * chunk_payload_len, 0);
+        Ok(Self {
+            object_id,
+            object_len,
+            k: u8::try_from(k).map_err(|_| ChunkError::ObjectTooLarge)?,
+            payload_len: chunk_payload_len,
+            data,
+            parity: Vec::new(),
+            next_index: 0,
+        })
+    }
+
+    /// Number of data chunks, which is also the number of chunks needed to rebuild.
+    pub fn k(&self) -> u8 {
+        self.k
+    }
+
+    /// The next chunk, or `None` after index 254 (255 chunks in all).
+    pub fn next_chunk(&mut self) -> Option<Vec<u8>> {
+        let index = u8::try_from(self.next_index).ok().filter(|&i| i < 255)?;
+        let payload = if index < self.k {
+            let start = usize::from(index) * self.payload_len;
+            self.data.get(start..start + self.payload_len)?.to_vec()
+        } else {
+            if self.parity.is_empty() {
+                self.parity = self.encode_parity()?;
+            }
+            self.parity.get(usize::from(index - self.k))?.clone()
+        };
+        let mut chunk = Vec::with_capacity(CHUNK_HEADER_LEN + payload.len());
+        chunk.extend_from_slice(&self.object_id.to_be_bytes());
+        chunk.push(self.k);
+        chunk.push(index);
+        chunk.extend_from_slice(&self.object_len.to_be_bytes());
+        chunk.extend_from_slice(&payload);
+        self.next_index += 1;
+        Some(chunk)
+    }
+
+    fn encode_parity(&self) -> Option<Vec<Vec<u8>>> {
+        let rs = rs_for(self.k).ok()?;
+        let data: Vec<&[u8]> = self.data.chunks(self.payload_len).collect();
+        let mut parity: Vec<Vec<u8>> = (0..TOTAL_SHARDS - usize::from(self.k))
+            .map(|_| alloc::vec![0u8; self.payload_len])
+            .collect();
+        rs.encode_sep(&data, &mut parity).ok()?;
+        Some(parity)
+    }
+}
+
+/// One object in progress: at most `k` distinct chunk payloads.
+struct Pending {
+    object_id: u16,
+    k: u8,
+    object_len: u16,
+    payload_len: usize,
+    chunks: Vec<(u8, Vec<u8>)>,
+}
+
+/// Rebuilds objects from chunks and holds a bounded amount of state.
+///
+/// An object in progress holds at most `k <= 64` chunk payloads of at most 249
+/// bytes, so the reassembler holds at most `max_objects * 64 * 249` payload bytes.
+/// It never evicts an object in progress to make room.
+pub struct Reassembler {
+    max_objects: usize,
+    pending: Vec<Pending>,
+    completed: [u16; COMPLETED_MEMORY],
+    completed_len: usize,
+    completed_next: usize,
+}
+
+impl Reassembler {
+    pub fn new(max_objects: usize) -> Self {
+        Self {
+            max_objects,
+            pending: Vec::new(),
+            completed: [0; COMPLETED_MEMORY],
+            completed_len: 0,
+            completed_next: 0,
+        }
+    }
+
+    /// Payload bytes currently held for objects in progress.
+    pub fn held_payload_bytes(&self) -> usize {
+        self.pending
+            .iter()
+            .flat_map(|p| p.chunks.iter())
+            .map(|(_, payload)| payload.len())
+            .sum()
+    }
+
+    /// Feed one received chunk. Returns the object once `k` distinct chunks of it
+    /// have arrived, exactly once; duplicates and late chunks return `Ok(None)`.
+    pub fn push(&mut self, chunk: &[u8]) -> Result<Option<(u16, Vec<u8>)>, ChunkError> {
+        let header = parse_header(chunk)?;
+        if self.is_completed(header.object_id) {
+            return Ok(None);
+        }
+        let payload = &chunk[CHUNK_HEADER_LEN..];
+        let slot = match self
+            .pending
+            .iter()
+            .position(|p| p.object_id == header.object_id)
+        {
+            Some(slot) => {
+                let pending = &self.pending[slot];
+                if pending.k != header.k
+                    || pending.object_len != header.object_len
+                    || pending.payload_len != header.payload_len
+                {
+                    return Err(ChunkError::InconsistentHeader);
+                }
+                slot
+            }
+            None => {
+                if self.pending.len() >= self.max_objects {
+                    return Err(ChunkError::BufferFull);
+                }
+                self.pending.push(Pending {
+                    object_id: header.object_id,
+                    k: header.k,
+                    object_len: header.object_len,
+                    payload_len: header.payload_len,
+                    chunks: Vec::new(),
+                });
+                self.pending.len() - 1
+            }
+        };
+        let pending = &mut self.pending[slot];
+        if pending
+            .chunks
+            .iter()
+            .any(|(index, _)| *index == header.index)
+        {
+            return Ok(None);
+        }
+        pending.chunks.push((header.index, payload.to_vec()));
+        if pending.chunks.len() < usize::from(pending.k) {
+            return Ok(None);
+        }
+        let done = self.pending.swap_remove(slot);
+        let object = rebuild(&done)?;
+        self.remember_completed(done.object_id);
+        Ok(Some((done.object_id, object)))
+    }
+
+    fn is_completed(&self, object_id: u16) -> bool {
+        self.completed[..self.completed_len].contains(&object_id)
+    }
+
+    fn remember_completed(&mut self, object_id: u16) {
+        self.completed[self.completed_next] = object_id;
+        self.completed_next = (self.completed_next + 1) % COMPLETED_MEMORY;
+        self.completed_len = (self.completed_len + 1).min(COMPLETED_MEMORY);
+    }
+}
+
+fn parse_header(chunk: &[u8]) -> Result<Header, ChunkError> {
+    let Some([id_hi, id_lo, k, index, len_hi, len_lo]) = chunk.first_chunk::<CHUNK_HEADER_LEN>()
+    else {
+        return Err(ChunkError::BadHeader);
+    };
+    let (k, index) = (*k, *index);
+    let object_len = u16::from_be_bytes([*len_hi, *len_lo]);
+    let payload_len = chunk.len() - CHUNK_HEADER_LEN;
+    if k == 0
+        || k > MAX_K
+        || index == u8::MAX
+        || object_len == 0
+        || payload_len == 0
+        || payload_len > MAX_PAYLOAD_LEN
+        || usize::from(object_len) > usize::from(k) * payload_len
+    {
+        return Err(ChunkError::BadHeader);
+    }
+    Ok(Header {
+        object_id: u16::from_be_bytes([*id_hi, *id_lo]),
+        k,
+        index,
+        object_len,
+        payload_len,
+    })
+}
+
+/// Rebuild from exactly `k` distinct chunks.
+fn rebuild(pending: &Pending) -> Result<Vec<u8>, ChunkError> {
+    let k = usize::from(pending.k);
+    let mut shards: Vec<Option<Vec<u8>>> = alloc::vec![None; TOTAL_SHARDS];
+    for (index, payload) in &pending.chunks {
+        shards[usize::from(*index)] = Some(payload.clone());
+    }
+    if shards[..k].iter().any(Option::is_none) {
+        rs_for(pending.k)?
+            .reconstruct_data(&mut shards)
+            .map_err(|_| ChunkError::InconsistentHeader)?;
+    }
+    let mut object = Vec::with_capacity(k * pending.payload_len);
+    for shard in &shards[..k] {
+        object.extend_from_slice(shard.as_deref().ok_or(ChunkError::InconsistentHeader)?);
+    }
+    object.truncate(usize::from(pending.object_len));
+    Ok(object)
+}

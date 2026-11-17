@@ -1,0 +1,13 @@
+[package]
+name = "cairn-chunk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Erasure-coded chunking of small objects for LoRa packets"
+
+[dependencies]
+reed-solomon-erasure = { version = "6.0.0", default-features = false }
+
+[dev-dependencies]
+cairn-sim = { path = "../cairn-sim" }
+proptest = "1"
