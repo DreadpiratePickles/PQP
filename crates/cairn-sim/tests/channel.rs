@@ -136,8 +136,6 @@ fn reorder_is_bounded() {
     for (pos, &t) in delivered.iter().enumerate() {
         let overtaken_by = delivered[..pos]
             .iter()
-            .rev()
-            .take(64)
             .filter(|&&earlier| earlier > t)
             .count();
         worst = worst.max(overtaken_by);
