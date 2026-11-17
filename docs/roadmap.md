@@ -33,14 +33,14 @@ Each has an ID that tasks, tests and lemmas cite.
 | R4 | After a one-time state copy, secrecy returns once a healing epoch completes, in each direction | Phase 0 model; Phase 1 tests |
 | R5 | No message key, tag or counter value is ever used twice, including across power loss | Phase 1 tests |
 | R6 | Any object sent in chunks is rebuilt from any k of its chunks, and never from fewer | Phase 0 chunker tests |
-| R7 | A healing epoch completes in at least 95% of attempts within 20 chunks at 20% loss and 30 chunks at 40% loss | Phase 0 chunker tests (independent loss); Phase 1 (bursty) |
+| R7 | For each carrier profile and each multi-chunk exchange, the chunk budget is the smallest total number of chunks that completes at least 95% of the time under independent loss of 20%, and separately of 40%, computed from the real number of data chunks in the exchange. Burst loss needs more and is measured in Phase 1. | Specification §12 table; Phase 0 chunker tests for one object; Phase 1 for a whole healing epoch |
 | R8 | Airtime figures come from the Semtech formula and match its reference values exactly | Phase 0 airtime tests |
 | R9 | Every failure on a decision path rejects: bad tag, bad chunk, unknown type, full buffer, failed confirmation | Every phase |
 | R10 | Deleted key material cannot be recovered from storage | Phase 1 (trait and host test); Phase 3 (flash dump) |
 | R11 | The core builds with no standard library for a bare-metal target | Phase 0 gate command |
 | R12 | No dependency is under a licence incompatible with shipping inside MIT firmware | Phase 0 gate command |
 
-R7 corrects the design's airtime table, which quoted the expected number of chunks (about 15 at 20% loss). Fifteen completes only 65% of the time; 20 completes 99.0% and 30 completes 99.2% at 40% loss, under independent loss.
+R7 was first written as fixed numbers (20 chunks at 20% loss, 30 at 40%), derived from one 2,368-byte object on one carrier. The second design review showed that a healing epoch is several objects in two directions and that on MeshCore the fixed numbers complete only about 21% of the time, so R7 is now a rule and the specification's §12 holds the per-carrier table. The design's own airtime table quoted averages (about 15 chunks at 20% loss), which complete only 65% of the time.
 
 ## Decisions taken, with the reason
 

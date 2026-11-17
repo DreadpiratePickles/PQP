@@ -1,10 +1,12 @@
 # Cairn wire specification, version 0.3
 
-Status: draft for the second independent review (Task 2 Step 6). Not frozen. Nothing in this document is built, modelled, measured or audited, and no security property stated here is proven. Properties are written as statements for the symbolic model (Task 3) to test; the model and the reviews decide whether they hold.
+Revision 2, after the second independent review
 
-Sources. Design draft 0.2 is `reports/Quantum safe LoRa messaging.md` (cited "design:line"). The first review is `research_notes/Quantum safe LoRa messaging/design_review.md` ("review:line"). Requirements R1 to R12 are in `docs/roadmap.md`. Research notes are cited by file name and line. Pages fetched for this version (2026-11-17): Signal ML-KEM Braid specification <https://signal.org/docs/specifications/mlkembraid/>; draft-connolly-cfrg-xwing-kem-11 (23 September 2026); RFC 5869; RFC 8452; RFC 8032; Meshtastic `portnums.proto`. FIPS 203 was fetched but its text could not be extracted; ML-KEM sizes are taken from the research notes instead.
+Status: draft for the third independent review. Not frozen. The second review is `stages/03_verify/output/design_review_2.md` ("review2"); its findings N1 to N32 are mapped in the final section, "Changes in revision 2". Nothing in this document is built, modelled, measured or audited, and no security property stated here is proven. Properties are written as statements for the symbolic model (Task 3) to test; the model and the reviews decide whether they hold.
 
-Every choice this document makes where the design is silent is marked **Decision (v0.3):** with one line of reasoning.
+Sources. Design draft 0.2 is `reports/Quantum safe LoRa messaging.md` (cited "design:line"). The first review is `research_notes/Quantum safe LoRa messaging/design_review.md` ("review:line"). Requirements R1 to R12 are in `docs/roadmap.md`. Research notes are cited by file name and line. Pages fetched for this version (2026-11-17): Signal ML-KEM Braid specification <https://signal.org/docs/specifications/mlkembraid/>; draft-connolly-cfrg-xwing-kem-11 (23 September 2026); RFC 5869; RFC 8452; RFC 8032; Meshtastic `portnums.proto`. FIPS 203 was fetched but its text could not be extracted; ML-KEM sizes are taken from the research notes instead. Pages fetched for revision 2 (2026-11-17): the Braid specification again (§1.2, incremental KEM interface); `libcrux-ml-kem/src/mlkem768.rs` on the libcrux main branch (GitHub raw); the crates.io API record for `libcrux-ml-kem`.
+
+Every choice this document makes where the design is silent is marked **Decision (v0.3):** with one line of reasoning. Choices added in revision 2 are marked **Decision (v0.3 r2):**.
 
 ## §1 Notation
 
@@ -53,10 +55,11 @@ Suite 1 has identifier `0x01`. One suite per radio card, fixed at pairing, bound
 | Per-message tag | 4 bytes | design:72 |
 | Chunk header | 6 bytes | Task 6 brief |
 | Maximum k, chunk indices | 64; data 0 to k-1, parity k to 254 | Task 6 brief |
-| Maximum object length | 16384 bytes | Task 6 brief |
+| Maximum object length | 16384 bytes in the header field; the reachable maximum is 15,936 bytes (64 x 249), and C-04 rejects anything longer (review2 N26) | Task 6 brief; arithmetic |
 | Chunk payload length | 32 to 249 bytes | Task 6 brief |
-| Chunk budget per healing epoch | 20 chunks (planning loss 20%), 30 chunks (40% or bursty) | R7, `docs/roadmap.md:36`; design:125 |
-| Healing cadence | one epoch per 200 DATA frames sent | design:84 |
+| Chunk budget per healing epoch | A rule, not a constant: per carrier profile, the smallest total number of chunk frames n with P(complete) of at least 0.95 under independent loss of 20%, and separately of 40%; values per profile in the §10.5 table (Meshtastic 20 and 28, MeshCore 27 and 38, Reticulum and fast links 17 and 25). Burst loss needs more; Phase 1 measures it | R7 as restated by the controller (review2 N9); computation in §10.5 |
+| Healing cadence | one epoch per 200 frames carrying a user body | design:84; review2 N18 |
+| Contact limit | 64 sessions per node, Pending sessions included | Decision (v0.3 r2): the design's planning figure (design open question 6); the global reassembly cap is twice this limit (§11) |
 | Optical secret | 32 bytes (256 bits) | design:61 |
 
 Rejected for suite 1 (design:47): Classic McEliece, HAWK, SQIsign, MAYO, SNOVA, UOV, ML-KEM-512. HQC joins only in a later suite once its standard is published (design:65). A suite without FrodoKEM, if Task 7 removes it, is a different suite identifier, never a silent variant of suite 1 (review G10).
@@ -73,6 +76,7 @@ Every key-derivation, hash-domain and MAC label used anywhere in this document i
 | `cairn/v1/revoke` | §5 | SHA-256 domain for the per-device revocation hash |
 | `cairn/v1/pair/rng` | §6 | HKDF info for the pairing randomness stream mixed with phone entropy |
 | `cairn/v1/pair/transcript` | §6 | SHA-256 domain for the pairing transcript hash |
+| `cairn/v1/pair/transcript12` | §6 | SHA-256 domain for the hash of flights 1 and 2, the SAS salt (revision 2) |
 | `cairn/v1/pair/root` | §6 | Combiner label for the pairing root |
 | `cairn/v1/pair/confirm-i` | §6 | HMAC domain for the initiator's confirmation code |
 | `cairn/v1/pair/confirm-r` | §6 | HMAC domain for the responder's confirmation code |
@@ -92,6 +96,8 @@ Every key-derivation, hash-domain and MAC label used anywhere in this document i
 | `cairn/v1/resync/msg` | §7 | Expand: resync frame key, nonce and tag |
 | `cairn/v1/braid_mlkem768_hmac-sha256` | §10 | Braid PROTOCOL_INFO; the Braid spec appends ":Authenticator Update", ":SCKA Key", ":ekheader" and ":ciphertext" |
 | `cairn/v1/store/record` | §8 | AEAD associated-data domain for state store records |
+| `cairn/v1/store/next` | §8 | Expand: next wrapping key of a record's one-way key ratchet (revision 2) |
+| `cairn/v1/store/cold` | §8 | Expand: key of a session's cold record, from the hot record's new wrapping key (revision 2) |
 
 ## §4 Combiners
 
@@ -166,8 +172,9 @@ Total: 6655
 
 `M = "cairn/v1/cert" || card || ed25519_pk || mldsa65_pk || issued_at`. A certificate is valid only if all of the following hold, checked in this order: version and suite are 0x01; `identity_fp` equals the hash of the identity public key rebuilt from version 0x01, suite 0x01 and the two keys; the Ed25519 signature verifies; the ML-DSA-65 signature verifies (both must verify, design:45); `issued_at < not_after`. A failure rejects the certificate (§13 rows P-01 to P-04).
 
-- **Expiry and clocks (review G1).** Radio nodes are assumed to have no trustworthy clock. Decision (v0.3): expiry is enforced by the phone, which has a clock, when it issues a certificate and when the user starts a pairing; a node never makes a security decision from its own clock. Cadences in §7, §9 and §10 count frames, not time.
-- **Revocation (review F8).** The revocation hash is carried so that Phase 2 can define revocation; distribution and processing of a revocation are deferred (§15). Nothing in v0.3 reads `revocation_hash` except to include it in the fingerprint.
+- **Expiry and clocks (review G1).** Radio nodes are assumed to have no trustworthy clock. Decision (v0.3): expiry is enforced by the phone, which has a clock, when it issues a certificate and when the user starts a pairing; a node never makes a security decision from its own clock. Cadences in §7, §9 and §10 count frames, not time. Revision 2 (review2 N2) makes this enforceable: the node sends the peer's certificate to its own phone over the controller link (PEER_CERT, §6.1), the phone checks the peer's `not_after` against its clock and returns a verdict (PEER_VERDICT), and the node continues the pairing only on "accept". Decision (v0.3 r2): sessions never expire after pairing in v0.3; expiry gates only provisioning and pairing, because a node cannot tell time and a live session has no on-air renewal yet. The user removes a session with DELETE_SESSION (§6.1, §8).
+- **Revocation (review F8).** The revocation hash is carried so that Phase 2 can define revocation; distribution and processing of a revocation are deferred (§15). Nothing in v0.3 reads `revocation_hash` except to include it in the fingerprint. Until revocation exists, the remedy after a peer device is captured is local deletion of the session with erasure (DELETE_SESSION, review2 N17).
+- **Provisioning (review2 N2).** The node generates its X-Wing seed, sends its 1216-byte `xwing_ek` to the phone (KEY_REPORT), and the phone, holding the identity secret keys, builds the card and returns the signed certificate (CERT_INSTALL). The node checks that the certificate's `xwing_ek` equals its own and that the certificate is valid (§5) before storing it. No identity secret crosses the link.
 - **Device static key.** The node holds only its X-Wing 32-byte seed (§2) and its certificate. The seed is generated on the node (§6.5) after the RNG startup test, never in a factory image (threat model TM-1).
 - **Multiple devices (review G5).** `identity_fp` lets a user interface group several devices of one person. Certified device lists are deferred (§15).
 - Decision (v0.3): no medium-term cold-contact key is in the card, because that key rotates and would change the fingerprint; Phase 2 defines it as a separately signed object (§15).
@@ -181,7 +188,7 @@ Pairing runs once, in person. Large objects move over a **pairing link** (USB, B
 - **I** (initiator) is the device whose user starts pairing; **R** is the other. I's phone scans; R's phone displays. Decision (v0.3): fixing who displays keeps the transcript and the state machines single-path.
 - **Mode `0x01` optical:** the optical secret is mixed into the root. Trust level shown: "optical".
 - **Mode `0x02` sas:** no camera. A commit-then-reveal comparison string (SAS) authenticates the transcript (review G9). There is no optical secret, so R2's optical input is absent; the trust level shown is "sas" and is never upgraded except by a new optical pairing.
-- **Controller link.** Each phone talks to its own node over USB (preferred) or over a Bluetooth LE bond made with numeric comparison, authenticated and encrypted (review F7). Decision (v0.3): the controller link carries only the pairing start message below and the user's confirm or cancel; the identity secret keys never cross it.
+- **Controller link.** Each phone talks to its own node over USB (preferred) or over a Bluetooth LE bond made with numeric comparison, authenticated and encrypted (review F7). Decision (v0.3): the identity secret keys never cross it. Decision (v0.3 r2): the controller link carries exactly the nine messages listed under "Controller message types" below and nothing else (review2 N2 found that the earlier "start and confirm or cancel only" could not carry expiry checks, SAS digits or provisioning). The controller link is outside the attacker's reach in every model query (§6.6).
 
 #### Frame: optical secret QR
 
@@ -206,9 +213,37 @@ Encoded as a QR code in byte mode. Decision (v0.3): no checksum field, because a
 
 Total: 66
 
+The phone erases its copy of `os` once the PAIR_START message carrying it has been sent (review2 N6).
+
+#### Frame: controller message
+
+| Field | Bytes | Description |
+|---|---|---|
+| msg_type | 1 | Controller message type, table below |
+| body | 0 | variable: exactly the body length the table gives for that type |
+
+Total: 1
+
+Controller messages travel inside the controller link's own framing (USB or the Bluetooth LE bond), which delimits them. A message whose type is not in the table, or whose body is not exactly the listed length, is rejected (§13 P-11).
+
+#### Controller message types
+
+| Type | Name | Direction | Body | Body bytes | Use |
+|---|---|---|---|---|---|
+| 0x01 | KEY_REPORT | node to phone | the node's `xwing_ek` | 1216 | Provisioning (§5) |
+| 0x02 | CERT_INSTALL | phone to node | device certificate (§5) | 6655 | Provisioning (§5) |
+| 0x03 | PAIR_START | phone to node | controller pairing start (above) | 66 | Event START (§6.4) |
+| 0x04 | PEER_CERT | node to phone | the peer's device certificate from flight 1 or 2 | 6655 | Phone checks expiry and shows the peer's identity |
+| 0x05 | PEER_VERDICT | phone to node | u8: 0x00 reject, 0x01 accept, 0x02 accept and replace the existing session with this device | 1 | Events PEER_OK, PEER_NO (§6.4) |
+| 0x06 | SAS_SHOW | node to phone | u32 SAS value, 0 to 999999 | 4 | Phone shows six digits (sas mode) |
+| 0x07 | USER_VERDICT | phone to node | u8: 0x00 SAS rejected, 0x01 SAS confirmed, 0x02 cancel | 1 | Events SAS_NO, SAS_OK, CANCEL (§6.4) |
+| 0x08 | RESULT | node to phone | u8: 0x00 failed, 0x01 pending (R only), 0x02 paired | 1 | Phone shows the outcome |
+| 0x09 | DELETE_SESSION | phone to node | fingerprint of the peer device | 32 | Session deletion with erasure (§8) |
+
+Decision (v0.3 r2): the phone, not the node, judges the peer certificate's expiry, because only the phone has a clock; the node still checks the certificate's signatures and fingerprint itself (§5), so a wrong verdict from the phone can at most admit an expired certificate, not a forged one. (A compromised phone holds the identity keys and is outside every property here.)
 ### §6.2 Flights
 
-The four flights travel over the pairing link, each preceded by its length. Decision (v0.3): four flights, because I can encapsulate to R's static key only after it has R's certificate, and each side needs the other's confirmation; flight types 0x11 to 0x14 are fixed codes.
+The four flights travel over the pairing link, each preceded by its length. Decision (v0.3): four flights, because I can encapsulate to R's static key only after it has R's certificate, and each side needs the other's confirmation; flight types 0x11 to 0x14 are fixed codes. Decision (v0.3 r2): a receiver reads the 4-byte length first and rejects any length other than the exact size of the flight it expects next (30993, 32224, 1185 or 33) before reading or buffering the flight (review2 N14).
 
 #### Frame: pairing link record
 
@@ -295,81 +330,136 @@ B_init = Expand(RK0, "cairn/v1/session/braid-init", 32)       (§10)
 
 Decision (v0.3): the transcript hash covers every flight byte except the confirmation code itself; the component order follows the flights; confirmation is an HMAC under a key separate from the session keys, with a different label per role so that a reflected code fails.
 
-After deriving `K_conf`, `S_0` and `B_init`, both devices erase `RK0`, every pairing shared secret, every ephemeral secret key and `os`. `K_conf` is erased when the pairing reaches Done or Failed. Confirmation codes are compared in constant time.
+After deriving `K_conf`, `S_0` and `B_init`, both devices erase `RK0`, every pairing shared secret, every ephemeral secret key and `os`. `K_conf` is erased when the pairing reaches Done, Pending or Failed. Confirmation codes are compared in constant time.
 
-**SAS (sas mode only).** After flight 3, both devices compute `sas = u32(Expand(HKDF-Extract(salt = th, IKM = n_I || n_R), "cairn/v1/pair/sas", 4)) mod 1000000`, shown as six decimal digits with leading zeros. I checks nothing extra; R checks `SHA-256("cairn/v1/pair/sas-commit" || n_I) == sas_commit` before showing it. Decision (v0.3): six digits with commit-then-reveal, so a man in the middle gets one guess per pairing attempt at probability 10^-6, and the commitment stops it from grinding n_I after seeing n_R.
+**Erasure list (review2 N6).** In addition: `PRK_rng` and the 32 node-RNG bytes of §6.5 are erased when the pairing reaches Done, Pending or Failed; `B_init` is erased as soon as `InitAlice` or `InitBob` has consumed it (§10.1); `n_I`, `n_R` and `th12` are erased with `K_conf`; the phone erases `os` after sending PAIR_START (§6.1). After Done or Pending a device holds from the pairing only `S_0`-derived state (§9), the Braid state (§10) and the public values `th`, `fp_I`, `fp_R`.
+
+**SAS (sas mode only; revision 2, review2 N1).**
+
+```
+th12 = SHA-256("cairn/v1/pair/transcript12" || LP(flight1) || LP(flight2))
+sas  = u64(Expand(HKDF-Extract(salt = th12, IKM = n_I || n_R), "cairn/v1/pair/sas", 8)) mod 1000000
+```
+
+The value is shown as six decimal digits with leading zeros. I computes it as soon as it has sent flight 3 (it knows `n_I`, and `n_R` from flight 2); R computes it after flight 3 arrives and `SHA-256("cairn/v1/pair/sas-commit" || n_I) == sas_commit` holds. Both nodes send it to their phones with SAS_SHOW, and the two users compare at the same time.
+
+Decision (v0.3), superseded in revision 2: six digits with commit-then-reveal; the six digits and the commitment are kept, the salt is not. Decision (v0.3 r2): the SAS is computed only over values that are fixed before the last secret contribution is revealed, the commitment pattern of ZRTP and of Bluetooth numeric comparison. Version 0.3 salted the SAS with `th`, which covers flight 3; a man in the middle could then grind the encapsulation randomness in its own flight 3 against R until the two SAS values matched (review2 N1, a BREAK). The argument for the new form, for the model and the next review to test:
+
+1. I commits to `n_I` in flight 1, before it sees anything from R. R chooses `n_R` after it has received the commitment. I reveals `n_I` in flight 3, after it has received `n_R`.
+2. Every input to R's SAS (`th12` as R sees it, the `n_I` that opens R's commitment, and `n_R`) is fixed when R sends flight 2: the commitment fixes `n_I`, and `th12` covers only flights 1 and 2. Nothing a sender puts in flight 3 or 4 changes either SAS.
+3. A man in the middle M must fix its commitment toward R before R draws `n_R`, and must send its flight 2 toward I (with its `n_R'`) before I reveals `n_I`. Whichever side it completes first, the SAS on the other side then depends on a fresh 32-byte value M could not see when it fixed its own inputs, so M's chance that the two SAS values agree is about 10^-6 per attempt, and each failed attempt is a pairing failure that both users see.
+4. If the two users' SAS values agree and both sides saw equal `th12`, both saw the same ephemeral keys and ciphertexts, so M does not hold RK0, and `conf_I` and `conf_R` (over the full `th`) fail.
+
+This rests on SHA-256 being binding and hiding for a 32-byte random `n_I`, and on `n_I` and `n_R` being uniformly random (§6.5). It is an argument, not a proof. Decision (v0.3 r2): 8 bytes of output reduced mod 10^6 instead of 4, so the modulus bias is below 10^6 / 2^64, about 5.4 x 10^-14 (review2 N27).
 
 **Wording (review O1).** Recovering RK0 needs the optical secret and the X-Wing (static and ephemeral), ML-KEM-1024 and FrodoKEM-1344 secrets. A quantum attacker therefore needs the optical secret and breaks of both lattice families used (ML-KEM and FrodoKEM, related assumptions), or access to an endpoint. Endpoint compromise and RNG failure bypass all of it.
 
 ### §6.4 State machines
 
-Events: `START` (controller pairing start received), `F1`..`F4` (a flight of that type received and parsed to its exact length), `BAD` (anything else on the pairing link: wrong type, wrong length, out-of-order flight), `CANCEL` (user cancels, or the phone's 60-second timer for the next flight expires; Decision (v0.3): the phone owns the timer because the node has no clock), `SAS_OK` / `SAS_NO` (user confirms or rejects the six digits on that device).
+Events: `START` (PAIR_START received from the phone), `F1`..`F4` (a flight of that type received; its length was checked before reading, §6.2), `BAD` (anything else on the pairing link: wrong type, wrong length, out-of-order flight), `CANCEL` (USER_VERDICT cancel, or the phone's 60-second timer for the next step expires; Decision (v0.3): the phone owns the timer because the node has no clock), `PEER_OK` / `PEER_NO` (PEER_VERDICT accept or accept-and-replace / reject), `SAS_OK` / `SAS_NO` (USER_VERDICT on that device), `RNG_FAIL` (the continuous RNG test fails during the pairing, §6.5).
+
+Decision (v0.3 r2): every START creates a fresh pairing instance in Idle with fresh values; an instance in Done or Failed sends its RESULT and is then discarded, so Failed is not a dead end for the device (review2 N14). A device runs at most one pairing instance at a time; a START during a running instance is the START row of that instance's state.
+
+"Replace guard": if this device already holds a session with the peer's fingerprint, PEER_OK must carry verdict 0x02 (accept and replace); otherwise the row's "any guard fails" row applies. "Fail" in an action means: erase every pairing secret (§6.3), send RESULT failed, and show the reason.
 
 Initiator I:
 
 | State | Event | Guard | Action | Next state |
 |---|---|---|---|---|
-| Idle | START | RNG startup test passed (§6.5) | Generate ephemerals; send flight 1 | WaitF2 |
-| Idle | START | RNG test failed | Show error | Failed |
-| Idle | F1, F2, F3, F4, BAD, SAS_OK, SAS_NO | none | Reject | Idle |
-| Idle | CANCEL | none | None | Idle |
-| WaitF2 | F2 | cert_R valid (§5); cert_R's xwing_ek differs from I's own; all decapsulations and encapsulations succeed | Compute th, RK0, conf_I; send flight 3 | WaitF4 |
-| WaitF2 | F2 | any guard fails | Erase all pairing secrets; show error | Failed |
-| WaitF2 | F1, F3, F4, BAD | none | Erase; show error | Failed |
-| WaitF2 | SAS_OK, SAS_NO | none | Reject | WaitF2 |
-| WaitF2 | START, CANCEL | none | Erase | Failed |
-| WaitF4 | F4 | conf_R equals expected; mode optical | Save session (trust "optical"); erase K_conf | Done |
-| WaitF4 | F4 | conf_R equals expected; mode sas | Show six digits | WaitSas |
-| WaitF4 | F4 | conf_R differs | Erase; show "pairing failed" | Failed |
-| WaitF4 | F1, F2, F3, BAD, START, CANCEL | none | Erase; show error | Failed |
-| WaitF4 | SAS_OK, SAS_NO | none | Reject | WaitF4 |
-| WaitSas | SAS_OK | none | Save session (trust "sas"); erase K_conf | Done |
-| WaitSas | SAS_NO, CANCEL | none | Erase; show "pairing failed" | Failed |
-| WaitSas | F1, F2, F3, F4, BAD, START | none | Erase; show error | Failed |
-| Done | any | none | Reject on the pairing link; the session now runs §7 | Done |
-| Failed | any | none | Reject; a new pairing starts from Idle with fresh values | Failed |
+| Idle | START | RNG startup test passed (§6.5) | Generate ephemerals; in sas mode draw n_I and compute sas_commit; send flight 1 | WaitF2 |
+| Idle | START | RNG test failed | Fail | Failed |
+| Idle | F1, F2, F3, F4, BAD, CANCEL, PEER_OK, PEER_NO, SAS_OK, SAS_NO, RNG_FAIL | none | Reject | Idle |
+| WaitF2 | F2 | cert_R valid (§5); cert_R's xwing_ek differs from I's own and is not on the known-bad list; in optical mode n_R is all zero; all decapsulations succeed | Send PEER_CERT(cert_R) | WaitPeer |
+| WaitF2 | F2 | any guard fails | Fail | Failed |
+| WaitF2 | F1, F3, F4, BAD, START, CANCEL, RNG_FAIL | none | Fail | Failed |
+| WaitF2 | PEER_OK, PEER_NO, SAS_OK, SAS_NO | none | Reject | WaitF2 |
+| WaitPeer | PEER_OK | replace guard | Encapsulate ct_s_R; compute th, RK0, conf_I; send flight 3; in sas mode compute th12 and sas and send SAS_SHOW | optical: WaitF4; sas: WaitSas |
+| WaitPeer | PEER_OK | replace guard fails | Fail | Failed |
+| WaitPeer | PEER_NO, F1, F2, F3, F4, BAD, START, CANCEL, RNG_FAIL | none | Fail | Failed |
+| WaitPeer | SAS_OK, SAS_NO | none | Reject | WaitPeer |
+| WaitSas | SAS_OK | flight 4 not yet held | None | WaitF4 |
+| WaitSas | SAS_OK | flight 4 held | Process the held flight 4 by the WaitF4 rows | Done or Failed |
+| WaitSas | F4 | no flight 4 held yet | Hold it unprocessed (R sends flight 4 after its own user confirms, so it may arrive first) | WaitSas |
+| WaitSas | SAS_NO, CANCEL, F1, F2, F3, BAD, START | none | Fail | Failed |
+| WaitSas | F4 | a flight 4 is already held | Fail | Failed |
+| WaitSas | PEER_OK, PEER_NO, RNG_FAIL | none | Reject | WaitSas |
+| WaitF4 | F4 | conf_R equals expected | Save the session as Paired (trust "optical" or "sas"); if replacing, erase the old session (§8); erase K_conf and the §6.3 erasure list; send RESULT paired; send the hello RESYNC (§7.6) | Done |
+| WaitF4 | F4 | conf_R differs | Fail ("pairing failed") | Failed |
+| WaitF4 | F1, F2, F3, BAD, START, CANCEL | none | Fail | Failed |
+| WaitF4 | PEER_OK, PEER_NO, SAS_OK, SAS_NO, RNG_FAIL | none | Reject (no randomness is drawn after flight 3) | WaitF4 |
+| Done | any | none | Reject on the pairing link; the instance is discarded | Done |
+| Failed | any | none | Reject; the instance is discarded | Failed |
 
 Responder R:
 
 | State | Event | Guard | Action | Next state |
 |---|---|---|---|---|
 | Idle | START | RNG startup test passed | Store mode, os, phone entropy | WaitF1 |
-| Idle | START | RNG test failed | Show error | Failed |
-| Idle | F1, F2, F3, F4, BAD, SAS_OK, SAS_NO | none | Reject | Idle |
-| Idle | CANCEL | none | None | Idle |
-| WaitF1 | F1 | mode equals controller mode; cert_I valid; cert_I's xwing_ek differs from R's own; in optical mode sas_commit is all zero | Encapsulate; generate rk0_R and n_R; send flight 2 | WaitF3 |
-| WaitF1 | F1 | any guard fails | Erase; show error | Failed |
-| WaitF1 | F2, F3, F4, BAD, START, CANCEL | none | Erase | Failed |
-| WaitF1 | SAS_OK, SAS_NO | none | Reject | WaitF1 |
-| WaitF3 | F3 | decapsulation succeeds; conf_I equals expected; in sas mode the commitment opens; in optical mode n_I is all zero | Send flight 4; optical: save session (trust "optical"), erase K_conf | optical: Done; sas: WaitSas |
-| WaitF3 | F3 | any guard fails | Erase; show "pairing failed" | Failed |
-| WaitF3 | F1, F2, F4, BAD, START, CANCEL | none | Erase | Failed |
-| WaitF3 | SAS_OK, SAS_NO | none | Reject | WaitF3 |
-| WaitSas | SAS_OK | none | Save session (trust "sas"); erase K_conf | Done |
-| WaitSas | SAS_NO, CANCEL | none | Erase; show "pairing failed" | Failed |
-| WaitSas | F1, F2, F3, F4, BAD, START | none | Erase; show error | Failed |
-| Done | any | none | Reject on the pairing link | Done |
-| Failed | any | none | Reject | Failed |
+| Idle | START | RNG test failed | Fail | Failed |
+| Idle | F1, F2, F3, F4, BAD, CANCEL, PEER_OK, PEER_NO, SAS_OK, SAS_NO, RNG_FAIL | none | Reject | Idle |
+| WaitF1 | F1 | mode equals the controller mode; cert_I valid; cert_I's xwing_ek differs from R's own and is not on the known-bad list; in optical mode sas_commit is all zero | Send PEER_CERT(cert_I) | WaitPeer |
+| WaitF1 | F1 | any guard fails | Fail | Failed |
+| WaitF1 | F2, F3, F4, BAD, START, CANCEL, RNG_FAIL | none | Fail | Failed |
+| WaitF1 | PEER_OK, PEER_NO, SAS_OK, SAS_NO | none | Reject | WaitF1 |
+| WaitPeer | PEER_OK | replace guard | Encapsulate; draw x_0 and, in sas mode, n_R; send flight 2 | WaitF3 |
+| WaitPeer | PEER_OK | replace guard fails | Fail | Failed |
+| WaitPeer | PEER_NO, F1, F2, F3, F4, BAD, START, CANCEL, RNG_FAIL | none | Fail | Failed |
+| WaitPeer | SAS_OK, SAS_NO | none | Reject | WaitPeer |
+| WaitF3 | F3 | decapsulation succeeds; conf_I equals expected; in sas mode the commitment opens; in optical mode n_I is all zero | optical: send flight 4; save the session as Pending; erase K_conf and the §6.3 erasure list; send RESULT pending. sas: compute th12 and sas; send SAS_SHOW | optical: Done; sas: WaitSas |
+| WaitF3 | F3 | any guard fails | Fail ("pairing failed") | Failed |
+| WaitF3 | F1, F2, F4, BAD, START, CANCEL | none | Fail | Failed |
+| WaitF3 | PEER_OK, PEER_NO, SAS_OK, SAS_NO, RNG_FAIL | none | Reject (no randomness is drawn after flight 2) | WaitF3 |
+| WaitSas | SAS_OK | none | Send flight 4; save the session as Pending; erase K_conf and the §6.3 erasure list; send RESULT pending | Done |
+| WaitSas | SAS_NO, CANCEL, F1, F2, F3, F4, BAD, START | none | Fail ("pairing failed") | Failed |
+| WaitSas | PEER_OK, PEER_NO, RNG_FAIL | none | Reject | WaitSas |
+| Done | any | none | Reject on the pairing link; the instance is discarded | Done |
+| Failed | any | none | Reject; the instance is discarded | Failed |
 
-R saves its session after verifying conf_I and before I has verified conf_R. If flight 4 is lost, R holds a session with the genuine I (conf_I proves I derived the same RK0) and I shows "pairing failed"; both users then see different results and pair again. Decision (v0.3): the user interface on both phones must show success before either user treats the pairing as done.
+**Session status (revision 2, review2 N3).** Decision (v0.3 r2): R saves a new session as **Pending** and I saves it as **Paired**, following key confirmation by first use as in TLS 1.3 and Noise. A Pending session:
 
-**Re-keying in person.** Running §6 again between the same two devices produces a new session. It replaces the old session only when the new pairing reaches Done on that device and the user confirms the replacement; the old session's state is then erased (§8). No frame on air can replace a session (threat model TM-2).
+- sends no frame of any type (§7.3 step 1), and accepts frames normally (§7.4);
+- becomes **Paired** in the same store commit as the first frame from I that R accepts under it (§7.4 step 7); R's node then sends RESULT paired to its phone;
+- is erased with §8 erasure on DELETE_SESSION, or when a later pairing with the same peer reaches Done on R;
+- counts toward the contact limit (§2), and R's phone shows "waiting for the other device" while it lasts.
+
+I reaches Done only after verifying conf_R. R sends flight 4 only after verifying conf_I and, in sas mode, after its own user has confirmed the digits. So I's Done implies that R saved a session with the same RK0, and R's promotion to Paired implies that I reached Done. If flight 4 is lost, I fails, R stays Pending, R never sends, and the user deletes the Pending session or pairs again; no node is left sending under a session its peer does not hold. I sends a RESYNC as its first frame under the new session (the "hello", §7.6), over the pairing link while it is still connected and otherwise over the carrier, so R is promoted without waiting for user traffic.
+
+Decision (v0.3), kept: the user interface on both phones must show success before either user treats the pairing as done; revision 2 adds the node-side Pending state above so that this no longer rests on the users alone (review2 N3).
+
+**Re-keying in person.** Running §6 again between the same two devices produces a new session. It replaces the old session only if the user chose "accept and replace" (PEER_VERDICT 0x02), and only when the new pairing reaches Done on that device (I) or the new session is promoted to Paired (R); the old session is then erased (§8). No frame on air can replace a session (threat model TM-2).
 
 ### §6.5 Randomness (review G12)
 
-- At every boot the node runs a startup test on its hardware RNG and a continuous test on every draw. Decision (v0.3): the exact test parameters are a Phase 3 choice made from the ESP32-S3 documentation, which is not in the research notes (listed in §15); the behaviour is fixed here: any failure blocks key generation, pairing, ratchet proposals (§9) and Braid key generation (§10), and is shown to the user. Messaging under existing keys continues, because it draws no randomness.
-- Pairing randomness mixes the phone's entropy: `PRK_rng = HKDF-Extract(salt = phone_entropy, IKM = 32 bytes from the node RNG)`, and the i-th value drawn during this pairing is `Expand(PRK_rng, "cairn/v1/pair/rng" || u32(i), L_i)`, with values drawn in the order: X-Wing ephemeral seed, ML-KEM-1024 key generation, FrodoKEM key generation, then each encapsulation in the order of the flight fields, then n_R or n_I. Decision (v0.3): a fixed draw order makes pairing reproducible from test vectors.
+- At every boot the node runs a startup test on its hardware RNG and a continuous test on every draw. Decision (v0.3): the exact test parameters are a Phase 3 choice made from the ESP32-S3 documentation, which is not in the research notes (listed in §15); the behaviour is fixed here: any failure blocks key generation, pairing, ratchet proposals (§9) and Braid key generation (§10), and is shown to the user. Messaging under existing keys continues, because after revision 2 neither sending, receiving nor a store commit draws randomness: message entries are derived (§7.2) and store wrapping keys are derived by a one-way ratchet with a fixed nonce (§8, review2 N5). The only draws after pairing are ratchet proposals (§9), Braid KeyGen and Encaps1 (§10), and the first wrapping key of a new store record (§8), and each of these is blocked by a failed test.
+- Pairing randomness mixes the phone's entropy: `PRK_rng = HKDF-Extract(salt = phone_entropy, IKM = 32 bytes from the node RNG)`, and the i-th value drawn during this pairing is `Expand(PRK_rng, "cairn/v1/pair/rng" || u32(i), L_i)`. Decision (v0.3): a fixed draw order makes pairing reproducible from test vectors. Decision (v0.3 r2): every draw is listed below with its index and length (review2 N15); a draw that does not apply in the current mode is skipped and its index is not reused.
+
+| Device | i | Value | L_i (bytes) | Source of L_i |
+|---|---|---|---|---|
+| I | 1 | X-Wing ephemeral key-generation seed (epk_xw_I) | 32 | X-Wing decapsulation key is a 32-byte seed (§2) |
+| I | 2 | ML-KEM-1024 key-generation randomness (epk_1024_I) | the length taken by the pinned implementation's derandomised key generation | UNSOURCED (§15.2) |
+| I | 3 | FrodoKEM-1344 key-generation randomness (epk_frodo_I) | as above, for the pinned FrodoKEM implementation | UNSOURCED (§15.2) |
+| I | 4 | n_I (sas mode only) | 32 | §6.2 flight 3 field |
+| I | 5 | X-Wing encapsulation randomness for ct_s_R | the length taken by the pinned X-Wing derandomised encapsulation | UNSOURCED (§15.2) |
+| R | 1 | X-Wing encapsulation randomness for ct_s_I | as I's draw 5 | UNSOURCED (§15.2) |
+| R | 2 | X-Wing encapsulation randomness for ct_ee | as I's draw 5 | UNSOURCED (§15.2) |
+| R | 3 | ML-KEM-1024 encapsulation randomness for ct_1024 | the length taken by the pinned implementation's derandomised encapsulation | UNSOURCED (§15.2) |
+| R | 4 | FrodoKEM-1344 encapsulation randomness for ct_frodo | as above, for FrodoKEM | UNSOURCED (§15.2) |
+| R | 5 | x_0, the X25519 secret of rk0_R | 32 | X25519 key size (§2) |
+| R | 6 | n_R (sas mode only) | 32 | §6.2 flight 2 field |
+
+The UNSOURCED lengths are fixed by the implementations Phase 1 pins and are then recorded in the §16 pairing vectors; this document does not state them from memory.
 - A device refuses to pair with a certificate whose `xwing_ek` equals its own, and refuses a peer key found on a known-bad list shipped with the firmware (threat model TM-1).
 
 ### §6.6 Properties for the model
 
-All roles honest unless stated; "secret" means not derivable by the attacker.
+All roles honest unless stated; "secret" means not derivable by the attacker. The attacker controls the pairing link and every carrier, and never the controller link or the phones (§6.1).
 
 - **P1.** In optical mode, RK0 is secret when the attacker holds every key-exchange secret of the pairing (both static X-Wing seeds, all X25519 and ML-KEM and FrodoKEM secrets) and all flights, but not `os`.
 - **P2a.** RK0 is secret when the attacker holds `os` and every key-exchange secret except the X25519 secrets (the X25519 halves of all three X-Wing exchanges).
 - **P2b.** RK0 is secret when the attacker holds `os` and every key-exchange secret except the ML-KEM secrets (the ML-KEM-768 halves of the X-Wing exchanges and ML-KEM-1024).
 - **P2c.** RK0 is secret when the attacker holds `os` and every key-exchange secret except the FrodoKEM-1344 secret. (Dropped if Task 7 removes FrodoKEM; see §15.)
-- **P3.** If I reaches Done, then R reached WaitSas or Done with the same `th`, the same `fp_I` and `fp_R`, the same mode and the same RK0, and each Done of I corresponds to exactly one such run of R (injective agreement); the same holds with I and R exchanged, with R's Done corresponding to I having sent flight 3.
+- **Modelling note for P2a and P2b (review2).** An X-Wing decapsulation key is one 32-byte seed, so "every secret except the X25519 halves" cannot be given to the attacker if X-Wing is one abstract KEM. The model must represent X-Wing internally: the ML-KEM-768 and X25519 parts as separately revealable secrets, and the X-Wing combiner over the ML-KEM shared secret, the X25519 shared secret, ct_X and pk_X as the draft defines it.
+- **P3.** In optical mode: if I reaches Done, then R saved a Pending session with the same `th`, the same `fp_I` and `fp_R`, the same mode and the same RK0, and each Done of I corresponds to exactly one such run of R (injective agreement); and if R's session is promoted to Paired, then I reached Done in a run with those same values. In sas mode P3 is stated with the SAS comparison modelled as an authentic channel that carries `(th12, n_I, n_R)` from each device to the other user; the 20-bit comparison itself cannot be expressed in the symbolic model, so the grinding resistance of §6.3 is argued there and not shown by the model (review2 N1, P3 row). The flight-4-loss run (I Failed, R Pending, never promoted) is in scope: P3 must hold with no Done of I matching it, and R must never send under it.
 
 ## §7 Messages
 
@@ -398,7 +488,7 @@ All other type values are rejected (§13 M-02). Decision (v0.3): five types with
 | 0x02 | DATA_RK | message chain | ratchet proposal (§9) then user body, 0 bytes or more |
 | 0x03 | CHUNK | message chain | chunk header and payload (§11) |
 | 0x04 | ACK | message chain | object acknowledgement (§10) |
-| 0x05 | RESYNC | resync chain | resync position (§7.6) |
+| 0x05 | RESYNC | resync chain | resync position and acknowledgement (§7.6) |
 
 #### Frame: DATA plaintext
 
@@ -431,9 +521,14 @@ Total: 2
 | Field | Bytes | Description |
 |---|---|---|
 | epoch | 4 | u32 classical epoch of the sender's current sending chain |
-| block | 4 | u32 block index j of the next frame the sender will send in that chain |
+| block | 4 | u32 block index j that this RESYNC announces; the sender's next message frame in that chain is entry (j, 0) |
+| ack_epoch | 4 | u32 classical epoch of the newest receive chain the sender holds for the peer's direction |
+| ack_block | 4 | u32 the sender's current block b in that receive chain (§7.5) |
+| flags | 1 | 0x00, or 0x01 = "capped: this sender is waiting for your acknowledgement" (§7.6); other values are invalid (M-06) |
 
-Total: 8
+Total: 17
+
+Decision (v0.3 r2): the acknowledgement fields and the capped flag let each sender cap how far it runs ahead of what the peer has received, and let a capped sender ask for a fresh acknowledgement (§7.6, review2 N4); 9 more bytes on a rare control frame.
 
 ### §7.2 Key schedule
 
@@ -461,8 +556,8 @@ Total: 48
 
 ### §7.3 Sending
 
-1. If the session is Halted (§10, §13), refuse to send.
-2. Take the next unused entry `(j, i)` of the current sending chain (§9 says which epoch). If `i = 0` this enters a new block: derive the block as in §7.2, and first write `send_lease = j + 1` to the store (§7.5).
+1. If the session is Halted (§10, §13) or Pending (§6.4), refuse to send. If entering the next block would break the send cap of §7.6, queue the message and show "waiting for peer" (M-10).
+2. Take the next unused entry `(j, i)` of the current sending chain (§9 says which epoch). If `i = 0` this enters a new block: derive the block as in §7.2, and first write `send_lease = j + 1` to the store (§7.5). If the §7.6 rules call for a RESYNC at this block, send it first.
 3. Build the plaintext for the type; `frame = type || tag || AEAD-Seal(key, nonce, type || tag, plaintext)`.
 4. Erase the entry, advance the position, and commit the state store (§8). Only after the commit succeeds, hand the frame to the carrier. Decision (v0.3): commit before transmit, so a power loss can skip a counter but never reuse one (R5).
 
@@ -474,74 +569,113 @@ Total: 48
 4. Try `AEAD-Open` with each matching entry, at most 4 candidates in table order. Decision (v0.3): 4 bounds the work an unlucky collision or an attacker's guessed tag can cause per frame. If none opens, reject (M-04) and keep the entries, because a corrupted copy must not destroy the key for the genuine frame.
 5. If the key source does not fit the type (a RESYNC type opened with a message entry, or another type with a resync entry), drop (M-05).
 6. Validate the plaintext for its type (lengths, §9 proposal rules, §10 object rules, §11 chunk header). Failure: drop (M-06 and §13), erase the entry.
-7. Erase the entry, update chain windows (§7.5), update §9 and §10 state, and commit the state store (§8). Only after the commit succeeds, deliver the body to the user. Decision (v0.3): commit before deliver, so a power loss cannot make a frame acceptable twice (R5, M2).
+7. Erase the entry, update chain windows (§7.5), update §9 and §10 state, promote a Pending session to Paired (§6.4), and commit the state store (§8). Only after the commit succeeds, deliver the body to the user. Decision (v0.3): commit before deliver, so a power loss cannot make a frame acceptable twice (R5, M2).
 
-Tags are pseudorandom 4-byte values. They are not guaranteed distinct; step 4 handles collisions. A replayed frame finds no tag because its entry has been erased.
+Tags are pseudorandom 4-byte values. They are not guaranteed distinct; step 4 handles collisions. A replayed frame finds no tag because its entry has been erased. A frame with a random tag matches some held tag with probability (number of held tags) / 2^32; for example 64 contacts, each with two live receive chains of 64 message tags and 256 resync tags plus 64 skipped entries, hold 45,056 tags, about 1.05 x 10^-5 per random frame (review2 N20; this author's arithmetic). A match costs at most 4 AEAD trials and is then rejected (M-04).
 
 ### §7.5 Windows, skipped keys, counter lease
 
 - **Look-ahead.** For each live receive chain the receiver holds the unused entries of its current block b (initially 0) and of block b+1, and `BK_(b+2)`. When it accepts a frame from block b+1, it sets `b := b+1`, derives the new block b+1 from the held block key, erases that block key and holds the next. Recognition therefore reaches 33 to 64 positions ahead. Decision (v0.3): two blocks of look-ahead cover one lease skip (at most 31 counters) plus a run of lost frames, and keep the tag table at most 64 entries per live chain.
 - **Skipped keys.** Unused entries of blocks below b are skipped keys. A contact holds at most 64 skipped entries across all its live and retained chains (design:23); when a 65th would be kept, the entry with the lowest counter in the oldest epoch is erased. Decision (v0.3): oldest-first eviction keeps the most likely late arrivals.
+- **Stored versus derived (review2 N8).** Decision (v0.3 r2): the store holds, per live receive chain, the unused entries of block b and the block key `BK_(b+1)`; on load the node derives the entries of block b+1 and `BK_(b+2)` into RAM only. All entries of block b+1 are unused, so holding `BK_(b+1)` instead of its entries exposes no used entry (R3). When a frame of block b+1 is accepted, the next commit stores the unused entries of the new block b and the new `BK_(b+1)`.
 - **Jump cap.** A receiver never derives more than one block ahead of b except through a RESYNC frame (§7.6). An unauthenticated frame can therefore cost at most 4 AEAD trials and no hashing (review F3 CPU denial of service).
-- **Counter lease.** `send_lease` is the first block not yet entered. On boot, a sender resumes at block `send_lease` of each sending chain, skipping the rest of the block it was in, and sends a RESYNC first (§7.6). This keeps the design's lease (design:73) as a second barrier; because §7.3 commits before every transmission, the lease costs at most 31 skipped counters per reboot.
+- **Counter lease.** `send_lease` is the first block not yet entered. On boot, a sender resumes at block `send_lease` of each sending chain, skipping the rest of the block it was in, and sends a RESYNC announcing that block first (§7.6). This keeps the design's lease (design:73) as a second barrier; because §7.3 commits before every transmission, the lease costs at most 31 skipped counters per reboot.
 - **Retention across epochs (review G3).** When a new classical epoch's receive chain accepts its first frame, the previous epoch's receive chain is retained until 64 frames have been accepted in the new epoch, or until a further epoch begins, whichever is first; its unused entries count toward the 64 skipped-key cap. Decision (v0.3): one retained epoch covers store-and-forward reordering across a single ratchet step; each retained epoch is a stated exception to forward secrecy (threat model).
 
-### §7.6 Resync (review F3)
+### §7.6 Resync (review F3; revised for review2 N4)
 
 ```
-resync_entry(r) = Expand(RSK_d,c, "cairn/v1/resync/msg" || u16(r), 48)   same layout as a message entry
+resync_entry(j) = Expand(RSK_d,c, "cairn/v1/resync/msg" || u32(j), 48)   same layout as a message entry
 ```
 
-- The sender keeps a resync index r per sending chain, starting at 0, and uses entry r for its next RESYNC, then increments r. The receiver holds tags for entries `r_next` to `r_next + 15`. Decision (v0.3): a window of 16 survives 15 consecutive lost RESYNC frames.
-- **When to send.** After every boot, once per live sending chain, before the first other frame; and once after each run of 32 consecutive frames sent in a chain with no authenticated frame received from the peer since the run began. Decision (v0.3): 32 matches the block, so a resync goes out before the sender can leave the receiver's window.
-- **On receipt** of an authenticated RESYNC (epoch c', block j'): if c' is not a live receive epoch, drop (M-07). If `j' <= b + 1`, accept and do nothing else (idempotent; replays are harmless). If `j' > b + 1` and `j' < 2^19`, set `b := j'` by walking the block chain (one Expand per block), derive blocks j' and j'+1, and treat the unused entries of the old blocks b and b+1 as skipped keys. Set `r_next` to the index after the one that matched.
-- If more than 15 consecutive RESYNC frames are lost, the receive chain cannot recover on air; the user must re-key in person (§6). This is stated as a limit, not hidden.
+Decision (v0.3 r2): a RESYNC entry is a function of the block it announces, not of a separate counter. Version 0.3 let the receiver recognise only 16 consecutive RESYNC entries, so 16 lost RESYNCs, through a partition, a dropping relay or 16 reboots, killed the session for good (review2 N4). Decision (v0.3), superseded in revision 2: a receiver window of 16 resync entries. Decision (v0.3), adapted: a RESYNC after 32 unanswered frames, matching the block; it survives as rule (b) below. Revision 2 bounds how far a sender may run ahead of what the peer has acknowledged, and gives the receiver a window wider than that bound, so loss alone never moves a sender out of the receiver's reach.
+
+- **Sending a RESYNC.** A RESYNC always announces the block it starts. If the sender is in the middle of block j0, it first moves to block j = j0 + 1 (the rest of j0 is skipped, as with the lease), enters j as in §7.3, and sends RESYNC(epoch c, block j, ack fields) under `resync_entry(j)`; its next message frame is entry (j, 0). At the start of a block (i = 0) it uses that block without skipping. Each resync entry is therefore used for at most one plaintext. A byte-identical retransmission of the last RESYNC frame sent is the same ciphertext, not a second use.
+- **Acknowledgement fields.** `ack_epoch` and `ack_block` are the sender's newest receive epoch for the peer's direction and its current b in that chain (§7.5). Call the `ack_block` of the last RESYNC a party sent its **last report** L.
+- **When to send.** (a) After every boot, once per live sending chain, at the leased block, before any other frame. (b) At the start of a block, when no authenticated frame has been received from the peer since the previous block began. (c) When b in the newest receive chain for the peer has advanced 64 or more blocks beyond L. (d) The hello: I's first frame under a new session (§6.4). (e) On becoming capped (below), once, with the capped flag set. (f) The reply rule below. Decision (v0.3 r2): (b) uses a block the sender is entering anyway; (c) keeps the peer's view of this side's progress at most 63 blocks stale while frames get through.
+- **Send cap.** Let A be the largest `ack_block` received from the peer in a RESYNC whose `ack_epoch` equals this sender's current sending epoch; A = 0 when an epoch begins. A sender MUST NOT enter a block j >= A + 240 for a user frame, chunk or ACK; a sender that would need to is **capped**. A capped sender queues outgoing messages, shows "waiting for peer", sends one fresh RESYNC with `flags` = 0x01 under rule (e), and then retransmits that frame byte-identically at the carrier's pacing until it is no longer capped. Fresh RESYNC frames of a capped sender (rules (c), (e) and (f)) may use blocks up to j = A + 255 and no further.
+- **Receiver window.** For each live receive chain the receiver holds the tags of `resync_entry(j)` for j from w to b + 256, where w is one more than the larger of b and the last RESYNC block it accepted in that chain; it also keeps the entry of the last RESYNC it accepted from the peer in that chain, so that a retransmission of it is recognised. Tags are kept in RAM; a matching entry's key and nonce are derived from `RSK_d,c` on match. Decision (v0.3 r2): W = 256 blocks is 1 KB of tags per chain (256 x 4 bytes) and costs at most 256 Expand calls to rebuild after a boot or a window move.
+- **On receipt** of an authenticated RESYNC (epoch c', block j', ack fields, flags): if c' is not a live receive epoch, or j' >= 2^19, drop (M-07). If `j' > b + 1`, set `b := j'` by walking the block chain (one Expand per block, at most 255), derive blocks j' and j'+1, and treat the unused entries of the old blocks b and b+1 as skipped keys. Otherwise change no position. In every case: raise the window floor past j'; raise A to `ack_block` if `ack_epoch` equals the receiver's current sending epoch and `ack_block` is larger; replace the kept last-RESYNC entry by this one. A retransmission of the kept entry opens again and changes nothing except through rule (f). Any older RESYNC finds no tag.
+- **Reply rule (f).** On accepting a RESYNC whose `flags` is 0x01 (fresh or a retransmission), the party replies once per accepted frame: with a fresh RESYNC if its b for that chain is now larger than its last report L, and otherwise with a byte-identical retransmission of its last RESYNC. The reply carries `flags` = 0x01 only if the replying party is itself capped. Decision (v0.3 r2): replies are sent only to a sender that says it is capped, so two parties that are not capped never answer each other, and two capped parties stop once each reply has raised the other's A.
+- **What this gives, stated as claims to test.** (1) A sender never enters a block at or beyond A + 256, and A is never larger than the receiver's b, so every frame it emits lies inside the receiver's window, whatever is lost in between. Loss, partitions and dropping relays then delay delivery and may hold a sender at its cap; by this argument they do not make the session unrecoverable on air. (2) A sender that never hears from its peer stops after 240 blocks (7,680 frames) of an epoch. (3) Liveness: a capped sender X keeps retransmitting its flagged RESYNC at block j_X <= A + 255. Once one copy reaches the peer Y, it is inside Y's window, Y's b becomes at least j_X - 1, and Y replies with a RESYNC whose `ack_block` is Y's b; when a reply reaches X, A rises to at least j_X - 1, so X may again enter blocks up to j_X + 238 and is no longer capped. If the reply is lost, X's next retransmission triggers another. This is an argument, not a proof; the model and the Phase 1 partition and reboot tests must check (1) to (3) (§15.3). (4) An attacker who replays the kept flagged RESYNC makes the peer answer once per replay at the carrier's pacing: a bounded airtime cost, listed as a residual risk in the threat model.
 
 ### §7.7 Properties for the model
 
-- **M1 (forward secrecy, R3).** Take a frame accepted by the receiver. If both parties' full states are revealed at a time after the sender sent it and the receiver accepted it, the message entry `(key, nonce, tag)` of that frame stays secret. Exceptions the model must not count against M1, because they are stated: entries still held as skipped keys or look-ahead, and chains of a retained epoch.
-- **M2 (authentication and no replay, R5, R9).** If a party delivers a body from a frame it accepted under session s, direction d, classical epoch c and counter n, then the peer in session s sent exactly that type, tag and plaintext at (d, c, n), and the party delivers at most one body for (s, d, c, n).
+- **M1 (forward secrecy, R3).** Take a frame accepted by the receiver. If both parties' full states are revealed at a time after the sender sent it and the receiver accepted it, the message entry `(key, nonce, tag)` of that frame stays secret. Exceptions the model must not count against M1, because they are stated: entries still held as skipped keys or look-ahead (at most 64 skipped entries per contact and two blocks of look-ahead per live receive chain, §7.5); chains of a retained epoch (one, §7.5); and RESYNC frames of an epoch whose `RSK_d,c` is still held, because resync entries derive directly from it for the whole epoch, so a later capture recovers past RESYNC plaintexts (epoch, block and acknowledgement numbers, no user data; review2 N30).
+- **M1 erasures the model must include (review2 N6).** "Full state" is the content of the §8 records plus RAM. It never contains: `RK_c` after `S_(c+1)` is computed (§9.1); `S_c` after its five values are derived; a used entry; a block key of an entered block; `PRK_rng`, node pairing randomness, `os`, `K_conf`, `B_init`, `n_I`, `n_R` after the points listed in §6.3; a wrapping key of a generation below the loaded one (§8).
+- **M2 (authentication and no replay, R5, R9).** If a party delivers a body from a frame it accepted under session s, direction d, classical epoch c and counter n, then the peer in session s sent exactly that type, tag and plaintext at (d, c, n), and the party delivers at most one body for (s, d, c, n). Out of the symbolic model, stated so the modeller does not guess (review2): the commit-before-transmit and commit-before-deliver ordering across power loss (§7.3, §7.4; tested in Phase 1 by power-loss injection), and tag collisions with the 4-candidate rule (§7.4; abstracted as distinct tags). The kept last-RESYNC entry (§7.6) opens a retransmission again; RESYNC delivers no body, so M2 is unaffected.
 
 ## §8 State store and erasure
 
-ESP32 flash marks deleted data as erased without destroying it (review F1). All session state (chains, entries, ratchet keys, Braid state, windows, leases) is therefore stored only encrypted under a **wrapping key** that is replaced on every commit and destroyed in a region the firmware really erases.
+ESP32 flash marks deleted data as erased without destroying it (review F1). All session state (chains, entries, ratchet keys, Braid state, windows, leases) is therefore stored only encrypted under **wrapping keys** that change on every commit, and an old wrapping key is destroyed in a key region the firmware really erases.
+
+**Records (revision 2, review2 N8).** Decision (v0.3 r2): the store is split so that a frame rewrites only what it touches.
+
+- One **global record** (record_id 0): the session table (peer fingerprint, record index and status for up to 64 sessions, §2) and node-wide settings.
+- Per session s (s = 0 to 63) a **hot record** (record_id 2s+1): message chains, entries, windows, leases, resync state and counters. It is rewritten on every frame sent or accepted for that session.
+- Per session a **cold record** (record_id 2s+2): the classical ratchet state (§9), the Braid state (§10), the absorb queue, `th`, `fp_I`, `fp_R` and the trust level. It is rewritten only when one of these changes. Its key and slot index are held inside the hot record, so it needs no key slot of its own.
+
+The global record and every hot record each have their own wrapping-key ratchet and key slots. Partial chunk reassembly is never stored (§11).
 
 #### Frame: state record
 
 | Field | Bytes | Description |
 |---|---|---|
 | version | 1 | 0x01 |
-| generation | 8 | u64, increases by 1 on every commit |
-| slot | 1 | 0 or 1, equals generation mod 2 |
-| nonce | 12 | Random |
+| record_id | 2 | u16: 0 global, 2s+1 hot record of session s, 2s+2 cold record of session s |
+| generation | 8 | u64; for the global and hot records, the wrapping-key generation; for a cold record, a counter that increases by 1 on every write |
 | ciphertext | 0 | variable: AES-256-GCM-SIV of the serialized state |
 | aead_tag | 16 | Authentication tag |
 
-Total: 38
+Total: 27
 
-`AAD = "cairn/v1/store/record" || version || generation || slot`; key = the wrapping key of that generation.
+`AAD = "cairn/v1/store/record" || version || record_id || generation`; nonce = 12 zero bytes; key = the wrapping key of that generation (global and hot records) or the cold key named in the hot record (cold records). Each record_id has two record slots. A new generation is always written into the slot that does not hold the generation currently loaded, so the loaded record is never overwritten (Decision (v0.3 r2): after a boot that loaded generation H-1, the slot of H holds a damaged record and is the one reused).
 
 #### Frame: wrap key slot
 
 | Field | Bytes | Description |
 |---|---|---|
+| record_id | 2 | u16 record this key encrypts (global or hot only) |
 | generation | 8 | u64 generation this key encrypts |
-| wrap_key | 32 | AES-256-GCM-SIV key, fresh from the RNG |
+| wrap_key | 32 | AES-256-GCM-SIV key |
 
-Total: 40
+Total: 42
 
-**Commit procedure for generation g+1** (the store holds generation g):
+**Key ratchet (revision 2, review2 N5).**
 
-1. Draw a new wrapping key; write its slot into the key region, into a location that holds no live key.
-2. Write the state record for g+1 into record slot `(g+1) mod 2`.
-3. Destroy the key slot of generation g.
+```
+wk_0     = 32 bytes from the node RNG, drawn when the record is created
+wk_(g+1) = Expand(wk_g, "cairn/v1/store/next", 32)
+cold key written together with hot generation g+1 = Expand(wk_(g+1), "cairn/v1/store/cold", 32)
+```
 
-Decision (v0.3): two record slots and write-new-key, write-record, destroy-old-key in that order, so every power-loss point leaves one loadable generation. On boot, the node loads the highest generation for which both a key slot and a record exist and the record opens. A power loss between any two steps leaves either generation g or g+1 loadable. After step 3, the record of generation g is ciphertext under a destroyed key.
+Decision (v0.3 r2): a one-way ratchet with a fixed nonce, so a commit draws no randomness and a dump at generation g cannot recover the key of any earlier generation. Every key encrypts exactly one record write; the boot rule below makes sure a generation is never written twice after a power loss, and AES-256-GCM-SIV's nonce-misuse resistance is a second barrier if that rule fails. A record is created only when the RNG test has passed (pairing Done or Pending for a session; first boot for the global record).
 
-- **Destroying a key slot.** The key region is a raw flash region managed by the application, not NVS. Destroy is either an explicit sector erase of the slot's sector, or programming every byte of the slot to zero where the flash and its encryption mode permit writing over programmed cells. Which applies on the ESP32-S3 with flash encryption is unverified (§15). The rule is fixed: after Destroy, no copy of the key may be recoverable from a full flash dump (R10, Phase 3).
+**Commit procedure for record r from generation g to g+1:**
+
+1. Derive `wk_(g+1)`. Write the slot (r, g+1) into an erased location of the key ring, in a different erase sector from the slot (r, g).
+2. If the cold record of this session changes: write it, under the cold key derived from `wk_(g+1)`, into the cold slot that the hot record of generation g does not name.
+3. Write the record of generation g+1 (for a hot record, naming the current cold key and cold slot) into the record slot that does not hold generation g.
+4. Destroy the key slot (r, g).
+
+Decision (v0.3): new key, record, destroy old key in that order, so every power-loss point leaves one loadable generation. Decision (v0.3 r2): the cold record is written between key and hot record, so a power loss before step 3 leaves the old hot record naming the old cold record, which is untouched; the old cold record is then readable only through a hot record whose key is destroyed at step 4.
+
+**Boot (revision 2, review2 N7).** For each record r in the global record's table (and the global record itself):
+
+1. Let H be the highest generation with a key slot for r. If the record of generation H opens under `wk_H`, load it. Otherwise, if the record of generation H-1 opens under `wk_(H-1)`, load that. Otherwise the record is lost (S-01).
+2. Before any frame is sent or accepted, and before any other commit, commit the loaded state as generation H+1 (deriving `wk_(H+1)` from `wk_H`), and destroy every key slot of r with a generation below H+1.
+3. Destroy the key slots and record slots of any record_id that the global record does not list (left over from an interrupted creation or deletion).
+
+Decision (v0.3 r2): the boot commit always moves past every generation that may have been partly written, so no generation's key is used for two different writes, and no older key survives a boot (review2 N7: in v0.3 a power loss between steps 3 and 4 left key g alive with nothing to destroy it).
+
+- **Destroying a key slot.** The key ring is a raw flash region of at least two erase sectors, managed by the application, not NVS. New slots are written only into erased locations, and never into the sector that holds the slot they supersede. Destroy is either (a) programming every byte of the slot to zero, where the flash and its encryption mode permit writing over programmed cells, or (b) where they do not, copying every other live slot of that sector into erased locations of another sector and then erasing the sector. Which applies on the ESP32-S3 with flash encryption is unverified (§15). The rule is fixed: after Destroy, no copy of the key may be recoverable from a full flash dump (R10, Phase 3).
+- **Per-commit flash work (review2 N7), for Phase 3 to size wear.** One slot program (42 bytes), one record program (the record's size, below), plus for a cold change one cold record program; then either one slot zero-program (case a) or up to S - 1 slot copies and one sector erase, where S is the number of slots per erase sector (case b). The boot commit adds the same once per record per boot. Sector size and S are not in the research notes (§15.2).
+- **Record size bound (review2 N8; this author's arithmetic from §2 sizes, not measured).** A hot record holds at most: two sending chains (current and proposed), each with up to 32 unused entries of 48 bytes, its next block key, its RSK, its last RESYNC frame (38 bytes) and position counters, at most 1,700 bytes each; three receive chains (retained, current, newly computed), each with up to 32 stored entries, `BK_(b+1)`, its RSK and positions, at most 1,616 bytes each; 64 skipped entries of 56 bytes (entry plus epoch and counter), 3,584 bytes; and at most 100 bytes of status, cadence counters and A values. That is at most 11,932 bytes of plaintext (2 x 1,700 + 3 x 1,616 + 3,584 + 100). A cold record holds at most the Braid decapsulation key (2,400 bytes), its own HDR, EK, CT1 and CT2 objects for re-emission (96 + 1,152 + 960 + 160 bytes), the authenticator keys (64 bytes), two queued output keys with their epochs, and about 300 bytes of ratchet state: about 5.2 KB, plus the ek receiver's Encaps1 state, whose size depends on the pinned implementation (UNSOURCED, §15.2). The global record is about 2.2 KB for 64 sessions. Whether rewriting up to about 12 KB per frame is feasible on the ESP32-S3 flash is a Phase 3 measurement (§15.3); if it is not, the remedy is a finding against this layout before freeze.
+- **Session deletion (review2 N17).** On DELETE_SESSION (§6.1) the node commits the global record without the session, then destroys every key slot of the session's hot record (which makes its hot and cold records unreadable), discards its reassembler (§11) and its RAM state, and sends RESULT. A power loss in between is finished by boot step 3. Deletion is irreversible.
 - **No restore and no rollback (review G4).** Ratchet state is never written to backups, never exported, and never restored from an older copy. A node that finds no loadable generation marks each affected session "lost" and requires re-keying in person (§6). Decision (v0.3): a recovered session beside the paired one, as the design proposes, needs cold contact, which is Phase 2; until then the only recovery is in person.
-- **Memory (review G6).** There is no stock of pre-shared PQ keys. Per contact the store holds at most: one Braid decapsulation key (2400 bytes, §2) or encapsulation secret, up to two reassembly buffers (§11), the entries of §7.5 (48 bytes each), and the ratchet keys. Measured sizes for 64 contacts are a Phase 3 deliverable (§15).
-- **Wear (review N3).** One commit per frame sent or accepted, plus one key-slot destroy per commit. Flash endurance is not in the research notes; it is measured in Phase 3 (§15).
+- **Whole-image rollback (review2 N21).** An attacker who copies the entire flash and writes it back later restores an older generation together with its still-valid keys; the node cannot tell, so it would reuse message entries on send and accept old frames again on receive. Nothing in v0.3 detects this. It is a stated residual risk (threat model). Phase 3 must evaluate a monotonic counter outside the flash (for example eFuse or a secure element; their availability and limits on the ESP32-S3 are UNSOURCED here), bound into the global record's AAD.
+- **Memory (review G6).** There is no stock of pre-shared PQ keys. RAM per contact holds the decrypted hot and cold state, the tags of §7.4 (up to 64 look-ahead and 256 resync tags per live receive chain, plus skipped entries), and at most two reassembly buffers (§11). Measured sizes for 64 contacts are a Phase 3 deliverable (§15).
+- **Wear (review N3).** One hot-record commit per frame sent or accepted, with the flash work listed above. Flash endurance is not in the research notes; it is measured in Phase 3 (§15).
 
 ## §9 Classical ratchet
 
@@ -570,9 +704,9 @@ from any epoch secret S_c (c >= 0):
   RSK_r2i,c = Expand(S_c, "cairn/v1/resync/r2i", 32)
 ```
 
-`S_c` is erased once these five values are derived. `th`, `fp_I`, `fp_R` are the session's pairing values, kept for the session's life (they are public). A dh output of 32 zero bytes rejects the proposal (§13 R-03).
+`S_c` is erased once these five values are derived. `RK_c` is erased in the same commit that computes `S_(c+1)`: by the proposer when it makes the proposal, and by the receiver when it accepts it (review2 N6). `th`, `fp_I`, `fp_R` are the session's pairing values, kept for the session's life (they are public). A dh output of 32 zero bytes rejects the proposal (§13 R-03).
 
-**Absorption.** Both parties keep an ordered queue of Braid output keys not yet absorbed. `absorb = 0x01` means "absorb the oldest key in the queue". The proposer sets it only if that key is **confirmed** for the proposer (§10.4). The receiver must hold that key (confirmed or not); otherwise the proposal is invalid. Decision (v0.3): one flag byte instead of an epoch number works because keys are absorbed strictly in order inside totally ordered steps, so "oldest unabsorbed" names the same key on both sides.
+**Absorption.** Both parties keep an ordered queue of Braid output keys not yet absorbed. `absorb = 0x01` means "absorb the oldest key in the queue". The proposer sets it only if that key is **confirmed** for the proposer (§10.4). The receiver must hold that key (confirmed or not); otherwise the proposal is invalid. Decision (v0.3): one flag byte instead of an epoch number works because keys are absorbed strictly in order inside totally ordered steps, so "oldest unabsorbed" names the same key on both sides. Decision (v0.3 r2): the proposer pops the queue (and erases the popped key once `S_(c+1)` is computed) at proposal time, in the same commit that computes `S_(c+1)`; the receiver pops when it accepts the proposal. Both pops therefore happen at the same step of the total order (review2 N12).
 
 **Cadence (review G1).** The turn holder starts a proposal with its next DATA frame when either (a) it has sent 32 frames in its current sending epoch, or (b) its oldest unabsorbed Braid key is confirmed. Decision (v0.3): (a) bounds the 33 extra bytes to frames sent while a proposal is unanswered, and (b) makes post-quantum healing take effect at the first opportunity.
 
@@ -586,12 +720,12 @@ Per party. `cs` is the epoch of its sending chain. Receive chains for the peer's
 |---|---|---|---|---|
 | Wait (cs = c, peer's turn) | SEND | none | Send DATA under c | Wait |
 | Wait | RX_D(c) or RX_D(c-1) | none | Deliver per type | Wait |
-| Wait | RX_P(c, X, a) | a in {0,1}; if a = 1 the queue is non-empty; X25519(x_c, X) is not all zero | Compute S_(c+1); store X_(c+1) = X; erase x_c; if a = 1 pop the queue; cs := c+1; deliver body | Turn |
+| Wait | RX_P(c, X, a) | a in {0,1}; if a = 1 the queue is non-empty; X25519(x_c, X) is not all zero | If a = 1 pop the queue; compute S_(c+1); store X_(c+1) = X; erase x_c, RK_c and the popped key; cs := c+1; deliver body | Turn |
 | Wait | RX_P(c, X, a) | any guard fails | Drop; halt the session (§13 R-02, R-03) | Halted |
 | Wait | RX_P(c-1, X, a) | none (this party proposed c, so the peer has no proposal to send under c-1) | Drop; halt (§13 R-01) | Halted |
 | Wait | LIMIT | none | Refuse to send; show "waiting for peer" | Wait |
 | Turn (cs = c, own turn, no proposal) | SEND | cadence (§9.1) not met, or RNG test failed | Send DATA under c | Turn |
-| Turn | SEND | cadence met and RNG test passed | Generate x_(c+1); fix absorb; compute S_(c+1) and all epoch c+1 chains; send DATA_RK under c | Proposing |
+| Turn | SEND | cadence met and RNG test passed | Generate x_(c+1); fix absorb; if absorb = 1 pop the queue; compute S_(c+1) and all epoch c+1 chains; erase RK_c and the popped key; commit; send DATA_RK under c | Proposing |
 | Turn | RX_D(c) or RX_D(c-1) | none | Deliver per type | Turn |
 | Turn | RX_P(c-1, X, a) | X equals the stored X_c and a equals its absorb | Deliver body; no ratchet change | Turn |
 | Turn | RX_P(c-1, X, a) | otherwise | Drop; halt | Halted |
@@ -606,19 +740,33 @@ Per party. `cs` is the epoch of its sending chain. Receive chains for the peer's
 | Proposing | LIMIT | none | Refuse to send; show "waiting for peer" | Proposing |
 | Halted | any | none | Reject; show "re-pair in person" | Halted |
 
-A party's own secret `x_(c+1)` is kept until it receives the proposal for c+2, which needs it, and is then erased. Frames under epochs that are neither live nor retained have no tags and are rejected at §7.4 step 3.
+Rows that name epoch c-1 do not apply when c = 0 (review2 N29); at c = 0 there is no epoch -1, and frames that would be under it have no tags. A party's own secret `x_(c+1)` is kept until it receives the proposal for c+2, which needs it, and is then erased. Frames under epochs that are neither live nor retained have no tags and are rejected at §7.4 step 3.
 
 Decision (v0.3): an authentic but invalid proposal halts the session instead of being skipped, because only a party holding the session keys can produce it, and that is either a bug or an attacker with a state copy (fail closed, D6).
 
 ## §10 ML-KEM Braid
 
-Cairn adopts the ML-KEM Braid of Signal's sparse post-quantum ratchet as specified (fetched 2026-11-17; design:82; review B1): a fresh ML-KEM-768 key each epoch, the incremental ML-KEM functions `KeyGen`, `Encaps1`, `Encaps2`, `Decaps`, the authenticator with `KDF_AUTH`, `KDF_OK`, `MacHdr`, `VfyHdr`, `MacCt`, `VfyCt`, and the state names and transitions 1 to 13 of the Braid specification. Cairn changes only what the Braid leaves to the implementer: the parameter strings, the transport of its messages, and what the higher-level protocol does with output keys. Signal's code is not used (AGPL-3.0, `docs/roadmap.md:52`).
+Cairn adopts the ML-KEM Braid of Signal's sparse post-quantum ratchet as specified (fetched 2026-11-17; design:82; review B1): a fresh ML-KEM-768 key each epoch, the incremental ML-KEM functions `KeyGen`, `Encaps1`, `Encaps2`, `Decaps`, the authenticator with `KDF_AUTH`, `KDF_OK`, `MacHdr`, `VfyHdr`, `MacCt`, `VfyCt`, and the state names and transitions of the Braid specification. Signal's code is not used (AGPL-3.0, `docs/roadmap.md:52`).
+
+Cairn changes the following, each declared where it is made (review2 N24 found that v0.3's "changes only what the Braid leaves to the implementer" contradicted the body):
+
+1. Parameter strings (§10.1), which the Braid leaves to the implementer.
+2. Transport: Cairn's chunker and CHUNK and ACK frames replace the Braid's encoder and message framing (§10.2; the Braid allows other encoders, its §3.6).
+3. Transition 13 is triggered by an ACK of CT2(e) or by the peer's proposal absorbing K_pq(e) (ABS(e)), not by any message of epoch e+1 (§10.2, §10.3).
+4. A MAC or hash failure halts the whole Cairn session instead of negotiating a new Braid session (§10.3).
+5. In transition 5 the authenticator update is computed into a temporary and committed only if VfyCt passes (§10.3).
+6. Output keys are used only through absorption by a later classical step (§9, §10.4).
+7. Transition 9 does not occur in Cairn: completion of EK sending is tracked by the ek sender's state, so the Braid transition that marks it is never taken (review2 N28).
 
 ### §10.1 Parameters
 
 - `PROTOCOL_INFO = "cairn/v1/braid_mlkem768_hmac-sha256"`. The Braid spec defines PROTOCOL_INFO as protocol identifier, KEM name and MAC name joined by `_`, and leaves the strings to the implementer.
-- KEM ML-KEM-768 (incremental form); MAC HMAC-SHA-256, MAC_SIZE 32; epoch u64 big-endian (§2).
-- Initialisation: I runs `InitAlice` and R runs `InitBob`, both with epoch 1 and shared secret `B_init` (§6.3). Decision (v0.3): I is the first ek sender; roles then alternate every epoch as the Braid specifies.
+- KEM ML-KEM-768 (incremental form, pinned below); MAC HMAC-SHA-256, MAC_SIZE 32; epoch u64 big-endian (§2).
+- Initialisation: I runs `InitAlice` and R runs `InitBob`, both with epoch 1 and shared secret `B_init` (§6.3), and each erases `B_init` in the same commit (review2 N6). Decision (v0.3): I is the first ek sender; roles then alternate every epoch as the Braid specifies.
+- **Incremental ML-KEM, pinned (review2 N11).** Decision (v0.3 r2): the Braid's `KeyGen`, `Encaps1`, `Encaps2` and `Decaps` are the incremental ML-KEM-768 interface of `libcrux-ml-kem` version 0.0.11 (crates.io record fetched 2026-11-17: published 2026-10-07, licence Apache-2.0, feature `incremental`). Its authors document the incremental module as "a non-standard API" (`libcrux-ml-kem/src/mlkem768.rs`, fetched from the main branch, not from the 0.0.11 tag). Functions seen there: `KeyPairBytes::from_seed`, `pk1`, `pk2`, `validate_pk_bytes`, `encapsulate1`, `encapsulate2`, `decapsulate_incremental_key`, with first and second ciphertext parts of 960 and 128 bytes. Their signatures and key layouts were not visible in what was fetched. What this document does and does not claim:
+  - Braid ML-KEM is not shown to be FIPS 203 ML-KEM byte for byte. The Braid cites the FIPS 203 initial public draft, needs only an IND-CPA KEM with an incremental interface, and orders its header as ek_seed then hek with `hek = SHA3-256(ek_seed || ek_vector)` (Braid spec, fetched). Whether that equals the hash FIPS 203 uses over its encapsulation key was not checked (FIPS 203 text not extracted, §15.2).
+  - Before Phase 1 relies on it, Phase 1 must verify against the pinned crate, and record as §16 `braid_transition` vectors with `external_kat` naming the crate and version: that `pk1` is 64 bytes and equals the Braid header (ek_seed then the Braid's hek); that `pk2` is the 1152-byte ek vector; that the two ciphertext parts are 960 and 128 bytes; whether ct1 followed by ct2 decapsulates under standard ML-KEM-768 (recorded either way, not assumed); that the `incremental` feature builds without the standard library (R11); and known-answer vectors from the crate itself.
+  - The library choice is a decision for Bobby before freeze (§15.3). RustCrypto `ml-kem` is not used for the Braid. Nothing here claims that any library provides these functions beyond what the fetched source shows.
 - Epoch wrap: the epoch is u64; Cairn halts the session before it would wrap (Braid spec §3.8).
 
 ### §10.2 Objects
@@ -667,7 +815,9 @@ One epoch moves 96 + 1152 + 960 + 160 = 2368 bytes (design:82).
 
 ### §10.3 State machine
 
-Events: `SLOT` (the scheduler offers a chunk transmission and the epoch's chunk allowance is not used up, §10.5), `DUE` (cadence met: 200 DATA frames sent since this party's last completed epoch, or the user asks for healing), `C(K,e)` / `C*(K,e)` (an accepted CHUNK of object K of epoch e that does not / does complete the object), `A(K,e)` (an accepted ACK of object K of epoch e), `ABS(e)` (the peer's accepted proposal absorbs K_pq(e), §9). "Other" in a row means every event of this list not given its own row for that state, including chunks and ACKs of any epoch other than e and e-1. "Drop" means the frame was authentic; its entry is consumed and its content discarded (§13 B-01).
+Events: `SLOT` (the scheduler offers a chunk transmission and this party's chunk allowance is not used up, §10.5), `DUE` (cadence met: 200 frames carrying a user body sent since this party's last completed epoch, or the user asks for healing; §10.5), `C(K,e)` / `C*(K,e)` (an accepted CHUNK of an object K of epoch e that this state expects and has not completed, which, pushed to the reassembler (§11), does not / does complete the object), `Late(K,e)` (an accepted CHUNK of an object this party has already completed; it is not pushed to the reassembler, §11), `A(K,e)` (an accepted ACK of object K of epoch e), `ABS(e)` (the peer's accepted proposal absorbs K_pq(e), §9).
+
+Scope (revision 2, review2 N13). Decision (v0.3 r2): the tables below decide only what happens to CHUNK and ACK frames, plus SLOT, DUE and ABS. "Other" in a row means every CHUNK or ACK event not given its own row for that state, including chunks and ACKs of any epoch other than e and e-1; for those, "Drop" means the frame was authentic, its entry is consumed and its content discarded (§13 B-01). SLOT and DUE in a state with no row for them mean "do nothing". ABS(e) is routed to the Braid table only in Ct2Sampled; in every other state the Braid ignores it, and §9.2 alone processes the proposal frame that carries it, so a DATA_RK frame is never dropped by this table.
 
 Ek-sending role (Alice in the Braid; I in odd epochs, R in even epochs):
 
@@ -685,14 +835,14 @@ Ek-sending role (Alice in the Braid; I in odd epochs, R in even epochs):
 | HeaderSent | C*(CT1,e) | none | Transition 3: store ct1; send ACK(CT1,e) | Ct1Received |
 | HeaderSent | Other | none | Drop | HeaderSent |
 | Ct1Received | SLOT | none | Send next EK(e) chunk | Ct1Received |
-| Ct1Received | C or C* of CT1(e) | none | Send ACK(CT1,e) again | Ct1Received |
+| Ct1Received | Late(CT1,e) | none | Send ACK(CT1,e) again | Ct1Received |
 | Ct1Received | C(CT2,e) | none | Transition 4: buffer; stop EK | EkSentCt1Received |
 | Ct1Received | C*(CT2,e) | none | Transition 4 then the C*(CT2,e) row of EkSentCt1Received | NoHeaderReceived or Halted |
 | Ct1Received | Other | none | Drop | Ct1Received |
 | EkSentCt1Received | C(CT2,e) | none | Buffer | EkSentCt1Received |
 | EkSentCt1Received | C*(CT2,e) | VfyCt passes on the updated authenticator | Transition 5: Decaps; K = KDF_OK(ss, e); Update(e, K); VfyCt; append K_pq(e) = K to the absorb queue, confirmed; erase dk; send ACK(CT2,e); e := e+1 | NoHeaderReceived |
 | EkSentCt1Received | C*(CT2,e) | VfyCt fails | Discard the updated authenticator; drop | Halted |
-| EkSentCt1Received | Other | none | Drop (SLOT: nothing to send) | EkSentCt1Received |
+| EkSentCt1Received | Other | none | Drop (SLOT here sends nothing) | EkSentCt1Received |
 
 Ek-receiving role (Bob in the Braid):
 
@@ -701,11 +851,11 @@ Ek-receiving role (Bob in the Braid):
 | NoHeaderReceived | C(HDR,e) | none | Buffer | NoHeaderReceived |
 | NoHeaderReceived | C*(HDR,e) | VfyHdr passes | Transition 6: store header | HeaderReceived |
 | NoHeaderReceived | C*(HDR,e) | VfyHdr fails | Drop | Halted |
-| NoHeaderReceived | C or C* of CT2(e-1) | none | Send ACK(CT2(e-1)) again | NoHeaderReceived |
+| NoHeaderReceived | Late(CT2,e-1) | none | Send ACK(CT2(e-1)) again | NoHeaderReceived |
 | NoHeaderReceived | Other | none | Drop | NoHeaderReceived |
 | HeaderReceived | SLOT | RNG test passed | Transition 7: Encaps1; K = KDF_OK(ss, e); Update(e, K); append K_pq(e) to the absorb queue, unconfirmed; start emitting CT1(e), send first chunk | Ct1Sampled |
 | HeaderReceived | SLOT | RNG test failed | Show error | HeaderReceived |
-| HeaderReceived | C or C* of CT2(e-1) | none | Send ACK(CT2(e-1)) again | HeaderReceived |
+| HeaderReceived | Late(CT2,e-1) | none | Send ACK(CT2(e-1)) again | HeaderReceived |
 | HeaderReceived | Other | none | Drop | HeaderReceived |
 | Ct1Sampled | SLOT | none | Send next CT1(e) chunk | Ct1Sampled |
 | Ct1Sampled | C(EK,e) | none | Buffer | Ct1Sampled |
@@ -735,20 +885,50 @@ The Braid's pseudocode runs `Update` before `VfyCt` in transition 5. Decision (v
 - The design's "confirmation code per epoch" (design:82) is realised by the Braid's ciphertext MAC (checked at transition 5) together with the ACK of CT2(e), which is itself an authenticated frame. Decision (v0.3): no extra code, because these two already give each side evidence that the other holds K_pq(e).
 - A Braid key changes message keys only when a later classical step absorbs it (§9). It is erased when absorbed.
 
-### §10.5 Cadence and chunk budget (R7, review F5, G1)
+### §10.5 Cadence and chunk budget (R7, review F5, G1; revised for review2 N9, N18)
 
-- A new epoch starts (DUE) after the ek sender has sent 200 DATA frames since its previous completed epoch, or on user request. Decision (v0.3): the design's "one epoch per 200 short messages" (design:84), counted, with no clock.
+- A new epoch starts (DUE) after the ek sender has sent 200 frames carrying a user body since its previous completed epoch, or on user request. A frame carries a user body if it is DATA, or DATA_RK with a body of at least 1 byte (review2 N18: a proposing party sends only DATA_RK, so counting only DATA would stall the cadence). Decision (v0.3): the design's "one epoch per 200 short messages" (design:84), counted, with no clock.
 - Each object is emitted as data chunks, then parity chunks, continuing until the object is acknowledged (or, for HDR, until the first CT1 chunk arrives), so the code is effectively rateless up to index 254; after index 254 emission restarts at index 0, and the receiver ignores duplicates (§11).
-- **Allowance.** Per epoch, each party may send at most N chunk frames per allowance, N = 20 for a profile's normal loss class and 30 for its lossy class (§12). When the allowance is used up without the epoch completing, the party sends no more chunks until it has sent 200 more DATA frames, then gets a new allowance of N. ACK frames do not count. Decision (v0.3): a per-party allowance can be enforced locally, which a shared total cannot; the refill after 200 DATA frames keeps healing within the design's airtime share (design:84).
-- **Arithmetic, stated plainly.** At a 206-byte chunk payload the four objects need 1 + 6 + 5 + 1 = 13 data chunks (7 from the ek sender, 6 from the ek receiver), against 12 for a single 2368-byte object in the Task 6 test. Computed with the binomial formula under independent loss and instant acknowledgement: 13 data chunks complete within 20 total chunk frames with probability 0.968 at 20% loss and within 30 with probability 0.979 at 40% loss; within each party's own allowance of N the probability is higher (each side needs only 7 or 6). These figures are this author's calculation, not a measurement; the multi-object, lossy-acknowledgement case is verified in Phase 1 (§14, §15).
+
+**R7 budget, as a rule (controller's ruling on review2 N9).** For each carrier profile of §12 and each multi-chunk exchange, the budget is the smallest total number of chunk frames n such that the exchange completes with probability at least 0.95 under independent loss at 20%, and separately at 40%. In v0.3 the only multi-chunk exchange on a LoRa carrier is a Braid epoch (cards and certificates go only over the fast link, §12). The probability is computed from the real data chunks of the real objects:
+
+```
+k_obj  = ceil(object_len / min(P, max(32, object_len)))        per object, §11
+K_A    = k_HDR + k_EK      chunks the ek sender must deliver
+K_B    = k_CT1 + k_CT2     chunks the ek receiver must deliver
+K      = K_A + K_B
+q      = 1 - loss
+P(n, K, q) = sum over i from K to n of C(n, i) * q^i * (1 - q)^(n - i)
+budget n   = the smallest n with P(n, K, q) >= 0.95
+```
+
+Assumptions, stated plainly: chunk losses are independent with the same rate in both directions; acknowledgements arrive instantly and are never lost; each party stops sending an object's chunks as soon as it is complete. Under these assumptions the total number of chunk frames both parties send is a sum of two negative binomial counts with the same q, which is itself negative binomial with K successes, so P(n, K, q) is exact for the total. **Burst loss needs more**, and lost or late acknowledgements add overshoot; Phase 1 measures both (§15.3). These figures are this author's calculation, reproducible from the formula, not a measurement.
+
+Enforcement. A party can count only its own chunk frames. Decision (v0.3), kept: a per-party allowance can be enforced locally, which a shared total cannot. Decision (v0.3 r2): each party enforces a per-party **allowance** (n_A for the ek sender, n_B for the ek receiver), chosen as the pair with the smallest sum such that `P(n_A, K_A, q) * P(n_B, K_B, q) >= 0.95`, preferring the more balanced pair on a tie. Meeting both allowances implies meeting R7 at the 0.95 level under the same assumptions; the sum of the allowances is slightly larger than the R7 budget because the allowances cannot borrow from each other.
+
+| Profile (§12) | P | k: HDR, EK, CT1, CT2 | K_A, K_B, K | 20% loss: R7 budget n, P(n), P(n-1) | 20% loss: allowances n_A + n_B, product | 40% loss: R7 budget n, P(n), P(n-1) | 40% loss: allowances n_A + n_B, product |
+|---|---|---|---|---|---|---|---|
+| Meshtastic | 206 | 1, 6, 5, 1 | 7, 6, 13 | 20, 0.9679, 0.9324 | 12 + 11 = 23, 0.9692 | 28, 0.9501, 0.9257 | 17 + 17 = 34, 0.9550 |
+| Meshtastic, PKC overhead inside the field | 194 | 1, 6, 5, 1 | 7, 6, 13 | 20, 0.9679, 0.9324 | 12 + 11 = 23, 0.9692 | 28, 0.9501, 0.9257 | 17 + 17 = 34, 0.9550 |
+| MeshCore | 155 | 1, 8, 7, 2 | 9, 9, 18 | 27, 0.9696, 0.9408 | 15 + 15 = 30, 0.9642 | 38, 0.9591, 0.9414 | 22 + 22 = 44, 0.9575 |
+| Reticulum, fast link, QR or text | 249 | 1, 5, 4, 1 | 6, 5, 11 | 17, 0.9623, 0.9183 | 10 + 10 = 20, 0.9610 | 25, 0.9656, 0.9465 | 15 + 15 = 30, 0.9571 |
+
+Worked example (Meshtastic, 20% loss): HDR is 96 bytes, sent as one 96-byte chunk; EK is 1152 bytes, ceil(1152 / 206) = 6; CT1 is 960 bytes, ceil(960 / 206) = 5; CT2 is 160 bytes, one chunk. K = 13, q = 0.8; P(20, 13, 0.8) = 0.9679 and P(19, 13, 0.8) = 0.9324, so the budget is 20. For comparison, the single 2368-byte object of the Task 6 test has k = ceil(2368 / 206) = 12.
+
+- **Loss class.** A profile runs at the 20% allowances by default and at the 40% allowances when the user selects a busy mesh (§12).
+- **Refill.** When a party's allowance is used up without the epoch completing, it sends no more chunks for that epoch until it has sent 200 more frames carrying a user body, then gets a new allowance of the same size. ACK frames do not count against the allowance. Decision (v0.3): the refill keeps healing within the design's airtime share (design:84); an epoch that needs a refill has missed R7 and is counted in diagnostics.
 
 ### §10.6 Properties for the model
 
 The model may abstract chunking and loss as an attacker-controlled network (plan, Task 3).
 
+A Braid epoch e **begins** when its ek sender takes transition 1 (KeyGen) for e (review2). "Injects no frame and modifies no frame" allows the attacker to drop, delay, reorder and replay frames; the properties are conditional on the epoch completing.
+
 - **H1a.** Suppose the attacker obtains the full state of both parties once, at time t, and from then on holds every X25519 secret, but injects no frame and modifies no frame between t and the completion of a Braid epoch e that begins after t. Then every message entry of the i2r direction in every classical epoch whose step absorbed K_pq(e), and in every later epoch, is secret.
 - **H1b.** As H1a, for the r2i direction.
 - **H2 (control, expected false).** As H1a, but with no Braid epoch begun after t completing before the messages are sent. Then the attacker can derive the i2r message entries sent after t. The model must find this attack; if it cannot, its results are void (plan, Task 3).
+- **H2b (control, expected false; added in revision 2 at review2's suggestion).** As H1a, but the absorbed epoch e began before t (its ek sender's KeyGen ran before the state capture) and completes after t. Then the attacker can derive the i2r message entries of the epochs that absorbed K_pq(e). This control exercises the Braid, which H2 does not.
+- **Modelling note.** The model should represent the one-byte "absorb the oldest key" flag and the queue of §9.1, not an explicit epoch number, because the flag is the construction under test; if that does not terminate, naming e_abs explicitly is a stated weakening of the result (review2 H1a row).
 
 ## §11 Chunk header
 
@@ -778,19 +958,25 @@ Total: 6
 - The sender uses payload length `min(P, max(32, object_len))`, where P is the profile's chunk payload (§12), and `k = ceil(object_len / payload)`. The last data chunk is zero-padded; `object_len` truncates the rebuilt object. Decision (v0.3): small objects (HDR at 96 bytes, CT2 at 160) go as a single short chunk instead of one padded to P, which saves airtime. The erasure code (systematic Reed-Solomon, chosen in Task 6 Step 1) rebuilds the object from any k distinct chunks and never from fewer (R6).
 - **Braid object checks.** For a Braid object, `object_len` must equal 96, 1152, 960 or 160 for kind HDR, EK, CT1 or CT2, and `k` must equal `ceil(object_len / payload)`; otherwise reject (C-06). An object's kind must be one the receiver's §10 state expects; otherwise drop.
 - **Authentication (review G8).** Chunks are always inside authenticated CHUNK frames from a paired peer. An outsider cannot create reassembly state.
-- **Caps (review G8, design open question 5).** At most 2 objects in reassembly per contact (the Braid never needs more than two incoming objects at once) and 128 in total. A chunk that would exceed a cap is rejected (C-07) and objects in progress are never evicted for it. Decision (v0.3): 128 in total allows two objects for each of 64 contacts, the design's planning figure (design open question 6). The reassembler remembers the last 16 completed object_ids, so late chunks are not delivered twice (Task 6 Step 4).
+- **Binding to the `cairn-chunk` reassembler (revision 2, review2 N10).** The built `Reassembler` authenticates nothing, fixes k, object length and payload length from the first chunk of an object, accepts payloads of 32 to 249 bytes, never expires an object (the caller must call `discard(object_id)`), and keeps a set of the last 16 completed object_ids in memory only, which suppresses duplicates and is not replay protection (`crates/cairn-chunk/README.md`, "Security contract for callers"). Decision (v0.3 r2): Cairn uses it as follows.
+  1. One `Reassembler` per session, created when the session is loaded and dropped when it is Halted, lost, deleted or replaced; `max_objects = 2`.
+  2. A chunk reaches the reassembler only after §7.4 step 4 (AEAD) and step 6 (header and C-01 to C-06 checks), and only if the §10 state expects that object and has not completed it. A chunk of an object the §10 state has already completed is the `Late` event of §10.3 and is never pushed, so late copies cannot open new partial objects. Any other chunk is dropped (B-01) without being pushed.
+  3. Replay is handled by the frame layer: an accepted frame's entry is erased (§7.4), so the same frame is never accepted twice. The completed-id set only suppresses duplicate chunks that arrive in distinct frames.
+  4. `discard` is called for every pending object of an epoch below e whenever the Braid epoch advances (e := e+1), and for every pending object when the session is Halted, lost, deleted or replaced. In v0.3 no state stops expecting an incomplete object except through those events.
+  5. Across a reboot the reassembler starts empty: partial objects are lost, and the sender's rateless emission (§10.5) refills them. The completed-id set is not persisted; routing by §10 state (item 2) makes persistence unnecessary. Decision (v0.3 r2): this differs from review2's proposed fix (persist the completed set) because the §10 state is already persisted and is the authoritative record of what is complete.
+- **Caps (review G8, design open question 5).** At most 2 objects in reassembly per session and 2 x the contact limit (§2), that is 128, in total. In v0.3 a §10 state expects at most one incomplete incoming object at a time, so the per-session cap is headroom, not a limit an honest peer reaches. A chunk that would exceed a cap is rejected (C-07) and objects in progress are never evicted for it. Decision (v0.3): 128 in total allows two objects for each of 64 contacts, the design's planning figure (design open question 6). Decision (v0.3 r2): the global cap is tied to the contact limit so that no contact's healing can be starved by others (review2 N16).
 
 ## §12 Carrier profiles
 
 Cairn frames are opaque bytes to the carrier (D1). The carrier is trusted for nothing (threat model). Each profile fixes the largest Cairn frame, port, chunk payload P, pacing and burst.
 
-| Carrier | Largest Cairn frame | Port or type | Chunk payload P | Loss class for §10.5 | Pacing and burst |
+| Carrier | Largest Cairn frame | Port or type | Chunk payload P | Allowances n_A + n_B at 20% / 40% loss (§10.5) | Pacing and burst |
 |---|---|---|---|---|---|
-| Meshtastic | 233 bytes: Data payload field (`lora_constraints.md:70`), inside a 16-byte header (`:67`) and the 255-byte LoRa limit (`:11`) | `PRIVATE_APP` = 256; private applications use 256 to 511 (Meshtastic `portnums.proto`, fetched) | 206 = 233 - 21 - 6 | normal (N = 20); lossy (N = 30) when the user selects a busy mesh | Decision (v0.3): at least 900 ms between chunk frames on Long Fast, the pacing a third-party chunker uses (`lora_constraints.md:75`, secondary source); at most 4 chunk frames in a row before a DATA frame or a 10-frame gap, because Meshtastic retransmission and rate limits on bursts are unmeasured (review G7) |
-| MeshCore | 182 bytes: 184-byte payload (`lora_constraints.md:81`) minus its 2-byte MAC | `RAW_CUSTOM` payload type (`lora_constraints.md:81`); numeric value UNSOURCED | 155 = 182 - 21 - 6 | as Meshtastic | as Meshtastic |
-| Reticulum | 465 bytes (`lora_constraints.md:86`) | Application destination; aspect name "cairn" (Decision (v0.3): any fixed name works; it is not secret) | 249 (the chunk header maximum, §2) | normal | Reticulum pacing applies; not set by Cairn |
-| Fast link (USB, Bluetooth, internet) | 65535 bytes (fast link record below); pairing flights use the §6.2 record instead | Not applicable | 249 | normal | None |
-| QR or text | One frame per QR code or text blob, as bytes or base64 | Not applicable | 249 | normal | None |
+| Meshtastic | 233 bytes: Data payload field (`lora_constraints.md:70`), inside a 16-byte header (`:67`) and the 255-byte LoRa limit (`:11`) | `PRIVATE_APP` = 256; private applications use 256 to 511 (Meshtastic `portnums.proto`, fetched) | 206 = 233 - 21 - 6 | 12 + 11 / 17 + 17; the 40% values when the user selects a busy mesh | Decision (v0.3): at least 900 ms between chunk frames on Long Fast, the pacing a third-party chunker uses (`lora_constraints.md:75`, secondary source); at most 4 chunk frames in a row before a DATA frame or a 10-frame gap, because Meshtastic retransmission and rate limits on bursts are unmeasured (review G7) |
+| MeshCore | 182 bytes: 184-byte payload (`lora_constraints.md:81`) minus a 2-byte MAC; the notes give that MAC for v1 encrypted payloads, and whether it applies to `RAW_CUSTOM` is UNSOURCED (review2 N31; MAC sizes are listed as a gap at `lora_constraints.md:100`), so 182 is the conservative value | `RAW_CUSTOM` payload type (`lora_constraints.md:81`); numeric value UNSOURCED | 155 = 182 - 21 - 6 | 15 + 15 / 22 + 22 | as Meshtastic |
+| Reticulum | 465 bytes (`lora_constraints.md:86`) | Application destination; aspect name "cairn" (Decision (v0.3): any fixed name works; it is not secret) | 249 (the chunk header maximum, §2) | 10 + 10 / 15 + 15 | Reticulum pacing applies; not set by Cairn |
+| Fast link (USB, Bluetooth, internet) | 65535 bytes (fast link record below); pairing flights use the §6.2 record instead | Not applicable | 249 | 10 + 10 / 15 + 15 | None |
+| QR or text | One frame per QR code or text blob, as bytes or base64 | Not applicable | 249 | 10 + 10 / 15 + 15 | None |
 
 - Frames on the fast link and as QR or text are the same §7 frames; only the carrier framing differs (design table, row "ASCII armour").
 
@@ -808,8 +994,8 @@ Total: 2
 #### Profile notes
 
 - Decision (v0.3): no "spare space" piggybacking of chunks inside DATA frames. Chunks are dedicated CHUNK frames on every LoRa carrier (review F9).
-- **Meshtastic PKC overhead.** Whether Meshtastic's 12-byte PKC overhead (`lora_constraints.md:69`) is inside the 233-byte field is not confirmed (`lora_constraints.md:99`). If it is, P drops to 194. Measured in Phase 3 (§15).
-- **Amortised cost (review O7).** With one epoch per 200 forty-byte messages, healing adds about 8% more packets and 20% more airtime per hop, and at the budget limit an epoch on Long Fast is up to 42 to 64 s of airtime (design:125-127). Every relay of a flooding mesh spends that again. A DATA_RK frame costs 33 bytes more than a DATA frame.
+- **Meshtastic PKC overhead.** Whether Meshtastic's 12-byte PKC overhead (`lora_constraints.md:69`) is inside the 233-byte field is not confirmed (`lora_constraints.md:99`). If it is, P drops to 194, which needs the same chunk counts and budgets as 206 (§10.5 table). Measured in Phase 3 (§15).
+- **Amortised cost (review O7, review2 N23).** The design estimates that with one epoch per 200 forty-byte messages healing adds about 8% more packets and 20% more airtime per hop, and that an epoch on Long Fast at a 20 to 30 chunk budget is 42 to 64 s of airtime (design:125-127). These figures are quoted, not recomputed, and they exclude: the per-party allowances of §10.5 (up to 23 or 34 chunk frames on Meshtastic, 30 or 44 on MeshCore, before a refill); ACK frames and repeated ACKs; overshoot, because each object is emitted until a round trip answers it; RESYNC frames (§7.6); and the 33 extra bytes on every DATA_RK frame, repeated while each proposal is outstanding, with one proposal per 32 frames sent (§9.1). The true cost is therefore higher than quoted; Task 4's airtime crate and the Phase 1 simulation compute it (§15.3). Every relay of a flooding mesh spends it again.
 - **Duty cycle (review N4).** Meshtastic EU_868 uses the 10% sub-band (`lora_constraints.md:111`), 360 s of airtime per hour.
 - **MQTT and bridges.** A carrier may publish frames on the internet. That changes nothing in Cairn's security, which never relied on the carrier, but it widens who can record traffic.
 - **Size limits (review O9).** Nothing larger than one key or ciphertext travels over LoRa as one object: the largest Braid object is 1152 bytes. Cards and certificates travel only over the fast link in v0.3.
@@ -825,11 +1011,11 @@ Every row rejects and delivers nothing (R9). "Silent" means no reply is sent, so
 | M-03 | §7.4 | Tag matches no held entry | Reject, silent | None |
 | M-04 | §7.4 | AEAD fails for every candidate (at most 4) | Reject, silent, count | None; entries kept |
 | M-05 | §7.4 | Key source does not fit type | Drop | Entry erased |
-| M-06 | §7.4 | Plaintext invalid for type: DATA body empty; DATA_RK shorter than 33; absorb not 0 or 1; ACK not 2 bytes; RESYNC not 8 bytes; CHUNK shorter than 38 | Drop, count | Entry erased |
+| M-06 | §7.4 | Plaintext invalid for type: DATA body empty; DATA_RK shorter than 33; absorb not 0 or 1; ACK not 2 bytes; RESYNC not 17 bytes or flags not 0x00 or 0x01; CHUNK shorter than 38 | Drop, count | Entry erased |
 | M-07 | §7.6 | RESYNC for an epoch that is not live, or block at or beyond 2^19 | Drop | Entry erased |
 | M-08 | §7.3 | Store commit fails before transmit | Do not transmit; show error | Entry stays erased in RAM; reload from store on next boot |
 | M-09 | §7.4 | Store commit fails before delivery | Do not deliver; show error | As M-08 |
-| M-10 | §7.3 | Session Halted or chain at counter limit | Refuse to send | None |
+| M-10 | §7.3, §7.6 | Session Halted or Pending, chain at counter limit, or sender at its send cap | Refuse to send; at the send cap queue the message and show "waiting for peer" | None |
 | R-01 | §9.2 | Proposal on the wrong turn, or a repeated proposal that differs from the stored one | Drop; halt | Session Halted |
 | R-02 | §9.2 | absorb = 1 with an empty absorb queue | Drop; halt | Session Halted |
 | R-03 | §9.2 | X25519 output all zero | Drop; halt | Session Halted |
@@ -845,20 +1031,26 @@ Every row rejects and delivers nothing (R9). "Silent" means no reply is sent, so
 | C-04 | §11 | object_len = 0, > 16384, or > k x payload | Drop | Entry erased |
 | C-05 | §11 | Same object_id with a different k, object_len or payload length | Drop | Entry erased; earlier object state kept |
 | C-06 | §11 | Braid object with the wrong object_len or k | Drop | Entry erased |
-| C-07 | §11 | Reassembly cap reached (2 per contact, 128 total) | Drop | Entry erased; objects in progress kept |
-| C-08 | §11 | Duplicate chunk, or chunk of a recently completed object | Accept without effect; §10 may re-ACK | Entry erased |
+| C-07 | §11 | Reassembly cap reached (2 per session, 2 x the contact limit in total) | Drop | Entry erased; objects in progress kept |
+| C-08 | §11 | Duplicate chunk, or chunk of an object the §10 state has completed (Late) | Accept without effect; a Late chunk is not pushed to the reassembler; §10 may re-ACK | Entry erased |
 | P-01 | §5 | Certificate version or suite not 0x01 | Reject certificate; abort pairing | Pairing Failed |
 | P-02 | §5 | identity_fp does not match the identity keys | As P-01 | Pairing Failed |
 | P-03 | §5 | Either signature fails | As P-01 | Pairing Failed |
-| P-04 | §5 | issued_at not before not_after, or expired by the phone's clock | As P-01 | Pairing Failed |
-| P-05 | §6.4 | Flight of wrong type or length, or out of order | Abort | Pairing Failed |
+| P-04 | §5, §6.4 | issued_at not before not_after, or the phone rejects the peer certificate (PEER_VERDICT 0x00, for example expired by the phone's clock) | As P-01 | Pairing Failed |
+| P-05 | §6.2, §6.4 | Flight of wrong type, out of order, or a length prefix other than the expected flight size (rejected before the flight is read) | Abort | Pairing Failed |
 | P-06 | §6.4 | Peer static key equals own, or is on the known-bad list | Abort | Pairing Failed |
 | P-07 | §6.4 | conf_I or conf_R mismatch | Abort; show "pairing failed" | Pairing Failed |
 | P-08 | §6.4 | SAS commitment does not open, or user rejects the digits | Abort | Pairing Failed |
 | P-09 | §6.4 | Optical mode with non-zero sas_commit, n_R or n_I | Abort | Pairing Failed |
-| P-10 | §6.5 | RNG startup or continuous test fails | Block key generation and pairing; show error | Pairing Failed |
+| P-10 | §6.5 | RNG startup or continuous test fails (START guard or RNG_FAIL event) | Block key generation and pairing; show error | Pairing Failed |
+| P-11 | §6.1 | Controller message of unknown type, wrong body length, or wrong direction | Reject the message; during a pairing, Fail | None, or Pairing Failed |
+| P-12 | §6.4 | Replace guard fails: a session with this peer exists and the verdict was not "accept and replace" | Abort | Pairing Failed |
+| P-13 | §5 | CERT_INSTALL certificate invalid, or its xwing_ek differs from the node's own | Reject the certificate; keep the previous one | None |
+| P-14 | §6.1, §8 | DELETE_SESSION names no stored session | Reject; send RESULT failed | None |
 | S-01 | §8 | No loadable store generation at boot | Mark sessions "lost"; require re-pairing | Sessions lost |
 | S-02 | §8 | A record opens but its contents fail to parse | As S-01 | Sessions lost |
+| S-03 | §8 | Key or record slots for a record_id the global record does not list | Destroy them (boot step 3) | None |
+| S-04 | §8 | Store commit at boot (boot step 2) fails | Send and accept nothing for that session; show error; retry at next boot | None |
 
 ## §14 Requirement matrix
 
@@ -868,12 +1060,12 @@ Every row rejects and delivers nothing (R9). "Silent" means no reply is sent, so
 | R2 | every session key depends on a classical and a post-quantum secret, and at pairing on the optical secret | §4, §6.3, §9.1 | Model queries P1, P2a, P2b, P2c; Phase 1 Combine test vectors (§16) |
 | R3 | message key used once, not recoverable from later state | §7.2, §7.5, §8 | Model query M1; Phase 1 tests that used entries and block keys are erased |
 | R4 | secrecy returns after a healing epoch, each direction | §9, §10 | Model queries H1a, H1b, with control H2 expected false; Phase 1 state-copy tests |
-| R5 | no key, tag or counter reused, including across power loss | §7.3, §7.4, §7.5, §8 | Model query M2; Phase 1 10,000-conversation suite with power-loss injection |
+| R5 | no key, tag or counter reused, including across power loss | §7.3, §7.4, §7.5, §7.6, §8 | Model query M2; Phase 1 10,000-conversation suite with power-loss injection |
 | R6 | objects rebuilt from any k chunks, never fewer | §11 | Task 6 tests `any_k_chunks_rebuild`, `fewer_than_k_never_rebuild`, `parity_alone_rebuilds` |
-| R7 | healing epoch completes in 95% of attempts within 20 chunks at 20% loss, 30 at 40% | §10.5, §11, §12 | Task 6 completion tests (single 2368-byte object); Phase 1 four-object epoch test under independent and bursty loss (§15) |
+| R7 | per carrier profile and multi-chunk exchange, the chunk budget is the smallest total n of chunk frames with P(complete) at least 0.95 under independent loss of 20%, and separately of 40%, from the real objects (budgets: Meshtastic 20 and 28, MeshCore 27 and 38, Reticulum and fast links 17 and 25); burst loss needs more and is measured | §10.5 (rule, formula, table, allowances), §11, §12 | Reproducible arithmetic from the §10.5 formula (recomputed by the reviewer); Task 6 completion tests (single 2368-byte object); Phase 1 four-object epoch simulation per profile at 20% and 40% independent loss against the §10.5 budgets and allowances, with lossy acknowledgements; Phase 1 burst-loss measurement (§15.3) |
 | R8 | airtime from the Semtech formula | §12 (figures quoted from design) | Task 4 `cairn-airtime` reference tests |
-| R9 | every failure on a decision path rejects | §6.4, §7.4, §9.2, §10.3, §11, §13 | Model queries P3 and M2; Task 6 `hostile.rs`; Phase 1 one test per §13 row |
-| R10 | deleted key material not recoverable from storage | §8 | Phase 1 store trait host test; Phase 3 flash dump |
+| R9 | every failure on a decision path rejects | §6.1, §6.4, §7.4, §7.6, §9.2, §10.3, §11, §13 | Model queries P3 and M2; Task 6 `hostile.rs`; Phase 1 one test per §13 row |
+| R10 | deleted key material not recoverable from storage | §8 (key ratchet, boot destroy, key ring, session deletion) | Phase 1 store trait host test, including power loss at every commit step and boot; Phase 3 flash dump |
 | R11 | core builds with no standard library | Whole document: no construction needs an operating system, a clock or a file system | Phase 0 gate `make verify` bare-metal build |
 | R12 | dependency licences compatible with MIT firmware | §10 (no Signal code) | Phase 0 gate licence check in `make verify` |
 
@@ -887,7 +1079,7 @@ Nothing in §1 to §14 depends on these.
 |---|---|---|
 | Introductions | Delivering a fingerprint and seed through a mutual contact; the KEM-authenticated handshake between the introduced parties with the seed as a pre-shared key (review B3 fix: PQNoise KK with psk); "introducer can read" and "introduced by" marks | Needs radio cards on air, card fetching by any route, and an on-air handshake; none is in the v0.3 model scope. Review B3's fix is recorded here as the starting point. |
 | Cold contact | First message to a card holder: ephemeral X25519 plus ML-KEM-768 to a rotating medium-term key, sender fingerprint and encrypted static key, replay cache, "unverified" mark, KCI and classical-authentication limits with a retirement date (review B2, F6, O5) | Needs the medium-term key object, its signature and rotation, and a persistent replay cache. Its limits (replayable until reply, no secrecy if the medium-term key is captured before rotation, classical sender authentication) are carried in the design and must be restated in Phase 2. |
-| Revocation distribution | Broadcasting a 32-byte preimage, matching against stored revocation hashes, store-and-forward re-broadcast, successor binding (review F8) | Needs signed broadcast or flooding rules and peers' handling of offline devices. v0.3 only carries `revocation_hash` in the card (§5). |
+| Revocation distribution | Broadcasting a 32-byte preimage, matching against stored revocation hashes, store-and-forward re-broadcast, successor binding (review F8) | Needs signed broadcast or flooding rules and peers' handling of offline devices. v0.3 only carries `revocation_hash` in the card (§5); the only remedy until then is local deletion with erasure (DELETE_SESSION, §8). |
 | Groups | Sender-key groups; O(n^2) removal cost; no in-group healing; scheduled sender-chain rotation (review G11) | Group seeds over introduced channels inherit B3; groups wait for introductions. |
 | Signed broadcast | Ed25519 broadcasts or delayed key disclosure (design open question 1) | No post-quantum answer at this packet size; delayed disclosure needs loosely synchronised clocks, which nodes lack (G1). |
 | Device lists and medium-term keys | Identity-certified list of a person's devices (review G5); the rotating medium-term key (§5) | Only needed by introductions and cold contact. |
@@ -904,12 +1096,23 @@ Nothing in §1 to §14 depends on these.
 | Flash endurance and whether zero-programming a slot is possible under flash encryption | §8 | Not in the notes; Phase 3 |
 | Meshtastic PKC overhead inside the 233-byte field | §12 | Unconfirmed (`lora_constraints.md:99`); P may be 194 |
 | Meshtastic 900 ms pacing | §12 | Secondary source (`lora_constraints.md:75`) |
-| Completion probabilities 0.968 and 0.979 | §10.5 | Author's binomial calculation; not measured |
+| §10.5 budget and allowance table | §10.5 | Author's calculation under independent loss and instant acknowledgement; reproducible from the stated formula; not measured |
+| Pairing draw lengths for ML-KEM-1024, FrodoKEM-1344 and X-Wing derandomised key generation and encapsulation | §6.5 | UNSOURCED: fixed by the pinned implementations and recorded in §16 vectors in Phase 1 |
+| Size of the ek receiver's Encaps1 state | §8 | UNSOURCED: depends on the pinned incremental ML-KEM implementation |
+| Signatures and key layouts of `libcrux-ml-kem` incremental functions | §10.1 | Not visible in the fetched source; Phase 1 verifies |
+| Whether the Braid's hek equals the hash FIPS 203 uses over its encapsulation key | §10.1 | Not checked: FIPS 203 text not extracted |
+| ESP32-S3 flash erase-sector size and key slots per sector (S) | §8 | Not in the notes; Phase 3 |
+| Monotonic counter (eFuse or secure element) on the ESP32-S3 | §8 | UNSOURCED (review2's recollection only); Phase 3 |
+| MeshCore 2-byte MAC applying to `RAW_CUSTOM` | §12 | UNSOURCED (`lora_constraints.md:81`, `:100`) |
 
 ### §15.3 Open items for later phases
 
-- **Incremental ML-KEM.** The Braid needs `KeyGen` producing header and vector, and `Encaps1`/`Encaps2`. The roadmap's RustCrypto `ml-kem` 0.3.4 was not checked for these functions; `libcrux-ml-kem`, the named alternative, is the likely candidate. This must be settled before Phase 1 (decision for Bobby). It also adds SHA3-256, which `ml-kem` already depends on.
-- **R7 with four objects.** Task 6 verifies one 2368-byte object (k 12). A Braid epoch is four objects with 13 data chunks in two directions and lossy acknowledgements (§10.5). Phase 1 must test this case; if it misses 95%, the remedy is a finding against §10.5, not a change to R7.
+- **Incremental ML-KEM (review2 N11).** §10.1 pins `libcrux-ml-kem` 0.0.11, feature `incremental`, a non-standard API by its authors' description, and lists what Phase 1 must verify before relying on it. Adopting it is a decision for Bobby before freeze; if another implementation is chosen, §10.1 and the §16 vectors change with it. It also adds SHA3-256.
+- **R7 with four objects.** Task 6 verifies one 2368-byte object (k 12). A Braid epoch is four objects in two directions with lossy acknowledgements (§10.5). Phase 1 must simulate each profile against the §10.5 budgets and allowances and measure burst loss; if a profile misses 0.95, the remedy is a finding against §10.5 or §12, not a change to the rule.
+- **Resync liveness (review2 N4).** The §7.6 claims (no session lost to loss or partition; capped senders recover) are arguments. The model and Phase 1 partition, dropping-relay and repeated-reboot tests must check them.
+- **Store feasibility (review2 N8).** Rewriting a hot record of up to about 12 KB per frame, plus RAM for up to about 45,000 tags for 64 contacts, must be measured on the ESP32-S3 in Phase 3 before freeze of §8.
+- **Whole-image rollback (review2 N21).** A monotonic counter is evaluated in Phase 3; until then this is a residual risk.
+- **Cost (review2 N23).** Task 4's airtime crate and the Phase 1 simulation compute the full healing cost including allowances, ACKs, overshoot, RESYNC and DATA_RK overhead.
 - **FrodoKEM.** If Task 7 removes FrodoKEM, suite 1 cannot silently drop it: a new suite identifier is assigned, P2c is dropped (plan Task 3), and the "frodo1344" component and flight fields are removed in a v0.4 of this document.
 - **HQC** joins a later suite once its standard is published (design:65).
 - **Memory for 64 contacts** and FrodoKEM time on the ESP32-S3 are measured in Phase 3 (design open question 6).
@@ -920,47 +1123,49 @@ Every gap above has a named owner phase or a decision for Bobby.
 
 ### §15.4 First-review findings and where they are resolved
 
-| Finding | Resolved in |
-|---|---|
-| B1 | §10 (fresh ek every epoch; no stock) |
-| B2 | §15.1 Cold contact (deferred with limits stated) |
-| B3 | §15.1 Introductions (deferred; fix recorded) |
-| F1 | §8 |
-| F2 | §9.1 Repetition, §9.2 |
-| F3 | §7.2, §7.5, §7.6 |
-| F4 | §9.1 (turns, absorption order), §10.3 |
-| F5 | §10.5, §11 |
-| F6 | §15.1 Cold contact |
-| F7 | §6 (preamble, §6.1 controller link, §6.3 confirmation, §6.4) |
-| F8 | §5 (per-device revocation hash, expiry); §15.1 Revocation distribution |
-| F9 | §12 (per-carrier P; no piggyback) |
-| F10 | §5 (static keys in the device certificate) |
-| O1 | §6.3 Wording |
-| O2 | §15.3 Design wording; threat model adversary table |
-| O3 | §7.1, §7.4 (per-message tags; no counter on air) |
-| O4 | Threat model adversary table and residual risks; §7.7 M1 exceptions |
-| O5 | §15.1 Cold contact |
-| O6 | §10 (Braid cited only where adopted as specified) |
-| O7 | §12 Amortised cost |
-| O8 | §4.1, §4.2 |
-| O9 | §12 Size limits |
-| G1 | §5 Expiry and clocks; §9.1 Cadence; §10.5 |
-| G2 | §10.3 Halted; §10.4; §15.2 |
-| G3 | §7.5 Retention across epochs |
-| G4 | §8 No restore and no rollback; §15.1 State-loss recovery |
-| G5 | §5 Multiple devices; §15.1 Device lists |
-| G6 | §8 Memory; §15.3 |
-| G7 | §12 |
-| G8 | §7.4 step 4, §11 Caps and Authentication |
-| G9 | §6.3 SAS |
-| G10 | §2 (one suite), §6.2 (ephemeral pairing KEMs) |
-| G11 | §15.1 Groups |
-| G12 | §6.5 |
-| N1 | §2 (FrodoKEM-1344 sizes) |
-| N2 | §15.3 Design wording |
-| N3 | §7.2 (counter maximum), §8 Wear |
-| N4 | §12 Duty cycle |
-| N5 | §2, §7.2 |
+The status column records review2's verdict on revision 1 and what revision 2 did. "Deferred" findings are not closed; each reason is given. Rows N1 to N5 here are the first review's findings; the second review's N1 to N32 are mapped in "Changes in revision 2".
+
+| Finding | Resolved in | Status after revision 2 |
+|---|---|---|
+| B1 | §10 (fresh ek every epoch; no stock) | Closed (review2) |
+| B2 | §15.1 Cold contact (limits stated) | Deferred: v0.3 has no cold contact; it needs the medium-term key object, its rotation and a replay cache (Phase 2) |
+| B3 | §15.1 Introductions (fix recorded) | Deferred: v0.3 has no introductions; it needs cards on air and an on-air handshake (Phase 2) |
+| F1 | §8 key ratchet, boot rule, key ring, per-session records | Was partly closed; revision 2 addresses the three open parts (N5, N7, N8); feasibility measured in Phase 3 (§15.3) |
+| F2 | §9.1 Repetition, §9.2 | Closed (review2) |
+| F3 | §7.2, §7.5, §7.6 (position-based resync, send cap, reply rule) | Was partly closed; revision 2 replaces the 16-entry window (N4); liveness to be checked (§15.3) |
+| F4 | §9.1 (turns, absorption order, proposer pop), §10.3 | Closed (review2), with N12 now stated |
+| F5 | §10.5 rule, formula, per-profile table and allowances; §11 | Was partly closed; revision 2 restates the budget per the controller's ruling (N9) |
+| F6 | §15.1 Cold contact | Deferred: as B2 |
+| F7 | §6.1 controller messages, §6.3, §6.4 Pending state | Was partly closed; revision 2 adds node-side Pending (N3) and the controller message set (N2) |
+| F8 | §5 expiry through PEER_CERT and PEER_VERDICT, §8 session deletion; §15.1 Revocation distribution | Was partly closed; expiry and deletion now defined (N2, N17); distribution deferred to Phase 2 because it needs signed broadcast |
+| F9 | §12 (per-carrier P; no piggyback) | Closed (review2) |
+| F10 | §5 (static keys in the device certificate) | Closed (review2) |
+| O1 | §6.3 Wording | Closed (review2) |
+| O2 | §15.3 Design wording; threat model adversary table | Closed (review2) |
+| O3 | §7.1, §7.4 (per-message tags; no counter on air) | Closed (review2); phase leakage added to the threat model (N32) |
+| O4 | Threat model; §7.7 M1 exceptions (RSK added) | Closed (review2); N21 and N30 exceptions now listed |
+| O5 | §15.1 Cold contact | Deferred: as B2 |
+| O6 | §10 intro (every deviation listed) | Was partly closed; revision 2 lists each deviation (N24) |
+| O7 | §12 Amortised cost (exclusions stated) | Was partly closed; revision 2 states what the quoted figures exclude (N23); recomputation in Task 4 and Phase 1 |
+| O8 | §4.1, §4.2 | Closed (review2) |
+| O9 | §12 Size limits | Closed (review2) |
+| G1 | §5 Expiry and clocks (phone verdict), §9.1 Cadence, §10.5 | Was partly closed; expiry now enforceable through the controller link (N2) |
+| G2 | §10.3 Halted; §10.4; §15.2 | Closed (review2) |
+| G3 | §7.5 Retention across epochs | Closed (review2) |
+| G4 | §8 No restore; §8 Whole-image rollback; §15.1 State-loss recovery | Closed (review2) for restore; whole-image rollback is a stated residual risk (N21) |
+| G5 | §5 Multiple devices; §15.1 Device lists | Closed (review2) |
+| G6 | §8 Records, size bound, Memory; §15.3 | Was partly closed; revision 2 states a bound; measurement in Phase 3 |
+| G7 | §12 | Closed (review2) |
+| G8 | §7.4 step 4, §11 binding and caps | Was partly closed; revision 2 binds the reassembler (N10) and ties the cap to the contact limit (N16) |
+| G9 | §6.3 SAS over th12 | Was not closed (grindable, N1); revision 2 replaces the salt |
+| G10 | §2 (one suite), §6.2 (ephemeral pairing KEMs) | Closed (review2) |
+| G11 | §15.1 Groups | Deferred: groups need introductions (B3) |
+| G12 | §6.5 draw table and RNG scope, §6.3 erasure list, §8 key ratchet | Was partly closed; revision 2 removes per-commit randomness (N5) and lists erasures (N6) |
+| N1 | §2 (FrodoKEM-1344 sizes) | Closed (review2) |
+| N2 | §15.3 Design wording | Closed (review2) |
+| N3 | §7.2 (counter maximum), §8 Wear | Closed (review2) |
+| N4 | §12 Duty cycle | Closed (review2) |
+| N5 | §2, §7.2 | Closed (review2) |
 
 ## §16 Test-vector schema
 
@@ -1036,14 +1241,55 @@ Required inputs and outputs per kind (names are keys in `inputs` and `outputs`):
 | combine | label, suite, fp_i, fp_r, th, ctx, components (array of objects with name, ss, ct, pk) | ikm, prk, out |
 | fingerprint | card or identity | fp |
 | certificate | certificate bytes, phone_time | valid fields, or reject with P-xx |
-| pairing | mode, os, phone_entropy_i, phone_entropy_r, node_entropy_i, node_entropy_r, static seeds, certificates | flight1 to flight4, th, rk0, conf_i, conf_r, s_0, b_init, sas (sas mode) |
+| pairing | mode, os, phone_entropy_i, phone_entropy_r, node_entropy_i, node_entropy_r, static seeds, certificates | every §6.5 draw with its index and length, flight1 to flight4, th, rk0, conf_i, conf_r, s_0, b_init; in sas mode th12 and sas |
 | message_entry | chain_key, block j, index i | bk_j, entry (key, nonce, tag) |
 | frame_seal | entry, type, plaintext | frame |
 | frame_open | held entries, frame | type, plaintext, consumed entry, or reject with M-xx |
-| resync | resync key, r, epoch, block | frame |
+| resync | resync key, block j, epoch, ack_epoch, ack_block, flags | entry, frame |
 | ratchet_step | rk_c, x_c or x_(c+1), X_c, X_(c+1), absorb, k_pq, e_abs, fp_i, fp_r, th, c | s_(c+1), rk, ck_i2r, ck_r2i, rsk_i2r, rsk_r2i |
-| braid_transition | role, state, event, Braid state fields, randomness | next state, emitted objects, output key, or reject with B-xx |
-| store_record | generation, wrap_key, nonce, state bytes | record bytes |
+| braid_transition | role, state, event, Braid state fields, randomness | next state, emitted objects, output key, or reject with B-xx; `external_kat` names the pinned incremental ML-KEM crate and version (§10.1) |
+| store_record | record_id, generation, wrap_key (or cold key), state bytes | next wrap_key, cold key, record bytes |
 | chunk | object, object_id, payload length P, indices | chunks; reassembly result, or reject with C-xx |
 
 Every reject row of §13 has at least one vector whose `failure_id` names it.
+
+## Changes in revision 2
+
+Each finding of the second review (`stages/03_verify/output/design_review_2.md`) and where revision 2 resolves it. None is deferred; where a finding leaves work for a later phase, the text resolves the specification question and §15 names the measurement or decision that remains. No finding is disputed; one fix differs from the reviewer's proposal (N10, noted).
+
+| Finding | Class | Resolved in |
+|---|---|---|
+| N1 | BREAK | §6.3 SAS over `th12` (flights 1 and 2 only) with commit-then-reveal; §3 label `cairn/v1/pair/transcript12`; §6.4 I shows the SAS after sending flight 3 and R sends flight 4 only after its user confirms; §6.6 P3 sas-mode modelling note |
+| N2 | FLAW | §6.1 controller message set (KEY_REPORT, CERT_INSTALL, PAIR_START, PEER_CERT, PEER_VERDICT, SAS_SHOW, USER_VERDICT, RESULT, DELETE_SESSION); §5 expiry, provisioning and "sessions never expire after pairing"; §6.4 WaitPeer states; §13 P-04, P-11, P-13 |
+| N3 | FLAW | §6.4 Session status: R saves Pending, promoted on I's first accepted frame, sends nothing while Pending; I's hello RESYNC; §7.3 step 1; §7.4 step 7; §6.6 P3 |
+| N4 | FLAW | §7.6 position-based resync entries, 256-block receiver window, send cap at A + 240 with headroom to A + 255, capped flag and reply rule; §7.1 RESYNC plaintext 17 bytes; §13 M-06, M-10; threat model jamming row |
+| N5 | FLAW | §8 key ratchet `wk_(g+1) = Expand(wk_g, ...)`, fixed nonce; §3 label `cairn/v1/store/next`; §6.5 corrected statement on which operations draw randomness |
+| N6 | FLAW | §6.3 erasure list (`PRK_rng`, node RNG bytes, `B_init`, `os` on the phone, nonces); §9.1 and §9.2 `RK_c` erased with `S_(c+1)`; §10.1 `B_init`; §7.7 M1 erasures |
+| N7 | FLAW | §8 Boot rule (boot commit to H+1, destroy all lower slots, orphan cleanup); key ring of at least two sectors with new slots never in the superseded slot's sector; per-commit flash work; record slot never overwrites the loaded generation; §13 S-03, S-04 |
+| N8 | FLAW | §8 Records (global, per-session hot and cold), cold key inside the hot record, record size bound; §7.5 stored versus derived; §3 label `cairn/v1/store/cold`; §15.3 feasibility measurement |
+| N9 | FLAW | §10.5 R7 budget as the controller's rule, with formula, assumptions, per-profile table at 20% and 40% loss and per-party allowances; §2 budget row; §12 allowances column; §14 R7 row; §15.2, §15.3 |
+| N10 | FLAW | §11 binding to `cairn-chunk`: one reassembler per session, `max_objects = 2`, push only after AEAD and only for expected incomplete objects, `discard` rules, reboot behaviour; §10.3 `Late` events. Differs from the reviewer's fix: the completed set is not persisted, because routing by the persisted §10 state makes it unnecessary and the crate keeps it in memory only |
+| N11 | GAP | §10.1 pin to `libcrux-ml-kem` 0.0.11 feature `incremental` (fetched evidence only), standardness statement, Phase 1 verification list; §16 `external_kat`; §15.2, §15.3 decision for Bobby |
+| N12 | GAP | §9.1 Absorption and §9.2 Turn row: the proposer pops at proposal time in the same commit |
+| N13 | GAP | §10.3 Scope: the table covers CHUNK and ACK frames; ABS only in Ct2Sampled; SLOT and DUE elsewhere do nothing |
+| N14 | GAP | §6.4 fresh instance per START, I's optical `n_R` check, `RNG_FAIL` event; §6.2 length checked before reading; §13 P-05, P-10 |
+| N15 | GAP | §6.5 draw table with index and length for every draw, including `x_0`; UNSOURCED lengths listed in §15.2 and fixed by §16 vectors |
+| N16 | GAP | §2 contact limit 64; §11 global cap = 2 x the contact limit; §13 C-07 |
+| N17 | GAP | §6.1 DELETE_SESSION; §8 Session deletion with erasure; §13 P-14; §15.1 Revocation row |
+| N18 | GAP | §10.5 and §10.3 DUE count frames carrying a user body (DATA, and DATA_RK with a body); §2 cadence row |
+| N19 | OVERCLAIM | §6.3 SAS argument restated as an argument, not a proof; threat model SAS row |
+| N20 | OVERCLAIM | §7.4 tag-hit probability as held tags / 2^32 with an example; threat model row |
+| N21 | OVERCLAIM | §8 Whole-image rollback stated as a residual risk with a Phase 3 counter evaluation; threat model storage row and residual risks |
+| N22 | OVERCLAIM | Threat model healing wording now follows H1a (epoch begun after capture, from the absorbing step on) |
+| N23 | OVERCLAIM | §12 Amortised cost: quoted figures and every exclusion listed; §15.3 recomputation |
+| N24 | OVERCLAIM | §10 intro lists every deviation from the Braid |
+| N25 | OVERCLAIM | Threat model TM-4: pairing mode is bound through `ctx` and `th`, not the card |
+| N26 | NIT | §2 reachable maximum object length 15,936 bytes |
+| N27 | NIT | §6.3 SAS uses 8 bytes before reduction |
+| N28 | NIT | §10 intro item 7: transition 9 does not occur |
+| N29 | NIT | §9.2 rows naming c-1 do not apply at c = 0 |
+| N30 | NIT | §7.7 M1 exception for RESYNC plaintexts under a held RSK |
+| N31 | NIT | §12 MeshCore MAC for `RAW_CUSTOM` marked UNSOURCED; §15.2 |
+| N32 | NIT | Threat model traffic-analyst row: type byte, length and DATA_RK size reveal protocol phase |
+
+Model notes from the second review also taken up: P2a and P2b require X-Wing to be modelled internally (§6.6); commit ordering and tag collisions are outside the symbolic model (§7.7 M2); "begins" and dropping are defined for H1 (§10.6); control H2b added (§10.6).
