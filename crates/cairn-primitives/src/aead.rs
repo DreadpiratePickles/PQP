@@ -15,7 +15,9 @@ pub const NONCE_LEN: usize = 12;
 pub const TAG_LEN: usize = 16;
 
 fn cipher(key: &SecretBytes<32>) -> Aes256GcmSiv {
-    Aes256GcmSiv::new(&Key::<Aes256GcmSiv>::from(*key.expose()))
+    // Borrow the caller's key as an array reference: no second plain copy of it.
+    let key_ref: &Key<Aes256GcmSiv> = key.expose().into();
+    Aes256GcmSiv::new(key_ref)
 }
 
 /// Encrypts `plaintext` and returns `ciphertext || tag`.

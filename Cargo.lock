@@ -21,6 +21,7 @@ dependencies = [
  "cipher",
  "cpubits",
  "cpufeatures",
+ "zeroize",
 ]
 
 [[package]]
@@ -35,6 +36,7 @@ dependencies = [
  "ctr",
  "ctutils",
  "polyval",
+ "zeroize",
 ]
 
 [[package]]
@@ -147,11 +149,13 @@ dependencies = [
 name = "cairn-primitives"
 version = "0.0.0"
 dependencies = [
+ "aes",
  "aes-gcm-siv",
  "frodo-kem-rs",
  "hex",
  "hkdf",
  "ml-kem",
+ "polyval",
  "serde_json",
  "sha2",
  "subtle",
@@ -350,7 +354,6 @@ version = "0.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d03ca37311f71940d8e032105c608da2f4d04c2af239efe5e2c413ddecbee5c0"
 dependencies = [
- "aes",
  "ctutils",
  "hybrid-array",
  "kem",
@@ -574,6 +577,7 @@ dependencies = [
  "cpubits",
  "cpufeatures",
  "universal-hash",
+ "zeroize",
 ]
 
 [[package]]

@@ -1,9 +1,9 @@
-"""Build a deterministic FrodoKEM-976 subset from the FrodoKEM team's KAT files.
+"""Build a deterministic FrodoKEM-1344-SHAKE subset from the FrodoKEM team's KAT file.
 
-usage: python3.11 -I subset_frodo.py <PQCkemKAT_31296.rsp> <PQCkemKAT_31296_shake.rsp> <out.json>
+usage: python3.11 -I subset_frodo.py <PQCkemKAT_43088_shake.rsp> <out.json>
 
-Keeps record `count = 0` of each file (the upstream files hold 100 records of
-about 125 KB each and are 12 MB apiece). Fields kept: pk, sk, ct, ss.
+Keeps record `count = 0` (the upstream file holds 100 records of
+about 173 KB each and is 17 MB). Fields kept: pk, sk, ct, ss.
 """
 import hashlib
 import json
@@ -30,9 +30,9 @@ def records(path):
     return digest, title, out
 
 
-def main(aes, shake, dst):
+def main(shake, dst):
     result = {"sources": {}, "cases": []}
-    for path in (aes, shake):
+    for path in (shake,):
         digest, title, recs = records(path)
         result["sources"][title] = digest
         for r in recs:
@@ -45,4 +45,4 @@ def main(aes, shake, dst):
     print(len(result["cases"]), "cases")
 
 
-main(*sys.argv[1:4])
+main(*sys.argv[1:3])

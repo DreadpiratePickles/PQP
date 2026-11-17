@@ -1,2 +1,10 @@
 [licenses]
 allow = ["MIT", "Apache-2.0", "BSD-3-Clause"]
+
+# unicode-ident is reached only through procedural macros (curve25519-dalek-derive,
+# and thiserror-impl under the pairing-frodo feature). It runs at build time and is
+# not linked into any shipped binary; Unicode-3.0 is permissive. Scoped to this one
+# crate on purpose: Unicode-3.0 is not on the global allow-list.
+[[licenses.exceptions]]
+name = "unicode-ident"
+allow = ["Unicode-3.0"]

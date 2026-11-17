@@ -18,13 +18,14 @@ folder outside the repository; only the files below are committed. The
 | `mlkem_keygen_acvp.json` | NIST ACVP-Server `gen-val/json-files/ML-KEM-keyGen-FIPS203/{prompt,expectedResults}.json`, https://github.com/usnistgov/ACVP-Server/tree/master/gen-val/json-files/ML-KEM-keyGen-FIPS203 | 2026-11-17 | `f09cfb86f16df7a534bce0da2b945a4f8a734d477f9cf49608698ea814506437` | prompt `3f9ce34f6c836c77958bad2729e837c3b213f44ac36c3065976e7acca6389523`, expectedResults `a253d0ad91c95ebea5b409673defef0aa49d65d4ed72286399e2e798ddf073a4` | Deterministic subset by `extract/subset_acvp.py` (upstream 544 KB): ML-KEM-768 and ML-KEM-1024 only, first 10 cases of each. Each case merges prompt inputs (`d`, `z`) with expected results (`ek`, `dk`) by `tcId`. |
 | `mlkem_encapdecap_acvp.json` | NIST ACVP-Server `gen-val/json-files/ML-KEM-encapDecap-FIPS203/{prompt,expectedResults}.json`, https://github.com/usnistgov/ACVP-Server/tree/master/gen-val/json-files/ML-KEM-encapDecap-FIPS203 | 2026-11-17 | `76b93be2bb51f21ee9a2a98f6bb27810b63fc111137a771f3dd5fd434d988e2c` | prompt `998e22dfb12efb14ce9fdff911ca634b13612819a1806f25da69adba7e16db91`, expectedResults `9089ec6ff2424da9f2782b89b2f831a329a3e28d6e5e24b802b78ff36ac61cdf` | Deterministic subset by `extract/subset_acvp.py` (upstream 625 KB + 191 KB): ML-KEM-768 and ML-KEM-1024 only; first 5 encapsulation cases of each, and all decapsulation and encapsulationKeyCheck cases (the invalid-key and implicit-rejection edge cases). decapsulationKeyCheck groups are dropped (the wrapper does not expose that check). |
 | `xwing_draft11.json` | draft-connolly-cfrg-xwing-kem-11, Appendix C, https://www.ietf.org/archive/id/draft-connolly-cfrg-xwing-kem-11.txt (datatracker shows rev 11 as the current revision, expires 2027-03-27) | 2026-11-17 | `0daf66b03ff156a63f5db51c858a2edbffcf765293f5d75633cf1da247845d6d` | `1353f61f0d706199d86b6802eab83cabbb5195b2d99fb35bca20f5e4f83db786` (draft text) | Extracted by `extract/extract_xwing.py`. 3 vectors (seed, sk, pk, eseed, ct, ss). |
-| `frodokem976_kat.json` | FrodoKEM team reference KATs, microsoft/PQCrypto-LWEKE `FrodoKEM/KAT/PQCkemKAT_31296.rsp` (FrodoKEM-976-AES) and `PQCkemKAT_31296_shake.rsp` (FrodoKEM-976-SHAKE), https://github.com/microsoft/PQCrypto-LWEKE/tree/master/FrodoKEM/KAT | 2026-11-17 | `27b062bb40e8c59b4a599452042ed36db27c9cde22a02b89d0417f4d3905a693` | AES `d1bc19050269a99bfa84038ad466688428ebc98417ba35b48a06f3c05aefc9bd`, SHAKE `e29858b32dbd88f926e2a45d3d464812642e1df7cd45fcf9c3db4b4c683f45f0` | Deterministic subset by `extract/subset_frodo.py` (upstream 12.6 MB each): record `count = 0` of each file; fields pk, sk, ct, ss. Used only by the `pairing-frodo` feature test. |
+| `frodokem1344_shake_kat.json` | FrodoKEM team reference KATs, microsoft/PQCrypto-LWEKE `FrodoKEM/KAT/PQCkemKAT_43088_shake.rsp` (FrodoKEM-1344-SHAKE), https://github.com/microsoft/PQCrypto-LWEKE/tree/master/FrodoKEM/KAT | 2026-11-17 | `e2aa389d5fc26100cf506293993669b4247564fd6552189199ec953e5b309b0f` | `05cdb3dad681f448da3b86eaa8404e6555593199b4311b6738fcfabf79f288dd` | Deterministic subset by `extract/subset_frodo.py` (upstream 17 MB): record `count = 0`; fields pk, sk, ct, ss. Used only by the `pairing-frodo` feature test. |
 
 ## Sizes quoted from primary documents (not vector files)
 
 | Document | SHA-256 | Quoted in |
 |---|---|---|
 | FIPS 203, https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.203.pdf, Table 3 (text read with macOS PDFKit) | `fe1f12f32a7e44ec9fdebbf400cda843a40b506dee676725234dc6f7923b6cac` | `tests/kat.rs`, size tests |
+| FrodoKEM standard proposal (2023-03-14), https://frodokem.org/files/FrodoKEM-standard_proposal-20230314.pdf, Table A.5 (text read with macOS PDFKit) | `4688192bf5f5ac29e622ef359860890d2e97c224216baea2216dc42ef8d1547f` | `tests/frodo_kat.rs`, size test |
 | draft-connolly-cfrg-xwing-kem-11, section 5.1 | `1353f61f0d706199d86b6802eab83cabbb5195b2d99fb35bca20f5e4f83db786` | `tests/kat.rs`, size tests |
 
 ## Reproducing
@@ -35,7 +36,7 @@ Download the upstream files into a scratch folder and run, with `python3.11 -I`:
 extract/extract_rfc8452.py rfc8452.txt aes_256_gcm_siv_rfc8452.json
 extract/extract_rfc7748.py rfc7748.txt x25519_rfc7748.json
 extract/extract_xwing.py draft-connolly-cfrg-xwing-kem-11.txt xwing_draft11.json
-extract/subset_frodo.py PQCkemKAT_31296.rsp PQCkemKAT_31296_shake.rsp frodokem976_kat.json
+extract/subset_frodo.py PQCkemKAT_43088_shake.rsp frodokem1344_shake_kat.json
 extract/subset_acvp.py keyGen/prompt.json keyGen/expectedResults.json encapDecap/prompt.json encapDecap/expectedResults.json mlkem_keygen_acvp.json mlkem_encapdecap_acvp.json
 ```
 
