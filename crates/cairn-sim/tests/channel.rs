@@ -229,3 +229,101 @@ fn invalid_radio_counts_every_frame_as_oversize() {
     assert_eq!(channel.airtime_us(), 0);
     assert_eq!(channel.deliver(), None);
 }
+
+/// Tags of frames never delivered, out of `n` sent. Interleaved mode delivers after each send.
+fn lost_tags(config: ChannelConfig, n: u32, interleaved: bool) -> Vec<u32> {
+    let mut channel = Channel::new(config);
+    let mut seen = vec![false; n as usize];
+    for i in 0..n {
+        channel.send(tag(i));
+        if interleaved {
+            if let Some(frame) = channel.deliver() {
+                seen[untag(&frame) as usize] = true;
+            }
+        }
+    }
+    while let Some(frame) = channel.deliver() {
+        seen[untag(&frame) as usize] = true;
+    }
+    (0..n).filter(|&i| !seen[i as usize]).collect()
+}
+
+fn lossy(seed: u64) -> ChannelConfig {
+    config(BURSTY_16, seed)
+}
+
+#[test]
+fn lost_set_independent_of_max_reorder() {
+    let reordered = ChannelConfig {
+        max_reorder: 4,
+        ..lossy(9)
+    };
+    let base = lost_tags(lossy(9), 20_000, false);
+    assert!(!base.is_empty());
+    assert_eq!(base, lost_tags(reordered, 20_000, false));
+}
+
+#[test]
+fn lost_set_independent_of_interleaving() {
+    let reordered = ChannelConfig {
+        max_reorder: 4,
+        ..lossy(9)
+    };
+    assert_eq!(
+        lost_tags(reordered, 20_000, false),
+        lost_tags(reordered, 20_000, true)
+    );
+}
+
+#[test]
+fn lost_set_independent_of_duplicate_rate() {
+    let duplicating = ChannelConfig {
+        duplicate_ppm: 100_000,
+        ..lossy(9)
+    };
+    assert_eq!(
+        lost_tags(lossy(9), 20_000, false),
+        lost_tags(duplicating, 20_000, false)
+    );
+}
+
+#[test]
+fn single_frame_with_reorder_comes_out_on_first_deliver() {
+    let cfg = ChannelConfig {
+        max_reorder: 4,
+        ..config(no_loss(), 1)
+    };
+    let mut channel = Channel::new(cfg);
+    channel.send(tag(7));
+    assert_eq!(channel.deliver(), Some(tag(7)));
+    assert_eq!(channel.deliver(), None);
+}
+
+#[test]
+fn drain_returns_every_surviving_frame_even_when_last_sends_are_lost() {
+    let n = 5_000u32;
+    let cfg = ChannelConfig {
+        max_reorder: 4,
+        duplicate_ppm: 100_000,
+        ..lossy(13)
+    };
+    let lost_set = lost_tags(cfg, n, false);
+    // End the run right after a lost frame, so the last send leaves nothing ready.
+    let end = (0..n)
+        .rev()
+        .find(|i| lost_set.contains(i))
+        .expect("some frame is lost")
+        + 1;
+    let mut channel = Channel::new(cfg);
+    for i in 0..end {
+        channel.send(tag(i));
+    }
+    let mut delivered = Vec::new();
+    while let Some(frame) = channel.deliver() {
+        delivered.push(untag(&frame));
+    }
+    delivered.sort_unstable();
+    delivered.dedup();
+    let expected: Vec<u32> = (0..end).filter(|i| !lost_set.contains(i)).collect();
+    assert_eq!(delivered, expected);
+}

@@ -2,12 +2,23 @@
 //! Seeded, deterministic simulator of a lossy radio channel: independent or burst
 //! loss, duplicates, bounded reordering and airtime accounting. Uses the standard
 //! library; every other Cairn crate is `no_std`.
+//!
+//! Loss, duplication and reordering draw from three independent ChaCha8 streams
+//! derived from the seed. Which frames are lost depends only on the seed, the loss
+//! model and the send count; which are duplicated, only on the seed, `duplicate_ppm`
+//! and the send count. Delivery order does depend on how sends and delivers are
+//! interleaved: a frame can only be overtaken by frames sent before it is delivered.
 
 use std::collections::VecDeque;
 
 use cairn_airtime::{time_on_air_us, LoraParams};
 use rand_chacha::rand_core::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
+
+/// Stream tags XORed into the seed; each stream is `seed_from_u64(seed ^ tag)`.
+const LOSS_STREAM_TAG: u64 = 0x4C4F_5353_5F5F_5F31;
+const DUPLICATE_STREAM_TAG: u64 = 0x4455_504C_5F5F_5F32;
+const REORDER_STREAM_TAG: u64 = 0x5245_4F52_445F_5F33;
 
 const PPM: u64 = 1_000_000;
 /// Largest LoRa PHY payload in bytes.
@@ -58,12 +69,13 @@ struct Held {
 
 pub struct Channel {
     config: ChannelConfig,
-    rng: ChaCha8Rng,
+    loss_rng: ChaCha8Rng,
+    duplicate_rng: ChaCha8Rng,
+    reorder_rng: ChaCha8Rng,
     in_bad_state: bool,
     /// Frames waiting to be released, oldest first.
     held: Vec<Held>,
     ready: VecDeque<Vec<u8>>,
-    sent_since_deliver: bool,
     sent: u64,
     airtime_us: u64,
     oversize: u64,
@@ -72,25 +84,26 @@ pub struct Channel {
 impl Channel {
     pub fn new(config: ChannelConfig) -> Self {
         Self {
-            rng: ChaCha8Rng::seed_from_u64(config.seed),
+            loss_rng: ChaCha8Rng::seed_from_u64(config.seed ^ LOSS_STREAM_TAG),
+            duplicate_rng: ChaCha8Rng::seed_from_u64(config.seed ^ DUPLICATE_STREAM_TAG),
+            reorder_rng: ChaCha8Rng::seed_from_u64(config.seed ^ REORDER_STREAM_TAG),
             config,
             in_bad_state: false,
             held: Vec::new(),
             ready: VecDeque::new(),
-            sent_since_deliver: false,
             sent: 0,
             airtime_us: 0,
             oversize: 0,
         }
     }
 
-    fn chance(&mut self, ppm: u32) -> bool {
-        self.rng.next_u64() % PPM < u64::from(ppm)
+    fn chance(rng: &mut ChaCha8Rng, ppm: u32) -> bool {
+        rng.next_u64() % PPM < u64::from(ppm)
     }
 
     fn is_lost(&mut self) -> bool {
         match self.config.loss {
-            LossModel::Independent { loss_ppm } => self.chance(loss_ppm),
+            LossModel::Independent { loss_ppm } => Self::chance(&mut self.loss_rng, loss_ppm),
             LossModel::GilbertElliott {
                 good_to_bad_ppm,
                 bad_to_good_ppm,
@@ -102,7 +115,7 @@ impl Channel {
                 } else {
                     good_to_bad_ppm
                 };
-                if self.chance(flip) {
+                if Self::chance(&mut self.loss_rng, flip) {
                     self.in_bad_state = !self.in_bad_state;
                 }
                 let loss_ppm = if self.in_bad_state {
@@ -110,7 +123,7 @@ impl Channel {
                 } else {
                     loss_good_ppm
                 };
-                self.chance(loss_ppm)
+                Self::chance(&mut self.loss_rng, loss_ppm)
             }
         }
     }
@@ -139,14 +152,14 @@ impl Channel {
 
     pub fn send(&mut self, frame: Vec<u8>) {
         self.sent += 1;
-        self.sent_since_deliver = true;
-        if !self.charge_airtime(frame.len()) {
+        // Draw both decisions for every send, whatever happens to the frame, so the
+        // loss and duplicate realizations depend only on the send count.
+        let is_lost = self.is_lost();
+        let is_duplicated = Self::chance(&mut self.duplicate_rng, self.config.duplicate_ppm);
+        if !self.charge_airtime(frame.len()) || is_lost {
             return;
         }
-        if self.is_lost() {
-            return;
-        }
-        if self.chance(self.config.duplicate_ppm) {
+        if is_duplicated {
             self.held.push(Held {
                 frame: frame.clone(),
                 overtaken: 0,
@@ -167,7 +180,7 @@ impl Channel {
         let index = if self.held[0].overtaken >= self.config.max_reorder {
             0
         } else {
-            (self.rng.next_u64() % self.held.len() as u64) as usize
+            (self.reorder_rng.next_u64() % self.held.len() as u64) as usize
         };
         for older in &mut self.held[..index] {
             older.overtaken += 1;
@@ -176,11 +189,10 @@ impl Channel {
         self.ready.push_back(released.frame);
     }
 
-    /// Next delivered frame, or `None` when nothing is waiting. Frames held for
-    /// reordering come out once `send` has not been called since the previous `deliver`.
+    /// Next delivered frame. When nothing is ready, one held frame is released from
+    /// the reorder buffer; `None` only when nothing at all is waiting.
     pub fn deliver(&mut self) -> Option<Vec<u8>> {
-        let sent_since_last = std::mem::replace(&mut self.sent_since_deliver, false);
-        if self.ready.is_empty() && !sent_since_last && !self.held.is_empty() {
+        if self.ready.is_empty() && !self.held.is_empty() {
             self.release_one();
         }
         self.ready.pop_front()
