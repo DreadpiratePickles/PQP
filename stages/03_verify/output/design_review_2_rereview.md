@@ -243,3 +243,91 @@ Script: `check2.py` in the session scratchpad.
 ## Process note
 
 I wrote only this file, ran only read-only git commands (`diff --stat`, `diff`, `log`), dispatched no subagent and made no web fetch. The wiki log entry for this session is left to the controller.
+
+## Check of revision 3
+
+Scope: `git diff a810618 980b598` of the specification and the threat model, plus the author's notes ("Revision 3", `task-2b-report.md:156-183`). This check covers only findings R1 to R17 and any damage the fixes themselves introduced. No web fetch was made, and no file other than this one was written.
+
+### Per-finding verdicts
+
+| id | verdict | section | evidence |
+|---|---|---|---|
+| R1 | ADDRESSED | §6.4 R rows WaitF3 (optical), WaitSas (SAS_OK); §13 P-15 | "save the session as Pending and commit it ... then send flight 4". A failed commit sends no flight 4 and the pairing fails. |
+| R2 | ADDRESSED (author's fix) | §7.6 Sending a RESYNC; §6.4 hello; §7.5 lease | A RESYNC never names block 0, and a sender at (0, 0) moves to block 1 first. Checked against the rest of the text below. |
+| R3 | ADDRESSED | §7.6 rule (g) | Rule (g) is as proposed, at most once per block. A reopened kept entry "changes nothing except through rule (f)", so a replay cannot trigger (g). |
+| R4 | ADDRESSED | §7.1 `ack_epoch`; §7.6 Acknowledgement fields | `ack_epoch` now names the newest epoch in which a frame from the peer was accepted, and a reply names the epoch of the flagged RESYNC it answers. A proposer no longer reports c+1 early. |
+| R5 | ADDRESSED | §7.6 Send cap | "Every RESYNC sent while capped carries flags = 0x01 ... the frame retransmitted is always the most recent one." |
+| R6 | ADDRESSED for amplification (author's fix); see S2 | §7.6 reply rule; §7.4 step 7; tm air row | Replies to a replayed kept frame are limited by the timer. The kept entry is dropped when the peer next sends DATA, DATA_RK, CHUNK or ACK. A no-op reopen commits nothing. |
+| R7 | ADDRESSED | §8 slot `check` (50 bytes); Boot steps 1-2; S-03 | Boot loads the highest generation G whose record opens under its own valid slot, searching every slot. Lower and invalid slots are destroyed only after the boot commit. The double power-loss case is closed. |
+| R8 | ADDRESSED (author's fix); NIT S4 | §5 Provisioning; tm controller row | The precondition is stated in §5 and in the threat model's controller-link row, which is where a reader looks for this boundary. The cost is stated as "a substituted key ... gets a valid certificate under the user's identity". |
+| R9 | ADDRESSED | §8 key ratchet (reseeding commit); §6.5; §8 Records | Fresh randomness is mixed in (Extract with `wk_g` as salt) at each completed Braid epoch for hot records, and at every global commit. The plain ratchet is used when the RNG test fails. Record slots are in raw flash and erased before reuse. |
+| R10 | ADDRESSED | §8 Status PROVISIONAL; §15.3 | Three redesign triggers are given: commit time exceeds the frame interval, flash lifetime is below target, or a flash dump recovers a destroyed key or plaintext. The on-air formats are declared independent of the store layout. |
+| R11 | ADDRESSED | §7.6 claims; §15.3 | Claim (1) becomes a Phase 1 assertion; claims (2) and (3) go to the Phase 1 simulation only. |
+| R12 | NOT ADDRESSED as designed; new FLAW S1 | §6.4 Session status | The 10-minute deletion reintroduces the state R1 removed. |
+| R13 | ADDRESSED | §8 Session creation | Hot record first, then the global record; an orphan is destroyed by boot step 3. |
+| R14 | ADDRESSED | §7.6 claim (1) | "every RESYNC frame ... message frames are recognised only in blocks b and b+1". |
+| R15 | ADDRESSED | §10.5 Enforcement | The excess is stated as 3/6, 3/6 and 3/5, which matches my recomputation: 23-20, 34-28, 30-27, 44-38, 20-17, 30-25. |
+| R16 | ADDRESSED | §3 | Renamed to `cairn/v1/pair/th12`. The remaining prefix pair, `sas` and `sas-commit`, is used in different functions (an HKDF info and a SHA-256 domain), so their inputs never meet. Acceptable. |
+| R17 | ADDRESSED | §7.4 | 65,536 tags give 65,536 / 2^32 = 1.53 × 10^-5. |
+
+### The author's own fixes
+
+**R2: "no RESYNC ever names block 0".** This agrees with the rest of the text.
+
+- *Agreement with the rules.* The receiver's window for a new chain starts at w = 1 + max(b = 0, none) = 1. A RESYNC naming block 1 is inside it. Since j' = 1 is not greater than b + 1, R's position is not moved. The window floor rises to 2, and I's next message frame (1, 0) lies in R's look-ahead (blocks 0 and 1).
+- *State tables.* The I table's WaitF4 row sends "the hello RESYNC (§7.6)", and §7.6 now says the hello names block 1. The R table has no RESYNC row. The two tables do not conflict.
+- *Reboot.* Rule (a) on a chain that was never entered resumes at `send_lease`, so it is also moved to block 1.
+- *First block of an epoch.* It remains recoverable. If the sender sent frames in block 0 before a RESYNC, those frames lie in the receiver's look-ahead (b = 0). If the first act is a RESYNC, block 0 is skipped whole. That costs 32 entries and loses no message.
+
+**R6: replies limited by a timer (60 s, doubling to 1 hour).**
+
+- *Clock.* Only a monotonic local interval is needed, and the timer decides only how often to reply, never what is accepted. That is consistent with §5 ("a node never makes a security decision from its own clock").
+- *Reboot.* The limiter state is not stored, because a reopen commits nothing. It therefore restarts at 60 s on boot. That is harmless, since an outsider cannot reboot the node, but the text should say so (NIT S3).
+- *Can an attacker stall recovery for an hour?* Only partly. The real capped peer X retransmits the very same bytes as a replayer, so its own copies feed the same doubling. The attacker merely gets to the one-hour interval sooner; X's own retransmissions at carrier pacing reach it after about 31 minutes anyway (1,860 s).
+- *What the attacker cannot do.* It cannot pre-load the stall. A new capped episode starts with a fresh RESYNC from X, which is not a reopen. Y accepts and answers it without the limit, and it resets the timer.
+- *The real cost.* If replies are lost for more than about 30 minutes, recovery proceeds at one attempt per hour, with or without an attacker. This is a latency trade-off, not lost liveness, and the constants are not part of the wire format, so it is GAP S2.
+
+**R8: precondition instead of proof of possession.** The author's reason holds: `os` and PAIR_START already depend on the same link, so a proof of possession would not remove the assumption.
+
+- *Can a reader find it?* Yes. It is in §5 and in the threat model's controller-link row, in both the mitigation and residual columns.
+- *What a broken precondition costs.* The text understates it slightly. A device holding a substituted key can present the victim's identity, through its certificate, in later in-person pairings with third parties, until revocation exists (Phase 2). A broken link during pairing also exposes `os`. NIT S4.
+
+**R12: the 10-minute Pending timeout.**
+
+- *Clock.* It runs on the phone's clock, which is consistent with §5.
+- *Delay.* One delayed frame can destroy a legitimate pairing. See S1.
+
+**Controller rulings.**
+
+- *§8 provisional.* Correctly written: normative for Phase 1's host implementation, three named redesign triggers, and the on-air sections frozen independently. One trigger depends on "the product target Bobby sets", which does not exist yet. That is acceptable, but it must be set before Phase 3 can apply the trigger.
+- *Library gate.* Written into §10.1 and §15.3: no Braid code until a spike shows a maintained, permissively licensed `no_std` implementation of the incremental construction passing known-answer vectors, and otherwise §10 returns to design. The one gap is where the vectors come from: §10.1 lists "known-answer vectors from the crate itself", which only checks the crate against itself (GAP S5).
+
+### New findings
+
+| id | severity | section | finding | fix |
+|---|---|---|---|---|
+| S1 | FLAW | §6.4 Session status (R12 decision) | **The automatic 10-minute deletion destroys a legitimate pairing when one frame is delayed, and recreates the "I Paired, R has nothing" state that R1 removed.** R is promoted only by I's first accepted frame, normally the hello. The hello travels over the pairing link (which the threat model treats as attacker-controlled) or over the carrier. If it is dropped or delayed for 10 minutes, R's phone deletes the session while I stays Paired. Ordinary causes are enough: the users separate after pairing in person with no carrier path between them, or I's node is switched off. I then sends into the void, caps after 240 blocks, and retransmits a flagged RESYNC indefinitely. Before revision 3 the same delay merely postponed promotion. | Do not delete automatically. On timeout the phone asks the user, warns that the other device may hold the session, and advises deleting it there too. Also keep the pairing link open until R's node reports RESULT paired, so the common case promotes before the ceremony ends. |
+| S2 | GAP | §7.6 reply rule | A genuine capped peer's retransmissions and an attacker's replays share one limiter. After about 31 minutes of lost replies, recovery runs at one reply per hour. The cost is not stated, and claim (3) gives no latency. | State the latency bound and have the Phase 1 asymmetric-link simulation measure it. Optionally, let a capped sender send a fresh flagged RESYNC (within its A+255 headroom) each time its retransmissions have gone unanswered for an interval; a fresh frame resets the peer's limiter and cannot be forged. |
+| S3 | NIT | §7.6 reply rule | The text does not say that the limiter state lives in RAM and restarts at 60 s on boot. | Say so. |
+| S4 | NIT | §5; tm controller row | The cost of a broken precondition omits that the substituted key's device can present the user's identity in later pairings until revocation exists. | Add one clause to the residual. |
+| S5 | GAP | §10.1 Library gate | The spike's known-answer vectors include the crate's own, which only checks the crate against itself. | Name an independent source for the standard part (the standard ML-KEM-768 vectors, where ct1 followed by ct2 decapsulates under standard ML-KEM-768), and cross-check the incremental API against a second implementation of the Braid if one exists. |
+| S6 | NIT | §6.4 P-15; §8 Session creation | If R's commit fails after the hot record is written but before the global record is, the orphan stays until the next boot. That is harmless. | Destroy it at failure as well as at boot. |
+
+### Arithmetic in the diff
+
+All values match my recomputation:
+
+- Slot size: 2 + 8 + 32 + 8 = 50 bytes.
+- Reply times: 0, 60, 180, 420, 900 and 1,860 s are six replies in the first hour; the next comes at 3,780 s.
+- Allowance excess over n: 3, 6, 3, 6, 3 and 5 frames.
+- Worst-case tags: 64 × (3 × 320 + 64) = 65,536, giving 1.53 × 10^-5 per random frame.
+
+### Queries
+
+None of P1, P2a, P2b, P2c, P3, M1, M2, H1a, H1b, H2 or H2b changed meaning. The SAS label rename (P3) changes a string only. The hello naming block 1 and the commit before flight 4 change behaviour beneath the P3 statement, which the modeller should keep abstract as "first accepted frame from I". Reseeding (§8) is outside M1 and H1. The `ack_epoch` and rate-limit changes are outside every query.
+
+### Freeze
+
+No BREAK is open. One FLAW is open: S1. It is a one-line change to §6.4 (remove the automatic deletion) and does not touch any on-air format or query.
+
+FREEZE: NO
