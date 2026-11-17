@@ -1,0 +1,26 @@
+[package]
+name = "cairn-primitives"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Fail-closed wrappers over vetted cryptographic libraries"
+
+[dependencies]
+aes-gcm-siv = { version = "=0.12.1", default-features = false, features = ["aes", "alloc"] }
+hkdf = { version = "=0.13.0", default-features = false }
+sha2 = { version = "=0.11.1", default-features = false }
+x25519-dalek = { version = "=3.0.0", default-features = false, features = ["zeroize", "static_secrets"] }
+ml-kem = { version = "=0.3.4", default-features = false, features = ["alloc", "zeroize"] }
+x-wing = { version = "=0.1.1", default-features = false, features = ["zeroize"] }
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
+subtle = { version = "2", default-features = false }
+frodo-kem-rs = { version = "=0.9.2", default-features = false, features = ["frodo976aes", "frodo976shake"], optional = true }
+
+[features]
+# FrodoKEM pairing option under evaluation (std only; excluded from the bare-metal build).
+pairing-frodo = ["dep:frodo-kem-rs", "std"]
+std = []
+
+[dev-dependencies]
+serde_json = "1"
+hex = "0.4"

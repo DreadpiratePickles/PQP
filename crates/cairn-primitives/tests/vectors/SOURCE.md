@@ -1,0 +1,53 @@
+# Vector sources
+
+Every file here is untrusted data from a primary source and is protected: a
+worker may add vectors and may not edit or delete these files. `tests/kat.rs`
+asserts that each file's SHA-256 equals the "File SHA-256" column below, so a
+change to a file fails the tests until a human re-records the hash.
+
+All downloads were made on 2026-11-17. Raw downloads were saved to a scratch
+folder outside the repository; only the files below are committed. The
+"Upstream SHA-256" column is the hash of the file as downloaded.
+
+| File | Primary source | Retrieved | File SHA-256 | Upstream SHA-256 | How produced |
+|---|---|---|---|---|---|
+| `aes_256_gcm_siv_rfc8452.json` | RFC 8452 Appendix C.2 and C.3 (AEAD_AES_256_GCM_SIV), https://www.rfc-editor.org/rfc/rfc8452.txt | 2026-11-17 | `c8beca719fcb903382450f166f89b43a9654198a1f454676b3e06843d848142b` | `ca48ec466b401ce5d68d6d1628127a1800adcc16f2573646aaa3d7df284d3c17` (rfc8452.txt) | Extracted by `extract/extract_rfc8452.py`. 26 cases (C.2: 24, C.3: 2). |
+| `x25519_rfc7748.json` | RFC 7748 section 5.2 (X25519 vectors and 1 and 1,000 iterations) and section 6.1 (Alice and Bob), https://www.rfc-editor.org/rfc/rfc7748.txt | 2026-11-17 | `5fce9de6c409da7fdcc94053b5d52a2a836b1bb0f625ee2e861da30a48f1360b` | `279ca0ecc5e92e2962e27b846986aeb74729d9dd34bd4a04a362f80dcb596ad3` (rfc7748.txt) | Extracted by `extract/extract_rfc7748.py`. The 1,000,000-iteration vector is not extracted (too slow for a unit test). |
+| `x25519_wycheproof.json` | Project Wycheproof `testvectors_v1/x25519_test.json`, https://raw.githubusercontent.com/C2SP/wycheproof/main/testvectors_v1/x25519_test.json | 2026-11-17 | `35c3f5231cf25cc640b524d403461deee9e49441d5d915a3a25b2c8ff5adbe7d` | same | Downloaded as-is (254 KB, under the 300 KB limit). |
+| `hkdf_sha512_wycheproof.json` | Project Wycheproof `testvectors_v1/hkdf_sha512_test.json`, https://raw.githubusercontent.com/C2SP/wycheproof/main/testvectors_v1/hkdf_sha512_test.json | 2026-11-17 | `bb9a21f4e86041caf5d7792b030349f8ff289087f195b2fbc0fc0afc39deca6f` | same | Downloaded as-is (142 KB). |
+| `mlkem_keygen_acvp.json` | NIST ACVP-Server `gen-val/json-files/ML-KEM-keyGen-FIPS203/{prompt,expectedResults}.json`, https://github.com/usnistgov/ACVP-Server/tree/master/gen-val/json-files/ML-KEM-keyGen-FIPS203 | 2026-11-17 | `f09cfb86f16df7a534bce0da2b945a4f8a734d477f9cf49608698ea814506437` | prompt `3f9ce34f6c836c77958bad2729e837c3b213f44ac36c3065976e7acca6389523`, expectedResults `a253d0ad91c95ebea5b409673defef0aa49d65d4ed72286399e2e798ddf073a4` | Deterministic subset by `extract/subset_acvp.py` (upstream 544 KB): ML-KEM-768 and ML-KEM-1024 only, first 10 cases of each. Each case merges prompt inputs (`d`, `z`) with expected results (`ek`, `dk`) by `tcId`. |
+| `mlkem_encapdecap_acvp.json` | NIST ACVP-Server `gen-val/json-files/ML-KEM-encapDecap-FIPS203/{prompt,expectedResults}.json`, https://github.com/usnistgov/ACVP-Server/tree/master/gen-val/json-files/ML-KEM-encapDecap-FIPS203 | 2026-11-17 | `76b93be2bb51f21ee9a2a98f6bb27810b63fc111137a771f3dd5fd434d988e2c` | prompt `998e22dfb12efb14ce9fdff911ca634b13612819a1806f25da69adba7e16db91`, expectedResults `9089ec6ff2424da9f2782b89b2f831a329a3e28d6e5e24b802b78ff36ac61cdf` | Deterministic subset by `extract/subset_acvp.py` (upstream 625 KB + 191 KB): ML-KEM-768 and ML-KEM-1024 only; first 5 encapsulation cases of each, and all decapsulation and encapsulationKeyCheck cases (the invalid-key and implicit-rejection edge cases). decapsulationKeyCheck groups are dropped (the wrapper does not expose that check). |
+| `xwing_draft11.json` | draft-connolly-cfrg-xwing-kem-11, Appendix C, https://www.ietf.org/archive/id/draft-connolly-cfrg-xwing-kem-11.txt (datatracker shows rev 11 as the current revision, expires 2027-03-27) | 2026-11-17 | `0daf66b03ff156a63f5db51c858a2edbffcf765293f5d75633cf1da247845d6d` | `1353f61f0d706199d86b6802eab83cabbb5195b2d99fb35bca20f5e4f83db786` (draft text) | Extracted by `extract/extract_xwing.py`. 3 vectors (seed, sk, pk, eseed, ct, ss). |
+| `frodokem976_kat.json` | FrodoKEM team reference KATs, microsoft/PQCrypto-LWEKE `FrodoKEM/KAT/PQCkemKAT_31296.rsp` (FrodoKEM-976-AES) and `PQCkemKAT_31296_shake.rsp` (FrodoKEM-976-SHAKE), https://github.com/microsoft/PQCrypto-LWEKE/tree/master/FrodoKEM/KAT | 2026-11-17 | `27b062bb40e8c59b4a599452042ed36db27c9cde22a02b89d0417f4d3905a693` | AES `d1bc19050269a99bfa84038ad466688428ebc98417ba35b48a06f3c05aefc9bd`, SHAKE `e29858b32dbd88f926e2a45d3d464812642e1df7cd45fcf9c3db4b4c683f45f0` | Deterministic subset by `extract/subset_frodo.py` (upstream 12.6 MB each): record `count = 0` of each file; fields pk, sk, ct, ss. Used only by the `pairing-frodo` feature test. |
+
+## Sizes quoted from primary documents (not vector files)
+
+| Document | SHA-256 | Quoted in |
+|---|---|---|
+| FIPS 203, https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.203.pdf, Table 3 (text read with macOS PDFKit) | `fe1f12f32a7e44ec9fdebbf400cda843a40b506dee676725234dc6f7923b6cac` | `tests/kat.rs`, size tests |
+| draft-connolly-cfrg-xwing-kem-11, section 5.1 | `1353f61f0d706199d86b6802eab83cabbb5195b2d99fb35bca20f5e4f83db786` | `tests/kat.rs`, size tests |
+
+## Reproducing
+
+Download the upstream files into a scratch folder and run, with `python3.11 -I`:
+
+```
+extract/extract_rfc8452.py rfc8452.txt aes_256_gcm_siv_rfc8452.json
+extract/extract_rfc7748.py rfc7748.txt x25519_rfc7748.json
+extract/extract_xwing.py draft-connolly-cfrg-xwing-kem-11.txt xwing_draft11.json
+extract/subset_frodo.py PQCkemKAT_31296.rsp PQCkemKAT_31296_shake.rsp frodokem976_kat.json
+extract/subset_acvp.py keyGen/prompt.json keyGen/expectedResults.json encapDecap/prompt.json encapDecap/expectedResults.json mlkem_keygen_acvp.json mlkem_encapdecap_acvp.json
+```
+
+The extraction scripts assert field lengths as they go (key, nonce, pk, ct and
+so on) and print the count of cases they produced.
+
+## Notes
+
+- Wycheproof flags the low-order X25519 public keys `LowOrderPublic`; the
+  expected shared secret of those cases is all zeros, and they also carry the
+  flag `ZeroSharedSecret`. `tests/negative.rs` uses every case whose expected
+  shared secret is all zeros.
+- The X-Wing crate used (`x-wing` 0.1.1) documents itself as implementing
+  draft 06; the vectors here are from draft 11. The test result shows whether
+  the two agree (see the task report).

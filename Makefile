@@ -6,7 +6,8 @@ verify:
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets -- -D warnings
 	cargo test --workspace
-	cargo build -p cairn-airtime -p cairn-chunk --target riscv32imac-unknown-none-elf
+	cargo test -p cairn-primitives --features pairing-frodo
+	cargo build -p cairn-airtime -p cairn-chunk -p cairn-primitives --target riscv32imac-unknown-none-elf
 	cargo deny check licenses advisories
 	python3.11 -m unittest discover -s scripts/tests -v
 	python3.11 scripts/check_spec.py docs/spec
