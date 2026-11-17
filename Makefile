@@ -1,0 +1,14 @@
+.PHONY: verify model
+
+# Gate for every task. Packages not yet created are added to the bare-metal
+# line by the task that creates them. Task 2 adds the two python lines.
+verify:
+	cargo fmt --all --check
+	cargo clippy --workspace --all-targets -- -D warnings
+	cargo test --workspace
+	cargo build -p cairn-airtime --target riscv32imac-unknown-none-elf
+	cargo deny check licenses advisories
+
+model:
+	@echo "model: not yet defined"
+	@exit 1
