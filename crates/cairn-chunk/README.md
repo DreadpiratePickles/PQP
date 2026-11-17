@@ -15,7 +15,7 @@ length as `InconsistentHeader`. The last data chunk is zero-padded and
 Phase 1 wraps each one in an encrypted frame.
 
 Limits: payload 32 to 249 bytes per chunk, `k <= 64`, object at most 16,384
-bytes. The reassembler accepts any payload of 1 to 249 bytes.
+bytes. The reassembler enforces the same payload range on receive (`BadHeader`).
 
 ## Erasure code decision
 
@@ -58,3 +58,25 @@ first time a parity chunk is requested (at most 255 * 249 bytes).
 Measured in `tests/completion.rs`: 1,984 complete at 20% independent loss with a
 budget of 20 chunks, 1,985 at 40% with 30, 1,984 under `BURSTY_16` with 30. Under
 `BURSTY_16` a budget of 20 falls below 1,900, which is why the budget is 30.
+
+## Security contract for callers
+
+- This layer does not authenticate anything.
+- A caller MUST push only chunks that passed authenticated decryption, and MUST
+  keep one `Reassembler` per authenticated peer or session, never one shared
+  across peers.
+- The first chunk seen for an id fixes `k`, the object length and the payload
+  length. Without the rule above, one forged chunk can block an object (squatting
+  its id and slot) or replace it (a forged same-id object completes first).
+- The completed set of 16 ids only suppresses late duplicates. It is not replay
+  protection; that belongs to the frame layer above.
+- Objects in progress never expire on their own and are never evicted to make
+  room. The caller must call `discard(object_id)` when it abandons a transfer or
+  an epoch ends. `discard` frees the payloads, returns whether an object was
+  dropped, and does not add the id to the completed set.
+- The memory bound (`max_objects * 64 * 249` payload bytes) covers held payloads
+  only. Rebuilding needs extra transient memory, bounded from the code (not
+  measured) at roughly 70 KB for the largest object: a copy of the held payloads
+  (up to 15,936 bytes), the rebuilt data shards (up to 15,936 bytes), the output
+  object (up to 15,936 bytes), the 255-slot shard table, and the code matrix
+  (255 x 64 bytes plus its inverse). It is freed when `push` returns.

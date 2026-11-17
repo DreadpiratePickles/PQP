@@ -243,6 +243,19 @@ impl Reassembler {
         Ok(Some((done.object_id, object)))
     }
 
+    /// Drop the object in progress with this id and free its payloads. Returns
+    /// true if one was dropped. The id is not added to the completed set. The
+    /// reassembler never drops an object by itself; the caller decides.
+    pub fn discard(&mut self, object_id: u16) -> bool {
+        match self.pending.iter().position(|p| p.object_id == object_id) {
+            Some(slot) => {
+                self.pending.swap_remove(slot);
+                true
+            }
+            None => false,
+        }
+    }
+
     fn is_completed(&self, object_id: u16) -> bool {
         self.completed[..self.completed_len].contains(&object_id)
     }
@@ -266,8 +279,7 @@ fn parse_header(chunk: &[u8]) -> Result<Header, ChunkError> {
         || k > MAX_K
         || index == u8::MAX
         || object_len == 0
-        || payload_len == 0
-        || payload_len > MAX_PAYLOAD_LEN
+        || !(MIN_PAYLOAD_LEN..=MAX_PAYLOAD_LEN).contains(&payload_len)
         || usize::from(object_len) > usize::from(k) * payload_len
     {
         return Err(ChunkError::BadHeader);

@@ -279,3 +279,81 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn malformed_chunk_for_completed_id_is_bad_header() {
+    let object = object_of(1000);
+    let chunks = chunks_of(8, &object);
+    let k = usize::from(chunks[0][2]);
+    let mut reassembler = Reassembler::new(1);
+    for chunk in &chunks[..k] {
+        let _ = reassembler.push(chunk).unwrap();
+    }
+    // Structurally malformed (k = 0): fail closed whatever the id.
+    assert_eq!(
+        reassembler.push(&raw_chunk(8, 0, 1, 50, PAYLOAD)),
+        Err(ChunkError::BadHeader)
+    );
+    // Well-formed but a different k: a late chunk of a finished id.
+    assert_eq!(reassembler.push(&raw_chunk(8, 3, 1, 50, PAYLOAD)), Ok(None));
+}
+
+#[test]
+fn receive_payload_floor() {
+    for payload_len in [1, 31, 250] {
+        let mut reassembler = Reassembler::new(1);
+        assert_eq!(
+            reassembler.push(&raw_chunk(1, 4, 0, 10, payload_len)),
+            Err(ChunkError::BadHeader),
+            "payload {payload_len}"
+        );
+    }
+    for payload_len in [32, 249] {
+        let mut reassembler = Reassembler::new(1);
+        assert_eq!(
+            reassembler.push(&raw_chunk(1, 4, 0, 10, payload_len)),
+            Ok(None),
+            "payload {payload_len}"
+        );
+    }
+}
+
+#[test]
+fn discard_frees_slot_and_memory() {
+    let first = object_of(1000);
+    let second = object_of(900);
+    let chunks_first = chunks_of(1, &first);
+    let chunks_second = chunks_of(2, &second);
+    let mut reassembler = Reassembler::new(1);
+    assert_eq!(reassembler.push(&chunks_first[0]), Ok(None));
+    assert_eq!(reassembler.push(&chunks_first[1]), Ok(None));
+    assert_eq!(
+        reassembler.push(&chunks_second[0]),
+        Err(ChunkError::BufferFull)
+    );
+    assert_eq!(reassembler.held_payload_bytes(), 2 * PAYLOAD);
+    assert!(reassembler.discard(1));
+    assert_eq!(reassembler.held_payload_bytes(), 0);
+    assert!(!reassembler.discard(1));
+    assert!(!reassembler.discard(999));
+    assert_eq!(reassembler.push(&chunks_second[0]), Ok(None));
+    assert_eq!(reassembler.held_payload_bytes(), PAYLOAD);
+}
+
+#[test]
+fn chunks_of_discarded_id_start_a_fresh_object() {
+    let object = object_of(1000);
+    let chunks = chunks_of(3, &object);
+    let k = usize::from(chunks[0][2]);
+    let mut reassembler = Reassembler::new(1);
+    for chunk in &chunks[..k - 1] {
+        assert_eq!(reassembler.push(chunk), Ok(None));
+    }
+    assert!(reassembler.discard(3));
+    // Not in the completed set: the same id starts over and completes.
+    let mut done = Vec::new();
+    for chunk in &chunks[..k] {
+        done.extend(reassembler.push(chunk).unwrap());
+    }
+    assert_eq!(done, vec![(3, object)]);
+}
