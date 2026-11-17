@@ -1,0 +1,10 @@
+[package]
+name = "cairn-sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Seeded deterministic simulator of a lossy LoRa channel"
+
+[dependencies]
+cairn-airtime = { path = "../cairn-airtime" }
+rand_chacha = "0.10.0"
