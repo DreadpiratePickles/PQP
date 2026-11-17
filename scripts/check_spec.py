@@ -14,11 +14,11 @@ import sys
 from dataclasses import dataclass
 
 LABEL_RE = re.compile(r"cairn/v1/[a-z0-9/_-]+")
-SECTION_RE = re.compile(r"^##\s+§(\d+)\b")
+SECTION_RE = re.compile(r"^##\s+§([0-9]{1,9})\b")
 H2_RE = re.compile(r"^##\s")
 HEADING_RE = re.compile(r"^#{1,6}\s")
 FRAME_RE = re.compile(r"^#{1,6}\s+Frame:")
-TOTAL_RE = re.compile(r"^Total:\s*(\d+)\s*$")
+TOTAL_RE = re.compile(r"^Total:\s*([0-9]{1,9})\s*$")
 PLACEHOLDER_RE = re.compile(r"\b(?:TBD|TODO)\b")
 SEPARATOR_CELL_RE = re.compile(r"^:?-+:?$")
 REQUIREMENTS = [f"R{n}" for n in range(1, 13)]
@@ -100,7 +100,7 @@ def _check_frames(lines: list[str]) -> list[Finding]:
         total = 0
         for index, cells in rows[1:]:
             cell = cells[column] if column < len(cells) else ""
-            if re.fullmatch(r"\d+", cell):
+            if re.fullmatch(r"[0-9]{1,9}", cell):
                 total += int(cell)
             else:
                 findings.append(Finding(index + 1, "frame_sum", f"Bytes cell is not an integer: {cell!r}"))

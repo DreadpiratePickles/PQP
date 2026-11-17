@@ -72,6 +72,23 @@ class CheckSpecTests(unittest.TestCase):
         text = fixture("spec_good.md").replace("Plain text.", "TBDX and xTODO are fine; TODO is not.")
         self.assertEqual(codes(text).count("placeholder"), 1)
 
+    def test_overlong_total_is_a_finding_not_a_crash(self):
+        text = fixture("spec_good.md").replace("Total: 21", "Total: " + "9" * 5000)
+        self.assertIn("frame_sum", codes(text))
+
+    def test_overlong_bytes_cell_is_a_finding_not_a_crash(self):
+        text = fixture("spec_good.md").replace("| counter | 4 |", "| counter | " + "9" * 5000 + " |")
+        self.assertIn("frame_sum", codes(text))
+
+    def test_overlong_section_number_is_not_a_section(self):
+        text = fixture("spec_good.md").replace("## §15 Deferred", "## §" + "9" * 5000 + " Deferred")
+        found = codes(text)  # §15 no longer exists, so its TBD is now a stray placeholder
+        self.assertIn("placeholder", found)
+
+    def test_non_ascii_digits_are_not_integers(self):
+        text = fixture("spec_good.md").replace("| counter | 4 |", "| counter | \u0664 |")
+        self.assertIn("frame_sum", codes(text))
+
 
 class MainTests(unittest.TestCase):
     def run_main(self, directory):
