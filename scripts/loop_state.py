@@ -90,12 +90,13 @@ class Config:
     same_failure_iterations: int
     trusted_baseline_commit: str
     trusted_manifest_sha256: str
-    loop_worktree: pathlib.Path
+    loop_clone: pathlib.Path
     oracle_commands: list[list[str]]
     regression_commands: list[list[str]]
     test_globs: list[str]
     mutable_globs: list[str]
-    stop_on_protected_change: bool = True  # test-only: False lets tests observe the oracle step
+    new_test_globs: list[str]
+    unit_test_ran_pattern: str
 
 
 def _is_int(value: Any) -> bool:
@@ -152,11 +153,18 @@ def load_config(path: pathlib.Path, require_trusted: bool = True) -> Config:
         regression_commands=need("regression_commands", _cmd_list, "an array of argument arrays"),
         test_globs=need("test_globs", _str_list, "an array of strings"),
         mutable_globs=need("mutable_globs", _str_list, "an array of strings"),
+        new_test_globs=need("new_test_globs", _str_list, "an array of strings"),
+        unit_test_ran_pattern=need("unit_test_ran_pattern",
+                                   lambda v: isinstance(v, str) and "{unit_test}" in v,
+                                   "a regular expression containing {unit_test}"),
     )
-    loop_worktree = need("loop_worktree", is_str, "a non-empty string")
-    stop_flag = raw.get("stop_on_protected_change", True)
-    if not isinstance(stop_flag, bool):
-        raise StateError("config: stop_on_protected_change must be true or false")
+    loop_clone = need("loop_clone", is_str, "a non-empty string")
+    try:
+        re.compile(values["unit_test_ran_pattern"].replace("{unit_test}", "x"))
+    except re.error as error:
+        raise StateError(f"config: unit_test_ran_pattern is not a regular expression: {error}") from None
+    if not any("{unit_test}" in arg for command in values["oracle_commands"] for arg in command):
+        raise StateError("config: no command in oracle_commands contains {unit_test}")
     if require_trusted:
         for key in ("trusted_baseline_commit", "trusted_manifest_sha256"):
             if not values[key]:
@@ -166,12 +174,11 @@ def load_config(path: pathlib.Path, require_trusted: bool = True) -> Config:
     state_dir = pathlib.Path(raw.get("state_dir") or config_dir)
     if not state_dir.is_absolute():
         state_dir = config_dir / state_dir
-    worktree = pathlib.Path(loop_worktree)
-    if not worktree.is_absolute():
-        worktree = control_root / worktree
+    clone = pathlib.Path(loop_clone)
+    if not clone.is_absolute():
+        clone = control_root / clone
     return Config(path=path, state_dir=state_dir, control_root=control_root,
-                  loop_worktree=pathlib.Path(os.path.normpath(worktree)),
-                  stop_on_protected_change=stop_flag, **values)
+                  loop_clone=pathlib.Path(os.path.normpath(clone)), **values)
 
 
 def read_glob_file(path: pathlib.Path) -> list[str]:
@@ -239,7 +246,7 @@ def next_unit(data: dict[str, Any]) -> dict[str, Any] | None:
 
 def load_run_state(path: pathlib.Path) -> dict[str, Any]:
     state: dict[str, Any] = {"elapsed_s": 0.0, "iterations": 0, "since_progress": 0,
-                             "last_failure": None, "same_count": 0}
+                             "last_failure": None, "same_count": 0, "kept_sha": None}
     if not path.exists():
         return state
     try:
@@ -249,6 +256,8 @@ def load_run_state(path: pathlib.Path) -> dict[str, Any]:
     if not isinstance(loaded, dict):
         raise StateError("state: run_state.json is not an object")
     state.update(loaded)
+    if state["kept_sha"] is not None and not isinstance(state["kept_sha"], str):
+        raise StateError("state: kept_sha must be a string or null")
     counters = ("iterations", "since_progress", "same_count")
     if not _is_num(state["elapsed_s"]) or not all(_is_int(state[key]) for key in counters):
         raise StateError("state: run_state.json has a field of the wrong type")
@@ -282,6 +291,14 @@ class Stop(Exception):
         self.reason = reason
 
 
+class GitFailure(Stop):
+    """A runner git command failed; inside an iteration this is a failed iteration."""
+
+    def __init__(self, reason: str, command: str, line: str) -> None:
+        super().__init__(reason)
+        self.command, self.line = command, line
+
+
 @dataclass
 class CmdResult:
     returncode: int
@@ -289,29 +306,41 @@ class CmdResult:
     timed_out: bool = False
 
 
-RunCommand = Callable[[list[str], str, "float | None"], CmdResult]
+RunCommand = Callable[..., CmdResult]  # (args, cwd, timeout_s, extra_env=None) -> CmdResult
+OUTPUT_LIMIT = 2_000_000
+DROPPED_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
 
 
-def real_run_command(args: list[str], cwd: str, timeout_s: float | None) -> CmdResult:
-    """Run an argument list (never a shell) in its own process group."""
-    try:
-        proc = subprocess.Popen(args, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, start_new_session=True, shell=False)
-    except OSError as error:
-        return CmdResult(127, f"cannot start {args[0]}: {error}")
-    timed_out = False
-    try:
-        out, _ = proc.communicate(timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(proc.pid, signal.SIGKILL)
+def real_run_command(args: list[str], cwd: str, timeout_s: float | None,
+                     extra_env: dict[str, str] | None = None) -> CmdResult:
+    """Run an argument list (never a shell) in its own process group.
+
+    Output goes to a temporary file, not a pipe, so a child left behind cannot
+    hold the call open. The whole group is killed when the call ends, however it
+    ends (normal exit, timeout, KeyboardInterrupt), so no background child lives on.
+    """
+    env = {key: value for key, value in os.environ.items() if key not in DROPPED_ENV}
+    env.update(extra_env or {})
+    with tempfile.TemporaryFile() as sink:
         try:
-            out, _ = proc.communicate(timeout=5)
-        except subprocess.TimeoutExpired:
-            out = b""
-    return CmdResult(proc.returncode if proc.returncode is not None else -9,
-                     (out or b"").decode("utf-8", "replace"), timed_out)
+            proc = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=sink,
+                                    stderr=subprocess.STDOUT, start_new_session=True, shell=False)
+        except OSError as error:
+            return CmdResult(127, f"cannot start {args[0]}: {error}")
+        timed_out = False
+        try:
+            try:
+                proc.wait(timeout=timeout_s)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+        finally:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGKILL)  # the group id outlives the reaped leader
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=5)
+        sink.seek(0)
+        output = sink.read(OUTPUT_LIMIT).decode("utf-8", "replace")
+    return CmdResult(proc.returncode if proc.returncode is not None else -9, output, timed_out)
 
 
 @dataclass
@@ -319,6 +348,7 @@ class Failure:
     command: str
     line: str
     evidence: str
+    stop: str | None = None  # when set, the loop stops with this reason after recording
 
 
 def first_line(text: str) -> str:

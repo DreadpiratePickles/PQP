@@ -2,15 +2,20 @@
 # The runner treats every path outside the config's mutable_globs as protected
 # anyway; this list is the explicit second statement of that rule, and the
 # runner also protects every existing test file (config test_globs).
-#
-# NOTE: stages/** also matches the worker's own stages/02_build/loop/<M>/progress.md,
-# which mutable_globs names. In scripts/loop_state.py and loop_runner.py a path
-# that matches a protected glob is a violation even if it also matches a mutable
-# glob (an added file) or exists at the baseline (a modified file). See the Task 2b
-# report: the controller must resolve this before the first loop run.
+# A protected-glob match is a violation even if a mutable glob also matches.
+# Narrow on purpose: the worker's own stages/02_build/loop/<M>/progress.md is mutable.
 docs/**
 model/**
-stages/**
+stages/*/CONTEXT.md
+stages/*/output/**
+stages/02_build/loop/config.json
+stages/02_build/loop/protected_paths.txt
+stages/02_build/loop/worker_prompt.md
+stages/02_build/loop/worker_settings.json
+stages/02_build/loop/*/checklist.json
+stages/02_build/loop/*/results.tsv
+stages/02_build/loop/*/run_state.json
+stages/02_build/loop/*/evidence/**
 scripts/**
 conformance/**
 spikes/**

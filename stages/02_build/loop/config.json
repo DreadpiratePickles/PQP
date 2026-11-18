@@ -11,12 +11,14 @@
   "same_failure_iterations": 3,
   "trusted_baseline_commit": "",
   "trusted_manifest_sha256": "",
-  "loop_worktree": "../cairn-loop",
+  "loop_clone": "../cairn-loop",
   "oracle_commands": [
     ["python3.11", "scripts/check_protected.py", "--require-core", "protected.sha256"],
     ["cargo", "test", "--manifest-path", "conformance/Cargo.toml", "--locked", "--test", "{milestone}", "--", "--exact", "{unit_test}"]
   ],
   "regression_commands": [["make", "conformance-done"], ["make", "verify"]],
   "test_globs": ["crates/*/tests/**", "conformance/**", "scripts/tests/**"],
-  "mutable_globs": ["crates/cairn-store/src/**", "crates/cairn-core/src/**", "crates/cairn-store/tests/**", "crates/cairn-core/tests/**", "crates/cairn-store/README.md", "crates/cairn-core/README.md", "stages/02_build/loop/*/progress.md"]
+  "mutable_globs": ["crates/cairn-store/src/**", "crates/cairn-core/src/**", "crates/cairn-store/README.md", "crates/cairn-core/README.md", "stages/02_build/loop/*/progress.md"],
+  "new_test_globs": ["crates/cairn-store/tests/*.rs", "crates/cairn-core/tests/*.rs"],
+  "unit_test_ran_pattern": "test .*{unit_test} \\.\\.\\. ok"
 }

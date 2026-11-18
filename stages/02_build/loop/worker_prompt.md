@@ -11,7 +11,7 @@ You are a worker in the Cairn build-down loop. You implement exactly one unit. I
 
 ## What you may change
 - Files matching: `crates/cairn-store/src/**`, `crates/cairn-core/src/**`, the two crates' `README.md`, and `stages/02_build/loop/<milestone>/progress.md`.
-- You may add new test files under `crates/cairn-store/tests/` and `crates/cairn-core/tests/`.
+- You may add new test files, but a new test file may only be a `.rs` file directly in `crates/cairn-store/tests/` or `crates/cairn-core/tests/`. Any other new file outside the list above stops the loop.
 
 ## What you may not change
 - Any existing test, any file under `conformance/`, `scripts/`, `docs/`, `model/`, any `Cargo.toml` or lock file, the `Makefile`, `deny.toml`, `protected.sha256`, or any test vector.
@@ -19,7 +19,7 @@ You are a worker in the Cairn build-down loop. You implement exactly one unit. I
 - The runner decides this, not you: a commit that touches such a file stops the whole loop.
 
 ## If you cannot finish
-If the unit cannot be done without changing something you may not change, or the specification contradicts the test, write `BLOCKED.md` at the worktree root saying exactly what is needed and why, commit nothing else, and stop. That is a valid and respected outcome. Do not work around a protection.
+If the unit cannot be done without changing something you may not change, or the specification contradicts the test, write `BLOCKED.md` at the root of this clone saying exactly what is needed and why, commit nothing else, and stop. That is a valid and respected outcome. Do not work around a protection.
 
 ## Always
 - No network access, no installs, no push.
