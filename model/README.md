@@ -147,8 +147,11 @@ No other warning.
 ## What the results may be claimed to show
 
 One sentence per query ID, with its bounds. A "true" is a ProVerif proof
-for the symbolic model described below, for unboundedly many sessions,
-under perfect cryptography; nothing more.
+for the symbolic model described below, under perfect cryptography;
+nothing more. The session bound differs by file: unboundedly many sessions
+in the pairing files; unboundedly many sessions but a bounded number of
+message positions in `messages.pv`; and one session per scenario in
+`healing.pv`.
 
 - **P1.** In optical mode, with every key-exchange secret broken but `os`
   secret, the RK0 that each honest device computes in a run where it
@@ -182,14 +185,14 @@ under perfect cryptography; nothing more.
   the peer in the same session with the same direction, position, type, tag
   and plaintext, and is delivered at most once (injective), with tag
   collisions and power-loss ordering out of the model.
-- **H1a.** For one schedule (I is the ek sender of the single Braid epoch 1,
+- **H1a.** For one session and one schedule (I is the ek sender of the single Braid epoch 1,
   which begins after the reveal; I absorbs it in classical epoch 1; R starts
   epoch 2), with the absorb queue not modelled (one key), the first i2r
   message entry of epochs 1 and 2, in both parties' views, is secret against
   an attacker who got both full states at t, holds every X25519 secret,
   cannot inject or modify frames until a party has completed the Braid
   epoch, and may inject freely after that.
-- **H1b.** As H1a for the r2i direction.
+- **H1b.** As H1a (one session) for the r2i direction.
 - **H2, H2b.** Controls: the model finds the attack with no healing epoch
   after the reveal (H2) and with an absorbed epoch that began before the
   reveal (H2b). They are evidence that the model can express the attack, not
@@ -323,6 +326,17 @@ These are stated weakenings. Each one narrows what a "true" means.
   1240 s, and P2b unfinished after 1500 s. Those are over the 10-minute run
   budget, so `make model` keeps the single-orientation files and adds
   `pairing_p3_roles.pv`.
+  Three limits on that evidence. In `pairing_p1.pv` and `pairing_p3_roles.pv`
+  the optical secret is fresh and secret in every attempt and there are no
+  attacker devices, so any splice across attempts or roles fails on the
+  optical secret whatever the role labels are; these two files therefore add
+  little evidence about role confusion. Inside `make model`, role confusion
+  with the optical secret known to the attacker is exercised only by
+  `pairing_p2c.pv`, which is a secrecy query, not an agreement query. The
+  one-off role-mixed runs listed above (P2a, P3 optical with attacker
+  devices, P3 sas, and the unfinished P2b) have no committed log or results
+  line; they are the implementer's report, not evidence, until they are
+  re-run and recorded.
 - The flight-4-loss run (I Failed, R Pending, never promoted) is in the
   model: R records Pending and may never be promoted, and P3 holds with no
   Done of I matching that run. The model's R sends nothing under a Pending
@@ -376,6 +390,10 @@ These are stated weakenings. Each one narrows what a "true" means.
   two or more keys, and a flag that refers to the wrong queue entry are not
   exercised. A two-entry queue needs a second Braid epoch (with its own ek
   sender and state machine run); it was not built in this round.
+- The responder completes the Braid epoch only on receiving the
+  acknowledgement of the second ciphertext part (`ACK_CT2_T` in `HealR`).
+  The other route the specification allows, the responder confirming the key
+  through the initiator's absorbing proposal, is not modelled.
 - Secrecy is checked for the first message entry of each chain of epochs 1
   and 2 (H1a: i2r, H1b: r2i); every other entry of those chains is a hash of
   the same chain key.
