@@ -64,6 +64,8 @@ Revocation: publishing the 32-byte preimage of a device's revocation hash cuts t
 
 To recover the root key an attacker needs the optical secret **and** every handshake secret. A quantum attacker therefore needs the QR code and breaks of both lattice schemes, or access to one of the devices. ML-KEM and FrodoKEM are both lattice-based, so they are related assumptions; HQC, which is code-based, joins the suite when its standard is published. Without a camera, pairing uses a commit-then-reveal comparison string and is marked "radio-paired".
 
+**Correction from the formal model (2026-11-17).** The paragraph above is true for an attacker who records a pairing and attacks it later. The model found it is not true for an attacker who is active during the pairing: one who has seen the QR code and has already broken both X25519 and ML-KEM-768 can impersonate either device, because FrodoKEM is used only as a one-time key and authenticates nobody. That attacker needs a working quantum computer and a break of ML-KEM at the moment of pairing, in person. The frozen specification (revision 5) states the property with this limit.
+
 ### 3. Messages
 
 Frame: 1 byte type, 4 bytes per-message tag, ciphertext, 16 bytes authentication tag: **21 bytes of overhead**.

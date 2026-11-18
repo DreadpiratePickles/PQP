@@ -1,8 +1,8 @@
 # Cairn wire specification, version 0.3
 
-Revision 4, after the check of revision 3
+Revision 5, after the review of the symbolic model
 
-Status: draft for the third independent review. Not frozen. The second review is `stages/03_verify/output/design_review_2.md` ("review2"); its findings N1 to N32 are mapped in the final section, "Changes in revision 2". Nothing in this document is built, modelled, measured or audited, and no security property stated here is proven. Properties are written as statements for the symbolic model (Task 3) to test; the model and the reviews decide whether they hold.
+Status: frozen at revision 5; the freeze and its conditions are recorded in `stages/00_design/output/decisions.md`. Revision 5 rewords five property statements and one sentence of §6.3 after the review of the symbolic model; no on-air format, state machine, key derivation or constant changed. The second review is `stages/03_verify/output/design_review_2.md` ("review2"); its findings N1 to N32 are mapped in the final section, "Changes in revision 2". Nothing in this document is built, modelled, measured or audited, and no security property stated here is proven. Properties are written as statements for the symbolic model (Task 3) to test; the model and the reviews decide whether they hold.
 
 Sources. Design draft 0.2 is `reports/Quantum safe LoRa messaging.md` (cited "design:line"). The first review is `research_notes/Quantum safe LoRa messaging/design_review.md` ("review:line"). Requirements R1 to R12 are in `docs/roadmap.md`. Research notes are cited by file name and line. Pages fetched for this version (2026-11-17): Signal ML-KEM Braid specification <https://signal.org/docs/specifications/mlkembraid/>; draft-connolly-cfrg-xwing-kem-11 (23 September 2026); RFC 5869; RFC 8452; RFC 8032; Meshtastic `portnums.proto`. FIPS 203 was fetched but its text could not be extracted; ML-KEM sizes are taken from the research notes instead. Pages fetched for revision 2 (2026-11-17): the Braid specification again (§1.2, incremental KEM interface); `libcrux-ml-kem/src/mlkem768.rs` on the libcrux main branch (GitHub raw); the crates.io API record for `libcrux-ml-kem`.
 
@@ -353,7 +353,7 @@ Decision (v0.3), superseded in revision 2: six digits with commit-then-reveal; t
 
 This rests on SHA-256 being binding and hiding for a 32-byte random `n_I`, and on `n_I` and `n_R` being uniformly random (§6.5). It is an argument, not a proof. Decision (v0.3 r2): 8 bytes of output reduced mod 10^6 instead of 4, so the modulus bias is below 10^6 / 2^64, about 5.4 x 10^-14 (review2 N27).
 
-**Wording (review O1).** Recovering RK0 needs the optical secret and the X-Wing (static and ephemeral), ML-KEM-1024 and FrodoKEM-1344 secrets. A quantum attacker therefore needs the optical secret and breaks of both lattice families used (ML-KEM and FrodoKEM, related assumptions), or access to an endpoint. Endpoint compromise and RNG failure bypass all of it.
+**Wording (review O1; corrected in revision 5).** Recovering RK0 from a recorded pairing needs the optical secret and the X-Wing (static and ephemeral), ML-KEM-1024 and FrodoKEM-1344 secrets. A quantum attacker who only records the pairing therefore needs the optical secret and breaks of both lattice families used (ML-KEM and FrodoKEM, related assumptions). An attacker active during the pairing who holds the optical secret needs only to break X-Wing's two halves (X25519 and ML-KEM-768) for the device static keys: it can then impersonate either device without breaking FrodoKEM. Endpoint compromise and RNG failure bypass all of it.
 
 ### §6.4 State machines
 
@@ -460,9 +460,9 @@ The UNSOURCED lengths are fixed by the implementations Phase 1 pins and are then
 All roles honest unless stated; "secret" means not derivable by the attacker. The attacker controls the pairing link and every carrier, and never the controller link or the phones (§6.1).
 
 - **P1.** In optical mode, RK0 is secret when the attacker holds every key-exchange secret of the pairing (both static X-Wing seeds, all X25519 and ML-KEM and FrodoKEM secrets) and all flights, but not `os`.
-- **P2a.** RK0 is secret when the attacker holds `os` and every key-exchange secret except the X25519 secrets (the X25519 halves of all three X-Wing exchanges).
-- **P2b.** RK0 is secret when the attacker holds `os` and every key-exchange secret except the ML-KEM secrets (the ML-KEM-768 halves of the X-Wing exchanges and ML-KEM-1024).
-- **P2c.** RK0 is secret when the attacker holds `os` and every key-exchange secret except the FrodoKEM-1344 secret. (Dropped if Task 7 removes FrodoKEM; see §15.)
+- **P2a.** In optical mode, RK0 is secret when the attacker holds `os` and every key-exchange secret except the X25519 secrets (the X25519 halves of all three X-Wing exchanges).
+- **P2b.** In optical mode, RK0 is secret when the attacker holds `os` and every key-exchange secret except the ML-KEM secrets (the ML-KEM-768 halves of the X-Wing exchanges and ML-KEM-1024).
+- **P2c.** In optical mode, when the attacker holds `os` and every key-exchange secret except the FrodoKEM-1344 secret, the RK0 of a pairing in which the honest I and the honest R derived the same RK0 is secret. An attacker who is active during the pairing and holds those secrets can impersonate either device, because FrodoKEM is ephemeral and authenticates neither side; FrodoKEM therefore protects only pairings the attacker recorded without impersonating a device. (Dropped if Task 7 removes FrodoKEM; see §15.)
 - **Modelling note for P2a and P2b (review2).** An X-Wing decapsulation key is one 32-byte seed, so "every secret except the X25519 halves" cannot be given to the attacker if X-Wing is one abstract KEM. The model must represent X-Wing internally: the ML-KEM-768 and X25519 parts as separately revealable secrets, and the X-Wing combiner over the ML-KEM shared secret, the X25519 shared secret, ct_X and pk_X as the draft defines it.
 - **P3.** In optical mode: if I reaches Done, then R saved a Pending session with the same `th`, the same `fp_I` and `fp_R`, the same mode and the same RK0, and each Done of I corresponds to exactly one such run of R (injective agreement); and if R's session is promoted to Paired, then I reached Done in a run with those same values. In sas mode P3 is stated with the SAS comparison modelled as an authentic channel that carries `(th12, n_I, n_R)` from each device to the other user; the 20-bit comparison itself cannot be expressed in the symbolic model, so the grinding resistance of §6.3 is argued there and not shown by the model (review2 N1, P3 row). The flight-4-loss run (I Failed, R Pending, never promoted) is in scope: P3 must hold with no Done of I matching it, and R must never send under it.
 
@@ -606,7 +606,7 @@ Decision (v0.3 r2): a RESYNC entry is a function of the block it announces, not 
 
 ### §7.7 Properties for the model
 
-- **M1 (forward secrecy, R3).** Take a frame accepted by the receiver. If both parties' full states are revealed at a time after the sender sent it and the receiver accepted it, the message entry `(key, nonce, tag)` of that frame stays secret. Exceptions the model must not count against M1, because they are stated: entries still held as skipped keys or look-ahead (at most 64 skipped entries per contact and two blocks of look-ahead per live receive chain, §7.5); chains of a retained epoch (one, §7.5); and RESYNC frames of an epoch whose `RSK_d,c` is still held, because resync entries derive directly from it for the whole epoch, so a later capture recovers past RESYNC plaintexts (epoch, block and acknowledgement numbers, no user data; review2 N30).
+- **M1 (forward secrecy, R3).** Take a frame accepted by the receiver. If both parties' full states are revealed at a time after the sender sent it and the receiver accepted it, the key and nonce of that frame's message entry stay secret, and so does the entry itself (its tag is public: it travels in clear, §7.1). Exceptions the model must not count against M1, because they are stated: entries still held as skipped keys or look-ahead (at most 64 skipped entries per contact and two blocks of look-ahead per live receive chain, §7.5); chains of a retained epoch (one, §7.5); and RESYNC frames of an epoch whose `RSK_d,c` is still held, because resync entries derive directly from it for the whole epoch, so a later capture recovers past RESYNC plaintexts (epoch, block and acknowledgement numbers, no user data; review2 N30).
 - **M1 erasures the model must include (review2 N6).** "Full state" is the content of the §8 records plus RAM. It never contains: `RK_c` after `S_(c+1)` is computed (§9.1); `S_c` after its five values are derived; a used entry; a block key of an entered block; `PRK_rng`, node pairing randomness, `os`, `K_conf`, `B_init`, `n_I`, `n_R` after the points listed in §6.3; a wrapping key of a generation below the loaded one (§8).
 - **M2 (authentication and no replay, R5, R9).** If a party delivers a body from a frame it accepted under session s, direction d, classical epoch c and counter n, then the peer in session s sent exactly that type, tag and plaintext at (d, c, n), and the party delivers at most one body for (s, d, c, n). Out of the symbolic model, stated so the modeller does not guess (review2): the commit-before-transmit and commit-before-deliver ordering across power loss (§7.3, §7.4; tested in Phase 1 by power-loss injection), and tag collisions with the 4-candidate rule (§7.4; abstracted as distinct tags). The kept last-RESYNC entry (§7.6) opens a retransmission again; RESYNC delivers no body, so M2 is unaffected.
 
@@ -937,7 +937,7 @@ The model may abstract chunking and loss as an attacker-controlled network (plan
 
 A Braid epoch e **begins** when its ek sender takes transition 1 (KeyGen) for e (review2). "Injects no frame and modifies no frame" allows the attacker to drop, delay, reorder and replay frames; the properties are conditional on the epoch completing.
 
-- **H1a.** Suppose the attacker obtains the full state of both parties once, at time t, and from then on holds every X25519 secret, but injects no frame and modifies no frame between t and the completion of a Braid epoch e that begins after t. Then every message entry of the i2r direction in every classical epoch whose step absorbed K_pq(e), and in every later epoch, is secret.
+- **H1a.** Suppose the attacker obtains the full state of both parties once, at time t, and from then on holds every X25519 secret, but injects no frame and modifies no frame between t and the completion of a Braid epoch e that begins after t. Then the key and nonce of every message entry of the i2r direction in every classical epoch whose step absorbed K_pq(e), and in every later epoch, are secret (tags of sent frames are public).
 - **H1b.** As H1a, for the r2i direction.
 - **H2 (control, expected false).** As H1a, but with no Braid epoch begun after t completing before the messages are sent. Then the attacker can derive the i2r message entries sent after t. The model must find this attack; if it cannot, its results are void (plan, Task 3).
 - **H2b (control, expected false; added in revision 2 at review2's suggestion).** As H1a, but the absorbed epoch e began before t (its ek sender's KeyGen ran before the state capture) and completes after t. Then the attacker can derive the i2r message entries of the epochs that absorbed K_pq(e). This control exercises the Braid, which H2 does not.
@@ -1346,3 +1346,18 @@ Findings of the reviewer's "Check of revision 3" (appended to `stages/03_verify/
 | S4 | NIT | §5 Provisioning and the threat model's controller-link row: identity presentation by a substituted key until revocation |
 | S5 | GAP | §10.1 library gate and verification list; §15.3: independent known-answer vectors |
 | S6 | NIT | §8 Session creation and §13 P-15: destroy the orphan at failure, boot step 3 as backstop |
+
+## Changes in revision 5
+
+Revision 5 follows the review of the symbolic model (Task 3). It changes wording only. The model showed one property statement to be false as written and four to be imprecise; each is corrected to what the protocol gives.
+
+| Statement | Section | Change |
+|---|---|---|
+| P2c | §6.6 | Was unqualified secrecy of RK0. ProVerif finds an impersonation by an attacker who is active during the pairing, holds the optical secret and has broken both halves of X-Wing, because FrodoKEM is ephemeral and authenticates neither side. Now states secrecy only for an RK0 that both honest devices derived together. |
+| Wording (review O1) | §6.3 | Separates the attacker who records a pairing from the attacker who is active during it. |
+| P2a, P2b | §6.6 | Begin "In optical mode", since the optical secret exists only in that mode. |
+| M1 | §7.7 | The key and nonce of a message entry are secret; the tag is public because it travels in clear. |
+| H1a, H1b | §10.6 | The same correction as M1. |
+
+Decision (v0.3 r5): FrodoKEM stays ephemeral in suite 1. Making authentication rest on two lattice families as well (for example a static FrodoKEM key in the device certificate) is a design change for a later version, listed for the owner in `stages/00_design/output/decisions.md`.
+
