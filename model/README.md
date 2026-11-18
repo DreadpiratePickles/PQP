@@ -582,7 +582,10 @@ session per scenario, first entry of each chain) hold here unchanged.
   epoch checked (no later epoch exists in the model); a run that delays it
   beyond epoch 3 is not covered.
 - **Queue capacity 2.** Pushing a third key fails; no schedule here pushes
-  one. A queue of three or more keys is not exercised.
+  one. A queue of three or more keys is not exercised. The specification
+  does not bound the queue either (§9.1; §10.3 transitions 5 and 7; §8 sizes
+  the record for two keys), so behaviour on a third key is open in the
+  specification, not only unmodelled.
 - **Ek-receiver confirmation through ABS(e)** (§10.3 transition 13 "A(CT2,e)
   or ABS(e)") is not modelled; the ek receiver confirms only by A(CT2, e),
   as in healing.pv.
@@ -643,7 +646,11 @@ one line changed each):
 So H2b sub-query 1 and the reachability check detect a wrong queue order,
 and H2 sub-query 2 detects a proposer that absorbs an unconfirmed key. H1a
 and H1b stay true under both mutations: they are not sensitive to these two
-errors on their own, which is why the controls are part of the run.
+errors on their own, which is why the controls are part of the run. In the
+reviewer's runs, H1a/H1b were also insensitive to a receiver that does not
+pop (only X_reach_healing detects it), and no query depends on the Braid
+authenticator: Braid objects come only from the honest table, so the table,
+not the MACs, supplies authenticity in this model.
 
 ### What this does not show
 
@@ -660,6 +667,11 @@ errors on their own, which is why the controls are part of the run.
 - Agreement: the parties may end with different epoch secrets when the
   attacker forges flags (the queues then disagree); the model checks only
   secrecy, and that an honest run in which they agree exists. Whether a
-  desynchronised session halts, and how quickly, is not checked.
+  desynchronised session halts, and how quickly, is not checked. In one
+  trace found by the reviewer's probe run of the model with an added query
+  (not part of the committed model), a forged absorb = 0 reaches R at
+  classical steps 1 and 3; R never absorbs K_pq(2) within the three steps.
+  H1a and H1b are then vacuous in R's view, and R's epoch-3 entries are not
+  secret. No §9.2 row halts on this.
 - That the protocol is secure: the results are ProVerif results for this
   symbolic model with the bounds above.

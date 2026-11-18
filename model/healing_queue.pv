@@ -194,7 +194,7 @@ query x: bitstring;
   (* Control, expected false. S_H2: the i2r entry of classical epoch 3 (I's oldest key K_pq(2) is unconfirmed, absorb = 0) is secret. *)
   attacker(SEC_H2_2);
   (* QUERY H2b *)
-  (* Control, expected false. S_Q: the i2r entry of the classical epoch whose step absorbed K_pq(1), begun before t, is secret. *)
+  (* Control, expected false. S_Q: in I's view, the i2r entry of the classical epoch whose step absorbed K_pq(1), begun before t, is secret. *)
   attacker(SEC_H2b_1);
   (* QUERY H2b *)
   (* Control, expected false. S_Q2b: the i2r entry of the classical epoch whose step absorbed K_pq(2), begun before t, is secret. *)
