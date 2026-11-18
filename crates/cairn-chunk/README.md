@@ -54,9 +54,9 @@ allocates a table of 255 shard slots, transient.
 254, data then parity) and is deterministic: the same index gives the same bytes
 however often `next_chunk` was called, so a sender can restart emission at index 0
 (specification section 10.5). It does not move the `next_chunk` position; index
-255 is `BadHeader`. The chunker builds its encoder once, on the first parity
-request, and keeps it for the life of that `Chunker` (encoding never touches the
-library's decode-matrix cache, so it does not grow). The reassembler keeps no
+255 is `BadHeader`. The chunker computes all parity shards once, on the first parity
+request, with an encoder it builds for that call and then drops; it keeps the parity
+shards, not the encoder, for the life of that `Chunker`. The reassembler keeps no
 `ReedSolomon` instance between `push` calls: it builds one for each rebuild and
 drops it when the rebuild returns. The library caches one decode matrix per
 distinct erasure pattern, up to 254 of them (about 1 MB at k = 64), for the life of
