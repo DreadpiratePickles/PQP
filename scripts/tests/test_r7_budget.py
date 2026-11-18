@@ -51,6 +51,17 @@ class R7BudgetTests(unittest.TestCase):
         self.assertEqual(r7_budget.chunk_count(96, 206), 1)
         self.assertEqual(r7_budget.budget(13, Fraction(8, 10)), 20)
 
+    def test_zero_payload_is_reported_not_raised(self):
+        text = SPEC.read_text(encoding="utf-8")
+        self.assertIn("| 155 = 182 - 21 - 6 |", text)
+        changed = text.replace("| 155 = 182 - 21 - 6 |", "| 0 |", 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "spec.md"
+            path.write_text(changed, encoding="utf-8")
+            code, out = run_main(path)
+        self.assertEqual(code, 1, out)
+        self.assertIn("payload", out)
+
     def test_malformed_input_is_a_failure_not_a_crash(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / "spec.md"

@@ -377,6 +377,7 @@ def main(argv: list[str]) -> int:
                     notes.append(f"results copied to {results_path}")
             except OSError as error:
                 notes.append(f"cannot write results: {error.strerror}")
+                findings.append(f"cannot write results: {error.strerror}")
         for note in notes:
             print(note)
         return _report(findings)

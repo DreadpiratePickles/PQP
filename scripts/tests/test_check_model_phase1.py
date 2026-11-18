@@ -62,6 +62,16 @@ class ModelResultsTests(unittest.TestCase):
             self.assertIn("checker verdict: MATCH", text)
             self.assertEqual(text, scratch.read_text(encoding="utf-8"))
 
+    def test_unwritable_results_fails_the_run(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = pathlib.Path(raw)
+            argv = setup(tmp, "true")
+            # A regular file where the committed results' directory must be makes the copy fail.
+            (tmp / "committed").write_text("not a directory", encoding="utf-8")
+            code, out = run_main(argv)
+            self.assertEqual(code, 1, out)
+            self.assertIn("cannot write results", out)
+
     def test_plain_boolean_expected_is_rejected(self):
         findings = check_model.compare("== MODEL m.pv\n== QUERY P1\n", {"P1": True}, strict=True)
         self.assertTrue(any("P1" in f and "plain boolean" in f for f in findings), findings)

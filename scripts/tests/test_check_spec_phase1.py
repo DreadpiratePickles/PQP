@@ -39,14 +39,18 @@ class SpecLintPhase1Tests(unittest.TestCase):
         text = good().replace("## §15 Deferred", "##§15 Deferred")
         self.assertEqual(codes(text), [])
 
-    def test_h1_after_section_15_stays_in_15(self):
+    def test_h1_after_section_15_ends_section_15(self):
+        # Section 15 exempts TBD; an H1 after it starts a new part, so the
+        # placeholder there is reported.
         text = good() + "\n# Appendix\n\nTBD: more text.\n"
-        self.assertNotIn("placeholder", codes(text))
+        self.assertIn("placeholder", codes(text))
+        # A TBD still inside section 15 (before the H1) stays exempt.
+        self.assertNotIn("placeholder", codes(good() + "\nTBD: more.\n"))
         # and a placeholder before section 15 is still caught
         early = good().replace("Plain text.", "TBD: early.")
         self.assertIn("placeholder", codes(early))
 
-    def test_dash_only_row_is_separator(self):
+    def test_dash_only_data_row_is_kept(self):
         # The separator row directly under the header is dropped, so the good
         # fixture passes. A dash-only row anywhere else is a data row, not a
         # separator, so it is reported instead of being silently dropped.

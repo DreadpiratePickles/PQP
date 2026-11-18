@@ -90,6 +90,8 @@ def _object_sizes(lines: list[str]) -> dict[str, int]:
             match = TOTAL_RE.match(line)
             if match:
                 sizes[name] = int(match.group(1))
+                if sizes[name] < 1:
+                    raise SpecError(f"'{heading}' has a non-positive total")
                 break
             if re.match(r"^#{1,6}\s", line):
                 break
@@ -182,6 +184,8 @@ def check(spec_text: str) -> tuple[list[str], bool]:
             if None in values or len(values) != 1:
                 raise SpecError(f"section 12 payloads for {sources} are missing or differ")
             payload = values.pop()
+        if payload < 1:
+            raise SpecError(f"{name}: chunk payload P must be at least 1, found {payload}")
         ks = [chunk_count(sizes[o], payload) for o in ("HDR", "EK", "CT1", "CT2")]
         k_a, k_b = ks[0] + ks[1], ks[2] + ks[3]
         expect = {col_p: str(payload), col_k: ", ".join(map(str, ks)), col_big: f"{k_a}, {k_b}, {k_a + k_b}"}

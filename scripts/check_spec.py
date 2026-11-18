@@ -25,7 +25,9 @@ MESSAGE_FRAME_RE = re.compile(r"^#{1,6}\s+Frame: message\s*$")
 MESSAGE_FRAME_TOTAL = 21
 PLACEHOLDER_CELL_RE = re.compile(r"^(?:[-\u2013\u2014]+|n/a|none|tbd|todo|\?)?$", re.IGNORECASE)
 SECTION_RE = re.compile(r"^##\s*§([0-9]{1,9})\b")
-H2_RE = re.compile(r"^##(?!#)")
+# A level-1 or level-2 heading ends the current section (an H1 after section 15
+# must not inherit its exemptions).
+H2_RE = re.compile(r"^#{1,2}(?!#)")
 HEADING_RE = re.compile(r"^#{1,6}\s")
 FRAME_RE = re.compile(r"^#{1,6}\s+Frame:")
 TOTAL_RE = re.compile(r"^Total:\s*([0-9]{1,9})\s*$")
