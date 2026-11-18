@@ -36,3 +36,7 @@ What Phase 1's plan must include before, or as its first tasks, taken from the P
 - [ ] Minor 8: pin the caret version requirements outside `cairn-primitives` (`reed-solomon-erasure`, `rand_chacha`, `proptest`) to exact versions.
 - [ ] Minor 9: cite `kat.rs` and FIPS 203 Table 3 as the source of the ML-KEM sizes in the next specification revision.
 - [ ] Minor 12: remove the absolute scratch path in `research_notes/Quantum safe LoRa messaging/lora_constraints.md:49` (pre-existing, outside this branch).
+- [ ] Fix-wave re-review N-1: `scripts/check_protected.py` crashes with a traceback on a manifest path containing a NUL byte (it fails closed, but the script promises never to raise); catch the error and report `bad_path`.
+- [ ] Fix-wave re-review N-3: deleting the specification, threat model or `model/expected.json` line from `protected.sha256` passes the check, and an empty manifest fails only when vector files exist; hard-code the required entries.
+- [ ] Final review Minor 10: a threat-model cell the review flagged was not changed because the threat model is a protected file; correct it in the next specification revision.
+- [ ] Fix-wave re-review, out of scope: the bare-metal gate line has no negative check that the `pairing-frodo` feature stays off in that build.
