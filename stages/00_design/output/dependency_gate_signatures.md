@@ -40,7 +40,7 @@ spike ran only the licences, bans and sources lines (RESULT.md check 1b), never 
 fail until `deny.toml` carries an advisory exception, which the task brief says not to add without asking. `proc-macro-error2` is a
 procedural-macro helper (build time only; the advisory is "unmaintained", not a vulnerability), reached through `hax-lib-macros`.
 
-Options for the controller, none taken here: (a) an `ignore` entry for `RUSTSEC-2026-0173` in `deny.toml`, with the reason and the chain, like the
+**Resolved 2026-11-18** by the controlling session on the owner's behalf: option (a), an `ignore` of `RUSTSEC-2026-0173` by ID in `deny.toml` (commit "build(deny): scoped ignore ..."); `cargo deny --all-features check licenses advisories bans sources` exits 0 with it and exits 1 without it. The spike never ran the advisories check. The options were: (a) an `ignore` entry for `RUSTSEC-2026-0173` in `deny.toml`, with the reason and the chain, like the
 `unicode-ident` and `libloading` entries; (b) wait for a libcrux release that drops the dependency (none exists: 0.0.11 is the newest); (c) another
 incremental ML-KEM library (none with vectors was found by the spike).
 
@@ -49,6 +49,6 @@ incremental ML-KEM library (none with vectors was found by the spike).
 - Execution on the target (compile only for `riscv32imac-unknown-none-elf`); constant-time behaviour and side channels of every candidate.
 - The combined dependency graph of all adopted crates together with `libcrux-ml-kem` and the vendored FrodoKEM crate (each candidate was checked alone;
   the real `cairn-primitives` build and `cargo deny` run come with the implementation).
-- RFC 8032 section 7.1 vectors (Step 3); ML-DSA `preHash` interface cases (the node uses the pure interface with the empty context, section 5).
+- RFC 8032 section 7.1 vectors: since passed (`tests/phase1_kat.rs`, `ed25519_rfc8032_vectors`, 5 of 5, run through the real wrapper); ML-DSA `preHash` interface cases (the node uses the pure interface with the empty context, section 5).
 - That ACVP has no valid ML-DSA-65 case with an empty context in the external pure group (only tcId 39, expected invalid): the valid empty-context
   cases for the committed test therefore come from Wycheproof, in addition to the ACVP cases (a deviation from "prefer ACVP sigVer", recorded in the task report).
