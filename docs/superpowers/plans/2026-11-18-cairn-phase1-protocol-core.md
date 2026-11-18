@@ -225,7 +225,7 @@ pub mod mlkem768_inc {            // libcrux-ml-kem =0.0.11, default-features = 
     pub fn keygen_derand(seed: &SecretBytes<KEYGEN_SEED_LEN>) -> Result<(DecapsKey, [u8; HEADER_LEN], [u8; EK_VECTOR_LEN]), PrimError>;
     pub fn validate_ek(header: &[u8; HEADER_LEN], ek_vector: &[u8; EK_VECTOR_LEN]) -> Result<(), PrimError>;
     pub fn encaps1_derand(header: &[u8; HEADER_LEN], m: &SecretBytes<ENCAPS_SEED_LEN>) -> Result<([u8; CT1_LEN], EncapsState, SecretBytes<32>), PrimError>;
-    pub fn encaps2(state: &EncapsState, ek_vector: &[u8; EK_VECTOR_LEN]) -> [u8; CT2_LEN];
+    pub fn encaps2(state: &EncapsState, header: &[u8; HEADER_LEN], ek_vector: &[u8; EK_VECTOR_LEN]) -> Result<[u8; CT2_LEN], PrimError>;   // runs validate_ek(header, ek_vector) first; amended 2026-11-18 after review: the first signature could not refuse a swapped vector
     pub fn decaps(dk: &DecapsKey, ct1: &[u8; CT1_LEN], ct2: &[u8; CT2_LEN]) -> SecretBytes<32>;
 }
 // beside the existing functions, in xwing, mlkem1024 (and the FrodoKEM module if D2 keeps it on the node):
