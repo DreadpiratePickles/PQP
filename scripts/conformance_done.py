@@ -3,6 +3,7 @@
 Usage:
   python3.11 scripts/conformance_done.py
   python3.11 scripts/conformance_done.py --list <milestone>
+  python3.11 scripts/conformance_done.py --all [--milestone <milestone>]
   options: --root DIR (repository root), --cargo EXE (default: cargo)
 
 Default mode runs the specification reader's own tests, then, for every
@@ -10,6 +11,13 @@ stages/02_build/loop/*/checklist.json, the test of every unit whose status is
 `done`, by exact name, one cargo run per milestone. A named test that did not
 run and pass by name (the config's `unit_test_ran_pattern`, the pattern the
 loop runner uses) is a failure, and so is a run that executed zero tests.
+
+--all runs the whole conformance package, or one milestone's test target, and
+exits with cargo's status; the milestone id is validated before anything runs.
+
+A unit's test counts as run only on a line `test <name> ... ok` with exactly
+that name (libtest prints a test's full path, so a test inside a module, or one
+whose name merely ends with the unit's, does not count) and the config's pattern.
 
 --list prints one line per unit of one milestone (`pass`, `not-implemented`,
 `fail` or `missing`) and the four counts; it exits 0 only if no unit is missing.
@@ -55,9 +63,12 @@ def _checklists(root: pathlib.Path) -> list[pathlib.Path]:
 
 def _load_checklist(path: pathlib.Path) -> dict:
     try:
-        return loop_state.load_checklist(path)
+        data = loop_state.load_checklist(path)
     except loop_state.StateError as error:
         raise Fail(f"{path}: {error}") from None
+    if data["milestone"] != path.parent.name:
+        raise Fail(f"{path}: milestone {data['milestone']!r} differs from its folder {path.parent.name!r}")
+    return data
 
 
 def _ran_pattern(root: pathlib.Path) -> str:
@@ -68,7 +79,8 @@ def _ran_pattern(root: pathlib.Path) -> str:
 
 
 def _ran_and_passed(pattern: str, test: str, output: str) -> bool:
-    return re.search(pattern.replace("{unit_test}", re.escape(test)), output) is not None
+    exact = re.search(rf"^test {re.escape(test)} \.\.\. ok$", output, re.MULTILINE)
+    return exact is not None and re.search(pattern.replace("{unit_test}", re.escape(test)), output) is not None
 
 
 def run_done(root: pathlib.Path, cargo: str) -> int:
@@ -108,20 +120,35 @@ def _classify(pattern: str, test: str, output: str) -> str:
     if _ran_and_passed(pattern, test, output):
         return "pass"
     name = re.escape(test)
-    if not re.search(rf"^test .*{name} \.\.\. FAILED", output, re.MULTILINE):
+    if not re.search(rf"^test {name} \.\.\. FAILED$", output, re.MULTILINE):
         return "missing"
-    block = re.search(rf"^---- \S*{name} stdout ----$(.*?)(?=^---- |^failures:$|\Z)", output,
+    block = re.search(rf"^---- {name} stdout ----$(.*?)(?=^---- |^failures:$|\Z)", output,
                       re.MULTILINE | re.DOTALL)
     return "not-implemented" if block and NOT_IMPLEMENTED in block.group(1) else "fail"
+
+
+def _check_milestone(milestone: str) -> None:
+    try:
+        loop_state.check_id(milestone, "milestone")
+    except loop_state.StateError as error:
+        raise Fail(f"MILESTONE: {error}") from None
+
+
+def run_all(root: pathlib.Path, cargo: str, milestone: str) -> int:
+    if milestone:
+        _check_milestone(milestone)
+    args = [cargo, "test", "--manifest-path", MANIFEST, "--locked"]
+    if milestone:
+        args += ["--test", milestone]
+    result = loop_state.real_run_command(args, str(root), TIMEOUT_S)
+    print(result.output, end="")
+    return 0 if result.returncode == 0 and not result.timed_out else 1
 
 
 def run_list(root: pathlib.Path, cargo: str, milestone: str) -> int:
     if not milestone:
         raise Fail("MILESTONE is not set; use: make conformance-list MILESTONE=<m>")
-    try:
-        loop_state.check_id(milestone, "milestone")
-    except loop_state.StateError as error:
-        raise Fail(f"MILESTONE: {error}") from None
+    _check_milestone(milestone)
     path = root / LOOP_DIR / milestone / "checklist.json"
     if not path.is_file():
         raise Fail(f"no checklist for milestone {milestone}: {path} does not exist")
@@ -145,11 +172,15 @@ def main(argv: list[str]) -> int:
     root = pathlib.Path(__file__).resolve().parent.parent
     cargo = CARGO
     listing: str | None = None
+    run_everything = False
+    milestone = ""
     args = list(argv)
     try:
         while args:
             arg = args.pop(0)
-            if arg in ("--root", "--cargo", "--list"):
+            if arg == "--all":
+                run_everything = True
+            elif arg in ("--root", "--cargo", "--list", "--milestone"):
                 if not args:
                     raise Fail(f"usage: {arg} needs a value")
                 value = args.pop(0)
@@ -157,10 +188,18 @@ def main(argv: list[str]) -> int:
                     root = pathlib.Path(value)
                 elif arg == "--cargo":
                     cargo = value
+                elif arg == "--milestone":
+                    milestone = value
                 else:
                     listing = value
             else:
-                raise Fail(f"usage: conformance_done.py [--list <milestone>] [--root DIR] [--cargo EXE]; unknown argument {arg!r}")
+                raise Fail(f"usage: conformance_done.py [--all [--milestone M]] [--list <milestone>] [--root DIR] [--cargo EXE]; unknown argument {arg!r}")
+        if milestone and not run_everything:
+            raise Fail("--milestone is only valid with --all")
+        if run_everything:
+            if listing is not None:
+                raise Fail("--all and --list cannot be combined")
+            return run_all(root, cargo, milestone)
         return run_list(root, cargo, listing) if listing is not None else run_done(root, cargo)
     except Fail as error:
         print(f"conformance_done: {error}")

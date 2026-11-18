@@ -12,17 +12,35 @@ A test never types a size, label or failure ID. It reads it through
 and panics, naming what was asked for, on anything unexpected: an unknown title,
 a missing table, a Bytes cell that is not a number, an absent `Total:` line.
 `tests/spec_reader.rs` tests the reader itself. State tables are counted from 0:
-`state_rows("10.3", 1)` is the second state table of §10.3.
+`state_rows("10.3", 1)` is the second state table of §10.3. A section the reader takes "the" table from must hold exactly that table, or the reader panics.
 
 ## Layout rule
 
-One integration test file per milestone, `tests/<m>.rs`, declaring modules under
-`tests/<m>/`. `cargo test --test <m>` then selects exactly one milestone.
-Unit test names are the checklist's `test` field (`scripts/gen_checklist.py`).
+One integration test file per milestone, `tests/<m>.rs`, so `cargo test --test <m>`
+selects exactly one milestone. Every test file starts with `#![forbid(unsafe_code)]`.
+
+Each unit's `#[test]` function is defined at the **root** of `tests/<m>.rs`, under
+exactly the unit's test name (the `test` field of the checklist, which
+`scripts/gen_checklist.py` makes), as a one-line wrapper that calls a plain `pub fn`
+of the same name in a module under `tests/<m>/`:
+
+```rust
+#![forbid(unsafe_code)]
+mod ratchet; // tests/m4/ratchet.rs holds `pub fn m4_s9_2_ratchet_01()`
+#[test]
+fn m4_s9_2_ratchet_01() { ratchet::m4_s9_2_ratchet_01() }
+```
+
+Why: libtest's `--exact` matches the test's full path, and a test is registered
+where it is defined (a `pub use` does not move it). A test defined inside a module
+has the path `ratchet::m4_s9_2_ratchet_01`, which the bare name does not select, so
+the loop runner and `make conformance-done` would see "did not run", and
+`make conformance-list` reports such a unit as `missing`. Bare names stay the
+contract everywhere (runner config, checklist, these scripts).
 
 ## Make targets
 
-- `make conformance`: all conformance tests; `make conformance MILESTONE=m1`: one milestone. The exit status is cargo's.
+- `make conformance`: all conformance tests; `make conformance MILESTONE=m1`: one milestone. The exit status is cargo's. `MILESTONE` is validated by `scripts/conformance_done.py --all` and never reaches a shell command.
 - `make conformance-done`: the reader's tests, then, by exact name, every checklist unit whose status is `done`. A named test that did not run and pass is a failure.
 - `make conformance-list MILESTONE=m1`: one line per unit of the milestone (`pass`, `not-implemented`, `fail`, `missing`) and the counts; exit 0 only if no unit is missing.
 

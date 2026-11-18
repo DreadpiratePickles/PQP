@@ -258,6 +258,76 @@ class ConformanceDoneTests(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertEqual(self.calls(), [])
 
+    # --- exact names, folder check, --all ---
+
+    def test_a_done_test_that_vanished_cannot_pass_on_a_name_that_ends_with_it(self) -> None:
+        self.write_checklist("m1", [unit("m1-b", "b", "done"), unit("m1-ab", "a_b", "done")])
+        self.set_behavior({"spec_reader": {"exit": 0, "output": passing("r")},
+                           "m1": {"exit": 0, "output": passing("a_b")}})
+        status, out = self.run_main()
+        self.assertEqual(status, 1)
+        self.assertIn("test b did not run", out)
+        self.assertNotIn("test a_b did not run", out)
+
+    def test_list_does_not_count_a_test_inside_a_module(self) -> None:
+        self.write_checklist("m1", [unit("m1-x", "m1_x", "pending")])
+        self.set_behavior({"m1": {"exit": 0, "output": passing("some_mod::m1_x")}})
+        status, out = self.run_main("--list", "m1")
+        self.assertEqual(status, 1)
+        self.assertIn("missing m1-x", out.splitlines())
+        self.assertNotIn("pass m1-x", out.splitlines())
+
+    def test_list_does_not_count_a_failure_inside_a_module_either(self) -> None:
+        self.write_checklist("m1", [unit("m1-x", "m1_x", "pending")])
+        self.set_behavior({"m1": {"exit": 101, "output": "test some_mod::m1_x ... FAILED\n"}})
+        status, out = self.run_main("--list", "m1")
+        self.assertEqual(status, 1)
+        self.assertIn("missing m1-x", out.splitlines())
+
+    def test_checklist_milestone_must_match_its_folder_in_both_modes(self) -> None:
+        folder = self.loop / "m4"
+        folder.mkdir()
+        data = {"milestone": "m1", "baseline": "abc", "units": [unit("m1-a", "m1_a", "done")]}
+        (folder / "checklist.json").write_text(json.dumps(data))
+        status, out = self.run_main()
+        self.assertEqual(status, 1)
+        self.assertIn("differs from its folder", out)
+        self.assertEqual(len(self.calls()), 1)  # only the reader's tests ran
+        status, out = self.run_main("--list", "m4")
+        self.assertEqual(status, 1)
+        self.assertIn("differs from its folder", out)
+
+    def test_all_runs_the_whole_package_or_one_milestone(self) -> None:
+        self.set_behavior({"": {"exit": 0, "output": "ok\n"}, "m1": {"exit": 0, "output": "ok m1\n"}})
+        status, _ = self.run_main("--all")
+        self.assertEqual(status, 0)
+        status, _ = self.run_main("--all", "--milestone", "")
+        self.assertEqual(status, 0)
+        status, out = self.run_main("--all", "--milestone", "m1")
+        self.assertEqual(status, 0)
+        self.assertIn("ok m1", out)
+        calls = self.calls()
+        self.assertEqual(calls[0], ["test", "--manifest-path", "conformance/Cargo.toml", "--locked"])
+        self.assertEqual(calls[1], calls[0])
+        self.assertEqual(calls[2], [*calls[0], "--test", "m1"])
+
+    def test_all_returns_cargos_failure(self) -> None:
+        self.set_behavior({"m1": {"exit": 101, "output": "boom\n"}})
+        status, _ = self.run_main("--all", "--milestone", "m1")
+        self.assertEqual(status, 1)
+
+    def test_all_rejects_an_unsafe_milestone_before_running_anything(self) -> None:
+        for bad in ("m1; echo pwned", "../x", "m1 --nocapture", "$(id)"):
+            status, out = self.run_main("--all", "--milestone", bad)
+            self.assertEqual(status, 1, bad)
+            self.assertIn("MILESTONE", out)
+        self.assertEqual(self.calls(), [])
+
+    def test_milestone_without_all_is_an_error(self) -> None:
+        status, _ = self.run_main("--milestone", "m1")
+        self.assertEqual(status, 1)
+        self.assertEqual(self.calls(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

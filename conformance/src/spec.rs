@@ -17,6 +17,11 @@
 //! Section arguments are written as in the file, without the section sign:
 //! `"6.4"` for `### §6.4`. State tables are counted from 0.
 
+/// Every label starts with this (grammar of the registry, as in `scripts/check_spec.py`).
+const LABEL_PREFIX: &str = "cairn/v1/";
+/// The header of a state table (§6.4, §9.2, §10.3), as `scripts/gen_checklist.py` knows it.
+const STATE_HEADER: [&str; 5] = ["State", "Event", "Guard", "Action", "Next state"];
+
 const SPEC_TEXT: &str = include_str!("../../docs/spec/cairn-wire-v0.3.md");
 
 /// One table row: the 1-based line of the file it is on, and its trimmed cells.
@@ -87,6 +92,17 @@ fn section_of(text: &str) -> Option<String> {
     Some(rest[..end].to_string())
 }
 
+/// `N, N, ... bytes` at the start of `cell`, as the integers. `None` for any other form.
+fn parse_sizes(cell: &str) -> Option<Vec<usize>> {
+    let (list, rest) = cell.split_once(" bytes")?;
+    if !(rest.is_empty() || rest.starts_with(' ')) {
+        return None;
+    }
+    list.split(", ")
+        .map(|n| if is_number(n) { n.parse().ok() } else { None })
+        .collect()
+}
+
 impl Spec<'static> {
     /// The frozen specification file, embedded at compile time.
     pub fn frozen() -> Spec<'static> {
@@ -155,24 +171,30 @@ impl<'a> Spec<'a> {
         tables
     }
 
-    /// The one table of `section` whose first header cell is `first_header`.
+    /// The one table of `section`. The section must hold exactly that table, whose
+    /// first header cell is `first_header`: a table the reader does not recognise
+    /// is a panic, never silently dropped (a split table would otherwise truncate).
     fn only_table(&self, section: &str, first_header: &str) -> Vec<Row> {
         let (start, end) = self.section_range(section);
-        let mut hits: Vec<Vec<Row>> = self
-            .tables_in(start, end)
-            .into_iter()
-            .filter(|t| {
-                t.first()
-                    .is_some_and(|h| h.cells.first().map(String::as_str) == Some(first_header))
-            })
-            .collect();
-        if hits.len() != 1 {
+        let mut tables = self.tables_in(start, end);
+        if tables.len() != 1 {
             panic!(
-                "specification: §{section} must hold exactly one table whose header starts with {first_header:?}, found {}",
-                hits.len()
+                "specification: §{section} must hold exactly one table (header starting with {first_header:?}), found {}",
+                tables.len()
             );
         }
-        let rows = hits.remove(0);
+        let rows = tables.remove(0);
+        if rows
+            .first()
+            .and_then(|h| h.cells.first())
+            .map(String::as_str)
+            != Some(first_header)
+        {
+            panic!(
+                "specification: the table of §{section} (line {}) does not start with header {first_header:?}",
+                rows.first().map_or(0, |h| h.line)
+            );
+        }
         if rows.len() < 2 {
             panic!("specification: the {first_header:?} table of §{section} has no data rows");
         }
@@ -287,30 +309,39 @@ impl<'a> Spec<'a> {
             .unwrap_or_else(|| panic!("specification: §2 row {row:?} has no Value cell"))
     }
 
-    /// The §3 registry, in file order. A label may be written in backticks.
+    /// The byte sizes the Value cell of §2 row `row` states, in order. The accepted
+    /// form is a leading list of integers followed by `bytes`: `1216 bytes`,
+    /// `32, 32 bytes`, `1120 bytes (ct_M 1088 then ct_X 32)` (only the leading
+    /// list counts). Any other cell (a range, a count, prose, a name) is a panic.
+    pub fn suite_sizes(&self, row: &str) -> Vec<usize> {
+        let cell = self.suite_constant(row);
+        parse_sizes(&cell).unwrap_or_else(|| {
+            panic!("specification: §2 row {row:?}: the Value cell {cell:?} is not a list of byte sizes")
+        })
+    }
+
+    /// The §3 registry, in file order. A label may be written in backticks and
+    /// must have the registry's form: the prefix, then lower-case letters, digits,
+    /// `/`, `_` or `-`.
     pub fn labels(&self) -> Vec<String> {
-        let (start, end) = self.section_range("3");
-        let tables = self.tables_in(start, end);
-        if tables.is_empty() {
-            panic!("specification: §3 holds no table (the label registry)");
-        }
-        let mut labels = Vec::new();
-        for table in tables {
-            for row in &table[1..] {
+        self.only_table("3", "Label")[1..]
+            .iter()
+            .map(|row| {
                 let label = row.cells[0].trim_matches('`');
-                if label.is_empty() || label.contains(char::is_whitespace) || label.contains('`') {
+                let tail = label.strip_prefix(LABEL_PREFIX).unwrap_or("");
+                let ok = !tail.is_empty()
+                    && tail
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "/_-".contains(c));
+                if !ok {
                     panic!(
-                        "specification: §3 line {}: {:?} is not a single label",
+                        "specification: §3 line {}: {:?} is not a label of the registry's form",
                         row.line, row.cells[0]
                     );
                 }
-                labels.push(label.to_string());
-            }
-        }
-        if labels.is_empty() {
-            panic!("specification: the §3 registry has no rows");
-        }
-        labels
+                label.to_string()
+            })
+            .collect()
     }
 
     /// The IDs of the §13 failure table, in file order.
@@ -321,17 +352,25 @@ impl<'a> Spec<'a> {
             .collect()
     }
 
-    /// Data rows of the `table`-th (from 0) state table of `section`.
+    /// Data rows of the `table`-th (from 0) state table of `section`. A state
+    /// table is one whose header is the full state header, as for
+    /// `scripts/gen_checklist.py`; a table starting with `State` under any other
+    /// header is unexpected and a panic, not something to skip (it would shift
+    /// the numbering away from the generator's).
     pub fn state_rows(&self, section: &str, table: usize) -> Vec<Row> {
         let (start, end) = self.section_range(section);
-        let mut state_tables: Vec<Vec<Row>> = self
-            .tables_in(start, end)
-            .into_iter()
-            .filter(|rows| {
-                rows.first()
-                    .is_some_and(|h| h.cells.first().map(String::as_str) == Some("State"))
-            })
-            .collect();
+        let mut state_tables: Vec<Vec<Row>> = Vec::new();
+        for rows in self.tables_in(start, end) {
+            let header: Vec<&str> = rows[0].cells.iter().map(String::as_str).collect();
+            if header == STATE_HEADER {
+                state_tables.push(rows);
+            } else if header.first() == Some(&STATE_HEADER[0]) {
+                panic!(
+                    "specification: §{section} line {}: a table starting with {:?} has the unexpected header {header:?}",
+                    rows[0].line, STATE_HEADER[0]
+                );
+            }
+        }
         if table >= state_tables.len() {
             panic!(
                 "specification: §{section} holds {} state table(s), table {table} (counted from 0) was asked for",
@@ -339,16 +378,16 @@ impl<'a> Spec<'a> {
             );
         }
         let rows = state_tables.remove(table);
-        let width = rows[0].cells.len();
         if rows.len() < 2 {
             panic!("specification: state table {table} of §{section} has no data rows");
         }
         for row in &rows[1..] {
-            if row.cells.len() != width {
+            if row.cells.len() != STATE_HEADER.len() {
                 panic!(
-                    "specification: §{section} state table {table}, line {}: {} cells, header has {width}",
+                    "specification: §{section} state table {table}, line {}: {} cells, header has {}",
                     row.line,
-                    row.cells.len()
+                    row.cells.len(),
+                    STATE_HEADER.len()
                 );
             }
         }
@@ -412,6 +451,11 @@ pub fn frame_total(title: &str) -> usize {
 /// The Value cell of the §2 row whose Constant cell is `row`.
 pub fn suite_constant(row: &str) -> String {
     Spec::frozen().suite_constant(row)
+}
+
+/// The byte sizes of a §2 row's Value cell.
+pub fn suite_sizes(row: &str) -> Vec<usize> {
+    Spec::frozen().suite_sizes(row)
 }
 
 /// The §3 registry.

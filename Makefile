@@ -51,17 +51,21 @@ push-check:
 
 # Loop oracle targets (conformance/README.md). `make conformance` runs the whole
 # package, or one milestone's tests with MILESTONE=<m>; the exit status is
-# cargo's. `conformance-done` runs the reader's tests and every checklist unit
+# cargo's, via scripts/conformance_done.py --all. `conformance-done` runs the reader's tests and every checklist unit
 # marked done, by exact name. `conformance-list MILESTONE=<m>` classifies each
 # unit of a milestone. Milestone tests stay out of `verify` on purpose.
+# MILESTONE reaches the recipes through the environment and is validated by the
+# script before anything runs; it is never interpolated into a shell command.
+export MILESTONE
+
 conformance:
-	cargo test --manifest-path conformance/Cargo.toml --locked $(if $(MILESTONE),--test $(MILESTONE))
+	python3.11 scripts/conformance_done.py --all --milestone "$$MILESTONE"
 
 conformance-done:
 	python3.11 scripts/conformance_done.py
 
 conformance-list:
-	python3.11 scripts/conformance_done.py --list "$(MILESTONE)"
+	python3.11 scripts/conformance_done.py --list "$$MILESTONE"
 
 accept-smoke accept:
 	@echo "not built yet: Phase 1 plan Task 17"; exit 1
