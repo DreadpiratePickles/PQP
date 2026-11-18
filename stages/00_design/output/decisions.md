@@ -209,3 +209,7 @@ Found while trying plan Task 2 Step 8: the `claude` command line could not authe
 ## 2026-11-18: Execution paused until the usage reset
 
 Plan Task 2 moved the weekly usage meter from 91% to 93% (the first three tasks had not moved it). With 7% left until the reset on 2026-11-21, shared with the owner's other work, the executing session stopped after Task 2. Done and pushed: plan Tasks 2 (except Step 8), 3, 4 and 5. Next when usage allows: Task 8 (standard tier), then Tasks 1, 6 and 7 and the deep-tier review of the loop runner. The execution ledger is `.superpowers/sdd/2026-11-18-cairn-phase1-protocol-core/progress.md` in the working copy.
+
+## 2026-11-18: First part of Phase 1 merged to `main`; execution continues
+
+The owner told the planning session: "push and merge to github whatever youve done so far then you can start a new session and keep going until youre done". Pull request 2 ("Phase 1 (first part): plan, spikes, carried fixes, loop runner") was merged to `main` on 2026-11-18 06:29 UTC as merge commit `59de754`, from branch `phase1-core` at `cb75e10`, after `make verify` and `make push-check` exited 0 at that commit. The reviews behind it were standard tier, as the pull request says. Work continues on `phase1-core` in a new session, by the same instruction; this replaces the pause recorded just above. The weekly usage limit stood at 93% when it was given.

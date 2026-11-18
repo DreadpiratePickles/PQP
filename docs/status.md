@@ -23,7 +23,7 @@ Plan: `docs/superpowers/plans/2026-11-17-cairn-phase0-foundations.md`. Roadmap: 
 
 No protocol code exists. Nothing has been on a radio. Nothing has been audited. The model's results are bounded as `model/README.md` says. Nothing in the specification is implemented, measured or proven.
 
-## Phase 1 (branch `phase1-core`): planned; first slice done, no protocol code yet
+## Phase 1 (branch `phase1-core`): plan Tasks 2 to 5 done and merged to `main` (pull request 2, commit `59de754`, 2026-11-18); no protocol code yet
 
 Plan: `docs/superpowers/plans/2026-11-18-cairn-phase1-protocol-core.md` (20 tasks). No protocol code exists. Besides two throwaway spike crates under `spikes/` (outside the workspace), this branch holds the first three plan tasks, which fix items carried from the Phase 0 review:
 
