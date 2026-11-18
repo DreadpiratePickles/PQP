@@ -258,3 +258,49 @@ fn derand_encaps_rejects_a_malformed_public_key() {
         Some(PrimError::InvalidPublicKey)
     );
 }
+
+// ------------------------------------- the key is checked before entropy is drawn
+
+struct FailingEntropy;
+impl cairn_primitives::Entropy for FailingEntropy {
+    fn fill(&mut self, _: &mut [u8]) -> Result<(), PrimError> {
+        Err(PrimError::Entropy)
+    }
+}
+
+/// A bad public key must be reported as such even when the entropy source also fails, and a
+/// good key with a failing source must still report the entropy error.
+#[test]
+fn encaps_checks_the_public_key_before_drawing_entropy() {
+    let mut bad = [0u8; mlkem768::PK_LEN];
+    bad[0] = 0xFF;
+    bad[1] = 0xFF;
+    assert_eq!(
+        mlkem768::encaps(&bad, &mut FailingEntropy).err(),
+        Some(PrimError::InvalidPublicKey)
+    );
+    let mut bad = [0u8; mlkem1024::PK_LEN];
+    bad[0] = 0xFF;
+    bad[1] = 0xFF;
+    assert_eq!(
+        mlkem1024::encaps(&bad, &mut FailingEntropy).err(),
+        Some(PrimError::InvalidPublicKey)
+    );
+    let (_dk, mut pk) = xwing::keygen_derand(&SecretBytes::new([5u8; 32])).expect("keygen");
+    assert_eq!(
+        xwing::encaps(&pk, &mut FailingEntropy).err(),
+        Some(PrimError::Entropy),
+        "a good key with a failing source reports the entropy error"
+    );
+    pk[0] = 0xFF;
+    pk[1] = 0xFF;
+    assert_eq!(
+        xwing::encaps(&pk, &mut FailingEntropy).err(),
+        Some(PrimError::InvalidPublicKey)
+    );
+    let (_dk, good) = mlkem768::keygen_derand(&SecretBytes::new([6u8; 64])).expect("keygen");
+    assert_eq!(
+        mlkem768::encaps(&good, &mut FailingEntropy).err(),
+        Some(PrimError::Entropy)
+    );
+}

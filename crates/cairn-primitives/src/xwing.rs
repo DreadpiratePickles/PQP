@@ -65,12 +65,23 @@ pub fn encaps_derand(
     pk: &[u8; PK_LEN],
     seed: &SecretBytes<ENCAPS_SEED_LEN>,
 ) -> Result<([u8; CT_LEN], SecretBytes<32>), PrimError> {
-    let ek = <EncapsulationKey as TryKeyInit>::new(&(*pk).into())
-        .map_err(|_| PrimError::InvalidPublicKey)?;
+    let ek = check_pk(pk)?;
+    Ok(encaps_to(&ek, seed))
+}
+
+/// The encapsulation-key check, done before any entropy is drawn.
+fn check_pk(pk: &[u8; PK_LEN]) -> Result<EncapsulationKey, PrimError> {
+    <EncapsulationKey as TryKeyInit>::new(&(*pk).into()).map_err(|_| PrimError::InvalidPublicKey)
+}
+
+fn encaps_to(
+    ek: &EncapsulationKey,
+    seed: &SecretBytes<ENCAPS_SEED_LEN>,
+) -> ([u8; CT_LEN], SecretBytes<32>) {
     let (ct, mut ss) = ek.encapsulate_deterministic(&(*seed.expose()).into());
     let secret = SecretBytes::new(ss.into());
     ss.zeroize();
-    Ok((ct.into(), secret))
+    (ct.into(), secret)
 }
 
 /// Encapsulates a fresh shared secret to `pk`, drawing 64 bytes from `e`.
@@ -82,6 +93,7 @@ pub fn encaps(
     pk: &[u8; PK_LEN],
     e: &mut impl Entropy,
 ) -> Result<([u8; CT_LEN], SecretBytes<32>), PrimError> {
+    let ek = check_pk(pk)?;
     let mut raw = [0u8; ENCAPS_SEED_LEN];
     if let Err(err) = e.fill(&mut raw) {
         raw.zeroize();
@@ -89,7 +101,7 @@ pub fn encaps(
     }
     let seed = SecretBytes::new(raw);
     raw.zeroize();
-    encaps_derand(pk, &seed)
+    Ok(encaps_to(&ek, &seed))
 }
 
 /// Decapsulates `ct`. X-Wing decapsulation never fails: a modified ciphertext

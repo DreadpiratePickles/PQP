@@ -95,11 +95,20 @@ macro_rules! define_mlkem {
             pk: &[u8; PK_LEN],
             m: &SecretBytes<ENCAPS_SEED_LEN>,
         ) -> Result<([u8; CT_LEN], SecretBytes<32>), PrimError> {
-            let ek = <Ek as TryKeyInit>::new(&(*pk).into()).map_err(|_| PrimError::InvalidPublicKey)?;
+            let ek = check_pk(pk)?;
+            Ok(encaps_to(&ek, m))
+        }
+
+        /// The FIPS 203 encapsulation-key check, done before any entropy is drawn.
+        fn check_pk(pk: &[u8; PK_LEN]) -> Result<Ek, PrimError> {
+            <Ek as TryKeyInit>::new(&(*pk).into()).map_err(|_| PrimError::InvalidPublicKey)
+        }
+
+        fn encaps_to(ek: &Ek, m: &SecretBytes<ENCAPS_SEED_LEN>) -> ([u8; CT_LEN], SecretBytes<32>) {
             let (ct, mut ss) = ek.encapsulate_deterministic(&(*m.expose()).into());
             let secret = SecretBytes::new(ss.into());
             ss.zeroize();
-            Ok((ct.into(), secret))
+            (ct.into(), secret)
         }
 
         /// Encapsulates a fresh shared secret to `pk`, drawing 32 bytes from `e`.
@@ -112,6 +121,7 @@ macro_rules! define_mlkem {
             pk: &[u8; PK_LEN],
             e: &mut impl Entropy,
         ) -> Result<([u8; CT_LEN], SecretBytes<32>), PrimError> {
+            let ek = check_pk(pk)?;
             let mut raw = [0u8; ENCAPS_SEED_LEN];
             if let Err(err) = e.fill(&mut raw) {
                 raw.zeroize();
@@ -119,7 +129,7 @@ macro_rules! define_mlkem {
             }
             let m = SecretBytes::new(raw);
             raw.zeroize();
-            encaps_derand(pk, &m)
+            Ok(encaps_to(&ek, &m))
         }
 
         /// Decapsulates `ct`. A modified ciphertext yields a different secret,
