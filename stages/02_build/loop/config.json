@@ -13,7 +13,7 @@
   "trusted_manifest_sha256": "",
   "loop_worktree": "../cairn-loop",
   "oracle_commands": [
-    ["python3.11", "scripts/check_protected.py", "protected.sha256"],
+    ["python3.11", "scripts/check_protected.py", "--require-core", "protected.sha256"],
     ["cargo", "test", "--manifest-path", "conformance/Cargo.toml", "--locked", "--test", "{milestone}", "--", "--exact", "{unit_test}"]
   ],
   "regression_commands": [["make", "conformance-done"], ["make", "verify"]],

@@ -1,4 +1,4 @@
-.PHONY: verify model model-roles push-check
+.PHONY: verify model model-roles push-check conformance conformance-done conformance-list accept-smoke accept
 
 # Gate for every task. Every cargo line uses --locked, so a stale Cargo.lock
 # fails instead of being rewritten. The bare-metal line builds the whole
@@ -17,7 +17,7 @@ verify:
 	python3.11 scripts/r7_budget.py docs/spec/cairn-wire-v0.3.md
 	python3.11 scripts/run_py_tests.py
 	python3.11 scripts/check_spec.py docs/spec
-	python3.11 scripts/check_protected.py protected.sha256
+	python3.11 scripts/check_protected.py --require-core protected.sha256
 
 # Symbolic model (Task 3). Not part of `verify`, because ProVerif is not on
 # every machine; see model/README.md for how to install it.
@@ -46,3 +46,11 @@ model-roles:
 # findings on 2026-11-18 and the push went out; both were false positives).
 push-check:
 	gitleaks detect --no-banner
+
+# Loop oracle targets. Filled in by the plan tasks named here; until then they
+# fail on purpose so no loop can pass on a missing check.
+conformance conformance-done conformance-list:
+	@echo "not built yet: Phase 1 plan Task 8"; exit 1
+
+accept-smoke accept:
+	@echo "not built yet: Phase 1 plan Task 17"; exit 1

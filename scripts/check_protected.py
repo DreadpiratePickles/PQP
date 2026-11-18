@@ -1,6 +1,6 @@
 """Check the hash manifest of frozen files.
 
-Usage: python3.11 scripts/check_protected.py <manifest>
+Usage: python3.11 scripts/check_protected.py [--require-core] <manifest>
 
 The manifest is in `shasum -a 256` format (`<hash>  <path>`), paths relative to
 the manifest's directory. Prints one line per finding as `manifest:line code
@@ -10,7 +10,10 @@ message` and exits 1 if there is any finding. Codes:
   missing          a listed file does not exist or cannot be read as a file
   unlisted         a vector data file (*.json under VECTOR_DIR) is not in the manifest
   malformed_line   a manifest line is not `<64 hex digits>  <path>`
-  bad_path         a manifest path is absolute or leaves the manifest's directory
+  bad_path         a manifest path is absolute, leaves the manifest's directory, or
+                   cannot be a path (for example it holds a NUL byte)
+  required_missing with --require-core: a core frozen file is not listed, or the
+                   manifest lists nothing
   duplicate        a path is listed twice
   manifest_missing the manifest itself cannot be read
 
@@ -26,6 +29,11 @@ import sys
 from dataclasses import dataclass
 
 VECTOR_DIR = "crates/cairn-primitives/tests/vectors"
+CORE_REQUIRED = (
+    "docs/spec/cairn-wire-v0.3.md",
+    "stages/00_design/output/threat_model.md",
+    "model/expected.json",
+)
 LINE_RE = re.compile(r"^([0-9a-fA-F]{64}) [ *](.+)$")
 
 
@@ -39,7 +47,7 @@ class Finding:
 def _sha256_of(path: pathlib.Path) -> str | None:
     try:
         return hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError:
+    except (OSError, ValueError):
         return None
 
 
@@ -47,15 +55,15 @@ def _inside(root: pathlib.Path, rel: str) -> pathlib.Path | None:
     """Resolve `rel` under `root`, or None if it is absolute or escapes `root`."""
     if rel.startswith("/") or rel.startswith("\\") or re.match(r"^[A-Za-z]:", rel):
         return None
-    target = (root / rel).resolve()
     try:
+        target = (root / rel).resolve()
         target.relative_to(root.resolve())
-    except ValueError:
+    except (ValueError, OSError):
         return None
     return target
 
 
-def check(manifest: pathlib.Path) -> list[Finding]:
+def check(manifest: pathlib.Path, require_core: bool = False) -> list[Finding]:
     try:
         text = manifest.read_bytes().decode("utf-8")
     except (OSError, UnicodeDecodeError) as error:
@@ -87,6 +95,12 @@ def check(manifest: pathlib.Path) -> list[Finding]:
             findings.append(Finding(number, "missing", f"{rel} is missing or unreadable"))
         elif actual != digest:
             findings.append(Finding(number, "changed", f"{rel} has SHA-256 {actual}, manifest says {digest}"))
+    if require_core:
+        if not seen:
+            findings.append(Finding(1, "required_missing", "the manifest lists no files"))
+        for rel in CORE_REQUIRED:
+            if rel not in seen:
+                findings.append(Finding(1, "required_missing", f"{rel} must be listed in the manifest"))
     vector_dir = root / VECTOR_DIR
     try:
         present = sorted(p for p in vector_dir.rglob("*.json") if p.is_file())
@@ -101,11 +115,14 @@ def check(manifest: pathlib.Path) -> list[Finding]:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 1:
-        print("usage: check_protected.py <manifest>")
+    args = list(argv)
+    require_core = "--require-core" in args
+    args = [a for a in args if a != "--require-core"]
+    if len(args) != 1:
+        print("usage: check_protected.py [--require-core] <manifest>")
         return 2
-    manifest = pathlib.Path(argv[0])
-    findings = check(manifest)
+    manifest = pathlib.Path(args[0])
+    findings = check(manifest, require_core=require_core)
     for finding in findings:
         print(f"{manifest.name}:{finding.line} {finding.code} {finding.message}")
     return 1 if findings else 0

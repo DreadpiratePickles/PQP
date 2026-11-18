@@ -28,6 +28,10 @@ Do not rely on this for security. See `docs/roadmap.md` for the plan and `report
 
 `protected.sha256` (in `shasum -a 256` format) lists the frozen specification, the threat model, `model/expected.json` and every test-vector data file under `crates/cairn-primitives/tests/vectors/`. `make verify` runs `scripts/check_protected.py`, which fails on a changed or missing listed file and on a vector data file that is not listed. Changing a listed file means changing `protected.sha256` in the same commit; a reviewer looks for exactly that pair. The manifest is a convention a worker could also edit, so it is a tripwire for a reviewer and not yet a lock; stronger protection (branch protection or file permissions) is a Phase 1 prerequisite (`docs/phase1-prerequisites.md`).
 
+## Pushing
+
+A push is `make push-check && git push ...`. The secret scan's own exit status decides: never pipe `make push-check` (or `gitleaks`) through another command, because a pipe hides the scan's status. A finding that was read and judged not to be a secret is listed by fingerprint, with the reason above it, in `.gitleaksignore`; the allowlist in `.gitleaks.toml` covers only the JSON test vectors directly in `crates/cairn-primitives/tests/vectors/`.
+
 ## Licence
 
 Apache-2.0 OR MIT, at your option. See `LICENSE-APACHE` and `LICENSE-MIT`.

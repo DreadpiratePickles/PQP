@@ -6,4 +6,4 @@ useDefault = true
 
 [allowlist]
 description = "public known-answer test vectors"
-paths = ['''crates/cairn-primitives/tests/vectors/.*\.json''']
+paths = ['''^crates/cairn-primitives/tests/vectors/[^/]+\.json$''']
