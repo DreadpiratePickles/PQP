@@ -7,6 +7,7 @@ one-line reason the runner prints.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import pathlib
@@ -99,6 +100,11 @@ class Config:
     unit_test_ran_pattern: str
     worker_env: dict[str, str] = field(default_factory=dict)
     oracle_env: dict[str, str] = field(default_factory=dict)
+    hardened: bool = False  # unique clone per iteration, done-unit re-run, runner-owned scratch root
+    scratch_root: pathlib.Path | None = None
+    protected_extra_globs: list[str] = field(default_factory=list)  # protected like protected_paths.txt
+    oracle_ignored_globs: list[str] = field(default_factory=list)  # build output the oracle may leave
+    config_sha256: str = ""
 
 
 def _is_int(value: Any) -> bool:
@@ -125,11 +131,20 @@ def _resolve_env_value(value: str, control_root: pathlib.Path) -> str:
     return value
 
 
-def load_config(path: pathlib.Path, require_trusted: bool = True) -> Config:
+def file_sha256(path: pathlib.Path) -> str | None:
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def load_config(path: pathlib.Path, require_trusted: bool = True, require_hardened: bool = False) -> Config:
+    try:
+        data = path.read_bytes()
+        raw = json.loads(data.decode("utf-8"))
     except (OSError, ValueError) as error:
         raise StateError(f"config: cannot read {path}: {error}") from None
+    digest = hashlib.sha256(data).hexdigest()
     if not isinstance(raw, dict):
         raise StateError("config: top level is not an object")
 
@@ -194,8 +209,33 @@ def load_config(path: pathlib.Path, require_trusted: bool = True) -> Config:
     clone = pathlib.Path(loop_clone)
     if not clone.is_absolute():
         clone = control_root / clone
+    hardened = raw.get("hardened", False)
+    if not isinstance(hardened, bool):
+        raise StateError("config: hardened must be true or false")
+    if require_hardened and not hardened:
+        raise StateError("config: hardened must be true for the command-line runner")
+    extras: dict[str, Any] = {"hardened": hardened, "config_sha256": digest}
+    for key in ("protected_extra_globs", "oracle_ignored_globs"):
+        given = raw.get(key, [])
+        if not _str_list(given):
+            raise StateError(f"config: {key} must be an array of strings")
+        extras[key] = given
+    if hardened:
+        for command in values["oracle_commands"]:
+            if any("{unit_test}" in arg and arg != "{unit_test}" for arg in command):
+                raise StateError("config: with hardened, {unit_test} must be a whole argument")
+        scratch = need("scratch_root", is_str, "a non-empty string")
+        scratch_path = pathlib.Path(scratch)
+        if not scratch_path.is_absolute():
+            scratch_path = control_root / scratch_path
+        scratch_path = pathlib.Path(os.path.normpath(scratch_path))
+        real_scratch, real_root = os.path.realpath(scratch_path), os.path.realpath(control_root)
+        if real_scratch == real_root or real_scratch.startswith(real_root + os.sep) or real_root.startswith(
+                real_scratch + os.sep):
+            raise StateError("config: scratch_root must be outside the controlling checkout")
+        extras["scratch_root"] = scratch_path
     return Config(path=path, state_dir=state_dir, control_root=control_root,
-                  loop_clone=pathlib.Path(os.path.normpath(clone)), **values, **envs)
+                  loop_clone=pathlib.Path(os.path.normpath(clone)), **values, **envs, **extras)
 
 
 def read_glob_file(path: pathlib.Path) -> list[str]:
@@ -374,6 +414,12 @@ def first_line(text: str) -> str:
         if line.strip():
             return line.strip()[:200]
     return "(no output)"
+
+
+def ran_by_name(pattern: str, test: str, output: str) -> bool:
+    """The one definition of "this test ran and passed by name": the configured pattern with
+    {unit_test} replaced by the escaped name, matched with MULTILINE so ^ and $ mean lines."""
+    return re.search(pattern.replace("{unit_test}", re.escape(test)), output, re.MULTILINE) is not None
 
 
 def subst(arg: str, mapping: dict[str, str]) -> str:

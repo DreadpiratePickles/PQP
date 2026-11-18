@@ -31,6 +31,7 @@ from __future__ import annotations
 import contextlib
 import os
 import pathlib
+import re
 import shutil
 import stat
 import tempfile
@@ -44,6 +45,12 @@ GIT_FLAGS = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
 GIT_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_LITERAL_PATHSPECS": "1", "GIT_TERMINAL_PROMPT": "0",
            "GIT_ALLOW_PROTOCOL": "file"}
 SPECIAL_MODES = ("120000", "160000")  # symlink, submodule
+_SKIP = r"(?:\s|/\*.*?\*/|//[^\n]*(?:\n|$))+"
+EXTERN_STD_RE = re.compile(r"\bextern" + _SKIP + r"crate" + _SKIP + r"std\b", re.DOTALL)
+INNER_ATTRIBUTE = "#!["
+TEST_FORBIDDEN = ((re.compile(r"\bstd\s*::\s*process\b"), "std::process"),
+                  (re.compile(r"\bprocess\s*::\s*(?:exit|abort)\b"), "process::exit or process::abort"),
+                  (re.compile(r"\blibc\b"), "libc"))
 CHUNK = 200
 BLOCKED_LIMIT = 4096
 ExecFn = Callable[..., CmdResult]  # (args, cwd, timeout_s=None, extra_env=None) -> CmdResult
@@ -64,6 +71,7 @@ class GitOps:
     def __init__(self, cfg: ls.Config, exec_fn: ExecFn) -> None:
         self.cfg = cfg
         self._exec = exec_fn
+        self._protected_globs: list[str] | None = None
 
     # The helper -----------------------------------------------------------
 
@@ -183,7 +191,38 @@ class GitOps:
     # Protection -----------------------------------------------------------
 
     def protected_globs(self) -> list[str]:
-        return ls.read_glob_file(self.cfg.state_dir / "protected_paths.txt")
+        """protected_paths.txt plus the configuration's protected_extra_globs, read once, before
+        the first worker starts (a worker that rewrites the file later changes nothing)."""
+        if self._protected_globs is None:
+            self._protected_globs = (ls.read_glob_file(self.cfg.state_dir / "protected_paths.txt")
+                                     + list(self.cfg.protected_extra_globs))
+        return list(self._protected_globs)
+
+    def source_problem(self, base: str, head: str) -> str | None:
+        """A tripwire (not a proof) against the plausible routes to std or to a forged test result:
+        in a file the worker added or modified, `extern crate std`, or an inner attribute `#![`
+        (those belong to the protected crate roots); in a new test crate (it links std), process
+        exit or abort and libc. Returns `<path>:<line>: <what>` or None."""
+        cfg = self.cfg
+        pglobs = self.protected_globs()
+        for status, _mode, path in sorted(self.changes(base, head), key=lambda change: change[2]):
+            if status == "D" or ls.matches_any(path, pglobs):
+                continue
+            text = self.git(cfg.control_root, "show", f"{head}:{path}")
+            hits: list[tuple[int, str]] = []
+            found = text.find(INNER_ATTRIBUTE)
+            if found >= 0:
+                hits.append((found, "an inner attribute `#![` belongs to the protected crate root"))
+            is_test = ls.matches_any(path, cfg.new_test_globs) and not ls.matches_any(path, cfg.mutable_globs)
+            if is_test:
+                hits += [(m.start(), f"`{name}` is not allowed in a new test file")
+                         for regex, name in TEST_FORBIDDEN for m in [regex.search(text)] if m]
+            else:
+                hits += [(m.start(), "`extern crate std` is not allowed") for m in [EXTERN_STD_RE.search(text)] if m]
+            if hits:
+                offset, what = min(hits)
+                return f"{path}:{text.count(chr(10), 0, offset) + 1}: {what}"
+        return None
 
     def _tree(self, ref: str) -> list[str]:
         out = self.git(self.cfg.control_root, "ls-tree", "-r", "--name-only", "-z", ref)

@@ -157,10 +157,19 @@ class Runner:
         return actual
 
     def _run_commands(self, commands: list[list[str]], mapping: dict[str, str], cwd: pathlib.Path,
-                      ran_pattern: str | None = None) -> Failure | None:
+                      ran_pattern: str | None = None, names: list[str] | None = None,
+                      env: dict[str, str] | None = None) -> Failure | None:
+        """Run `commands` in `cwd`. With `names`, a command that has `{unit_test}` as a whole
+        argument gets every name there (one call) and each name must be seen to run by name."""
         for template in commands:
-            args = [_subst(arg, mapping) for arg in template]
-            result = self._exec(args, cwd, self.cfg.iteration_timeout_s, self.cfg.oracle_env)
+            combined = names is not None and "{unit_test}" in template
+            args: list[str] = []
+            for arg in template:
+                if combined and arg == "{unit_test}":
+                    args.extend(names or [])
+                else:
+                    args.append(_subst(arg, mapping))
+            result = self._exec(args, cwd, self.cfg.iteration_timeout_s, env if env is not None else self.cfg.oracle_env)
             shown = " ".join(args)
             head = f"failing command: {shown}\nexit status: {result.returncode}\n"
             lines = "\n".join(result.output.splitlines()[:EVIDENCE_LINES]) + "\n"
@@ -169,22 +178,30 @@ class Runner:
             if result.returncode != 0:
                 return Failure(shown, _first_line(result.output), head + lines)
             if ran_pattern and any("{unit_test}" in arg for arg in template):
-                pattern = ran_pattern.replace("{unit_test}", re.escape(mapping["unit_test"]))
-                if not re.search(pattern, result.output):
-                    return Failure("unit test did not run", f"no output matches {pattern}",
-                                   f"unit test did not run\npattern: {pattern}\n" + head + lines)
+                for name in (names if combined else [mapping["unit_test"]]):
+                    if not ls.ran_by_name(ran_pattern, name, result.output):
+                        pattern = ran_pattern.replace("{unit_test}", re.escape(name))
+                        return Failure("unit test did not run", f"no output matches {pattern}",
+                                       f"unit test did not run\npattern: {pattern}\n" + head + lines)
         return None
 
     def _oracle(self, head: str, base: str, commands: list[list[str]], mapping: dict[str, str],
-                ran_pattern: str | None) -> Failure | None:
+                ran_pattern: str | None, names: list[str] | None = None) -> Failure | None:
         """Run `commands` on trusted copies; a protected path changed by them is a stop."""
         with self.git_ops.scratch(head, base) as tree:
-            failure = self._run_commands(commands, mapping, tree, ran_pattern)
+            failure = self._run_commands(commands, mapping, tree, ran_pattern, names)
             tampered = self.git_ops.tampered(tree, base)
         if tampered:
             reason = f"protected path changed during oracle: {tampered}"
             return Failure("protected path changed during oracle", tampered, reason + "\n", stop=reason)
         return failure
+
+    def _done_names(self, checklist: dict[str, Any], unit: dict[str, Any] | None) -> list[str]:
+        """The tests of every done unit of the milestone, then this unit's, each once."""
+        names = [u["test"] for u in checklist["units"] if u["status"] == "done"]
+        if unit is not None:
+            names.append(unit["test"])
+        return list(dict.fromkeys(names))
 
     # Worker ---------------------------------------------------------------
 
@@ -254,7 +271,8 @@ class Runner:
         return None, self._prompt(body)
 
     def _after_worker(self, milestone: str, unit: dict[str, Any], base: str, branch: str,
-                      timeout: Failure | None, state: dict[str, Any]) -> tuple[str, Failure | None]:
+                      timeout: Failure | None, state: dict[str, Any],
+                      checklist: dict[str, Any]) -> tuple[str, Failure | None]:
         """Everything of an iteration after the worker has stopped: BLOCKED.md from the file
         system, the fetch of the branch, the protected-path check, the oracle, the keep.
         Returns (commit, failure); the clone is deleted. The caller records the result."""
@@ -266,7 +284,7 @@ class Runner:
             return base, Failure("BLOCKED.md", reason, f"worker blocked\n{reason}\n",
                                  stop=f"worker blocked: {unit['id']}: {reason}", status="blocked")
         head, failure = self._collect(clone, branch, base, timeout)
-        return head, failure or self._judge(milestone, unit, base, head, state)
+        return head, failure or self._judge(milestone, unit, base, head, state, checklist)
 
     def _iterate(self, milestone: str, checklist: dict[str, Any], unit: dict[str, Any],
                  state: dict[str, Any]) -> None:
@@ -283,7 +301,7 @@ class Runner:
                 if result.timed_out:
                     timeout = Failure("worker timeout", f"no exit within {cfg.iteration_timeout_s}s",
                                       "worker timeout\n")
-                head, failure = self._after_worker(milestone, unit, base, branch, timeout, state)
+                head, failure = self._after_worker(milestone, unit, base, branch, timeout, state, checklist)
         finally:
             with contextlib.suppress(Stop):
                 self.git_ops.remove_clone(clone)
@@ -293,7 +311,7 @@ class Runner:
             raise Stop(failure.stop)
 
     def _judge(self, milestone: str, unit: dict[str, Any], base: str, head: str,
-               state: dict[str, Any]) -> Failure | None:
+               state: dict[str, Any], checklist: dict[str, Any]) -> Failure | None:
         """Protected-path check, oracle, keep: uses only the controlling repository's objects."""
         cfg, ops = self.cfg, self.git_ops
         try:
@@ -302,9 +320,13 @@ class Runner:
                 reason = f"protected path changed: {violations[0]}"
                 return Failure("protected path changed", violations[0],
                                reason + "\n" + "\n".join(violations) + "\n", stop=reason)
+            problem = ops.source_problem(base, head)
+            if problem:
+                return Failure("source-check", problem, f"source-check\n{problem}\n")
             mapping = {"milestone": milestone, "unit": unit["id"], "unit_test": unit["test"]}
+            names = self._done_names(checklist, unit) if cfg.hardened else None
             failure = self._oracle(head, base, cfg.oracle_commands + cfg.regression_commands,
-                                   mapping, cfg.unit_test_ran_pattern)
+                                   mapping, cfg.unit_test_ran_pattern, names)
             if failure is not None:
                 return failure
             if ops.run_git(cfg.control_root, "merge-base", "--is-ancestor", base, head).returncode != 0:
@@ -361,7 +383,7 @@ class Runner:
         kept = self._check_kept(milestone, state)
         unit = ls.next_unit(checklist)
         if all(u["status"] == "done" for u in checklist["units"]):
-            failure = self._final_oracle(milestone, kept)
+            failure = self._final_oracle(milestone, kept, checklist)
             if failure:
                 return "stop", failure.stop or f"oracle red on kept: {failure.command}: {failure.line}", None
             return "complete", "checklist empty", None
@@ -401,8 +423,15 @@ class Runner:
             state["elapsed_s"] = self._elapsed
             ls.save_run_state(state_path, state)
 
-    def _final_oracle(self, milestone: str, kept: str) -> Failure | None:
-        return self._oracle(kept, kept, self.cfg.regression_commands, {"milestone": milestone}, None)
+    def _final_oracle(self, milestone: str, kept: str, checklist: dict[str, Any]) -> Failure | None:
+        """The regression commands on `kept`; hardened, also every done test by exact name."""
+        cfg = self.cfg
+        if not cfg.hardened:
+            return self._oracle(kept, kept, cfg.regression_commands, {"milestone": milestone}, None)
+        names = self._done_names(checklist, None)
+        own = [c for c in cfg.oracle_commands if any("{unit_test}" in arg for arg in c)] if names else []
+        return self._oracle(kept, kept, own + cfg.regression_commands, {"milestone": milestone},
+                            cfg.unit_test_ran_pattern, names)
 
     # Status and baseline --------------------------------------------------
 
@@ -620,7 +649,7 @@ class Runner:
                               f"worker\niteration timeout\n{round(judge_start - start)}s passed, "
                               f"the limit is {cfg.iteration_timeout_s}s\n")
         try:
-            head, failure = self._after_worker(milestone, unit, base, branch, timeout, state)
+            head, failure = self._after_worker(milestone, unit, base, branch, timeout, state, checklist)
         finally:
             with contextlib.suppress(Stop):
                 self.git_ops.remove_clone(cfg.loop_clone)

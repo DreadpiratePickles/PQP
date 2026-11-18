@@ -80,7 +80,7 @@ def _ran_pattern(root: pathlib.Path) -> str:
 
 def _ran_and_passed(pattern: str, test: str, output: str) -> bool:
     exact = re.search(rf"^test {re.escape(test)} \.\.\. ok$", output, re.MULTILINE)
-    return exact is not None and re.search(pattern.replace("{unit_test}", re.escape(test)), output) is not None
+    return exact is not None and loop_state.ran_by_name(pattern, test, output)
 
 
 def run_done(root: pathlib.Path, cargo: str) -> int:
