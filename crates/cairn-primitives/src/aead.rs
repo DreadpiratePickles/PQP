@@ -33,15 +33,19 @@ pub fn try_seal(
     aad: &[u8],
     plaintext: &[u8],
 ) -> Result<Vec<u8>, PrimError> {
-    cipher(key)
-        .encrypt(
-            &Nonce::from(*nonce),
-            Payload {
-                msg: plaintext,
-                aad,
-            },
-        )
-        .map_err(|_| PrimError::InvalidLength)
+    seal_result(cipher(key).encrypt(
+        &Nonce::from(*nonce),
+        Payload {
+            msg: plaintext,
+            aad,
+        },
+    ))
+}
+
+/// Maps the library's seal result to ours: the error becomes [`PrimError::InvalidLength`]
+/// and never an empty or partial ciphertext. Used by [`try_seal`] and [`seal`].
+fn seal_result(result: Result<Vec<u8>, aes_gcm_siv::aead::Error>) -> Result<Vec<u8>, PrimError> {
+    result.map_err(|_| PrimError::InvalidLength)
 }
 
 /// Superseded by [`try_seal`]: returns an empty vector on failure, which a
@@ -70,4 +74,20 @@ pub fn open(
     cipher(key)
         .decrypt(&Nonce::from(*nonce), Payload { msg: sealed, aad })
         .map_err(|_| PrimError::AuthenticationFailed)
+}
+
+#[cfg(test)]
+mod seal_result_tests {
+    use super::*;
+
+    /// A library seal error must reach the caller as an error: the mutant that turns it into
+    /// `Ok(Vec::new())` (an empty ciphertext) fails this test.
+    #[test]
+    fn library_seal_error_is_an_error_and_never_empty_output() {
+        assert_eq!(
+            seal_result(Err(aes_gcm_siv::aead::Error)),
+            Err(PrimError::InvalidLength)
+        );
+        assert_eq!(seal_result(Ok(alloc::vec![1, 2, 3])), Ok(alloc::vec![1, 2, 3]));
+    }
 }

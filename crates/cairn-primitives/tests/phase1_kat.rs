@@ -708,10 +708,13 @@ fn try_seal_matches_rfc8452() {
     }
 }
 
+/// Through the public interface this asserts only that a successful `try_seal` returns
+/// `plaintext.len() + TAG_LEN` bytes (never fewer, so an empty vector cannot stand for a
+/// success). It cannot reach the error branch: the library fails only above 2^36 bytes. That
+/// branch, the mapping of a library seal error to `Err(InvalidLength)` and never to an empty
+/// `Ok`, is covered by the unit test `aead::seal_result_tests` inside the crate.
 #[test]
 fn try_seal_error_is_not_empty_output() {
-    // The old `seal` turned any failure into an empty Vec. `try_seal` returns a Result, and a
-    // success is never shorter than a tag, so an empty vector can no longer stand for failure.
     let key = SecretBytes::new([3u8; 32]);
     for len in [0usize, 1, 15, 16, 17, 1000] {
         let sealed = aead::try_seal(&key, &[1u8; 12], b"aad", &vec![9u8; len]).expect("seal");
