@@ -83,7 +83,7 @@ stops with a one-line message.
 
 Pairing is split into one file per scenario that share `pairing_lib.pvl`.
 A single file with all five scenarios was stopped unfinished after 400
-seconds; split, no run takes more than about 4 minutes (table below). A
+seconds; split, no run takes more than about 6 minutes (table below). A
 model file names its library on a line `(* LIB pairing_lib.pvl *)`, and the
 checker passes it to ProVerif as `-lib`. Query IDs that span files (P3, X_reach_pairing) match only if every
 sub-query in every file gives the expected result.
@@ -119,8 +119,30 @@ H2 and H2b are the specification's own controls; both must be false.
 ## Results of the last run
 
 `model/results.txt` is written by `make model` (one line per model file and
-query ID: results in order and seconds for the file) and is the record of the
-last clean run. The run it holds is described here once it has been made.
+query ID: results in order and seconds for the file). It is the record of
+the last clean run:
+
+- run on commit `71f9e33` (all model, checker and expected files as
+  committed there; nothing else changed), started 2026-11-18 01:05 UTC;
+- ProVerif 2.05, files run one after another on one core of an 8-core Mac;
+- `make model` exit 0, 1014 s in all; checker verdict MATCH.
+
+| File | Seconds |
+|---|---:|
+| `pairing_p1.pv` | 9.7 |
+| `pairing_p2a.pv` | 157.3 |
+| `pairing_p2b.pv` | 76.6 |
+| `pairing_p2c.pv` | 19.3 |
+| `pairing_p3_optical.pv` | 210.3 |
+| `pairing_p3_sas.pv` | 179.9 |
+| `pairing_p3_roles.pv` | 360.2 |
+| `messages.pv` | 0.2 |
+| `healing.pv` | 0.6 |
+
+ProVerif prints "Termination warning: Selecting an hypothesis matching the
+conclusion" for four pairing files (advice in case saturation does not stop;
+it did stop) and "identifier sid rebound" for `messages.pv` (a shadowed name).
+No other warning.
 
 ## What the results may be claimed to show
 
