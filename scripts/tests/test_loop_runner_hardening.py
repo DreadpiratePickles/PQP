@@ -38,7 +38,41 @@ mode_file = os.path.join(here, "h_oracle_mode.txt")
 mode = open(mode_file).read().strip() if os.path.exists(mode_file) else "green"
 if mode == "tamper":
     os.chmod("docs/spec.md", 0o644)
-    open("docs/spec.md", "w").write("tampered\\n")
+    open("docs/spec.md", "w").write("tampered\n")
+with open(os.path.join(here, "h_oracle_env.txt"), "a") as handle:
+    handle.write("%s|%s|%s\n" % (sys.argv[1], os.environ.get("CARGO_TARGET_DIR", ""), os.getcwd()))
+if mode == "newfile":
+    open("GNUmakefile", "w").write("all:\n")
+if mode == "stray":
+    open("src/stray.txt", "w").write("x")
+if mode == "ignored":
+    os.makedirs("target/debug", exist_ok=True)
+    open("target/debug/x", "w").write("x")
+if mode == "chmod":
+    os.chmod("docs/spec.md", 0o755)
+if mode == "symlink":
+    os.remove("tests/test_one.txt")
+    os.symlink("../docs/spec.md", "tests/test_one.txt")
+if mode == "deletegit":
+    os.remove(".git")
+    os.chmod("docs/spec.md", 0o644)
+    open("docs/spec.md", "w").write("tampered\n")
+if mode == "hide" and sys.argv[1] == "check":
+    import shutil, subprocess
+    tree = os.getcwd()
+    pristine = tree + "-pristine"
+    shutil.copytree(tree, pristine, ignore=shutil.ignore_patterns(".git"))
+    subprocess.run(["git", "init", "-q", pristine], check=True)
+    with open(os.path.join(pristine, ".git/objects/info/alternates"), "w") as handle:
+        handle.write(os.path.join(os.environ["H_CONTROL"], ".git", "objects") + "\n")
+    head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    subprocess.run(["git", "-C", pristine, "read-tree", head], check=True)
+    subprocess.run(["git", "-C", pristine, "config", "core.worktree", pristine], check=True)
+    subprocess.run(["git", "-C", pristine, "update-index", "-q", "--refresh"])
+    os.chmod("docs/spec.md", 0o644)
+    open("docs/spec.md", "w").write("tampered\n")
+    os.chmod(".git", 0o644)
+    open(".git", "w").write("gitdir: " + os.path.join(pristine, ".git") + "\n")
 with open(os.path.join(here, "h_oracle_calls.txt"), "a") as handle:
     handle.write(" ".join(sys.argv[1:]) + "\n")
 if sys.argv[1] == "check":
@@ -122,6 +156,10 @@ class HEnv(base.Env):
         )
         settings.update(self.h_changes)
         self.write_config(**settings)
+
+    def oracle_env_log(self):
+        path = self.tmp / "h_oracle_env.txt"
+        return [line.split("|") for line in path.read_text().splitlines()] if path.exists() else []
 
     def oracle_calls(self):
         path = self.tmp / "h_oracle_calls.txt"
@@ -595,6 +633,197 @@ class UniqueCloneTests(HardeningCase):
             self.assertNotIn(final, args[args.index("-C") + 1:args.index("-C") + 2] if "-C" in args else [])
         self.assertEqual(os.listdir(final), [], "the planted directory is untouched")
         self.assertEqual([p.name for p in env.tmp.glob("loop-clone-tmp-*")], [], "the unfinished clone is removed")
+
+
+class TamperCheckTests(HardeningCase):
+    """Tripwires: `tampered()` without git in the scratch tree, special modes, new files."""
+
+    def run_mode(self, mode, **changes):
+        env = self.henv(units=[unit("u1")], plan={"u1": {"files": good("test_u1")}},
+                        oracle_env={"H_CONTROL": "x"}, **changes)
+        env.configure(oracle_env={"H_CONTROL": str(env.repo)})
+        (env.tmp / "h_oracle_mode.txt").write_text(mode)
+        code, last, _ = env.run()
+        return env, code, last
+
+    def assert_tamper_stop(self, env, code, last, path):
+        self.assertEqual(code, 3, last)
+        self.assertTrue(last.startswith(f"protected path changed during oracle: {path}"), last)
+        self.assertEqual(env.kept(), env.baseline)
+        self.assertEqual(read_state(env)["stop"], last)
+        self.assertEqual(git(env.repo, "worktree", "list", "--porcelain").count("worktree "), 1,
+                         "no stale scratch worktree stays registered")
+
+    def test_rewritten_scratch_git_does_not_hide_a_change(self):
+        env, code, last = self.run_mode("hide")
+        self.assert_tamper_stop(env, code, last, "docs/spec.md")
+
+    def test_deleted_scratch_git_is_the_tamper_stop_not_a_failed_iteration(self):
+        env, code, last = self.run_mode("deletegit")
+        self.assert_tamper_stop(env, code, last, "docs/spec.md")
+
+    def test_mode_and_symlink_changes_of_a_protected_file_are_tampering(self):
+        env, code, last = self.run_mode("chmod")
+        self.assert_tamper_stop(env, code, last, "docs/spec.md")
+        env, code, last = self.run_mode("symlink")
+        self.assert_tamper_stop(env, code, last, "tests/test_one.txt")
+
+    def test_new_file_outside_the_mutable_globs_is_tampering_but_build_output_is_not(self):
+        env, code, last = self.run_mode("newfile")
+        self.assert_tamper_stop(env, code, last, "GNUmakefile")
+        for mode in ("stray", "ignored"):
+            env, code, last = self.run_mode(mode, oracle_ignored_globs=["target/**"])
+            self.assertEqual((code, last), (0, "checklist empty"), mode)
+
+    def test_an_exception_in_the_tamper_check_is_the_tamper_stop(self):
+        import unittest.mock
+        env = self.henv(units=[unit("u1")], plan={"u1": {"files": good("test_u1")}})
+        with unittest.mock.patch.object(loop_git.GitOps, "tampered", side_effect=OSError("boom")):
+            code, last, _ = env.run()
+        self.assertEqual(code, 3)
+        self.assertTrue(last.startswith("protected path changed during oracle: tamper check failed"), last)
+        self.assertEqual(read_state(env)["stop"], last)
+
+    def test_symlink_and_submodule_changes_are_violations(self):
+        # Removing SPECIAL_MODES from loop_git.violations makes the first two cases pass: a link
+        # in a mutable place would be kept.
+        worker = ("import subprocess, os\n"
+                  "def g(*a): subprocess.run(['git', *a], check=True, capture_output=True)\n"
+                  "mode = os.environ.get('H_KIND')\n"
+                  "if mode == 'link':\n"
+                  "    os.remove('src/impl.txt'); os.symlink('../docs/spec.md', 'src/impl.txt'); g('add', '-A')\n"
+                  "elif mode == 'newlink':\n"
+                  "    os.symlink('../docs/spec.md', 'src/new_link.txt'); g('add', '-A')\n"
+                  "else:\n"
+                  "    g('update-index', '--add', '--cacheinfo', '160000,' + '1' * 40 + ',src/sub')\n"
+                  "g('-c', 'user.name=W', '-c', 'user.email=w@example.invalid', 'commit', '-q', '-m', 'w')\n")
+        for kind in ("link", "newlink", "gitlink"):
+            with self.subTest(kind=kind):
+                env = self.henv(units=[unit("u1")], max_iterations_factor=1, max_iterations_extra=0)
+                (env.tmp / "kind_worker.py").write_text(worker)
+                env.configure(worker_command=[sys.executable, str(env.tmp / "kind_worker.py"), "{prompt}"],
+                              worker_env={"H_KIND": kind})
+                code, last, _ = env.run()
+                self.assertEqual(code, 3, last)
+                self.assertRegex(last, r"^protected path changed: src/(impl\.txt|new_link\.txt|sub)$")
+                self.assertEqual(env.kept(), env.baseline)
+
+
+class ScratchEnvironmentTests(HardeningCase):
+    """Tripwires: the scratch root, cargo configuration, CARGO_HOME, the final oracle's build cache."""
+
+    def test_scratch_tree_is_under_the_runner_owned_root(self):
+        env = self.henv(units=[unit("u1")], plan={"u1": {"files": good("test_u1")}})
+        code, last, _ = env.run()
+        self.assertEqual(code, 0, last)
+        root = os.path.realpath(env.tmp / "scratch")
+        for _name, _target, cwd in env.oracle_env_log():
+            self.assertTrue(os.path.realpath(cwd).startswith(root + os.sep), cwd)
+        self.assertEqual(os.listdir(root), [], "every scratch directory is removed")
+
+    def test_scratch_root_inside_the_controlling_checkout_is_refused(self):
+        env = self.henv(units=[unit("u1")])
+        env.configure(scratch_root=str(env.repo / "scratch"))
+        code, last, _ = main_cli(env, "check-config")
+        self.assertEqual(code, 3)
+        self.assertIn("scratch_root", last)
+
+    def test_cargo_config_in_an_ancestor_of_the_scratch_tree_is_refused(self):
+        env = self.henv(units=[unit("u1")], plan={"u1": {"files": good("test_u1")}})
+        (env.tmp / "scratch" / ".cargo").mkdir(parents=True)
+        (env.tmp / "scratch" / ".cargo" / "config.toml").write_text("[build]\n")
+        code, last, _ = env.run()
+        self.assertEqual(code, 3)
+        self.assertTrue(last.startswith("cargo config found: "), last)
+        self.assertIn(str(env.tmp / "scratch"), last.replace("/private", ""))
+        self.assertFalse(env.oracle_calls(), "no oracle command ran")
+        self.assertEqual(read_state(env)["stop"], last)
+        # the user's own CARGO_HOME is not refused
+        other = self.henv(units=[unit("u1")], plan={"u1": {"files": good("test_u1")}})
+        (other.tmp / "scratch" / ".cargo").mkdir(parents=True)
+        (other.tmp / "scratch" / ".cargo" / "config.toml").write_text("[build]\n")
+        other.configure(oracle_env={"CARGO_HOME": str(other.tmp / "scratch" / ".cargo")})
+        code, last, _ = other.run()
+        self.assertEqual((code, last), (0, "checklist empty"))
+
+    def test_cargo_home_config_change_is_a_security_stop(self):
+        env = self.henv(units=[unit("u1"), unit("u2")], plan={"u1": {"files": good("test_u1")},
+                                                              "u2": {"files": good("test_u2")}},
+                        max_iterations_factor=1, max_iterations_extra=1)
+        home = env.tmp / "chome"
+        home.mkdir()
+        (home / "config.toml").write_text("[term]\nverbose = false\n")
+        env.configure(oracle_env={"CARGO_HOME": str(home)})
+        code, info, _ = cli_json(env, "prepare")
+        self.assertEqual(code, 0, info)
+        self.assertRegex(read_state(env)["cargo_home_sha256"], r"^[0-9a-f]{64}$")
+        play_h(env, info)
+        code, result, _ = cli_json(env, "judge")
+        self.assertEqual(result["status"], "kept", result)
+        (home / "config.toml").write_text("[build]\nrustc-wrapper = '/tmp/evil'\n")
+        code, result, _ = cli_json(env, "prepare")
+        self.assertEqual((code, result["status"]), (3, "stopped"), result)
+        self.assertTrue(result["reason"].startswith("cargo home changed"), result)
+        self.assertTrue(read_state(env)["stop"].startswith("cargo home changed"))
+
+    def test_final_oracle_uses_a_fresh_build_cache_inside_the_scratch_root(self):
+        env = self.henv(units=[unit("u1")], plan={"u1": {"files": good("test_u1")}})
+        shared = str(env.tmp / "oracle-target")
+        env.configure(oracle_env={"CARGO_TARGET_DIR": shared})
+        code, last, _ = env.run()
+        self.assertEqual((code, last), (0, "checklist empty"))
+        log = env.oracle_env_log()
+        self.assertEqual([t for _n, t, _c in log[:2]], [shared, shared], "per iteration: the persistent cache")
+        final = [t for _n, t, _c in log[2:]]
+        self.assertEqual(len(final), 2)
+        for target in final:
+            self.assertNotEqual(target, shared)
+            self.assertTrue(os.path.realpath(target).startswith(os.path.realpath(env.tmp / "scratch") + os.sep), target)
+
+
+class GitEnvironmentTests(HardeningCase):
+    """Tripwire: a global git configuration cannot reach the runner's git commands."""
+
+    def test_every_runner_git_command_ignores_the_global_configuration(self):
+        self.assertEqual(loop_git.GIT_ENV["GIT_CONFIG_GLOBAL"], "/dev/null")
+        self.assertEqual(loop_git.GIT_ENV["GIT_CONFIG_SYSTEM"], "/dev/null")
+        env = self.henv(units=[unit("u1")], plan={"u1": {"files": good("test_u1")}})
+        seen = []
+
+        def recording(args, cwd, timeout_s, extra_env=None):
+            if args[0] == "git":
+                seen.append((list(args), dict(extra_env or {})))
+            return loop_state.real_run_command(args, cwd, timeout_s, extra_env)
+
+        runner = loop_runner.Runner(loop_state.load_config(env.config_path), run_command=recording,
+                                    out=lambda text: None)
+        self.assertEqual(runner.run(MILESTONE)[0], 0)
+        for args, extra in seen:
+            if "config" in args and "--get" in args:  # the identity is read with the global file visible
+                self.assertNotIn("GIT_CONFIG_GLOBAL", extra)
+            else:
+                self.assertEqual(extra.get("GIT_CONFIG_GLOBAL"), "/dev/null", args)
+                self.assertEqual(extra.get("GIT_CONFIG_SYSTEM"), "/dev/null", args)
+
+    def test_a_pack_objects_hook_in_the_global_configuration_does_not_run(self):
+        env = self.henv(units=[unit("u1")], plan={"u1": {"files": good("test_u1")}})
+        marker = env.tmp / "marker_hook"
+        hook = env.tmp / "hook.sh"
+        hook.write_text(f"#!/bin/sh\ntouch '{marker}'\nexec \"$@\"\n")
+        hook.chmod(0o755)
+        config = env.tmp / "global.gitconfig"
+        config.write_text(f"[uploadpack]\n\tpackObjectsHook = {hook}\n")
+        saved = os.environ.get("GIT_CONFIG_GLOBAL")
+        os.environ["GIT_CONFIG_GLOBAL"] = str(config)
+        try:
+            code, last, _ = env.run()
+        finally:
+            if saved is None:
+                del os.environ["GIT_CONFIG_GLOBAL"]
+            else:
+                os.environ["GIT_CONFIG_GLOBAL"] = saved
+        self.assertEqual(code, 0, last)
+        self.assertFalse(marker.exists(), "the global packObjectsHook ran inside the runner's fetch")
 
 
 if __name__ == "__main__":

@@ -29,6 +29,7 @@ code and so can write anywhere that user can.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import pathlib
 import re
@@ -42,8 +43,12 @@ from loop_state import CmdResult, GitFailure, Stop, first_line
 
 GIT_FLAGS = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
              "-c", "diff.external=", "-c", "protocol.file.allow=always"]
-GIT_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_LITERAL_PATHSPECS": "1", "GIT_TERMINAL_PROMPT": "0",
-           "GIT_ALLOW_PROTOCOL": "file", "GIT_OPTIONAL_LOCKS": "0"}
+GIT_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_SYSTEM": "/dev/null", "GIT_CONFIG_GLOBAL": "/dev/null",
+           "GIT_LITERAL_PATHSPECS": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "file",
+           "GIT_OPTIONAL_LOCKS": "0"}
+# Only the read of user.name / user.email sees the user's global file (to hand an identity to the
+# worker's clone); `git config --get` runs no configured command.
+GIT_ENV_IDENTITY = {key: value for key, value in GIT_ENV.items() if key != "GIT_CONFIG_GLOBAL"}
 SPECIAL_MODES = ("120000", "160000")  # symlink, submodule
 _SKIP = r"(?:\s|/\*.*?\*/|//[^\n]*(?:\n|$))+"
 EXTERN_STD_RE = re.compile(r"\bextern" + _SKIP + r"crate" + _SKIP + r"std\b", re.DOTALL)
@@ -62,8 +67,8 @@ def _within(inner: str, outer: str) -> bool:
 
 def _make_writable(func: Callable[[str], Any], path: str, _exc: Any) -> None:
     for target in (os.path.dirname(path) or ".", path):
-        with contextlib.suppress(OSError):
-            os.chmod(target, 0o700)
+        with contextlib.suppress(OSError, NotImplementedError):
+            os.chmod(target, 0o700, follow_symlinks=False)  # never through a link to an outside file
     func(path)
 
 
@@ -72,6 +77,7 @@ class GitOps:
         self.cfg = cfg
         self._exec = exec_fn
         self._protected_globs: list[str] | None = None
+        self.warn: Callable[[str], None] = lambda text: None
 
     # The helper -----------------------------------------------------------
 
@@ -194,7 +200,8 @@ class GitOps:
         self.git(clone, "remote", "remove", "origin")
         self.git(clone, "checkout", "-q", "-b", branch, sha)
         for key in ("user.name", "user.email"):
-            value = self.run_git(root, "config", "--get", key)
+            value = self._exec(["git", *GIT_FLAGS, "-C", str(root), "config", "--get", key], root, None,
+                               GIT_ENV_IDENTITY)
             if value.returncode == 0 and value.output.strip():
                 self.git(clone, "config", key, value.output.strip())
 
@@ -309,9 +316,15 @@ class GitOps:
     @contextlib.contextmanager
     def scratch(self, head: str, base: str) -> Iterator[pathlib.Path]:
         """A detached worktree of `head` (controlling repository) whose protected paths
-        come from `base` and are read-only."""
+        come from `base` and are read-only. It lives in the runner-owned `scratch_root` (outside
+        every directory the worker is told about). Git runs in it only here, before any code
+        under test has run; afterwards the directory is deleted by the runner and `worktree
+        prune` forgets it, so a rewritten `.git` of the tree is never used."""
         root = self.cfg.control_root
-        temp = pathlib.Path(tempfile.mkdtemp(prefix="cairn-oracle-"))
+        parent = self.cfg.scratch_root
+        if parent is not None:
+            parent.mkdir(parents=True, exist_ok=True)
+        temp = pathlib.Path(tempfile.mkdtemp(prefix="cairn-oracle-", dir=str(parent) if parent else None))
         tree = temp / "tree"
         try:
             self.git(root, "worktree", "add", "--detach", str(tree), head)
@@ -324,21 +337,78 @@ class GitOps:
                     target.chmod(target.stat().st_mode & ~0o222)
             yield tree
         finally:
-            self.run_git(root, "worktree", "remove", "--force", str(tree))
-            shutil.rmtree(temp, ignore_errors=True)
+            self._remove_scratch(temp)
+            pruned = self.run_git(root, "worktree", "prune")
+            if pruned.returncode != 0:
+                self.warn(f"git worktree prune failed: {first_line(pruned.output)}")
 
-    def tampered(self, tree: pathlib.Path, base: str) -> str | None:
-        """First protected path in `tree` that differs from `base` (or is missing), or a
-        new untracked, non-ignored file that matches a protected glob."""
-        paths = sorted(self.protected_set(base))
-        for start in range(0, len(paths), CHUNK):
-            out = self.git(tree, "diff", "--name-only", "-z", base, "--", *paths[start:start + CHUNK])
-            for path in out.split("\0"):
-                if path:
+    def _remove_scratch(self, temp: pathlib.Path) -> None:
+        try:
+            shutil.rmtree(temp, onerror=_make_writable)
+        except OSError as error:
+            self.warn(f"cannot delete the scratch directory {temp}: {error}")
+
+    def _listing(self, ref: str) -> dict[str, tuple[str, str]]:
+        """path -> (mode, object id) for every entry of `ref`, from the controlling repository."""
+        out = self.git(self.cfg.control_root, "ls-tree", "-r", "-z", "--full-tree", ref)
+        found = {}
+        for entry in out.split("\0"):
+            if entry:
+                meta, _, path = entry.partition("\t")
+                mode, _kind, oid = meta.split(" ")
+                found[path] = (mode, oid)
+        return found
+
+    @staticmethod
+    def _blob_id(data: bytes, like: str) -> str:
+        """git's blob id of `data`, in the hash algorithm of the id `like` (40 or 64 digits)."""
+        algorithm = hashlib.sha1 if len(like) == 40 else hashlib.sha256
+        return algorithm(b"blob %d\0" % len(data) + data).hexdigest()
+
+    def _protected_problem(self, tree: pathlib.Path, path: str, mode: str, oid: str) -> bool:
+        """True if `path` in `tree` differs from the kept commit (content, mode, link, missing)."""
+        current = tree
+        for part in path.split("/")[:-1]:
+            current = current / part
+            if not stat.S_ISDIR(os.lstat(current).st_mode):
+                return True
+        full = tree / path
+        info = os.lstat(full)
+        if mode == "120000":
+            return not stat.S_ISLNK(info.st_mode) or self._blob_id(os.readlink(full).encode(), oid) != oid
+        if mode == "160000":
+            return not stat.S_ISDIR(info.st_mode)
+        if not stat.S_ISREG(info.st_mode) or bool(info.st_mode & 0o111) != (mode == "100755"):
+            return True
+        fd = os.open(full, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as handle:
+            return self._blob_id(handle.read(), oid) != oid
+
+    def tampered(self, tree: pathlib.Path, base: str, head: str | None = None) -> str | None:
+        """First protected path in `tree` that differs from `base`, else the first file that is
+        in neither `base` nor `head`, is not under a mutable glob and is not configured build
+        output (oracle_ignored_globs). Runs no git in `tree` (its `.git` is the code under test's
+        to rewrite): hashes against the object ids listed from the controlling repository."""
+        cfg = self.cfg
+        kept = self._listing(base)
+        known = set(kept) | (set(self._listing(head)) if head and head != base else set())
+        globs = self.protected_globs() + cfg.test_globs
+        for path in sorted(p for p in kept if ls.matches_any(p, globs)):
+            try:
+                if self._protected_problem(tree, path, *kept[path]):
                     return path
-        globs = self.protected_globs() + self.cfg.test_globs
-        status = self.git(tree, "status", "--porcelain=v1", "-z", "--untracked-files=all")
-        for entry in status.split("\0"):
-            if entry.startswith("?? ") and ls.matches_any(entry[3:], globs):
-                return entry[3:]
+            except OSError:
+                return path
+        for dirpath, dirnames, filenames in os.walk(tree, followlinks=False):
+            relative = os.path.relpath(dirpath, tree)
+            if relative == ".":
+                dirnames[:] = [name for name in dirnames if name != ".git"]
+                filenames = [name for name in filenames if name != ".git"]
+            dirnames.sort()
+            for name in sorted(dirnames + filenames):
+                rel = name if relative == "." else f"{relative}/{name}"
+                if stat.S_ISDIR(os.lstat(os.path.join(dirpath, name)).st_mode) or rel in known:
+                    continue
+                if not ls.matches_any(rel, cfg.mutable_globs) and not ls.matches_any(rel, cfg.oracle_ignored_globs):
+                    return rel
         return None

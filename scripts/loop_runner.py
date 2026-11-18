@@ -106,6 +106,7 @@ class Runner:
         self.command_log: list[list[str]] = []
         self._elapsed = 0.0
         self.git_ops = GitOps(cfg, self._exec)
+        self.git_ops.warn = lambda text: self._err(f"warning: {text}")
 
     # Process helpers ------------------------------------------------------
 
@@ -174,7 +175,7 @@ class Runner:
                     args.extend(names or [])
                 else:
                     args.append(_subst(arg, mapping))
-            result = self._exec(args, cwd, self.cfg.iteration_timeout_s, env if env is not None else self.cfg.oracle_env)
+            result = self._exec(args, cwd, self.cfg.iteration_timeout_s, env if env is not None else self._oracle_env())
             paths = [str(cwd), os.path.realpath(cwd), str(cwd.parent), os.path.realpath(cwd.parent)]
             shown = ls.normalise_paths(" ".join(args), paths)
             head = f"failing command: {shown}\nexit status: {result.returncode}\n"
@@ -191,12 +192,70 @@ class Runner:
                                        f"unit test did not run\npattern: {pattern}\n" + head + lines)
         return None
 
+    def _cargo_home(self) -> pathlib.Path:
+        given = self.cfg.oracle_env.get("CARGO_HOME") or os.environ.get("CARGO_HOME")
+        return pathlib.Path(given) if given else pathlib.Path(os.path.expanduser("~")) / ".cargo"
+
+    def _cargo_config_problem(self, tree: pathlib.Path) -> str | None:
+        """A `.cargo/config` or `.cargo/config.toml` in `tree` or any directory above it, other
+        than in the user's CARGO_HOME: cargo would read it and it can name a test runner or a
+        compiler wrapper (code the code under test could have planted)."""
+        home = os.path.realpath(self._cargo_home())
+        current = pathlib.Path(os.path.realpath(tree))
+        for directory in [current, *current.parents]:
+            folder = directory / ".cargo"
+            if os.path.realpath(folder) == home:
+                continue
+            for name in ("config", "config.toml"):
+                if os.path.lexists(folder / name):
+                    return str(folder / name)
+        return None
+
+    def _cargo_home_digest(self) -> str:
+        home = self._cargo_home()
+        parts = [f"{name}:{ls.file_sha256(home / name) or 'absent'}" for name in ("config", "config.toml")]
+        return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+
+    def _check_cargo_home(self, milestone: str, state: dict[str, Any]) -> None:
+        """Hardened: record the SHA-256 of CARGO_HOME's config at the first call of a milestone
+        and stop (a security stop) when it changes."""
+        if not self.cfg.hardened:
+            return
+        digest = self._cargo_home_digest()
+        path = self._loop_dir(milestone) / "run_state.json"
+        if state.get("cargo_home_sha256") is None:
+            state["cargo_home_sha256"] = digest
+            ls.save_run_state(path, state)
+        elif state["cargo_home_sha256"] != digest:
+            reason = f"cargo home changed: {self._cargo_home()} configuration differs from the first call of {milestone}"
+            state["stop"] = reason
+            ls.save_run_state(path, state)
+            raise ls.SecurityStop(reason)
+
+    def _oracle_env(self, fresh_target_in: pathlib.Path | None = None) -> dict[str, str]:
+        """The oracle's environment: oracle_env, no bytecode files (a planted .pyc would run in
+        place of a restored script), and, for the final oracle, an empty build cache."""
+        env = {"PYTHONDONTWRITEBYTECODE": "1", **self.cfg.oracle_env}
+        if fresh_target_in is not None and "CARGO_TARGET_DIR" in env:
+            env["CARGO_TARGET_DIR"] = str(fresh_target_in / "target")
+        return env
+
     def _oracle(self, head: str, base: str, commands: list[list[str]], mapping: dict[str, str],
-                ran_pattern: str | None, names: list[str] | None = None) -> Failure | None:
+                ran_pattern: str | None, names: list[str] | None = None,
+                fresh_cache: bool = False) -> Failure | None:
         """Run `commands` on trusted copies; a protected path changed by them is a stop."""
         with self.git_ops.scratch(head, base) as tree:
-            failure = self._run_commands(commands, mapping, tree, ran_pattern, names)
-            tampered = self.git_ops.tampered(tree, base)
+            if self.cfg.hardened:
+                found = self._cargo_config_problem(tree)
+                if found:
+                    reason = f"cargo config found: {found}"
+                    return Failure("cargo config", found, reason + "\n", stop=reason, security=True)
+            env = self._oracle_env(tree.parent if fresh_cache else None)
+            failure = self._run_commands(commands, mapping, tree, ran_pattern, names, env)
+            try:
+                tampered = self.git_ops.tampered(tree, base, head)
+            except Exception as error:  # the check could not be made: that is the tamper stop
+                tampered = f"tamper check failed: {type(error).__name__}: {error}"
         if tampered:
             reason = f"protected path changed during oracle: {tampered}"
             return Failure("protected path changed during oracle", tampered, reason + "\n", stop=reason,
@@ -434,6 +493,7 @@ class Runner:
             ls.save_run_state(state_path, state)
         if state.get("stop"):
             raise Stop(str(state["stop"]))
+        self._check_cargo_home(milestone, state)
         base_elapsed, began = float(state["elapsed_s"]), self._clock()
         self._out(f"results: {self._loop_dir(milestone) / 'results.tsv'}")
         try:
@@ -456,7 +516,7 @@ class Runner:
         names = self._done_names(checklist, None)
         own = [c for c in cfg.oracle_commands if any("{unit_test}" in arg for arg in c)] if names else []
         return self._oracle(kept, kept, own + cfg.regression_commands, {"milestone": milestone},
-                            cfg.unit_test_ran_pattern, names)
+                            cfg.unit_test_ran_pattern, names, fresh_cache=True)
 
     # Status and baseline --------------------------------------------------
 
@@ -497,7 +557,7 @@ class Runner:
                                                     cfg.unit_test_ran_pattern) is None
                     regression_green = self._run_commands(cfg.regression_commands,
                                                           {"milestone": milestone}, tree) is None
-                    tampered = ops.tampered(tree, base)
+                    tampered = ops.tampered(tree, base, head)
                 if tampered:
                     failure = Failure("protected path changed during oracle", tampered, "")
         except GitFailure as error:
@@ -607,6 +667,7 @@ class Runner:
             ls.save_run_state(state_path, state)
         if state.get("stop"):
             raise Stop(str(state["stop"]))
+        self._check_cargo_home(milestone, state)
         self._elapsed = float(state["elapsed_s"])
         kind, reason, unit = self._decide(milestone, checklist, state)
         if kind == "complete":
@@ -688,6 +749,7 @@ class Runner:
         changed = self._integrity_changes(pending.get("integrity"))
         if changed:
             return self._integrity_stop(milestone, checklist, unit, state, pending, clone, changed)
+        self._check_cargo_home(milestone, state)
         self._check_manifest()
         self._prepare(milestone, checklist)
         judge_start = self._epoch()
