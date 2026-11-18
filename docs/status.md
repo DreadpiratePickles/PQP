@@ -31,7 +31,7 @@ Plan: `docs/superpowers/plans/2026-11-18-cairn-phase1-protocol-core.md` (20 task
 |---|---|
 | Specification revision 5 ratified | Closed by the merge of pull request 1 |
 | Incremental ML-KEM library spike (specification section 10.1) | Done. `libcrux-ml-kem` 0.0.11 builds without the standard library for the bare-metal target and passes NIST ACVP vectors and a cross-check against RustCrypto `ml-kem` (`spikes/incremental-mlkem/RESULT.md`). Finding: the header hash the library carries is `SHA3-256(ek_vector || ek_seed)`, not the order the specification and the Braid text state; a revision 6 must correct it before any Braid code (plan Task 1). One licence decision is open (`libloading`, ISC, on a build path that is never built for the target). |
-| FrodoKEM-1344 without the standard library | Spike done (`spikes/frodo-nostd/RESULT.md`): a five-file patch of the pinned crate builds for the bare-metal target and passes the known-answer record; about 130 KB of heap per operation on the host. Options and a recommendation are in `decisions.md`; the choice is the owner's. |
+| FrodoKEM-1344 without the standard library | Spike done (`spikes/frodo-nostd/RESULT.md`): a five-file patch of the pinned crate builds for the bare-metal target and passes the known-answer record; about 130 KB of heap per operation on the host. The owner chose option 1 on 2026-11-18: FrodoKEM stays on the node through the patched copy (`decisions.md`). |
 | Role-mixed pairing models, longer budget | Re-run with a three-hour budget per file: P2a, P2b and P3 in both modes hold with each device in both roles, checker verdict MATCH, 23 minutes in all. Results in `model/results_roles.txt` and `model/README.md` ("Role-mixed runs"). Attempts against attacker devices remain single-orientation. |
 | Mechanical protection stronger than the hash manifest | Planned as Task 2 (runner-side check of protected paths and an oracle run on trusted copies); nothing built yet. |
 | Reticulum profile cannot be simulated | Planned as Task 4: profiles without a LoRa PHY are simulated without the 255-byte limit and without airtime. |
@@ -40,7 +40,7 @@ Found while planning, not in the Phase 0 list: pairing needs Ed25519 and ML-DSA-
 
 ## Before Phase 1 starts
 
-The owner's decisions, listed in the plan's Task 0: the FrodoKEM option; approval of a specification revision 6 for the header hash; the licence scope for `libcrux-ml-kem`; the signature libraries; the execution approach and the loop's budget; and, carried from Phase 0, a static FrodoKEM key per device.
+The owner's decisions, listed in the plan's Task 0 (the FrodoKEM option is decided; the others have provisional rulings in `decisions.md` that he may reverse): approval of a specification revision 6 for the header hash; the licence scope for `libcrux-ml-kem`; the signature libraries; the execution approach and the loop's budget; and, carried from Phase 0, a static FrodoKEM key per device.
 
 ## How to check
 
