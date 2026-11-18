@@ -7,11 +7,26 @@ healing (§9 classical ratchet, §10 ML-KEM Braid). Run it with `make model`.
 ## Specification revision
 
 The model was written against revision 2 of the specification (SHA-256
-`43cc01056ddf23110707d8dbf61217871bb83df7f0fe9c77a23ba4eb57cafcb1`) and then
-checked against the frozen revision 4 (commit `000dcf2`, SHA-256
-`362afc08a2de94d3c55cb86d732a2ef455cef91d84625e50a66521c5de615ceb`). The
-statements of P1 to P3 (§6.6), M1 and M2 (§7.7) and H1a, H1b, H2 and H2b
-(§10.6) are the same in both revisions.
+`43cc01056ddf23110707d8dbf61217871bb83df7f0fe9c77a23ba4eb57cafcb1`), checked
+against revision 4 (commit `000dcf2`, SHA-256
+`362afc08a2de94d3c55cb86d732a2ef455cef91d84625e50a66521c5de615ceb`), and its
+query statements are those of **revision 5** (commit `69c80d4`, SHA-256
+`7dabdba89f5b9027a43c025f38df182abec2756a2fbcef8e68c3397ef007a5d9`).
+
+Revision 5 changed wording only, after this model's first results:
+
+- P2c (§6.6) now claims secrecy only for an RK0 that the honest I and the
+  honest R derived together. That is what query P2c checks. The revision 4
+  statement (each party's RK0 is secret) is false; it is recorded as finding
+  F1 in `stages/03_verify/output/model_findings.md` and kept in every run as
+  the control `X_P2c_plain`, expected false.
+- P2a and P2b begin "In optical mode"; the model checks them in optical mode.
+- M1, H1a and H1b say the key and nonce of an entry are secret and the tag is
+  public. The model queries secrecy of the whole entry, from which key, nonce
+  and tag are one-way functions, and sends the tag in clear.
+
+Between revisions 2 and 4 the statements of P1 to P3 (§6.6), M1 and M2
+(§7.7) and H1a, H1b, H2 and H2b (§10.6) did not change.
 
 Where revision 3 changed the steps, the model follows revision 3 and 4, not
 revision 2:
@@ -57,12 +72,14 @@ stops with a one-line message.
 | `pairing_p1.pv` | scenario S_P1 | P1, X_reach_pairing |
 | `pairing_p2a.pv` | scenario S_P2a | P2a, X_reach_pairing |
 | `pairing_p2b.pv` | scenario S_P2b | P2b, X_reach_pairing |
-| `pairing_p2c.pv` | scenario S_P2c | P2c, X_reach_pairing |
+| `pairing_p2c.pv` | scenario S_P2c | P2c, X_reach_pairing, X_P2c_plain |
 | `pairing_p3_optical.pv` | scenario S_H, optical mode | P3, X_reach_pairing |
 | `pairing_p3_sas.pv` | scenario S_H, sas mode | P3, X_reach_pairing |
+| `pairing_p3_roles.pv` | scenario S_H, optical mode, each device in both roles | P3, X_reach_pairing |
 | `messages.pv` | §7.1 to §7.5, §7.7, §9.1 epoch 0 | M1, M2, X_M1_lazy, X_reach_messages |
 | `healing.pv` | §9.1, §9.2, §10.1 to §10.6 | H1a, H1b, H2, H2b, X_reach_healing |
-| `expected.json` | the expected result of every query ID | |
+| `expected.json` | per query ID: the expected result and how many sub-queries each file has | |
+| `results.txt` | written by `make model`: one line per file and query ID with results and seconds | |
 
 Pairing is split into one file per scenario that share `pairing_lib.pvl`.
 A single file with all five scenarios was stopped unfinished after 400
@@ -72,8 +89,11 @@ checker passes it to ProVerif as `-lib`. Query IDs that span files (P3, X_reach_
 sub-query in every file gives the expected result.
 
 `scripts/check_model.py run` runs ProVerif on each file in turn, writes the
-run log to `target/model/run.log`, and compares every result with
-`expected.json`. Each query in a model is preceded by a comment
+run log to `target/model/run.log` and the results to `model/results.txt`, and
+compares every result with `expected.json`. Each entry there has the form
+`{"expect": true|false, "count": {"<file>.pv": n}}`; a missing, unreadable,
+failed or timed-out model file, or a file whose number of sub-queries for an
+ID differs from `count`, is a finding and makes `make model` fail. Each query in a model is preceded by a comment
 `(* QUERY <ID> *)` and a one-line plain statement; an ID that labels several
 sub-queries matches only if all of them give the expected result.
 "cannot be proved" never matches, whatever is expected. All queries of a file
@@ -87,6 +107,8 @@ queries:
   checks, expected **false** (`not event(...)` is false means the event is
   reachable). They show that the honest runs the secrecy and agreement
   queries talk about actually happen, so that a "true" is not vacuous.
+- `X_P2c_plain` is the revision 4 statement of P2c (each party's own RK0
+  with its intended peer is secret). It must be false: finding F1.
 - `X_M1_lazy` is a control for M1: the same reveal plus the block key of the
   target's block, which a careless implementation would still hold. It must
   be false (the attacker derives the entry), showing that M1's reveal is
@@ -96,24 +118,64 @@ H2 and H2b are the specification's own controls; both must be false.
 
 ## Results of the last run
 
-`make model` on 2026-11-17 (ProVerif 2.05, one core of an 8-core Mac),
-exit 0, 638 s in all. Times are the checker's per-file wall clock.
+`model/results.txt` is written by `make model` (one line per model file and
+query ID: results in order and seconds for the file) and is the record of the
+last clean run. The run it holds is described here once it has been made.
 
-| File | Time | Results |
-|---|---:|---|
-| `pairing_p1.pv` | 4.8 s | P1 true (2 of 2); X_reach_pairing false (2 of 2) |
-| `pairing_p2a.pv` | 157.3 s | P2a true (2 of 2); X_reach_pairing false (2 of 2) |
-| `pairing_p2b.pv` | 76.5 s | P2b true (2 of 2); X_reach_pairing false (2 of 2) |
-| `pairing_p2c.pv` | 9.3 s | P2c true; X_reach_pairing false |
-| `pairing_p3_optical.pv` | 210.2 s | P3 true (2 of 2); X_reach_pairing false |
-| `pairing_p3_sas.pv` | 179.5 s | P3 true (2 of 2); X_reach_pairing false |
-| `messages.pv` | 0.2 s | M1 true; M2 true; X_M1_lazy false; X_reach_messages false (2 of 2) |
-| `healing.pv` | 0.2 s | H1a true (2 of 2); H1b true (2 of 2); H2 false; H2b false; X_reach_healing false (4 of 4) |
+## What the results may be claimed to show
 
-ProVerif prints a "Termination warning: Selecting an hypothesis matching
-the conclusion" for `pairing_p2a.pv` and both P3 files (it is advice in case
-saturation does not stop; it did stop), and "identifier sid rebound" for
-`messages.pv` (a shadowed name, harmless). No other warning.
+One sentence per query ID, with its bounds. A "true" is a ProVerif proof
+for the symbolic model described below, for unboundedly many sessions,
+under perfect cryptography; nothing more.
+
+- **P1.** In optical mode, with every key-exchange secret broken but `os`
+  secret, the RK0 that each honest device computes in a run where it
+  received its intended peer's key is secret, with each device in both roles
+  and no attempts with attacker devices.
+- **P2a.** In optical mode, with `os` known and every family broken except
+  X25519 (modelled as a KEM), the RK0 each honest device computes with its
+  intended peer is secret; A is always initiator, no attacker devices.
+- **P2b.** As P2a with ML-KEM the only sound family.
+- **P2c.** In optical mode, with `os` known and every family broken except
+  FrodoKEM, an RK0 that the honest I and the honest R derived together in
+  one attempt is secret (matched session, revision 5 wording); each device
+  plays both roles. Per-party secrecy is false (`X_P2c_plain`, finding F1).
+- **P3.** Injective agreement on mode, th, fp_I, fp_R and RK0, both ways
+  (Done of I to R's Pending save; R's promotion to Done of I), checked for
+  every in-person attempt whatever key arrived, against an attacker who also
+  holds every ML-KEM and FrodoKEM secret:
+  - in optical mode with attempts of A (initiator) and B (responder) with
+    attacker devices (`pairing_p3_optical.pv`);
+  - in optical mode with each device in both roles, in-person attempts only
+    (`pairing_p3_roles.pv`);
+  - in sas mode with the comparison as an authentic channel, in-person
+    attempts only, A always initiator (`pairing_p3_sas.pv`).
+  Promotion is "R accepts the hello"; the 20-bit SAS bound is not shown.
+- **M1.** In classical epoch 0, for six target frames within three blocks of
+  two entries (five i2r positions and one r2i), the accepted frame's message
+  entry, and so its key and nonce, stays secret when both full states (a
+  superset of the §7.7 list) are revealed after acceptance; the tag is sent
+  in clear.
+- **M2.** In classical epoch 0, every DATA frame a party delivers was sent by
+  the peer in the same session with the same direction, position, type, tag
+  and plaintext, and is delivered at most once (injective), with tag
+  collisions and power-loss ordering out of the model.
+- **H1a.** For one schedule (I is the ek sender of the single Braid epoch 1,
+  which begins after the reveal; I absorbs it in classical epoch 1; R starts
+  epoch 2), with the absorb queue not modelled (one key), the first i2r
+  message entry of epochs 1 and 2, in both parties' views, is secret against
+  an attacker who got both full states at t, holds every X25519 secret,
+  cannot inject or modify frames until a party has completed the Braid
+  epoch, and may inject freely after that.
+- **H1b.** As H1a for the r2i direction.
+- **H2, H2b.** Controls: the model finds the attack with no healing epoch
+  after the reveal (H2) and with an absorbed epoch that began before the
+  reveal (H2b). They are evidence that the model can express the attack, not
+  claims.
+- **X_P2c_plain.** Control recording finding F1: per-party secrecy in the P2c
+  scenario is false. Not a claim.
+- **X_M1_lazy, X_reach_\*.** Sanity checks: the M1 reveal is strong enough to
+  matter, and every event a query talks about is reachable. Not claims.
 
 ## Modelling conventions
 
@@ -191,7 +253,11 @@ These are stated weakenings. Each one narrows what a "true" means.
 - Certificates (§5) are abstracted: a device certificate is its X-Wing key,
   the attacker may present any key it likes, and the phone's expiry verdict
   (PEER_OK) is always accept. The two honest devices of a scenario know each
-  other's key, and agreement is claimed only for runs with that key.
+  other's key. Secrecy (P1, P2a, P2b) is claimed for the RK0 a device
+  computes in a run where it received its intended peer's key. Agreement (P3)
+  is checked for every in-person attempt of scenario H, whatever key
+  arrived, so a run that reaches Done or promotion with a different
+  fingerprint is a counterexample.
 - Every attempt draws its randomness when it starts (`new` moved to the top
   of each role). A fresh value drawn earlier is the same fresh value.
 
@@ -200,14 +266,14 @@ These are stated weakenings. Each one narrows what a "true" means.
 - Unbounded sessions: unboundedly many in-person attempts between the two
   honest devices of each scenario.
 - P3 in optical mode (`pairing_p3_optical.pv`) also has unboundedly many
-  optical attempts of each honest device with an attacker device, for which
-  the attacker knows `os`.
-- P3 in sas mode (`pairing_p3_sas.pv`) has honest sas attempts only, **without
-  attempts against attacker devices**: with them, saturation did not finish
-  in 5 minutes. This is a bound on the sas result: it does not cover an
-  attacker who also runs sas pairings with the same two devices under its own
-  identity. Attempts of the honest devices with an attacker device are
-  covered in optical mode.
+  optical attempts of each honest device (A as initiator, B as responder)
+  with an attacker device, for which the attacker knows `os`.
+- P3 in sas mode (`pairing_p3_sas.pv`) has in-person sas attempts only,
+  **without attempts against attacker devices**: with them, saturation did
+  not finish in 5 minutes. This is a bound on the sas result: it does not
+  cover an attacker who also runs sas pairings with the same two devices
+  under its own identity. Attempts of the honest devices with an attacker
+  device are covered in optical mode only.
 - P1 and the P2 queries are checked in optical mode only, and without
   attempts against attacker devices. sas mode differs only in the os
   component, which P2 already gives to the attacker, and in the SAS
@@ -223,6 +289,18 @@ These are stated weakenings. Each one narrows what a "true" means.
   P1, P2a and P2b are shown unilaterally: each party's RK0 is secret.
 - P3's promotion is "the first frame from I that R accepts" (the hello
   under `hello_key(RK0)`), not the whole §7 receive path.
+- Role confusion and reflection (§6.3). In `pairing_p1.pv`,
+  `pairing_p2c.pv` and `pairing_p3_roles.pv`, each honest device plays both
+  roles in separate in-person attempts with the same static keys (A as
+  initiator towards B, and B as initiator towards A). **Bound:** in
+  `pairing_p2a.pv`, `pairing_p2b.pv`, `pairing_p3_optical.pv` and
+  `pairing_p3_sas.pv`, A is always the initiator and B the responder, and
+  attempts with attacker devices are never role-mixed. With both roles,
+  one-off runs (5 in parallel, not part of `make model`) gave: P2a true in
+  1359 s, P3 optical with attacker devices true in 1427 s, P3 sas true in
+  1240 s, and P2b unfinished after 1500 s. Those are over the 10-minute run
+  budget, so `make model` keeps the single-orientation files and adds
+  `pairing_p3_roles.pv`.
 - The flight-4-loss run (I Failed, R Pending, never promoted) is in the
   model: R records Pending and may never be promoted, and P3 holds with no
   Done of I matching that run. The model's R sends nothing under a Pending
@@ -257,19 +335,25 @@ These are stated weakenings. Each one narrows what a "true" means.
   before t.
 - The reveal at time t is one full state of each party (§7.7 list), in
   phase 1. From t the attacker holds every X25519 secret (each new ratchet
-  secret is output) and is **passive**: frames go through a table, so it may
-  drop, delay, reorder and replay, but never inject or modify, as §10.6
-  conditions H1a and H1b. Injection after the epoch completed is not
-  modelled.
+  secret is output). Until a party has completed Braid epoch 1, it reads
+  frames only from a table of honest frames, so the attacker may drop, delay,
+  reorder and replay but not inject or modify, as §10.6 conditions H1a and
+  H1b. Once a party has completed the epoch (I: K_pq(1) confirmed and ACK(CT2)
+  sent; R: ACK(CT2) received), it reads from the attacker's channel, so the
+  attacker may inject any frame from then on. Secrecy is claimed for the
+  entries of both parties' views of epochs 1 and 2.
 - One schedule: I is the ek sender of Braid epoch 1, the epoch completes, I
   proposes classical epoch 1 with absorb = 1 (cadence (b)), and R proposes
   epoch 2 with absorb = 0. The schedule where R is the ek sender, and later
   Braid epochs, are not modelled; by the symmetry of §10 they would be the
   mirror image.
-- The §9.1 absorb flag is modelled as the one-byte flag in DATA_RK, and the
-  absorb queue as holding the one key K_pq(1); `e_abs` appears in the step's
-  ctx exactly as §9.1 writes it, read from the queue head, not as a free
-  epoch number.
+- **Stated weakening (§10.6 modelling note):** the §9.1 absorb flag is
+  modelled as the one-byte flag in DATA_RK, but the absorb **queue is not
+  modelled**: there is one Braid epoch, so the queue only ever holds K_pq(1),
+  and the step names (E1, K_pq(1)) directly. Oldest-first popping, a queue of
+  two or more keys, and a flag that refers to the wrong queue entry are not
+  exercised. A two-entry queue needs a second Braid epoch (with its own ek
+  sender and state machine run); it was not built in this round.
 - Secrecy is checked for the first message entry of each chain of epochs 1
   and 2 (H1a: i2r, H1b: r2i); every other entry of those chains is a hash of
   the same chain key.
@@ -287,7 +371,8 @@ These are stated weakenings. Each one narrows what a "true" means.
   §5, and the chunk layer (§11).
 - Certificates, revocation and the identity layer (§5), and the controller
   link's own security, which is a precondition.
-- Healing under an active attacker after t, healing schedules other than
-  the one above, and more than one Braid epoch.
+- Healing when the attacker injects or modifies frames before a party has
+  completed the Braid epoch, healing schedules other than the one above,
+  more than one Braid epoch, and the absorb queue with more than one key.
 - Messages beyond 3 blocks of 2 entries per direction, and classical epochs
   other than 0 in `messages.pv`.

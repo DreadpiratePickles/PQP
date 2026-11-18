@@ -58,7 +58,10 @@ const S_H1, S_H2, S_H2b: bitstring.
 (* The network between t and the completion of the epoch: the attacker reads,
    drops, delays, reorders and replays, but injects and modifies nothing
    (§10.6). Honest frames go into this table and to the attacker; a party
-   reads only what an honest party sent. *)
+   reads only what an honest party sent. Once a party has completed the
+   epoch (I: K_pq(1) confirmed and ACK(CT2) sent; R: ACK(CT2) received), it
+   reads from the attacker's channel c, so injection is allowed from then on
+   (scenarios H1 and H2b). *)
 table net(bitstring, bitstring).    (* scenario, frame *)
 
 (* Reachability: each party reaches the end of its schedule. *)
@@ -173,8 +176,9 @@ let HealI(scn: bitstring, rk_pair: bitstring, X0: G, sec_i2r_1: bitstring, sec_r
     insert net(scn, (DATA_RK_T, exp(g, x1), ABSORB1)); out(c, (DATA_RK_T, exp(g, x1), ABSORB1));
     out(c, senc(first_entry(ck_i2r(s1)), sec_i2r_1));
     out(c, senc(first_entry(ck_r2i(s1)), sec_r2i_1));
-    (* §9.2 Wait (cs = 1, R's turn): RX_P(1, X2, a) from R; the queue is empty, so a = 0 *)
-    get net(=scn, (=DATA_RK_T, X2: G, =ABSORB0)) in
+    (* §9.2 Wait (cs = 1, R's turn): RX_P(1, X2, a) from R; the queue is empty, so a = 0.
+       The epoch is complete for I: this frame may come from the attacker. *)
+    in(c, (=DATA_RK_T, X2: G, =ABSORB0));
     let s2 = step(C2, rk_of(s1), exp(X2, x1), X2, exp(g, x1), ABSORB0, ZERO, ZERO) in
     out(c, senc(first_entry(ck_i2r(s2)), sec_i2r_2));
     out(c, senc(first_entry(ck_r2i(s2)), sec_r2i_2));
@@ -183,7 +187,8 @@ let HealI(scn: bitstring, rk_pair: bitstring, X0: G, sec_i2r_1: bitstring, sec_r
 
 (* ======================= R: ek receiver of Braid epoch 1 ======================= *)
 
-let HealR(scn: bitstring, rk_pair: bitstring, x0: bitstring) =
+let HealR(scn: bitstring, rk_pair: bitstring, x0: bitstring, sec_i2r_1: bitstring,
+          sec_r2i_1: bitstring, sec_i2r_2: bitstring, sec_r2i_2: bitstring) =
   let s0 = hexpand(rk_pair, L_classical_root) in
   let au0 = kdf_auth_init(hexpand(rk_pair, L_braid_init)) in
   let X0 = exp(g, x0) in
@@ -213,15 +218,23 @@ let HealR(scn: bitstring, rk_pair: bitstring, x0: bitstring) =
     let ct2 = ict2(r1, ek) in
     insert net(scn, (CT2_T, ct2, mac(au1, (L_mac_ct, E1, (ct1, ct2)))));
     out(c, (CT2_T, ct2, mac(au1, (L_mac_ct, E1, (ct1, ct2)))));
+    (* §10.3 A(CT2,e): ACK(CT2) received, K_pq(1) confirmed: the epoch is
+       complete for R, and from here frames may come from the attacker *)
+    get net(=scn, (=ACK_CT2_T)) in
     (* §9.2 Wait, RX_P(0, X1, 1): the queue is non-empty, pop (E1, K_pq(1)),
        compute S_1, erase x_0 *)
-    get net(=scn, (=DATA_RK_T, X1: G, =ABSORB1)) in
+    in(c, (=DATA_RK_T, X1: G, =ABSORB1));
     let s1 = step(C1, rk_of(s0), exp(X1, x0), X1, X0, ABSORB1, E1, k1) in
+    (* R's own view of epoch 1: its entries are claimed secret too *)
+    out(c, senc(first_entry(ck_i2r(s1)), sec_i2r_1));
+    out(c, senc(first_entry(ck_r2i(s1)), sec_r2i_1));
     (* §9.2 Turn (cs = 1), SEND with cadence (a): propose epoch 2, absorb = 0 *)
     new x2: bitstring;
     out(c, x2);
     let s2 = step(C2, rk_of(s1), exp(X1, x2), exp(g, x2), X1, ABSORB0, ZERO, ZERO) in
-    insert net(scn, (DATA_RK_T, exp(g, x2), ABSORB0)); out(c, (DATA_RK_T, exp(g, x2), ABSORB0));
+    out(c, (DATA_RK_T, exp(g, x2), ABSORB0));
+    out(c, senc(first_entry(ck_i2r(s2)), sec_i2r_2));
+    out(c, senc(first_entry(ck_r2i(s2)), sec_r2i_2));
     event ReachR(scn)
   ).
 
@@ -236,7 +249,7 @@ let Scenario(scn: bitstring, sec_i2r_1: bitstring, sec_r2i_1: bitstring,
   out(c, exp(g, x0));
   out(c, x0);                       (* every X25519 secret *)
   HealI(scn, rk_pair, exp(g, x0), sec_i2r_1, sec_r2i_1, sec_i2r_2, sec_r2i_2)
-  | HealR(scn, rk_pair, x0).
+  | HealR(scn, rk_pair, x0, sec_i2r_1, sec_r2i_1, sec_i2r_2, sec_r2i_2).
 
 process
     Scenario(S_H1, SEC_H1a_1, SEC_H1b_1, SEC_H1a_2, SEC_H1b_2)

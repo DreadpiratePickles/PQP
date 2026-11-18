@@ -149,6 +149,8 @@ const ROGUE: bitstring.
 
 (* RK0 stand-ins: out(c, senc(RK0, SEC)) makes SEC derivable iff RK0 is. *)
 free SEC_P1_I, SEC_P1_R, SEC_P2a_I, SEC_P2a_R, SEC_P2b_I, SEC_P2b_R, SEC_P2c: bitstring [private].
+(* Control for P2c: each party's RK0 with its intended peer, per party. *)
+free SEC_P2c_plain_I, SEC_P2c_plain_R: bitstring [private].
 free NO_SEC: bitstring.  (* where a scenario makes no secrecy claim *)
 
 (* Selection hints (not axioms; they change only the order of ProVerif's
@@ -238,9 +240,12 @@ let Initiator(scn: bitstring, honest_attempt: bool, mode: bitstring,
   let rk0 = root(mode, fpI, fpR, th, os, ss_sr, ct_sr, pkR, ss_si, ct_si, pkI,
                  ss_ee, ct_ee, epk_xw, ss_1024, ct_1024, epk_1024, ss_fr, ct_fr, epk_fr) in
   let hon = honest_attempt && pkR = pkHR in
-  let hon_p3 = hon && scn = S_H in
+  (* P3 ghost flag: any in-person attempt of scenario H, whatever key arrived,
+     so a run that ends with a different fp_R is still checked. *)
+  let hon_p3 = honest_attempt && scn = S_H in
   (* ghost outputs for the secrecy queries *)
   (if hon && scn <> S_H && scn <> S_P2c then event Keyed(scn, ROLE_I); out(c, senc(rk0, secI))) |
+  (if hon && scn = S_P2c then out(c, senc(rk0, SEC_P2c_plain_I))) |
   (if hon && scn = S_P2c then
      get r_roots(=scn, =rk0) in event Keyed(scn, ROLE_BOTH); out(c, senc(rk0, SEC_P2c))) |
   (
@@ -313,10 +318,11 @@ let Responder(scn: bitstring, honest_attempt: bool, mode: bitstring,
   let rk0 = root(mode, fp(pkI), fpR, th, os, ss_sr, ct_sr, pkR, ss_si, ct_si, pkI,
                  ss_ee, ct_ee, epk_xw, ss_1024, ct_1024, epk_1024, ss_fr, ct_fr, epk_fr) in
   let hon = honest_attempt && pkI = pkHI in
-  let hon_p3 = hon && scn = S_H in
+  let hon_p3 = honest_attempt && scn = S_H in
   (* ghost outputs for the secrecy queries *)
   (if hon && scn <> S_H && scn <> S_P2c then event Keyed(scn, ROLE_R); out(c, senc(rk0, secR))) |
   (if hon && scn = S_P2c then insert r_roots(scn, rk0)) |
+  (if hon && scn = S_P2c then out(c, senc(rk0, SEC_P2c_plain_R))) |
   (
   let k_conf = hexpand(rk0, L_confirm_key) in
   if conf_I = hmac(k_conf, (L_confirm_i, th)) then
@@ -336,30 +342,43 @@ let Responder(scn: bitstring, honest_attempt: bool, mode: bitstring,
 
 (* ======================= Scenarios ======================= *)
 
-(* One scenario: two honest devices A (initiator) and B (responder) with
-   static X-Wing keys; unbounded in-person attempts between them in the
-   scenario's modes (fresh os and a fresh authentic user channel per
-   attempt); and unbounded attempts of each against an attacker device, for
-   which the attacker knows os and is the other user. *)
-let Scenario(scn: bitstring, with_optical: bool, with_sas: bool, with_rogue: bool,
+(* The attempts of one orientation: device (mI, xI) as initiator with
+   intended peer pkR, device (mR, xR) as responder with intended peer pkI.
+   Unboundedly many in-person attempts in the scenario's modes (fresh os and
+   a fresh attempt id each), and, with with_rogue, unboundedly many attempts
+   of each device in its role with an attacker device, for which the attacker
+   knows os and is the other user. *)
+let Attempts(scn: bitstring, with_optical: bool, with_sas: bool, with_rogue: bool,
+             mI: bitstring, xI: bitstring, pkI: bitstring,
+             mR: bitstring, xR: bitstring, pkR: bitstring,
              secI: bitstring, secR: bitstring) =
+  (if with_optical then
+   ! new os: bitstring; new aid: bitstring;
+     (out(c, leak_os(scn, os))) |
+     Initiator(scn, true, OPTICAL, mI, xI, pkR, os, aid, secI) |
+     Responder(scn, true, OPTICAL, mR, xR, pkI, os, aid, secR)) |
+  (if with_sas then
+   ! new aid: bitstring;
+     Initiator(scn, true, SAS, mI, xI, pkR, ZERO, aid, secI) |
+     Responder(scn, true, SAS, mR, xR, pkI, ZERO, aid, secR)) |
+  (if with_rogue && with_optical then
+   (! new os: bitstring; out(c, os); Initiator(scn, false, OPTICAL, mI, xI, pkR, os, ROGUE, NO_SEC)) |
+   (! new os: bitstring; out(c, os); Responder(scn, false, OPTICAL, mR, xR, pkI, os, ROGUE, NO_SEC))) |
+  (if with_rogue && with_sas then
+   (! Initiator(scn, false, SAS, mI, xI, pkR, ZERO, ROGUE, NO_SEC)) |
+   (! Responder(scn, false, SAS, mR, xR, pkI, ZERO, ROGUE, NO_SEC))).
+
+(* One scenario: two honest devices A and B with static X-Wing keys. A is
+   the initiator and B the responder; with with_reverse, also in-person
+   attempts with B the initiator and A the responder (§6.3: role confusion
+   and reflection). Attempts with attacker devices (with_rogue) are in the
+   first orientation only. *)
+let Scenario(scn: bitstring, with_optical: bool, with_sas: bool, with_rogue: bool,
+             with_reverse: bool, secI: bitstring, secR: bitstring) =
   new mA: bitstring; new xA: bitstring; new mB: bitstring; new xB: bitstring;
   let pkA = xw_pk(mlkem_pk(mA), exp(g, xA)) in
   let pkB = xw_pk(mlkem_pk(mB), exp(g, xB)) in
   out(c, (pkA, pkB));
-  (if with_optical then
-   ! new os: bitstring; new aid: bitstring;
-     (out(c, leak_os(scn, os))) |
-     Initiator(scn, true, OPTICAL, mA, xA, pkB, os, aid, secI) |
-     Responder(scn, true, OPTICAL, mB, xB, pkA, os, aid, secR)) |
-  (if with_sas then
-   ! new aid: bitstring;
-     Initiator(scn, true, SAS, mA, xA, pkB, ZERO, aid, secI) |
-     Responder(scn, true, SAS, mB, xB, pkA, ZERO, aid, secR)) |
-  (if with_rogue && with_optical then
-   (! new os: bitstring; out(c, os); Initiator(scn, false, OPTICAL, mA, xA, pkB, os, ROGUE, NO_SEC)) |
-   (! new os: bitstring; out(c, os); Responder(scn, false, OPTICAL, mB, xB, pkA, os, ROGUE, NO_SEC))) |
-  (if with_rogue && with_sas then
-   (! Initiator(scn, false, SAS, mA, xA, pkB, ZERO, ROGUE, NO_SEC)) |
-   (! Responder(scn, false, SAS, mB, xB, pkA, ZERO, ROGUE, NO_SEC))).
-
+  Attempts(scn, with_optical, with_sas, with_rogue, mA, xA, pkA, mB, xB, pkB, secI, secR) |
+  (if with_reverse then
+   Attempts(scn, with_optical, with_sas, false, mB, xB, pkB, mA, xA, pkA, secI, secR)).

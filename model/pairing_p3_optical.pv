@@ -14,4 +14,4 @@ query m: bitstring, th: bitstring, fi: bitstring, fr: bitstring, k: bitstring;
   event(RPromoted(true, OPTICAL, th, fi, fr, k)).
 
 process
-    Scenario(S_H, true, false, true, NO_SEC, NO_SEC)
+    Scenario(S_H, true, false, true, false, NO_SEC, NO_SEC)

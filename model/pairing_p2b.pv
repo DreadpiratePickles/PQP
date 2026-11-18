@@ -17,4 +17,4 @@ query
   event(Keyed(S_P2b, ROLE_R)).
 
 process
-    Scenario(S_P2b, true, false, false, SEC_P2b_I, SEC_P2b_R)
+    Scenario(S_P2b, true, false, false, false, SEC_P2b_I, SEC_P2b_R)

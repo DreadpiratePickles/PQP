@@ -2,15 +2,16 @@
 
 Usage:
   python3.11 scripts/check_model.py run [--proverif PATH] [--log PATH] [--timeout-s N]
-                                        <expected.json> <model.pv>...
+                                        [--results PATH] <expected.json> <model.pv>...
   python3.11 scripts/check_model.py check <expected.json> <run.log>
 
 `run` runs ProVerif on each model file in turn and writes a run log; `check`
 re-checks a run log written earlier. The run log has one section per model:
 
   == MODEL <path>
-  == QUERY <ID>        one line per `query` declaration, in source order
+  == QUERY <ID>        one line per query, in source order
   <ProVerif's output for that file>
+  == ERROR <path>: <reason>   if the file could not be read or run to the end
 
 In the model source, every query (a `query` declaration, or one part of a
 declaration whose parts are separated by `;`) is preceded by a comment
@@ -21,6 +22,11 @@ Results are paired with IDs in order. "cannot be proved" is never a match.
 A model may name one ProVerif library, on a line `(* LIB <file.pvl> *)` with
 the path relative to the model's directory; it is passed as `-lib`. IDs are
 read from the model file only, so queries belong in the model, not the library.
+
+expected.json maps each ID to {"expect": true|false, "count": {"<file>.pv": n}}:
+the expected result and, per model file (by file name), how many sub-queries
+carry that ID. A missing file, a different count, an ERROR line or a file
+not listed for an ID that it carries is a finding.
 
 Prints one line per finding and exits 1 if there is any, 0 if every query in
 expected.json was reported with the expected result. Exit 2 is a usage error.
@@ -38,6 +44,8 @@ import time
 
 MODEL_PREFIX = "== MODEL "
 QUERY_PREFIX = "== QUERY "
+ERROR_PREFIX = "== ERROR "
+TIME_PREFIX = "== SECONDS "
 QUERY_COMMENT_RE = re.compile(r"^\s*\(\*\s*QUERY\s+([A-Za-z0-9_]+)\s*\*\)\s*$")
 LIB_COMMENT_RE = re.compile(r"^\s*\(\*\s*LIB\s+(\S+\.pvl)\s*\*\)\s*$")
 ID_RE = re.compile(r"^[A-Za-z0-9_]+$")
@@ -119,6 +127,8 @@ def _sections(output_text: str) -> list[tuple[str, list[str], list[str]]]:
             started = True
         elif line.startswith(QUERY_PREFIX) or line.strip() == QUERY_PREFIX.strip():
             ids.append(line[len(QUERY_PREFIX):].strip())
+        elif line.startswith(ERROR_PREFIX) or line.startswith(TIME_PREFIX):
+            continue
         else:
             body.append(line)
     if started or ids or body:
@@ -126,10 +136,28 @@ def _sections(output_text: str) -> list[tuple[str, list[str], list[str]]]:
     return sections
 
 
-def compare(output_text: str, expected: dict[str, bool]) -> list[str]:
-    """Findings, one string each, comparing a run log with the expected table."""
+def _file_name(name: str) -> str:
+    return name.replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def _expectation(value: object) -> tuple[bool, dict[str, int] | None]:
+    """(expected result, per-file sub-query counts or None) from one expected entry."""
+    if isinstance(value, dict):
+        return bool(value.get("expect")), value.get("count")
+    return bool(value), None
+
+
+def compare(output_text: str, expected: dict[str, object]) -> list[str]:
+    """Findings, one string each, comparing a run log with the expected table.
+
+    An expected value is either a bool or {"expect": bool, "count": {file: n}}.
+    """
     findings: list[str] = []
     reported: dict[str, list[tuple[str, str]]] = {}
+    counts: dict[str, dict[str, int]] = {}
+    for line in output_text.splitlines():
+        if line.startswith(ERROR_PREFIX):
+            findings.append(f"model error: {line[len(ERROR_PREFIX):].strip()}")
     for name, ids, body in _sections(output_text):
         results = _results(body)
         for index, query_id in enumerate(ids):
@@ -140,12 +168,21 @@ def compare(output_text: str, expected: dict[str, bool]) -> list[str]:
             if result is None:
                 findings.append(f"{query_id}: no ProVerif result for query {index + 1} of {name}")
             reported.setdefault(query_id, []).append((name, result or UNKNOWN))
+            per_file = counts.setdefault(query_id, {})
+            per_file[_file_name(name)] = per_file.get(_file_name(name), 0) + 1
         if len(results) > len(ids):
             findings.append(f"{name}: {len(results)} ProVerif results but {len(ids)} QUERY IDs; "
                             "pairing by order is unsafe")
-    for query_id, want in expected.items():
+    for query_id, value in expected.items():
+        want, want_counts = _expectation(value)
         got = reported.get(query_id)
         want_text = TRUE if want else FALSE
+        if want_counts is not None:
+            have = counts.get(query_id, {})
+            for file_name in sorted(set(want_counts) | set(have)):
+                if want_counts.get(file_name, 0) != have.get(file_name, 0):
+                    findings.append(f"{query_id}: {have.get(file_name, 0)} sub-queries in {file_name}, "
+                                    f"expected.json records {want_counts.get(file_name, 0)}")
         if not got:
             findings.append(f"{query_id}: missing from the ProVerif output (expected {want_text})")
             continue
@@ -169,8 +206,29 @@ def compare(output_text: str, expected: dict[str, bool]) -> list[str]:
     return findings
 
 
-def load_expected(path: pathlib.Path) -> tuple[dict[str, bool] | None, str]:
-    """Read expected.json: an object mapping query IDs to true or false."""
+def results_table(output_text: str) -> str:
+    """One line per model file and query ID: file, ID, results in order, seconds."""
+    seconds: dict[str, str] = {}
+    for line in output_text.splitlines():
+        if line.startswith(TIME_PREFIX):
+            parts = line[len(TIME_PREFIX):].split()
+            if len(parts) == 2:
+                seconds[_file_name(parts[0])] = parts[1]
+    lines: list[str] = []
+    for name, ids, body in _sections(output_text):
+        results = _results(body)
+        file_name = _file_name(name)
+        by_id: dict[str, list[str]] = {}
+        for index, query_id in enumerate(ids):
+            by_id.setdefault(query_id, []).append(results[index] if index < len(results) else "missing")
+        for query_id, states in by_id.items():
+            joined = ",".join(state.replace(" ", "_") for state in states)
+            lines.append(f"{file_name} {query_id} {joined} {seconds.get(file_name, '-')} s")
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
+def load_expected(path: pathlib.Path) -> tuple[dict[str, dict] | None, str]:
+    """Read expected.json: {ID: {"expect": bool, "count": {"<file>.pv": n >= 1}}}."""
     try:
         data = json.loads(path.read_bytes().decode("utf-8"))
     except (OSError, UnicodeDecodeError, ValueError) as error:
@@ -178,8 +236,17 @@ def load_expected(path: pathlib.Path) -> tuple[dict[str, bool] | None, str]:
     if not isinstance(data, dict) or not data:
         return None, f"{path}: expected results must be a non-empty JSON object"
     for key, value in data.items():
-        if not ID_RE.match(key) or not isinstance(value, bool):
-            return None, f"{path}: entry {key!r} must map a query ID to true or false"
+        shape = (f"{path}: entry {key!r} must be {{\"expect\": true|false, "
+                 "\"count\": {\"<file>.pv\": n}} with n >= 1")
+        if not ID_RE.match(key) or not isinstance(value, dict) or set(value) != {"expect", "count"}:
+            return None, shape
+        count = value["count"]
+        if not isinstance(value["expect"], bool) or not isinstance(count, dict) or not count:
+            return None, shape
+        for file_name, n in count.items():
+            if not isinstance(file_name, str) or not file_name.endswith(".pv") \
+                    or type(n) is not int or n < 1:
+                return None, shape
     return data, ""
 
 
@@ -200,13 +267,13 @@ def run_models(proverif: str, models: list[pathlib.Path], timeout_s: int) -> tup
         try:
             source = model.read_bytes().decode("utf-8")
         except (OSError, UnicodeDecodeError) as error:
-            notes.append(f"{model}: cannot read model: {error}")
+            log.append(f"{ERROR_PREFIX}{model}: cannot read model: {error}")
             continue
         log.extend(f"{QUERY_PREFIX}{query_id}" for query_id in query_ids(source))
         try:
             command = proverif_command(proverif, model, source)
         except ValueError as error:
-            notes.append(str(error))
+            log.append(f"{ERROR_PREFIX}{error}")
             continue
         started = time.monotonic()
         try:
@@ -214,15 +281,23 @@ def run_models(proverif: str, models: list[pathlib.Path], timeout_s: int) -> tup
                                   errors="replace", timeout=timeout_s, check=False)
             output = done.stdout + done.stderr
             if done.returncode != 0:
-                notes.append(f"{model}: ProVerif exited with status {done.returncode}")
+                error_line = f"{model}: ProVerif exited with status {done.returncode}"
+            elif SUMMARY_MARK not in output:
+                error_line = f"{model}: ProVerif output has no verification summary"
+            else:
+                error_line = ""
         except subprocess.TimeoutExpired:
             output = ""
-            notes.append(f"{model}: ProVerif exceeded {timeout_s} s and was stopped")
+            error_line = f"{model}: ProVerif exceeded {timeout_s} s and was stopped"
         except OSError as error:
             output = ""
-            notes.append(f"{model}: cannot run ProVerif: {error}")
-        notes.append(f"{model}: {time.monotonic() - started:.1f} s")
+            error_line = f"{model}: cannot run ProVerif: {error}"
+        seconds = time.monotonic() - started
+        notes.append(f"{model}: {seconds:.1f} s")
         log.append(output)
+        if error_line:
+            log.append(f"{ERROR_PREFIX}{error_line}")
+        log.append(f"{TIME_PREFIX}{model} {seconds:.1f}")
     return "\n".join(log) + "\n", notes
 
 
@@ -249,7 +324,7 @@ def main(argv: list[str]) -> int:
         return _report(compare(text, expected))
     if argv and argv[0] == "run":
         options = {"--proverif": "proverif", "--log": "target/model/run.log",
-                   "--timeout-s": str(DEFAULT_TIMEOUT_S)}
+                   "--timeout-s": str(DEFAULT_TIMEOUT_S), "--results": ""}
         rest = argv[1:]
         while len(rest) >= 2 and rest[0] in options:
             options[rest[0]] = rest[1]
@@ -273,9 +348,21 @@ def main(argv: list[str]) -> int:
             notes.append(f"run log: {log_path}")
         except OSError as error:
             notes.append(f"{log_path}: cannot write run log: {error.strerror}")
+        findings = compare(text, expected)
+        if options["--results"]:
+            results_path = pathlib.Path(options["--results"])
+            header = ("# Written by scripts/check_model.py run; one line per model file and query ID:\n"
+                      "# file, ID, ProVerif results in order, seconds for the file.\n"
+                      f"# checker verdict: {'MATCH' if not findings else 'MISMATCH (' + str(len(findings)) + ' findings)'}\n")
+            try:
+                results_path.parent.mkdir(parents=True, exist_ok=True)
+                results_path.write_text(header + results_table(text), encoding="utf-8")
+                notes.append(f"results: {results_path}")
+            except OSError as error:
+                notes.append(f"{results_path}: cannot write results: {error.strerror}")
         for note in notes:
             print(note)
-        return _report(compare(text, expected))
+        return _report(findings)
     print(__doc__)
     return 2
 

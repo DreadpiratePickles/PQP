@@ -16,8 +16,8 @@ verify:
 # every machine; see model/README.md for how to install it.
 PROVERIF ?= proverif
 MODELS = model/pairing_p1.pv model/pairing_p2a.pv model/pairing_p2b.pv model/pairing_p2c.pv \
-         model/pairing_p3_optical.pv model/pairing_p3_sas.pv model/messages.pv model/healing.pv
+         model/pairing_p3_optical.pv model/pairing_p3_sas.pv model/pairing_p3_roles.pv model/messages.pv model/healing.pv
 
 model:
 	@command -v "$(PROVERIF)" >/dev/null 2>&1 || { echo "model: ProVerif not found ('$(PROVERIF)'); install it as model/README.md says, or run make model PROVERIF=/path/to/proverif"; exit 1; }
-	python3.11 scripts/check_model.py run --proverif "$(PROVERIF)" --log target/model/run.log model/expected.json $(MODELS)
+	python3.11 scripts/check_model.py run --proverif "$(PROVERIF)" --log target/model/run.log --results model/results.txt model/expected.json $(MODELS)

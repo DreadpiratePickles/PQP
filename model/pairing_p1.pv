@@ -17,4 +17,4 @@ query
   event(Keyed(S_P1, ROLE_R)).
 
 process
-    Scenario(S_P1, true, false, false, SEC_P1_I, SEC_P1_R)
+    Scenario(S_P1, true, false, false, true, SEC_P1_I, SEC_P1_R)
