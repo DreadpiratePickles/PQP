@@ -1,5 +1,7 @@
 [workspace]
 members = ["crates/*"]
+# Third-party code: not a member, so workspace lints do not apply to it (vendor/README.md).
+exclude = ["vendor/frodo-kem-rs-nostd"]
 resolver = "2"
 
 [workspace.package]
