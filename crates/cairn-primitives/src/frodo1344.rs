@@ -8,14 +8,8 @@
 //! function that returns it. Public keys and ciphertexts are `Vec<u8>` (21,520 and 21,696
 //! bytes) so they do not sit on the stack of a small device.
 //!
-//! No message accessor exists:
-//!
-//! ```compile_fail,E0425
-//! // `decaps_message` does not exist.
-//! let _ = cairn_primitives::frodo1344::decaps_message;
-//! ```
-//!
-//! and `decaps` yields a bare 32-byte secret, not a pair:
+//! `decaps` yields a bare 32-byte secret, not a pair (the test `frodo_wrapper_exposes_no_message`
+//! also pins its type):
 //!
 //! ```compile_fail,E0308
 //! use cairn_primitives::frodo1344::{decaps, DecapsKey};
@@ -23,10 +17,17 @@
 //!     let (_secret, _message) = decaps(dk, ct).unwrap();
 //! }
 //! ```
+//!
+//! and the library key inside `DecapsKey` is private:
+//!
+//! ```compile_fail,E0616
+//! use cairn_primitives::frodo1344::DecapsKey;
+//! fn inner(dk: &DecapsKey) { let _ = &dk.0; }
+//! ```
 
 use crate::{Entropy, PrimError, SecretBytes};
 use alloc::vec::Vec;
-use frodo_kem_rs::{Algorithm, AlgorithmParams, DecryptionKey};
+use frodo_kem_rs::{Algorithm, AlgorithmParams, DecryptionKey, EncryptionKey};
 use zeroize::Zeroize;
 
 const ALG: Algorithm = Algorithm::FrodoKem1344Shake;
@@ -108,12 +109,23 @@ pub fn encaps_derand(
     pk: &[u8],
     seed: &SecretBytes<ENCAPS_SEED_LEN>,
 ) -> Result<(Vec<u8>, SecretBytes<32>), PrimError> {
+    let ek = check_pk(pk)?;
+    encaps_to(&ek, seed)
+}
+
+/// The length and encoding checks on a public key, done before any entropy is drawn.
+fn check_pk(pk: &[u8]) -> Result<EncryptionKey, PrimError> {
     if pk.len() != PK_LEN {
         return Err(PrimError::InvalidLength);
     }
-    let ek = ALG
-        .encryption_key_from_bytes(pk)
-        .map_err(|_| PrimError::InvalidPublicKey)?;
+    ALG.encryption_key_from_bytes(pk)
+        .map_err(|_| PrimError::InvalidPublicKey)
+}
+
+fn encaps_to(
+    ek: &EncryptionKey,
+    seed: &SecretBytes<ENCAPS_SEED_LEN>,
+) -> Result<(Vec<u8>, SecretBytes<32>), PrimError> {
     let (message, salt) = seed
         .expose()
         .split_first_chunk::<MESSAGE_LEN>()
@@ -128,11 +140,12 @@ pub fn encaps_derand(
     Ok((ct.value().to_vec(), SecretBytes::new(secret)))
 }
 
-/// Encapsulates to `pk`, drawing the message and salt from `e`.
+/// Encapsulates to `pk`, drawing the message and salt from `e`. The key is checked first.
 ///
 /// # Errors
 /// As [`encaps_derand`]; [`PrimError::Entropy`] when `e` fails.
 pub fn encaps(pk: &[u8], e: &mut impl Entropy) -> Result<(Vec<u8>, SecretBytes<32>), PrimError> {
+    let ek = check_pk(pk)?;
     let mut raw = [0u8; ENCAPS_SEED_LEN];
     if let Err(err) = e.fill(&mut raw) {
         raw.zeroize();
@@ -140,7 +153,7 @@ pub fn encaps(pk: &[u8], e: &mut impl Entropy) -> Result<(Vec<u8>, SecretBytes<3
     }
     let seed = SecretBytes::new(raw);
     raw.zeroize();
-    encaps_derand(pk, &seed)
+    encaps_to(&ek, &seed)
 }
 
 /// Decapsulates `ct` and returns the shared secret only; the decrypted message is wiped.
