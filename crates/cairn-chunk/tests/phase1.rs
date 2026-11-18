@@ -72,14 +72,8 @@ fn chunk_at_invalid_index_is_error() {
     assert_eq!(chunker.chunk_at(255), Err(ChunkError::BadHeader));
 }
 
-/// The rebuild-failure case cannot be reached through the public API (a valid
-/// header and `k` distinct chunks always rebuild), so this test lives in
-/// `src/lib.rs` as a unit test of the same name.
-#[test]
-fn chunk_error_internal_exists_and_is_distinct() {
-    assert_ne!(ChunkError::Internal, ChunkError::InconsistentHeader);
-    assert_ne!(ChunkError::Internal, ChunkError::BadHeader);
-}
+// `rebuild_failure_is_internal_not_inconsistent_header` is a unit test in
+// `src/lib.rs`: the failure is not reachable through the public API.
 
 /// Headers a hostile sender might produce: k up to 70, any index, payload 1 to
 /// 250, object length up to just over k * payload. At least half must get past

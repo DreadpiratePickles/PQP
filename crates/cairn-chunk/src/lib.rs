@@ -186,8 +186,6 @@ pub struct Reassembler {
     completed: [u16; COMPLETED_MEMORY],
     completed_len: usize,
     completed_next: usize,
-    /// Code matrix of the last `k` rebuilt, reused while `k` stays the same.
-    code_cache: Option<(u8, ReedSolomon)>,
 }
 
 impl Reassembler {
@@ -198,7 +196,6 @@ impl Reassembler {
             completed: [0; COMPLETED_MEMORY],
             completed_len: 0,
             completed_next: 0,
-            code_cache: None,
         }
     }
 
@@ -262,13 +259,12 @@ impl Reassembler {
         }
         let done = self.pending.swap_remove(slot);
         let object_id = done.object_id;
-        let rs = match self.code_cache.take() {
-            Some((k, rs)) if k == done.k => rs,
-            _ => rs_for(done.k)?,
-        };
-        let result = rebuild(done, &rs);
-        self.code_cache = Some((header.k, rs));
-        let object = result?;
+        // A fresh `ReedSolomon` per rebuild, dropped when it returns. The library
+        // keeps every decode matrix it builds in a per-instance cache of up to 254
+        // entries (one per distinct erasure pattern); keeping the instance between
+        // pushes would let hostile chunk patterns grow memory past the stated bound.
+        let rs = rs_for(done.k)?;
+        let object = rebuild(done, &rs)?;
         self.remember_completed(object_id);
         Ok(Some((object_id, object)))
     }

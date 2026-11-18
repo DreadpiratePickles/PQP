@@ -125,9 +125,12 @@ fn send_checked_refuses_oversize() {
 /// Frames per seed in the statistical tests. With 32 seeds the pooled sample is
 /// 32 * 20_000 = 640_000 frames. The pooled-loss standard deviation for an
 /// independent 40% model is sqrt(0.4 * 0.6 / 640_000) = 0.00061; for a burst model
-/// runs of mean length 4 inflate the variance by well under 20x, so the standard
-/// deviation is below 0.003. The tolerance of 0.01 (1 percentage point) is therefore
-/// more than 3 standard deviations even for the burst models, and the realizations
+/// runs inflate the variance by (1 + L) / (1 - L), L = 1 - g - b with g and b the
+/// transition probabilities: 5.4 for BURSTY_20 (L = 0.6875) and 3.8 for BURSTY_40
+/// (L = 0.583). The pooled standard deviation is then at most
+/// sqrt(5.4 * 0.2 * 0.8 / 640_000) = 0.0012 (20%) and sqrt(3.8 * 0.4 * 0.6 / 640_000)
+/// = 0.0012 (40%), so the tolerance of 0.01 (1 percentage point) is more than 8
+/// standard deviations for every model tested, and the realizations
 /// are fixed (seeds 0 to 31), so the test is deterministic either way.
 const FRAMES_PER_SEED: u32 = 20_000;
 const LOSS_TOLERANCE_PPM: u64 = 10_000;
@@ -174,9 +177,10 @@ fn loss_rate_within_tolerance_for_32_seeds() {
 }
 
 /// Mean length of runs of consecutive lost frames, over the fixed seeds 0 to 31.
-/// A run has mean 1 / bad_to_good = 4 frames; each seed gives about 20_000 * 0.2 / 4
-/// = 1_000 runs or more, 32_000+ in all; the standard deviation of the mean run
-/// length is about 3.5 / sqrt(32_000) = 0.02, so a tolerance of 0.2 is 10 sigma.
+/// A run has mean 1 / bad_to_good = 4 frames; the number of runs per seed is
+/// about 20_000 * loss / 4: 833 for BURSTY_16, 1_000 for BURSTY_20, 2_000 for
+/// BURSTY_40, so at least 26_000 in all (the test asserts more than 20_000); the standard deviation of the mean run
+/// length is about 3.5 / sqrt(26_000) = 0.022, so a tolerance of 0.2 is 9 sigma.
 #[test]
 fn bursty_models_have_mean_run_of_four() {
     for (name, model) in [("16", BURSTY_16), ("20", BURSTY_20), ("40", BURSTY_40)] {

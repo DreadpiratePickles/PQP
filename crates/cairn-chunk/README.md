@@ -54,10 +54,18 @@ allocates a table of 255 shard slots, transient.
 254, data then parity) and is deterministic: the same index gives the same bytes
 however often `next_chunk` was called, so a sender can restart emission at index 0
 (specification section 10.5). It does not move the `next_chunk` position; index
-255 is `BadHeader`. The chunker builds its code matrix once and the reassembler
-keeps the matrix of the last `k` it rebuilt (at most 255 x 64 bytes plus its
-inverse), so rebuilding repeatedly for one `k` does not recompute it; rebuilding
-moves the held payloads instead of cloning them.
+255 is `BadHeader`. The chunker builds its encoder once, on the first parity
+request, and keeps it for the life of that `Chunker` (encoding never touches the
+library's decode-matrix cache, so it does not grow). The reassembler keeps no
+`ReedSolomon` instance between `push` calls: it builds one for each rebuild and
+drops it when the rebuild returns. The library caches one decode matrix per
+distinct erasure pattern, up to 254 of them (about 1 MB at k = 64), for the life of
+an instance; a long-lived instance would break the memory bound below under hostile
+chunk patterns. Rebuilding moves the held payloads instead of cloning them.
+
+The rebuild-failure case (`ChunkError::Internal` from a rebuild) is covered by the
+unit test `rebuild_failure_is_internal_not_inconsistent_header` in `src/lib.rs`,
+because it is not reachable through the public API.
 
 `ChunkError::Internal` means the erasure code failed on input that passed every
 check (a bug or a broken dependency); it is never a verdict on the sender's
