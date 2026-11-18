@@ -14,7 +14,8 @@ randomness enters through the `Entropy` trait, so it builds for
 | `PrimError` | `Entropy`, `InvalidLength`, `InvalidPublicKey`, `AuthenticationFailed`, `OutputTooLong`. Unit variants only, so an error cannot carry plaintext or key material. |
 | `SecretBytes<N>` | Secret bytes, zeroized on drop; `Debug` prints `SecretBytes(..)`; equality is constant-time; no `Clone`. |
 | `Entropy`, `CheckedEntropy` | The platform supplies an `Entropy`. `CheckedEntropy` wraps one and refuses (and wipes) a draw of 16 or more bytes whose bytes are all equal, or that repeats one of the last eight draws. It is a sanity check against a stuck source, not a randomness test. |
-| `hkdf_sha512` | HKDF (RFC 5869) with SHA-512; more than 255 * 64 bytes of output is `OutputTooLong`. |
+| `hkdf_sha256`, `hkdf_extract_sha256`, `hkdf_expand_sha256` | HKDF (RFC 5869) with SHA-256, the KDF the specification uses everywhere: one call, or Extract (returns the PRK as `SecretBytes<32>`) and Expand separately. More than 255 * 32 = 8160 bytes of output is `OutputTooLong` and `out` is wiped. |
+| `hmac_sha256`, `hmac_sha256_verify` | HMAC-SHA-256 for any key length. `hmac_sha256_verify` accepts a full 32-byte tag only (`InvalidLength` otherwise) and compares in constant time with `subtle` (`AuthenticationFailed`). The tag is returned as a plain array because a MAC tag is public once sent; a caller that uses a tag as a key wraps it in `SecretBytes`. |
 | `aead` | AES-256-GCM-SIV (RFC 8452): `seal` returns `ciphertext \|\| tag`; `open` returns `InvalidLength` below 16 bytes and `AuthenticationFailed` for any bad tag, ciphertext, nonce or AAD. |
 | `x25519` | `keygen`, `dh`. An all-zero shared secret (a low-order public key) is `InvalidPublicKey`, compared in constant time. |
 | `mlkem768`, `mlkem1024`, `xwing` | `keygen`, `encaps`, `decaps` with fixed-size arrays. `encaps` rejects a public key that fails the FIPS 203 encapsulation-key check with `InvalidPublicKey`. `decaps` of a modified ciphertext returns a different secret (implicit rejection), never an error. The ML-KEM modules also have `DecapsKey::from_expanded_bytes`, used for the NIST decapsulation vectors. |
@@ -37,7 +38,8 @@ Each is pinned exactly (`=`) because a primitive's version is a security decisio
 | `aes` 0.9.4, `polyval` 0.7.3 | Listed directly only to switch on their `zeroize` feature, so the AES key schedule and POLYVAL state that `aes-gcm-siv` builds are wiped on drop (both are already in the tree). |
 | `x25519-dalek` 3.0.0 | The widely used X25519 (RFC 7748) implementation, for the classical half of the hybrid and for plain DH. |
 | `hkdf` 0.13.0 | RustCrypto HKDF (RFC 5869). |
-| `sha2` 0.11.1 | SHA-512 for HKDF and SHA-256 for the `CheckedEntropy` repeat check. |
+| `hmac` 0.13.0 | RustCrypto HMAC, for `hmac_sha256`; already in the tree as a dependency of `hkdf`, listed directly so the wrapper does not rely on a transitive crate. |
+| `sha2` 0.11.1 | SHA-256 for HKDF, HMAC and the `CheckedEntropy` repeat check. The specification uses no SHA-512, so nothing here does. |
 | `ml-kem` 0.3.4 | RustCrypto ML-KEM (FIPS 203). It performs the FIPS 203 encapsulation-key check itself (`EncapsulationKey::new`, modulus check), so no check is written here. |
 | `x-wing` 0.1.1 | RustCrypto X-Wing (X25519 + ML-KEM-768). It declares itself draft 06; the draft 11 vectors in `tests/vectors/xwing_draft11.json` pass. |
 | `zeroize` 1 | Wipes secrets on drop and wipes buffers on failure. |
@@ -51,11 +53,11 @@ sit on the heap rather than the stack of a small device.
 ## Evidence
 
 - `tests/kat.rs`: one test per vector file. Vectors come from RFC 8452, RFC 7748,
-  the X-Wing draft, Project Wycheproof and NIST ACVP; `tests/vectors/SOURCE.md`
+  RFC 5869, RFC 4231, the X-Wing draft, Project Wycheproof and NIST ACVP; `tests/vectors/SOURCE.md`
   lists the URL, retrieval date and SHA-256 of each, and each test asserts the file
   hash against it. The vector files are protected.
 - `tests/negative.rs`: tag and ciphertext bit flips, wrong AAD, short input, low-order
-  X25519 points, malformed ML-KEM keys, implicit rejection, bad entropy, HKDF limit.
+  X25519 points, malformed ML-KEM keys, implicit rejection, bad entropy, HKDF limit, every single-bit flip of an HMAC tag and wrong-length tags.
 - `tests/frodo_kat.rs`: FrodoKEM-1344-SHAKE sizes (against the specification's Table A.5) and decapsulation known answers, only with
   `--features pairing-frodo`.
 

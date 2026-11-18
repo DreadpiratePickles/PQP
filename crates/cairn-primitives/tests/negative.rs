@@ -3,8 +3,8 @@
 mod common;
 
 use cairn_primitives::{
-    aead, hkdf_sha512, mlkem1024, mlkem768, x25519, xwing, CheckedEntropy, Entropy, PrimError,
-    SecretBytes,
+    aead, hkdf_expand_sha256, hkdf_extract_sha256, hkdf_sha256, hmac_sha256, hmac_sha256_verify,
+    mlkem1024, mlkem768, x25519, xwing, CheckedEntropy, Entropy, PrimError, SecretBytes,
 };
 use common::{arr, load_vectors, unhex, ConstEntropy, FailingEntropy, FixedEntropy};
 
@@ -300,12 +300,76 @@ fn secret_debug_does_not_leak() {
 
 #[test]
 fn hkdf_output_too_long() {
-    let mut out = vec![0x11u8; 255 * 64 + 1];
+    let mut out = vec![0x11u8; 255 * 32 + 1];
     assert_eq!(
-        hkdf_sha512(b"salt", b"ikm", b"info", &mut out),
+        hkdf_sha256(b"salt", b"ikm", b"info", &mut out),
         Err(PrimError::OutputTooLong)
     );
     assert!(out.iter().all(|b| *b == 0));
-    let mut max = vec![0u8; 255 * 64];
-    assert_eq!(hkdf_sha512(b"salt", b"ikm", b"info", &mut max), Ok(()));
+    let mut max = vec![0u8; 255 * 32];
+    assert_eq!(hkdf_sha256(b"salt", b"ikm", b"info", &mut max), Ok(()));
+
+    let prk = hkdf_extract_sha256(b"salt", b"ikm");
+    let mut out = vec![0x11u8; 255 * 32 + 1];
+    assert_eq!(
+        hkdf_expand_sha256(&prk, b"info", &mut out),
+        Err(PrimError::OutputTooLong)
+    );
+    assert!(out.iter().all(|b| *b == 0));
+    let mut max = vec![0u8; 255 * 32];
+    assert_eq!(hkdf_expand_sha256(&prk, b"info", &mut max), Ok(()));
+}
+
+#[test]
+fn hkdf_split_and_one_shot_agree() {
+    let mut one = [0u8; 64];
+    hkdf_sha256(b"salt", b"ikm", b"info", &mut one).unwrap();
+    let prk = hkdf_extract_sha256(b"salt", b"ikm");
+    let mut two = [0u8; 64];
+    hkdf_expand_sha256(&prk, b"info", &mut two).unwrap();
+    assert_eq!(one, two);
+}
+
+#[test]
+fn hmac_verify_rejects_every_single_bit_flip_of_the_tag() {
+    let key = b"a key for the test";
+    let msg = b"a message for the test";
+    let tag = hmac_sha256(key, msg).unwrap();
+    assert_eq!(hmac_sha256_verify(key, msg, &tag), Ok(()));
+    for bit in 0..256 {
+        let mut bad = tag;
+        bad[bit / 8] ^= 1 << (bit % 8);
+        assert_eq!(
+            hmac_sha256_verify(key, msg, &bad),
+            Err(PrimError::AuthenticationFailed),
+            "bit {bit}"
+        );
+    }
+}
+
+#[test]
+fn hmac_verify_rejects_wrong_length_tags_key_and_message() {
+    let (key, msg) = (b"key".as_slice(), b"msg".as_slice());
+    let tag = hmac_sha256(key, msg).unwrap();
+    for len in [0usize, 1, 16, 31] {
+        assert_eq!(
+            hmac_sha256_verify(key, msg, &tag[..len]),
+            Err(PrimError::InvalidLength),
+            "length {len}"
+        );
+    }
+    let mut long = tag.to_vec();
+    long.push(0);
+    assert_eq!(
+        hmac_sha256_verify(key, msg, &long),
+        Err(PrimError::InvalidLength)
+    );
+    assert_eq!(
+        hmac_sha256_verify(b"other", msg, &tag),
+        Err(PrimError::AuthenticationFailed)
+    );
+    assert_eq!(
+        hmac_sha256_verify(key, b"other", &tag),
+        Err(PrimError::AuthenticationFailed)
+    );
 }

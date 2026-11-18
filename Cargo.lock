@@ -154,6 +154,7 @@ dependencies = [
  "frodo-kem-rs",
  "hex",
  "hkdf",
+ "hmac",
  "ml-kem",
  "polyval",
  "serde_json",

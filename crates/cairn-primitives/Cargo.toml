@@ -11,6 +11,7 @@ aes-gcm-siv = { version = "=0.12.1", default-features = false, features = ["aes"
 aes = { version = "=0.9.4", default-features = false, features = ["zeroize"] }
 polyval = { version = "=0.7.3", default-features = false, features = ["zeroize"] }
 hkdf = { version = "=0.13.0", default-features = false }
+hmac = { version = "=0.13.0", default-features = false }
 sha2 = { version = "=0.11.1", default-features = false }
 x25519-dalek = { version = "=3.0.0", default-features = false, features = ["zeroize", "static_secrets"] }
 ml-kem = { version = "=0.3.4", default-features = false, features = ["alloc", "zeroize"] }

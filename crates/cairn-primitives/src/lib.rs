@@ -26,5 +26,7 @@ pub mod xwing;
 
 pub use entropy::{CheckedEntropy, Entropy};
 pub use error::PrimError;
-pub use kdf::hkdf_sha512;
+pub use kdf::{
+    hkdf_expand_sha256, hkdf_extract_sha256, hkdf_sha256, hmac_sha256, hmac_sha256_verify,
+};
 pub use secret::SecretBytes;

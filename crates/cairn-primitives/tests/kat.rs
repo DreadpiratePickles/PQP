@@ -3,7 +3,8 @@
 mod common;
 
 use cairn_primitives::{
-    aead, hkdf_sha512, mlkem1024, mlkem768, x25519, xwing, PrimError, SecretBytes,
+    aead, hkdf_expand_sha256, hkdf_extract_sha256, hkdf_sha256, hmac_sha256, hmac_sha256_verify,
+    mlkem1024, mlkem768, x25519, xwing, PrimError, SecretBytes,
 };
 use common::{arr, load_vectors, unhex, FixedEntropy};
 
@@ -114,15 +115,34 @@ fn x25519_wycheproof() {
 }
 
 #[test]
-fn hkdf_sha512_wycheproof() {
-    let v = load_vectors("hkdf_sha512_wycheproof.json");
+fn hkdf_sha256_rfc5869() {
+    let v = load_vectors("hkdf_sha256_rfc5869.json");
+    let cases = v["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 3);
+    for (i, c) in cases.iter().enumerate() {
+        let (ikm, salt, info) = (unhex(&c["ikm"]), unhex(&c["salt"]), unhex(&c["info"]));
+        let len = c["length"].as_u64().unwrap() as usize;
+        let prk = hkdf_extract_sha256(&salt, &ikm);
+        assert_eq!(prk.expose().as_slice(), unhex(&c["prk"]), "PRK, case {i}");
+        let mut okm = vec![0u8; len];
+        hkdf_expand_sha256(&prk, &info, &mut okm).unwrap();
+        assert_eq!(okm, unhex(&c["okm"]), "expand, case {i}");
+        let mut one_shot = vec![0u8; len];
+        hkdf_sha256(&salt, &ikm, &info, &mut one_shot).unwrap();
+        assert_eq!(one_shot, unhex(&c["okm"]), "one call, case {i}");
+    }
+}
+
+#[test]
+fn hkdf_sha256_wycheproof() {
+    let v = load_vectors("hkdf_sha256_wycheproof.json");
     let (mut valid, mut invalid) = (0, 0);
     for g in v["testGroups"].as_array().unwrap() {
         for t in g["tests"].as_array().unwrap() {
             let (ikm, salt, info) = (unhex(&t["ikm"]), unhex(&t["salt"]), unhex(&t["info"]));
             let size = t["size"].as_u64().unwrap() as usize;
             let mut out = vec![0xA5u8; size];
-            let res = hkdf_sha512(&salt, &ikm, &info, &mut out);
+            let res = hkdf_sha256(&salt, &ikm, &info, &mut out);
             match t["result"].as_str().unwrap() {
                 "valid" => {
                     assert_eq!(res, Ok(()), "tcId {}", t["tcId"]);
@@ -130,6 +150,7 @@ fn hkdf_sha512_wycheproof() {
                     valid += 1;
                 }
                 "invalid" => {
+                    assert_eq!(size, 255 * 32 + 1, "tcId {}", t["tcId"]);
                     assert_eq!(res, Err(PrimError::OutputTooLong), "tcId {}", t["tcId"]);
                     assert!(
                         out.iter().all(|b| *b == 0),
@@ -141,7 +162,73 @@ fn hkdf_sha512_wycheproof() {
             }
         }
     }
-    assert_eq!((valid, invalid), (80, 3));
+    assert_eq!((valid, invalid), (83, 3));
+}
+
+#[test]
+fn hmac_sha256_rfc4231() {
+    let v = load_vectors("hmac_sha256_rfc4231.json");
+    let cases = v["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 7);
+    let mut truncated = 0;
+    for c in cases {
+        let (key, data, want) = (
+            unhex(&c["key"]),
+            unhex(&c["data"]),
+            unhex(&c["hmac_sha256"]),
+        );
+        let tag = hmac_sha256(&key, &data).unwrap();
+        if c["truncated"].as_bool().unwrap() {
+            // RFC 4231 test case 5 gives only the leftmost 128 bits.
+            assert_eq!(want.len(), 16);
+            assert_eq!(&tag[..16], want.as_slice(), "case {}", c["test_case"]);
+            truncated += 1;
+        } else {
+            assert_eq!(tag.as_slice(), want.as_slice(), "case {}", c["test_case"]);
+            assert_eq!(hmac_sha256_verify(&key, &data, &want), Ok(()));
+        }
+    }
+    assert_eq!(truncated, 1);
+}
+
+#[test]
+fn hmac_sha256_wycheproof() {
+    let v = load_vectors("hmac_sha256_wycheproof.json");
+    let (mut valid, mut invalid) = (0, 0);
+    for g in v["testGroups"].as_array().unwrap() {
+        let tag_bytes = g["tagSize"].as_u64().unwrap() as usize / 8;
+        assert!(tag_bytes == 32 || tag_bytes == 16);
+        for t in g["tests"].as_array().unwrap() {
+            let (key, msg, tag) = (unhex(&t["key"]), unhex(&t["msg"]), unhex(&t["tag"]));
+            let computed = hmac_sha256(&key, &msg).unwrap();
+            let matches = tag.len() == tag_bytes && computed.starts_with(&tag);
+            let verified = hmac_sha256_verify(&key, &msg, &tag);
+            match t["result"].as_str().unwrap() {
+                "valid" => {
+                    assert!(matches, "tcId {}", t["tcId"]);
+                    // The verify function takes full-length tags only.
+                    if tag_bytes == 32 {
+                        assert_eq!(verified, Ok(()), "tcId {}", t["tcId"]);
+                    } else {
+                        assert_eq!(
+                            verified,
+                            Err(PrimError::InvalidLength),
+                            "tcId {}",
+                            t["tcId"]
+                        );
+                    }
+                    valid += 1;
+                }
+                "invalid" => {
+                    assert!(!matches, "tcId {}", t["tcId"]);
+                    assert!(verified.is_err(), "tcId {}", t["tcId"]);
+                    invalid += 1;
+                }
+                other => panic!("unexpected result {other}"),
+            }
+        }
+    }
+    assert_eq!((valid, invalid), (66, 108));
 }
 
 /// ML-KEM known-answer test for one parameter set. `$set` is the module under
