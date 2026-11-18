@@ -190,7 +190,7 @@ fn encaps_acvp_explicit_randomness() {
         inc::validate_ek(&header, &vector).expect("ACVP ek is valid");
         let m = SecretBytes::new(arr::<32>(&t["m"]));
         let (ct1, state, ss) = inc::encaps1_derand(&header, &m).expect("encaps1");
-        let ct2 = inc::encaps2(&state, &vector);
+        let ct2 = inc::encaps2(&state, &header, &vector).expect("vector matches header");
         assert_eq!(
             [ct1.as_slice(), ct2.as_slice()].concat(),
             unhex(&t["c"]),
@@ -276,7 +276,7 @@ fn cross_incremental_encaps_to_rustcrypto_decaps() {
             *b = (i * 31 + j * 7 + 1) as u8;
         }
         let (ct1, state, ss) = inc::encaps1_derand(&header, &SecretBytes::new(m)).expect("encaps1");
-        let ct2 = inc::encaps2(&state, &vector);
+        let ct2 = inc::encaps2(&state, &header, &vector).expect("vector matches header");
         let ct: [u8; 1088] = [ct1.as_slice(), ct2.as_slice()]
             .concat()
             .try_into()
@@ -321,7 +321,7 @@ fn negative_flip_ct2_and_pk2() {
         let (header, vector) = header_of(&unhex(&t["ek"]));
         let m = SecretBytes::new(arr::<32>(&t["m"]));
         let (ct1, state, _ss) = inc::encaps1_derand(&header, &m).expect("encaps1");
-        let mut ct2 = inc::encaps2(&state, &vector);
+        let mut ct2 = inc::encaps2(&state, &header, &vector).expect("vector matches header");
         ct2[7] ^= 1;
         assert_ne!([ct1.as_slice(), ct2.as_slice()].concat(), unhex(&t["c"]));
     }
@@ -329,7 +329,7 @@ fn negative_flip_ct2_and_pk2() {
     let (dk, header, vector) = inc::keygen_derand(&seed_of(t)).expect("keygen");
     let (ct1, state, ss) =
         inc::encaps1_derand(&header, &SecretBytes::new([9u8; 32])).expect("encaps1");
-    let ct2 = inc::encaps2(&state, &vector);
+    let ct2 = inc::encaps2(&state, &header, &vector).expect("vector matches header");
     assert_eq!(inc::decaps(&dk, &ct1, &ct2), ss);
     let mut bad2 = ct2;
     bad2[0] ^= 1;

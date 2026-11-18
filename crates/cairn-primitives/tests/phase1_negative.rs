@@ -173,7 +173,7 @@ fn inc_functions_do_not_panic_on_arbitrary_bytes() {
         let header = [fill; inc::HEADER_LEN];
         let vector = [fill; inc::EK_VECTOR_LEN];
         let state = inc::EncapsState::from_bytes(&SecretBytes::new([fill; inc::ENCAPS_STATE_LEN]));
-        let _ = inc::encaps2(&state, &vector);
+        let _ = inc::encaps2(&state, &header, &vector);
         let _ = inc::validate_ek(&header, &vector);
         let _ = inc::encaps1_derand(&header, &SecretBytes::new([fill; inc::ENCAPS_SEED_LEN]));
         assert!(
@@ -207,10 +207,10 @@ fn state_and_key_round_trip_through_bytes() {
         inc::encaps1_derand(&header, &SecretBytes::new([4u8; 32])).expect("encaps1");
     let state2 = inc::EncapsState::from_bytes(&state.to_bytes());
     assert_eq!(
-        inc::encaps2(&state, &vector),
-        inc::encaps2(&state2, &vector)
+        inc::encaps2(&state, &header, &vector),
+        inc::encaps2(&state2, &header, &vector)
     );
-    let ct2 = inc::encaps2(&state2, &vector);
+    let ct2 = inc::encaps2(&state2, &header, &vector).expect("matching vector");
     assert_eq!(inc::decaps(&dk2, &ct1, &ct2), ss);
     assert_eq!(format!("{dk:?}"), "DecapsKey(..)");
     assert_eq!(format!("{state:?}"), "EncapsState(..)");

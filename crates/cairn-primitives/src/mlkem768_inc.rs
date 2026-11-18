@@ -10,8 +10,15 @@
 //! The decapsulation key is held in the standard FIPS 203 form of [`DK_LEN`] bytes
 //! (`dk_pke | ek | H(ek) | z`), the size section 8's record bound assumes.
 //!
-//! Nothing here validates a key unless it says so. A receiver must call [`validate_ek`] on
-//! the header and the vector it received before using [`encaps2`]'s output.
+//! [`encaps2`] runs [`validate_ek`] on the header and the vector before it produces anything,
+//! so a vector that does not match its header never yields a ciphertext part. Two obligations
+//! stay with the caller, because the saved state is kept at exactly [`ENCAPS_STATE_LEN`]
+//! bytes and holds no header.
+//!
+//! `header` must be the header that was given to [`encaps1_derand`] for this state.
+//!
+//! The shared secret returned by [`encaps1_derand`] must not be used or released until
+//! [`encaps2`] has returned `Ok` for the same header.
 //!
 //! The secret types are never `Clone` and never print their contents:
 //!
@@ -199,10 +206,20 @@ pub fn encaps1_derand(
 }
 
 /// Encapsulation part 2: the second ciphertext part, from the saved state and the vector.
-/// The caller must have run [`validate_ek`] on the header and this vector.
-#[must_use]
-pub fn encaps2(state: &EncapsState, ek_vector: &[u8; EK_VECTOR_LEN]) -> [u8; CT2_LEN] {
-    inc::encapsulate2(state.0.expose(), ek_vector).value
+/// First checks the vector against `header` as [`validate_ek`] does and returns the error
+/// with no output when it fails. `header` must be the one given to [`encaps1_derand`] for
+/// `state`; this function cannot check that.
+///
+/// # Errors
+/// [`PrimError::InvalidPublicKey`] when the vector does not match the header or a
+/// coefficient is out of range.
+pub fn encaps2(
+    state: &EncapsState,
+    header: &[u8; HEADER_LEN],
+    ek_vector: &[u8; EK_VECTOR_LEN],
+) -> Result<[u8; CT2_LEN], PrimError> {
+    validate_ek(header, ek_vector)?;
+    Ok(inc::encapsulate2(state.0.expose(), ek_vector).value)
 }
 
 /// Decapsulates `ct1 || ct2`. A modified ciphertext yields a different secret, not an error
