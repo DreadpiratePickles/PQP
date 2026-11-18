@@ -79,3 +79,68 @@ Facts recorded from the final whole-branch review (`stages/03_verify/output/phas
 4. **Known inconsistency: Reticulum carrier profile.** The specification's Reticulum profile has 276-byte chunk frames (21 + 6 + 249), which exceed the 255-byte LoRa PHY limit. `cairn-sim` and `cairn-airtime` cannot simulate that profile until the simulator models link-layer fragmentation or the profile is revised.
 5. **Open gate: FrodoKEM-1344 and the no-standard-library rule.** FrodoKEM-1344 is part of the frozen suite (section 2) and pairing runs on the node (section 6), but `frodo-kem-rs` builds only with the standard library (see the FrodoKEM entry above), while requirement R11 forbids the standard library in the core. Before pairing code is written, Phase 1 must port or find a no-standard-library FrodoKEM-1344, move that step to the phone, or define a suite without it.
 6. **Deviation from the plan.** The plan says every review is deep tier. The task reviews of Tasks 1, 2a, 4, 5, 6 and 7 were done at the standard tier to conserve usage. The deep-tier final review covered those tasks afterwards.
+
+## 2026-11-18: Incremental ML-KEM spike (specification §10.1 library gate)
+
+Question: does a maintained, permissively licensed, no-standard-library implementation of the incremental ML-KEM-768 construction that §10.1 pins build for `riscv32imac-unknown-none-elf` and pass known-answer vectors from an independent source?
+
+Outcome: **the library gate passes. The specification's statement of the header hash is wrong against the library and needs a revision before any Braid code or vector.** The throwaway crate, its seven tests and the full write-up are in `spikes/incremental-mlkem/` (`RESULT.md`). The controlling session re-ran the tests, the bare-metal build and the licence check after the spike agent and got the same results.
+
+- Crate: `libcrux-ml-kem` =0.0.11 (the latest on crates.io on 2026-11-17 and the version §10.1 names), Apache-2.0, published 2026-10-07, a release every one to two months since January 2026, feature `incremental`. Pre-1.0 and no declared minimum Rust version.
+- Bare-metal build: `cargo build --manifest-path spikes/incremental-mlkem/Cargo.toml --lib --target riscv32imac-unknown-none-elf --locked` exits 0 on Rust 1.99.1 with default features off and features `mlkem768`, `incremental`. No `alloc` needed. Compile only: nothing ran on a RISC-V core.
+- Independent vectors (`cargo test --locked` in the spike directory: 7 passed, 0 failed), all from the NIST ACVP files already committed under `crates/cairn-primitives/tests/vectors/` and from RustCrypto `ml-kem` 0.3.4 as a second implementation:
+  - key generation from the 10 ACVP ML-KEM-768 seeds: the 1152-byte vector is the first 1152 bytes of the ACVP encapsulation key, the header's first 32 bytes are its last 32, and the standard-form decapsulation key equals the ACVP `dk`;
+  - encapsulation with the ACVP randomness: `ct1 || ct2` equals the ACVP ciphertext and the secret equals the ACVP secret, 5 of 5;
+  - ACVP decapsulation cases, 10 of 10;
+  - incremental encapsulation then RustCrypto decapsulation, and the reverse, 10 of 10 each: **`ct1 || ct2` is a standard ML-KEM-768 ciphertext** (§10.1 asked for this to be recorded either way);
+  - sizes 64, 1152, 960 and 128 bytes for header, vector, `ct1` and `ct2`, asserted against §10.2; negative checks (a flipped byte in `ct1`, `ct2` or the vector is detected; short inputs return errors).
+- **Finding against the specification.** The second half of the library's 64-byte header is `SHA3-256(ek_vector || ek_seed)`, the hash FIPS 203 takes over its encapsulation key, in 10 of 10 cases. `SHA3-256(ek_seed || ek_vector)`, the order written in §10.2, §10.3 and in the Braid text (section 1.2.1 and 2.5 of <https://signal.org/docs/specifications/mlkembraid/>, read 2026-11-18), matches in 0 of 10. Encapsulation only reproduces the ACVP results with the FIPS order, so a header carrying the other order cannot be used with this library. The 32 bytes of `hek` on air therefore differ from what revision 5 says; no size changes. §10.1 and §15.2 had listed this as unchecked.
+- No second implementation of the incremental construction with published vectors was found (Signal's repository is AGPL-3.0 and wraps the same library; one small MIT Swift port has no vector file). §10.1's rule asks for such vectors "if one exists"; the incremental split is therefore checked only through what reduces to standard ML-KEM-768.
+- Licence check: `cargo deny` with the root `deny.toml` fails on one crate, `libloading` (ISC), reached only through a build path under `cfg(valgrind_ct_test)` and absent from the bare-metal dependency tree; scoped to the target with `--exclude-dev` it passes. `deny.toml` was not changed.
+- Facts for the implementation: Encaps1 state is 2080 bytes and the standard-form decapsulation key 2400 bytes (the crate's own constants); the library's error type cannot be named by a caller; `KeyPairBytes::from_seed` contains an `unwrap` that its fixed input length cannot trigger (to be re-read and recorded when the crate is wrapped, R9); the crate has `unsafe` only under SIMD features that this build does not enable.
+- Not checked: execution on the target, constant-time behaviour, peak stack, the ACVP `encapsulationKeyCheck` cases.
+
+### Decisions for the owner
+
+1. Approve a specification revision 6 that defines `hek` as the library's header hash, `SHA3-256(ek_vector || ek_seed)`, in §2, §10.2 and §10.3 (Phase 1 plan, Task 1). Recommended: the alternative is to write an incremental ML-KEM for the Braid text's order, which no maintained library provides.
+2. Licence scope for `libcrux-ml-kem`: a per-crate exception for `libloading` (ISC), as was done for `unicode-ident`, or a target-scoped licence check. Recommended: the per-crate exception, because it keeps `cargo deny --all-features` covering every other optional tree.
+
+## 2026-11-18: FrodoKEM without the standard library (requirement R11)
+
+Question: FrodoKEM-1344-SHAKE is in the frozen suite and pairing runs on the node, but `frodo-kem-rs` 0.9.2 builds only with the standard library. What are the options, with evidence? Evidence and the candidates table are in `spikes/frodo-nostd/RESULT.md`. The controlling session rebuilt the patched copy for the bare-metal target and re-ran its known-answer test (exit 0, 3 passed).
+
+What the spike established:
+
+- Why the published crate fails: its `thiserror` dependency is declared with default features (which need `std`), and the crate has no `#![no_std]`. Nothing in the algorithm needs the standard library: no operating-system randomness, threads or files; 8 uses of `LazyLock` and `HashMap` in name formatting are the only real ones.
+- **A patched copy builds.** Five files, +82 and -142 lines, no algorithm code touched (`spikes/frodo-nostd/evidence/frodo-kem-rs-0.9.2-nostd.diff`). It builds `no_std` with `alloc` for `riscv32imac-unknown-none-elf` (debug and release) and passes the committed known-answer record on the host: decapsulation, public key from secret key, implicit rejection, round trip.
+- Two other crates build without the standard library as published and pass the same record: `crypto-pq` 1.0.1 (published 2026-10-26, 52 downloads) and `oqs-native-frodokem` 0.16.0 (published 2026-11-10, 15 downloads). Both are too new to count as maintained and vetted. RustCrypto's `frodo-kem` 0.1.0 is affected by advisory `GHSA-9p4m-92ff-mw8p` and must not be used.
+- **A fact about the crate already pinned.** `frodo-kem-rs` 0.9.2 was published on 2026-11-05 and is the release that fixes that advisory: `decapsulate()` returned the decryption of rejected ciphertexts, which allows secret-key recovery over repeated queries. Cairn's FrodoKEM keys are ephemeral and decapsulate once, and the existing test discards the returned message; the wrapper must never expose it. The crate's README says it has never been independently audited; it has one maintainer.
+- Memory, measured on the host (release build, one thread; not the target): peak heap per operation 108 KB to 132 KB for the patched copy (keygen 131,938, encapsulation 108,448, decapsulation 129,888 bytes), which includes the 43,088-byte secret key and 21,520-byte public key while they are held. The public matrix is never held whole; rows are generated one at a time. Stack use is at most 16 KB (the smallest thread stack the host allows). Every candidate needs a heap.
+- Not checked: execution on the target, speed, constant-time behaviour, what happens when allocation fails (with `alloc`, a failed allocation aborts, which conflicts with R9 unless the heap is sized for it), the other 99 upstream known-answer records, RAM available on the ESP32-S3.
+
+Options:
+
+| Option | What it takes | Cost and risk |
+|---|---|---|
+| 1. Keep FrodoKEM on the node, without the standard library | Carry the five-file patch as an in-repository copy of `frodo-kem-rs` 0.9.2 behind the existing feature (and ask upstream to take it, which is the owner's call because it is outside contact); the specification stays as frozen | An unaudited, single-maintainer implementation, with `unsafe` in 12 places, parses 21.7 KB of attacker-controlled bytes on the node; about 130 KB of heap at pairing, unconfirmed on the target; a patch to re-apply at each upstream release; an exception to "forbid unsafe in every crate" for the copied crate |
+| 2. Move the FrodoKEM step to the phone | Three new controller messages (public key to the node, ciphertext to the phone, shared secret to the node), new §6.4 rows and §6.5 draws, a specification revision with a design review of the pairing changes | The largest change to frozen text; a key-exchange secret crosses the controller link, as the optical secret already does; two 21.5 KB objects cross USB or Bluetooth an extra time; the phone side does not exist until Phase 4 |
+| 3. A suite without FrodoKEM | A new suite identifier, the `frodo1344` component and the two flight fields removed, model query P2c dropped, exactly as §15.3 prescribes; flights 1 and 2 shrink by about 43 KB | Loses the second lattice family. It matters in one case: an attacker who recorded the pairing link, also holds the optical secret, and later breaks both X25519 and ML-KEM (property P2c). With the optical secret kept, P1 holds without FrodoKEM |
+
+**Recommendation: option 1 for Phase 1, with option 3 as the stated fallback.** Option 1 is the only one that leaves the frozen specification alone, so Phase 1 can start on the text that was reviewed and modelled, and the spike shows it builds and passes its known-answer test today. It is recommended with two conditions written into Phase 3: the measured peak heap at pairing fits the node with margin, and an allocation failure fails closed rather than aborting. If either fails, fall back to option 3, not option 2: option 2 rewrites the pairing state machine and the controller link to keep a hedge that covers one narrow case. If the owner would rather not carry a patched, unaudited implementation on the node at all, option 3 is the clean choice now and costs one small revision. The choice is the owner's.
+
+## 2026-11-18: Role-mixed pairing models re-run with a longer budget
+
+`model/README.md` recorded four role-mixed runs as "the implementer's report, not evidence". They were re-run on commit `5194bc1` (model library and queries unchanged) with a budget of 10,800 seconds per file, four files in parallel on an 8-core Mac, ProVerif 2.05. Each file is its single-orientation counterpart with only the `with_reverse` argument of the scenario process set to true (`diff` shows one changed line per file); no query was changed. Results are in `model/results_roles.txt`, expected values in `model/expected_roles.json`, and the bound in `model/README.md`.
+
+## 2026-11-18: Rulings made while planning Phase 1
+
+Taken by the planning session on the owner's behalf; each is cheap to reverse.
+
+1. Spike crates are committed under `spikes/` as evidence, outside the workspace, with their own lock files. They are not part of `make verify`. Cost if wrong: delete the folder.
+2. The role-mixed model files are new files beside the originals, with their own expected-results file and Makefile target (`make model-roles`), because `model/expected.json` is protected and the runs are too long for `make model`. Cost if wrong: fold them into `make model` later.
+3. The Phase 1 plan treats the Reticulum, fast-link and QR profiles as channels without a LoRa PHY in the simulator (no 255-byte limit, no airtime), because Reticulum fragments at its own link layer. This closes the "276-byte frame" inconsistency for Phase 1 by scope, not by simulating fragmentation. Cost if wrong: add fragmentation to `cairn-sim`.
+4. The plan finds that pairing needs Ed25519 and ML-DSA-65 verification on the node (§5, §6.4) and SHA3-256 (§10.3), none of which is in the roadmap's dependency table. It adds a dependency gate (plan Task 6) and a decision for the owner rather than choosing crates.
+
+## 2026-11-18: Phase 0 merged; revision 5 ratified
+
+Pull request 1 ("Phase 0: foundations") was merged to `main` of the private repository on 2026-11-18 (04:53 UTC) as commit `57d1bd5`; its tree equals branch `phase0-foundations` at `5194bc1`. The controlling session records that the owner approved the pull request and that the merge is his approval of specification revision 5 (SHA-256 `7dabdba89f5b9027a43c025f38df182abec2756a2fbcef8e68c3397ef007a5d9`), which closes item 3 of "Recorded after the final review". The planning session verified the merge from the repository (`git merge-base --is-ancestor`, `gh pr view 1`); it did not witness the approval.

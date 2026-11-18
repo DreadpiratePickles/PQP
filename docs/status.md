@@ -1,8 +1,8 @@
 # Status
 
-Updated 2026-11-17. This file says where the work stands, so a fresh clone or a new session can continue without the chat history.
+Updated 2026-11-18. This file says where the work stands, so a fresh clone or a new session can continue without the chat history.
 
-## Phase 0 (branch `phase0-foundations`)
+## Phase 0 (branch `phase0-foundations`, merged to `main` on 2026-11-18 as commit `57d1bd5`, pull request 1)
 
 Plan: `docs/superpowers/plans/2026-11-17-cairn-phase0-foundations.md`. Roadmap: `docs/roadmap.md`.
 
@@ -17,25 +17,34 @@ Plan: `docs/superpowers/plans/2026-11-17-cairn-phase0-foundations.md`. Roadmap: 
 | 6 `cairn-chunk` | Complete and reviewed |
 | 7 `cairn-primitives` | Complete and reviewed |
 | Final whole-branch review | Done: `stages/03_verify/output/phase0_final_review.md`. Verdict: ready to merge with fixes; no critical issue, eight important ones. The fix wave addressed the gate, the hash choice in the primitives (SHA-256, as the specification uses), the frozen-file manifest and the written record. |
-| Phase 0 exit verification | PASS on 2026-11-17, on a fresh clone at commit 60b6f60: `make verify` exit 0, `make model` exit 0 with both controls false, three deliberate breakages each caught. Verdict and its recorded deviations: `stages/03_verify/output/phase0_verdict.md`. Still the owner's to do: approve specification revision 5 and decide the merge to `main`. |
+| Phase 0 exit verification | PASS on 2026-11-17, on a fresh clone at commit 60b6f60: `make verify` exit 0, `make model` exit 0 with both controls false, three deliberate breakages each caught. Verdict and its recorded deviations: `stages/03_verify/output/phase0_verdict.md`. The owner approved pull request 1 and it was merged on 2026-11-18; the controlling session records that merge as his approval of specification revision 5. |
 
 ## What has not run
 
 No protocol code exists. Nothing has been on a radio. Nothing has been audited. The model's results are bounded as `model/README.md` says. Nothing in the specification is implemented, measured or proven.
 
-## Before Phase 1
+## Phase 1 (branch `phase1-core`): planned, not started
 
-Open gates, from `stages/00_design/output/decisions.md` and the final review; the checklist is `docs/phase1-prerequisites.md`:
+Plan: `docs/superpowers/plans/2026-11-18-cairn-phase1-protocol-core.md` (20 tasks). No Phase 1 code exists; the only code added on this branch is two throwaway spike crates under `spikes/`, outside the workspace.
 
-- The owner ratifies specification revision 5 explicitly (before any merge to `main`).
-- ML-KEM incremental construction: a spike must show a maintained, permissively licensed, no-standard-library library passing independent known-answer vectors (specification section 10.1).
-- FrodoKEM-1344 builds only with the standard library, against requirement R11: port or find a no-standard-library version, move that step to the phone, or define a suite without it. The owner's separate question (a static FrodoKEM key per device) is also open.
-- The Reticulum profile's 276-byte chunk frames cannot be simulated by `cairn-sim` as it stands.
-- Mechanical protection of frozen files stronger than the hash manifest, before any build loop runs.
+| Gate from Phase 0 | State on 2026-11-18 |
+|---|---|
+| Specification revision 5 ratified | Closed by the merge of pull request 1 |
+| Incremental ML-KEM library spike (specification section 10.1) | Done. `libcrux-ml-kem` 0.0.11 builds without the standard library for the bare-metal target and passes NIST ACVP vectors and a cross-check against RustCrypto `ml-kem` (`spikes/incremental-mlkem/RESULT.md`). Finding: the header hash the library carries is `SHA3-256(ek_vector || ek_seed)`, not the order the specification and the Braid text state; a revision 6 must correct it before any Braid code (plan Task 1). One licence decision is open (`libloading`, ISC, on a build path that is never built for the target). |
+| FrodoKEM-1344 without the standard library | Spike done (`spikes/frodo-nostd/RESULT.md`): a five-file patch of the pinned crate builds for the bare-metal target and passes the known-answer record; about 130 KB of heap per operation on the host. Options and a recommendation are in `decisions.md`; the choice is the owner's. |
+| Role-mixed pairing models, longer budget | Re-run with a three-hour budget per file; results in `model/results_roles.txt` and `model/README.md` ("Role-mixed runs"). |
+| Mechanical protection stronger than the hash manifest | Planned as Task 2 (runner-side check of protected paths and an oracle run on trusted copies); nothing built yet. |
+| Reticulum profile cannot be simulated | Planned as Task 4: profiles without a LoRa PHY are simulated without the 255-byte limit and without airtime. |
+
+Found while planning, not in the Phase 0 list: pairing needs Ed25519 and ML-DSA-65 signature verification on the node (specification sections 5 and 6.4) and SHA3-256 (section 10.3); no library for them is chosen yet (plan Task 6, dependency gate). The specification does not say how a frame is delimited on the pairing link after pairing completes (plan Task 1).
+
+## Before Phase 1 starts
+
+The owner's decisions, listed in the plan's Task 0: the FrodoKEM option; approval of a specification revision 6 for the header hash; the licence scope for `libcrux-ml-kem`; the signature libraries; the execution approach and the loop's budget; and, carried from Phase 0, a static FrodoKEM key per device.
 
 ## How to check
 
-`make verify` runs formatting, lints, tests, the bare-metal build, the licence, advisory, ban and source check, the Python tests, the specification lint and the frozen-file hash check. `make model` runs ProVerif (about 17 minutes); on the build machine ProVerif is installed through opam, see `model/README.md`.
+`make verify` runs formatting, lints, tests, the bare-metal build, the licence, advisory, ban and source check, the Python tests, the specification lint and the frozen-file hash check. `make model` runs ProVerif (about 17 minutes); on the build machine ProVerif is installed through opam, see `model/README.md`. `make model-roles` runs the four role-mixed pairing files (not part of `make model`). The spike crates have their own commands in their `RESULT.md` files.
 
 ## Decisions waiting for the owner
 
