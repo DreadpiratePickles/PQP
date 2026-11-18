@@ -16,6 +16,7 @@ message` and exits 1 if there is any finding. Codes:
                    manifest lists nothing
   duplicate        a path is listed twice
   manifest_missing the manifest itself cannot be read
+  unreadable       a directory under VECTOR_DIR cannot be listed
 
 Never raises on malformed input. Changing a listed file means changing the
 manifest in the same commit; that is what a reviewer looks for.
@@ -23,6 +24,7 @@ manifest in the same commit; that is what a reviewer looks for.
 from __future__ import annotations
 
 import hashlib
+import os
 import pathlib
 import re
 import sys
@@ -102,10 +104,17 @@ def check(manifest: pathlib.Path, require_core: bool = False) -> list[Finding]:
             if rel not in seen:
                 findings.append(Finding(1, "required_missing", f"{rel} must be listed in the manifest"))
     vector_dir = root / VECTOR_DIR
-    try:
-        present = sorted(p for p in vector_dir.rglob("*.json") if p.is_file())
-    except OSError:
-        present = []
+    present: list[pathlib.Path] = []
+    unreadable: list[str] = []
+    if vector_dir.exists():
+        # os.walk with onerror: a directory that cannot be listed is a finding, never "no vector files"
+        for dirpath, _dirs, files in os.walk(vector_dir, onerror=lambda error: unreadable.append(
+                str(getattr(error, "filename", None) or vector_dir))):
+            present += [pathlib.Path(dirpath) / name for name in files if name.endswith(".json")]
+        present = sorted(p for p in present if p.is_file())
+    for name in unreadable:
+        findings.append(Finding(1, "unreadable", f"{pathlib.Path(name).relative_to(root).as_posix() if name.startswith(str(root)) else name} "
+                                                 "cannot be listed, so its vector files cannot be checked"))
     for path in present:
         if path.resolve() not in listed:
             findings.append(

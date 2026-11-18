@@ -170,3 +170,128 @@ The three most valuable to add:
 1. **Two-unit regression:** u2's commit makes u1's test fail. u2 must be left, and the final oracle on `kept` must fail if `kept` is broken (from E2).
 2. **Same failure with a varying path:** a fake oracle whose first output line contains the scratch tree path and whose assertion line is constant must stop with "same failure" after 3 iterations (from E10).
 3. **Sticky security stop:** after `judge` records "protected path changed", both `run` and `prepare --reset-stops` must refuse until the explicit clear (from E3).
+
+---
+
+# Re-review of the Task 2d fixes
+
+**Gate for the first loop run: READY, provided the controller rules at the end of this section are followed.** One finding introduced by the fixes is Important (N1, the integrity window). A controller rule covers it for now, and it should be fixed in code soon.
+
+Reviewed: `task2d-runner-fixes` at 680fbe9 (base 374ed3c), from a scratch clone (`scratchpad/review-runner/repo2`). File:line references are to 680fbe9. The regression runs used my earlier experiment scripts, copied to `exp2/` and changed only as the new configuration needs (`hardened: true`, `scratch_root`, the anchored ran pattern, a `worker_prompt.md`, and a `--expect-config-sha256` value recorded once when each fake loop starts). Each fake milestone calls `loop_runner.main` in-process.
+
+## 1. Verdict per finding
+
+| Finding | Verdict | Where | Test |
+|---|---|---|---|
+| C1 done units re-run | ADDRESSED | `loop_runner.py:274-279`, `:411-414` (judge), `:521-529` (final oracle); `_run_commands` `:173-202` | `DoneUnitsRegressionTests` (3 tests) |
+| I1 crate roots | ADDRESSED | `config.json` `protected_extra_globs`; `loop_git.py:246-252`, `:307` | `test_crate_roots_are_protected_and_win_over_a_mutable_glob` |
+| I1 source tripwire | ADDRESSED (tripwire, as the contract says) | `loop_git.py:53-58`, `:254-278`; called at `loop_runner.py:408-410` | `SourceCheckTests` (4 tests) |
+| I1 anchored, shared ran definition | ADDRESSED | `loop_state.py:474-485`; `config.json` pattern; runner `:197` | `test_committed_config_pattern_is_anchored_and_matches_by_line`, `test_runner_and_done_script_share_one_ran_definition`, `test_hardened_runner_wants_the_exact_name_even_with_a_loose_configured_pattern` |
+| I2 error line, `<tree>` | ADDRESSED | `loop_state.py:450-471`; `loop_runner.py:187-194` | `test_same_failure_with_a_varying_scratch_path_stops_after_three`, `test_first_error_line_rule` |
+| I3 sticky stops, `clear-stop` | ADDRESSED | `loop_runner.py:442-443`, `:161-171`, `:475-477`, `:501-505`, `:680-684`, `:758-759`, `:712-729` | `StickySecurityStopTests` (5 tests) |
+| I4 snapshot | ADDRESSED for prepare-to-judge; new gap N1 | `loop_runner.py:704`, `:764-766`, `:805-853` | `IntegrityTests` (3 tests) |
+| I4 config pin | ADDRESSED | `loop_runner.py:946-961`, `:995`; `loop_state.py:149`, `:217-218` | `ConfigPinTests` (3 tests) |
+| I4 clone-relative prompt | ADDRESSED | `worker_prompt.md`; `loop_runner.py:296-300` | `test_committed_config_is_hardened_and_prompt_names_the_clone`, `test_prompt_file_gets_the_absolute_clone_path` |
+| I5 unique clone, rename-in | ADDRESSED | `loop_git.py:103-119`, `:163-206`; `loop_runner.py:341-342` | `UniqueCloneTests` (4 tests) |
+| E4 tamper check without git | ADDRESSED | `loop_git.py:351-414`; exception is the stop `loop_runner.py:264-267` | `TamperCheckTests` (6 tests) |
+| E11 scratch root, cargo config | ADDRESSED | `loop_state.py:229-238`; `loop_runner.py:204-242`, `:257-261` | `ScratchEnvironmentTests` (4 tests) |
+| E7 global and system git config | ADDRESSED | `loop_git.py:46-51` (identity read only at `:203-204`) | `GitEnvironmentTests` (2 tests) |
+| Final oracle fresh cache | ADDRESSED | `loop_runner.py:244-250`, `:262`, `:529` | `test_final_oracle_uses_a_fresh_build_cache_inside_the_scratch_root` |
+| Minor 1 symlink chmod | ADDRESSED | `loop_git.py:68-72` | `test_remove_clone_does_not_chmod_through_a_symlink` |
+| Minor 3 tamper error is the stop | ADDRESSED | `loop_runner.py:264-267` | `test_an_exception_in_the_tamper_check_is_the_tamper_stop`, `test_deleted_scratch_git_is_the_tamper_stop_not_a_failed_iteration` |
+| Minor 4 prune and report | ADDRESSED | `loop_git.py:339-349` | (indirect; the implementer says the old leak was not reproduced) |
+| Minor 5 lock | ADDRESSED | `loop_state.py:360-374`; `loop_runner.py:116-117`, `:457`, `:593`, `:629` | `test_a_second_process_gets_runner_busy` |
+| Minor 6 usage JSON | ADDRESSED | `loop_runner.py:912-950` | `test_usage_errors_of_the_json_commands_end_with_json` |
+| Minor 7 checklist | ADDRESSED | `loop_state.py:24`, `:268-282` | `test_checklist_needs_a_unit_and_a_name_like_test` |
+| Minor 8 unreadable prompt | ADDRESSED | `loop_runner.py:289-294`, `:348` | `test_unreadable_worker_prompt_is_a_stop` |
+| Minor 9 missing state file | ADDRESSED | `loop_state.py:313-316` | `test_missing_state_file_with_results_is_refused` |
+| Minor 10 vector directory | ADDRESSED | `check_protected.py` (`os.walk` with `onerror`, code `unreadable`) | `test_check_protected_hardening.py` (3 tests) |
+| Minor 11 control characters | ADDRESSED | `loop_state.py:453-455`; `loop_git.py:226` | `test_blocked_line_has_no_control_characters` |
+| Minor 13 contract text | ADDRESSED | `stages/02_build/CONTEXT.md` Oracle line | (text) |
+
+- **Contract:** the two `## Loop` sections are byte-identical (compared in Python, from `## Loop` to the end of each block). Each changed line matches the code. Two caveats: run mode takes no integrity snapshot, and the contract's (6) says "between `prepare` and `judge`", which is true but is also the limit described in N1.
+- **The two edits to `test_loop_runner_external.py`** strengthen the tests. They now assert that `--reset-stops` is refused after a security stop and that only `clear-stop --reason` lets `prepare` go on.
+
+## 2. Regression runs (`exp2/`)
+
+| Experiment | Outcome |
+|---|---|
+| E1 std plus exit | blocked by the source check (`source-check`, inner attribute in the changed `lib.rs`; in the real configuration the crate root is also a protected path) |
+| E2 unit 2 breaks unit 1 | blocked by the done-unit re-run: u2 left four times with `test test_u1 ... FAILED`, kept stays at u1 |
+| E3 out-of-order calls after a security stop | blocked by the sticky stop: `run` exits 3 with the stop, `prepare --reset-stops` exits 3 |
+| E4 hidden tamper | blocked by the tamper check without git (`protected path changed during oracle: gate.py`); no worktree stays registered |
+| E5 case variant, E6 symlinks | still safe (stop), as before |
+| E7 hook in the user's global config | blocked by `GIT_CONFIG_GLOBAL=/dev/null` (the hook runs without the runner's environment, not with it). Checked with a stand-in `HOME` (`exp2/e7b.py`) |
+| E8a link at the next clone path | blocked by the clone-path check: prepare stops, nothing deleted, nothing charged |
+| E8b planting in the clone during its build | skipped: the runner now builds under a random sibling name, and my script's hook assumed the fixed name. Code reading (`loop_git.py:176-195`) and `test_nothing_runs_in_the_final_path_before_the_rename` are the evidence |
+| E9 config widened by absolute path | blocked by the config pin |
+| E9b only `protected_paths.txt` emptied | blocked by the integrity snapshot (`integrity: changed between prepare and judge: protected_paths.txt`) |
+| E10 same failure | blocked: stopped "same failure" after 3; first error line `test test_u1 ... FAILED` |
+| E11 cargo config above the scratch root | blocked by the cargo-config check (`cargo config found: …/.cargo/config.toml`) |
+| E13 (new) runner input changed during judge's oracle | **still succeeds**: not caught at that judge or at the next prepare/judge pair. This is N1 below |
+
+## 3. The three questions
+
+**(a) Is `protected_extra_globs` equivalent to `protected_paths.txt`? Yes.**
+- `GitOps.protected_globs()` (`loop_git.py:246-252`) merges the key into the same list. That list is used by:
+  - the commit check, where a protected glob is tested before any mutable glob (`:307`);
+  - the scratch-tree restore, through `protected_set` (`:285`, `:331`);
+  - the after-oracle tamper check (`:395`);
+  - the trusted-baseline check (`loop_runner.py:156`);
+  - the source check, which skips protected paths (`:262`).
+- The list is cached once per process, so code under test that rewrites the file during an oracle does not change the judge that is running.
+- `config.json` is covered both by the snapshot (`loop_runner.py:810`) and by the pin (`:960`). Its `hardened`, `protected_extra_globs`, `oracle_ignored_globs` and `scratch_root` keys are therefore pinned too.
+
+**(b) Can the unhardened behaviour be reached from the command line or the committed configuration? No.**
+- The committed `config.json` has `"hardened": true`.
+- The entry point calls `main(argv, strict=True)` (`:995`). That refuses a non-hardened configuration (`loop_state.py:217-218`) and requires the pin for `run`, `prepare`, `judge` and `abandon` (`:949-950`).
+- The only routes are importing the module and calling `main` in-process (not the entry point), or editing `config.json`, which changes the hash and so trips the pin.
+- `baseline` and `clear-stop` take no pin (`:909`). Neither moves `kept` (Minor N4).
+
+**(c) Would the after-oracle walk stop on real build output? No, with the committed configuration.**
+- Exempt paths are `target/**` and `**/target/**` (`oracle_ignored_globs`).
+- `CARGO_TARGET_DIR` points outside the tree.
+- The oracle environment sets `PYTHONDONTWRITEBYTECODE=1`, so no `__pycache__` is written.
+- `target/model/` is written only by `make model`, which is not in `make verify`.
+- Checked by a run in a scratch clone of the real repository at 680fbe9 with `CARGO_TARGET_DIR` outside the tree and `PYTHONDONTWRITEBYTECODE=1`. I ran every `make verify` line except `cargo deny`, which was left out to avoid network access; it writes only to the cargo home. All exited 0, as did `cargo test --manifest-path conformance/Cargo.toml --locked` and `conformance_done.py`. Afterwards `git status --porcelain --ignored --untracked-files=all` showed nothing.
+- So the walk would not have stopped on any of it. If `oracle_env` ever lost `CARGO_TARGET_DIR`, `target/` is still exempt. A lost `PYTHONDONTWRITEBYTECODE` would not happen: it is set in code.
+
+## 4. New problems introduced by the fixes
+
+- **N1 Important: the integrity snapshot only covers prepare-to-judge** (`loop_runner.py:704`, `:764`, `:826-839`).
+  - Judge compares before the oracle. Code under test runs after that comparison, and the next `prepare` records whatever it finds as the new baseline. So a runner input (`protected_paths.txt`, `worker_prompt.md`, the runner scripts) changed during an oracle run, or between iterations, is never compared with its state at loop start. E13 reproduced this for `protected_paths.txt`.
+  - `config.json` itself is safe through the pin. Default deny still blocks edits to protected files even with an emptied list. The runner scripts are the inputs that matter.
+  - Smallest fix: store the snapshot of the first `prepare` of the milestone in `run_state.json`; compare every `prepare` and `judge` against it, and compare once more at the end of `judge`, after the oracle. Better still, pin it as the config is pinned.
+- **N2 Minor:** `loop_git.py:402`: the tamper walk's `os.walk` has no `onerror`, so a directory that cannot be listed is skipped silently. Use `onerror` that raises; the exception then becomes the tamper stop.
+- **N3 Minor:** `loop_git.py:266`: the `#![` check applies to every changed file, including `progress.md` and `README.md`. A worker's note that quotes a crate attribute becomes a charged `source-check` failure. This fails closed, but it is a plausible false positive. Limit the check to `.rs` files and to files a `.rs` includes, or exempt `*.md`.
+- **N4 Minor:** `loop_runner.py:909`: `baseline` takes no config pin. It runs a worker and the oracle but never moves `kept`.
+- **N5 Minor:** `loop_state.py:363-365`: the lock is skipped when the milestone folder does not exist. A missing folder makes the checklist load fail anyway.
+- **None found:** no exit 0 on error, no swallowed exception on a decision path, no lost charged iteration (`clear-stop` and `--reset-stops` change no counter that charges), no budget reset through a state-file change (a missing `run_state.json` next to `results.tsv` is refused). Two things are close to the "default turns a check off" pattern, and both are acceptable: in-process defaults of `hardened` and of the pin, which the entry point and the committed configuration override; and `_integrity_changes(None)` returning nothing only when not hardened.
+- **The rename into place** (`loop_git.py:186-191`) is benign. A directory planted after the existence check is either an empty directory, which the rename replaces, or anything else, which makes the rename fail and becomes a stop. The random temporary sibling stays visible in the parent folder to a same-user process; that is stated-limit territory.
+- **The source check** catches the spellings the brief named; the tests cover them. Routes it does not see are deliberate obfuscation by a same-user worker, which the contract rightly calls stated-limit territory.
+
+## 5. The Question 8 properties now under test
+
+Each property below has a test that fails when the property is removed. I mutated four myself; for the symlink and submodule check the implementer's report also records the same mutation.
+
+| Property | Test | Mutation result |
+|---|---|---|
+| Done-unit regression | `DoneUnitsRegressionTests` | judge re-runs only the current unit: 2 failures |
+| Global config | `GitEnvironmentTests` | `GIT_CONFIG_GLOBAL` removed: 1 failure, 1 error |
+| Symlink and submodule modes | `test_symlink_and_submodule_changes_are_violations` | `SPECIAL_MODES` empty: 3 failures |
+| Sticky stop in `run` | `StickySecurityStopTests` | `run`'s refusal removed: 2 failures |
+| Same failure with a varying path | `test_same_failure_with_a_varying_scratch_path_stops_after_three` | not mutated |
+| Integrity | `IntegrityTests` | not mutated |
+| Unique clone | `UniqueCloneTests` | not mutated |
+| `extern crate std` and crate attributes | `SourceCheckTests`, crate-root test | not mutated |
+| `tampered()` with a rewritten `.git` | `test_rewritten_scratch_git_does_not_hide_a_change` | not mutated |
+
+The one property not covered is the N1 loop-start anchoring, which does not exist yet.
+
+## Controller rules for the first loop run
+
+1. Run `check-config` once when the loop starts and record the printed config hash and `git rev-parse HEAD`. Pass that recorded hash to every `run`, `prepare`, `judge` and `abandon`. Never recompute it from `check-config` mid-loop: that makes the pin worthless.
+2. Until N1 is fixed in code, before every `prepare` check that the controlling checkout's `git status --porcelain --untracked-files=no` is empty outside `stages/02_build/loop/`, and that HEAD and `shasum -a 256 scripts/loop_*.py scripts/conformance_done.py scripts/check_protected.py stages/02_build/loop/protected_paths.txt stages/02_build/loop/worker_prompt.md` equal the values recorded at loop start. Stop on any difference.
+3. Start the worker subagent with the prompt file `prepare` wrote. Never use the Agent tool's worktree isolation. Wait for the subagent to finish, or stop it, before `judge` or `abandon`.
+4. A security stop goes to the owner. Only the owner's decision leads to `clear-stop --reason`.
+5. Before the first real iteration, do one dry `prepare` and `judge` on the milestone baseline commit with the real configuration, to confirm the tamper walk and the source check pass on untouched code.
