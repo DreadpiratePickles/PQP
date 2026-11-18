@@ -5,7 +5,9 @@ Usage:
                                         [--results PATH] <expected.json> <model.pv>...
   python3.11 scripts/check_model.py check <expected.json> <run.log>
 
-`run` runs ProVerif on each model file in turn and writes a run log; `check`
+`run` runs ProVerif on each model file in turn and writes a run log; with
+`--results PATH` it writes the results table beside the log (results.txt) and
+copies it to PATH only when every query matches; `check`
 re-checks a run log written earlier. The run log has one section per model:
 
   == MODEL <path>
@@ -147,10 +149,12 @@ def _expectation(value: object) -> tuple[bool, dict[str, int] | None]:
     return bool(value), None
 
 
-def compare(output_text: str, expected: dict[str, object]) -> list[str]:
+def compare(output_text: str, expected: dict[str, object], strict: bool = False) -> list[str]:
     """Findings, one string each, comparing a run log with the expected table.
 
-    An expected value is either a bool or {"expect": bool, "count": {file: n}}.
+    An expected value is {"expect": bool, "count": {file: n}}. With `strict`
+    (which `run` and `check` always use) a plain boolean is a finding; the
+    lenient form remains only so the Phase 0 tests of this function still pass.
     """
     findings: list[str] = []
     reported: dict[str, list[tuple[str, str]]] = {}
@@ -174,6 +178,10 @@ def compare(output_text: str, expected: dict[str, object]) -> list[str]:
             findings.append(f"{name}: {len(results)} ProVerif results but {len(ids)} QUERY IDs; "
                             "pairing by order is unsafe")
     for query_id, value in expected.items():
+        if strict and not isinstance(value, dict):
+            findings.append(f"{query_id}: expected.json holds a plain boolean; it must be "
+                            "{\"expect\": ..., \"count\": ...}")
+            continue
         want, want_counts = _expectation(value)
         got = reported.get(query_id)
         want_text = TRUE if want else FALSE
@@ -321,7 +329,7 @@ def main(argv: list[str]) -> int:
         except OSError as error:
             print(f"{argv[2]}: cannot read run log: {error.strerror}")
             return 1
-        return _report(compare(text, expected))
+        return _report(compare(text, expected, strict=True))
     if argv and argv[0] == "run":
         options = {"--proverif": "proverif", "--log": "target/model/run.log",
                    "--timeout-s": str(DEFAULT_TIMEOUT_S), "--results": ""}
@@ -348,18 +356,27 @@ def main(argv: list[str]) -> int:
             notes.append(f"run log: {log_path}")
         except OSError as error:
             notes.append(f"{log_path}: cannot write run log: {error.strerror}")
-        findings = compare(text, expected)
+        findings = compare(text, expected, strict=True)
         if options["--results"]:
             results_path = pathlib.Path(options["--results"])
+            scratch_path = log_path.parent / "results.txt"
             header = ("# Written by scripts/check_model.py run; one line per model file and query ID:\n"
                       "# file, ID, ProVerif results in order, seconds for the file.\n"
                       f"# checker verdict: {'MATCH' if not findings else 'MISMATCH (' + str(len(findings)) + ' findings)'}\n")
+            # The table is always written beside the run log; the committed file
+            # is replaced only when every query matched.
             try:
-                results_path.parent.mkdir(parents=True, exist_ok=True)
-                results_path.write_text(header + results_table(text), encoding="utf-8")
-                notes.append(f"results: {results_path}")
+                scratch_path.parent.mkdir(parents=True, exist_ok=True)
+                scratch_path.write_text(header + results_table(text), encoding="utf-8")
+                notes.append(f"results: {scratch_path}")
+                if findings:
+                    notes.append(f"{results_path} left unchanged: the run has findings")
+                else:
+                    results_path.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(scratch_path, results_path)
+                    notes.append(f"results copied to {results_path}")
             except OSError as error:
-                notes.append(f"{results_path}: cannot write results: {error.strerror}")
+                notes.append(f"cannot write results: {error.strerror}")
         for note in notes:
             print(note)
         return _report(findings)

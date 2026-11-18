@@ -12,6 +12,9 @@ verify:
 	cargo test -p cairn-primitives --features pairing-frodo --locked
 	cargo build --workspace --exclude cairn-sim --target riscv32imac-unknown-none-elf --locked
 	cargo deny --locked --all-features check licenses advisories bans sources
+	cargo clippy -p cairn-primitives --all-targets --features pairing-frodo --locked -- -D warnings
+	python3.11 scripts/check_baremetal_graph.py
+	python3.11 scripts/r7_budget.py docs/spec/cairn-wire-v0.3.md
 	python3.11 scripts/run_py_tests.py
 	python3.11 scripts/check_spec.py docs/spec
 	python3.11 scripts/check_protected.py protected.sha256

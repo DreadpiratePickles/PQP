@@ -24,8 +24,8 @@ LABEL_OK_RE = re.compile(r"cairn/v1/[a-z0-9/_-]+")
 MESSAGE_FRAME_RE = re.compile(r"^#{1,6}\s+Frame: message\s*$")
 MESSAGE_FRAME_TOTAL = 21
 PLACEHOLDER_CELL_RE = re.compile(r"^(?:[-\u2013\u2014]+|n/a|none|tbd|todo|\?)?$", re.IGNORECASE)
-SECTION_RE = re.compile(r"^##\s+§([0-9]{1,9})\b")
-H2_RE = re.compile(r"^##\s")
+SECTION_RE = re.compile(r"^##\s*§([0-9]{1,9})\b")
+H2_RE = re.compile(r"^##(?!#)")
 HEADING_RE = re.compile(r"^#{1,6}\s")
 FRAME_RE = re.compile(r"^#{1,6}\s+Frame:")
 TOTAL_RE = re.compile(r"^Total:\s*([0-9]{1,9})\s*$")
@@ -62,12 +62,14 @@ def _table_at(lines: list[str], start: int) -> tuple[list[tuple[int, list[str]]]
     """Parse the table block beginning at `start`; return (rows, index after block).
 
     Rows are (line index, cells), the separator row is dropped, the header is first.
+    Only the row directly under the header can be the separator; a dash-only row
+    anywhere else is a data row, so it is checked rather than silently dropped.
     """
     rows: list[tuple[int, list[str]]] = []
     i = start
     while i < len(lines) and _is_table_line(lines[i]):
         cells = _cells(lines[i])
-        if not _is_separator(cells):
+        if not (len(rows) == 1 and i == start + 1 and _is_separator(cells)):
             rows.append((i, cells))
         i += 1
     return rows, i
