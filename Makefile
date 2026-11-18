@@ -28,7 +28,7 @@ model:
 
 # Role-mixed pairing runs: each file is its single-orientation counterpart with
 # the scenario's with_reverse argument set to true and no query changed. They
-# take 10 to 12 minutes each and more for P2b, so they are not part of `model`.
+# take 10 to 23 minutes each (P2b is the longest), so they are not part of `model`.
 # See model/README.md ("Role-mixed runs").
 ROLE_MODELS = model/pairing_p2a_roles.pv model/pairing_p2b_roles.pv \
               model/pairing_p3_optical_roles.pv model/pairing_p3_sas_roles.pv

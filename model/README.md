@@ -372,10 +372,15 @@ committed.
 | `pairing_p2a_roles.pv` | P2a (I and R), X_reach_pairing | true, true; reachability false, false as expected | 630.5 |
 | `pairing_p3_optical_roles.pv` | P3 (two sub-queries), X_reach_pairing | true, true; false as expected | 717.4 |
 | `pairing_p3_sas_roles.pv` | P3 (two sub-queries), X_reach_pairing | true, true; false as expected | 568.5 |
-| `pairing_p2b_roles.pv` | P2b (I and R), X_reach_pairing | no result yet: still running when this was committed, inside its 10,800 s budget | - |
+| `pairing_p2b_roles.pv` | P2b (I and R), X_reach_pairing | true, true; reachability false, false as expected | 1364.6 |
 
-What this adds and what it does not. P2a and P3 (optical and sas) now hold
-with each honest device in both roles, on a committed record. As the library
+The whole run took 23 minutes (04:53 to 05:16 UTC) and the checker's verdict
+against `model/expected_roles.json` is MATCH. P2b, which an earlier one-off
+run had left unfinished after 1,500 s with five files in parallel, finished
+in 1,364.6 s with four.
+
+What this adds and what it does not. P2a, P2b and P3 (optical and sas) now
+hold with each honest device in both roles, on a committed record. As the library
 comment says, attempts with attacker devices are in the first orientation
 only: `pairing_p3_optical_roles.pv` has attacker-device attempts with A as
 initiator and B as responder, and reversed attempts between the honest devices

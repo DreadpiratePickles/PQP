@@ -1,9 +1,10 @@
 # Role-mixed pairing runs; written from the logs of scripts/check_model.py run (one invocation per file,
 # run in parallel); one line per model file and query ID: file, ID, ProVerif results in order, seconds.
-# checker verdict against model/expected_roles.json: MISMATCH (3 findings)
-# pairing_p2b_roles.pv: no result yet (still running when this file was written)
+# checker verdict against model/expected_roles.json: MATCH
 pairing_p2a_roles.pv P2a true,true 630.5 s
 pairing_p2a_roles.pv X_reach_pairing false,false 630.5 s
+pairing_p2b_roles.pv P2b true,true 1364.6 s
+pairing_p2b_roles.pv X_reach_pairing false,false 1364.6 s
 pairing_p3_optical_roles.pv P3 true,true 717.4 s
 pairing_p3_optical_roles.pv X_reach_pairing false 717.4 s
 pairing_p3_sas_roles.pv P3 true,true 568.5 s

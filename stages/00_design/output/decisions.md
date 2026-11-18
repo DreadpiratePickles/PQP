@@ -130,7 +130,7 @@ Options:
 
 ## 2026-11-18: Role-mixed pairing models re-run with a longer budget
 
-`model/README.md` recorded four role-mixed runs as "the implementer's report, not evidence". They were re-run on commit `5194bc1` (model library and queries unchanged) with a budget of 10,800 seconds per file, four files in parallel on an 8-core Mac, ProVerif 2.05. Each file is its single-orientation counterpart with only the `with_reverse` argument of the scenario process set to true (`diff` shows one changed line per file); no query was changed. Results are in `model/results_roles.txt`, expected values in `model/expected_roles.json`, and the bound in `model/README.md`.
+`model/README.md` recorded four role-mixed runs as "the implementer's report, not evidence". They were re-run on commit `5194bc1` (model library and queries unchanged) with a budget of 10,800 seconds per file, four files in parallel on an 8-core Mac, ProVerif 2.05. Each file is its single-orientation counterpart with only the `with_reverse` argument of the scenario process set to true (`diff` shows one changed line per file); no query was changed. Results are in `model/results_roles.txt`, expected values in `model/expected_roles.json`, and the bound in `model/README.md`. Outcome: P2a true (630.5 s), P2b true (1,364.6 s), P3 optical true (717.4 s), P3 sas true (568.5 s); every reachability control false as expected; checker verdict MATCH; 23 minutes of wall time. Limits that remain: attempts against attacker devices are in one orientation only, and the sas file has none.
 
 ## 2026-11-18: Rulings made while planning Phase 1
 

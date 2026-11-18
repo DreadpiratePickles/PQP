@@ -10,6 +10,18 @@ Query not attacker(SEC_P2a_R[]) is true.
 Query not event(Keyed(S_P2a,ROLE_I)) is false.
 Query not event(Keyed(S_P2a,ROLE_R)) is false.
 == SECONDS model/pairing_p2a_roles.pv 630.5
+#### p2b.log sha256 ab8f94d5b7ff5366622db528ce331ea4af1defa79aebb8aecb4ab4ad91a52a23 bytes 288525
+== MODEL model/pairing_p2b_roles.pv
+== QUERY P2b
+== QUERY P2b
+== QUERY X_reach_pairing
+== QUERY X_reach_pairing
+Verification summary:
+Query not attacker(SEC_P2b_I[]) is true.
+Query not attacker(SEC_P2b_R[]) is true.
+Query not event(Keyed(S_P2b,ROLE_I)) is false.
+Query not event(Keyed(S_P2b,ROLE_R)) is false.
+== SECONDS model/pairing_p2b_roles.pv 1364.6
 #### p3_optical.log sha256 4005ec48a07e918020d28fc47ef8230599b5c255c20e53a9c1c08ba94a6fb0df bytes 444343
 == MODEL model/pairing_p3_optical_roles.pv
 == QUERY P3
