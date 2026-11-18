@@ -1,0 +1,18 @@
+[package]
+name = "cairn-conformance"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.99.1"
+license = "Apache-2.0 OR MIT"
+description = "Conformance tests that take every constant from the Cairn wire specification"
+publish = false
+
+# Not a member of the repository workspace: milestone tests fail until their
+# milestone is built, so they must stay out of `cargo test --workspace`.
+[workspace]
+
+[dependencies]
+cairn-airtime = { path = "../crates/cairn-airtime" }
+cairn-chunk = { path = "../crates/cairn-chunk" }
+cairn-primitives = { path = "../crates/cairn-primitives" }
+cairn-sim = { path = "../crates/cairn-sim" }
