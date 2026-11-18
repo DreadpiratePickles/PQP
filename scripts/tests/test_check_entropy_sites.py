@@ -43,11 +43,11 @@ class SourceCleaningTests(unittest.TestCase):
 
     def test_raw_strings_chars_and_lifetimes(self):
         code = ces.non_test_code("fn f<'a>(x: &'a str) { let c = '{'; let r = r#\"impl Entropy for Z {\"#; }\n" + IMPL)
-        self.assertEqual([m.group(1) for m in ces.IMPL_RE.finditer(code)], ["CheckedEntropy"])
+        self.assertEqual([m.group(1) for m in ces.IMPL_RE.finditer(code)], ["CheckedEntropy<E>"])
 
     def test_cfg_test_module_is_removed(self):
         code = ces.non_test_code(IMPL + "#[cfg(test)]\nmod tests {\n    impl Entropy for Fake { fn f() { if x { } } }\n}\n")
-        self.assertEqual([m.group(1) for m in ces.IMPL_RE.finditer(code)], ["CheckedEntropy"])
+        self.assertEqual([m.group(1) for m in ces.IMPL_RE.finditer(code)], ["CheckedEntropy<E>"])
 
     def test_cfg_test_with_other_attribute_and_semicolon_item(self):
         code = ces.non_test_code("#[cfg(test)]\n#[allow(dead_code)]\nmod t { impl Entropy for A {} }\n#[cfg(test)]\nuse x::y;\n" + IMPL)
@@ -95,8 +95,9 @@ class RepositoryTests(unittest.TestCase):
     def test_test_only_implementations_and_test_directories_are_ignored(self):
         files = {
             "crates/prim/src/entropy.rs": IMPL + "#[cfg(test)]\nmod t { impl Entropy for F {} }\n",
+            "crates/prim/src/lib.rs": "#[cfg(test)]\nmod tests;\n",
             "crates/prim/src/tests/helpers.rs": "impl Entropy for Helper {}\n",
-            "crates/prim/src/tests.rs": "impl Entropy for Helper2 {}\n",
+            "crates/prim/src/tests/mod.rs": "mod helpers;\n",
             "crates/prim/tests/x.rs": "impl Entropy for Outside {}\n",
         }
         self.assertEqual(self.check(files), [])
@@ -129,6 +130,71 @@ class RepositoryTests(unittest.TestCase):
         tmp, root = make_repo({"crates/prim/Cargo.toml": ""})
         with tmp, self.assertRaises(ces.ScanError):
             ces.check(root)
+
+
+class BypassShapeTests(unittest.TestCase):
+    """The five shapes the Task 6 review built (each passed as clean before), and `br"..."`."""
+
+    def found(self, files):
+        tmp, root = make_repo({"crates/prim/src/entropy.rs": IMPL, **files})
+        with tmp:
+            return ces.check(root)
+
+    def assert_one_finding(self, files, needle):
+        findings = self.found(files)
+        self.assertTrue(any(needle in f for f in findings), findings)
+
+    def test_blanket_forwarding_impl_for_a_reference(self):
+        self.assert_one_finding(
+            {"crates/prim/src/fwd.rs": "impl<E: Entropy + ?Sized> Entropy for &mut E {\n    fn fill(&mut self) {}\n}\n"},
+            "found 2")
+
+    def test_impl_for_an_array_type(self):
+        self.assert_one_finding({"crates/prim/src/arr.rs": "impl Entropy for [u8; 32] {}\n"}, "found 2")
+
+    def test_impl_for_a_tuple_and_across_lines_with_a_where_clause(self):
+        self.assert_one_finding({"crates/prim/src/t.rs": "impl Entropy for (A, B) {}\n"}, "found 2")
+        self.assert_one_finding(
+            {"crates/prim/src/w.rs": "impl<E>\n    crate::Entropy\nfor\n    Raw<E>\nwhere\n    E: Sized,\n{}\n"},
+            "found 2")
+
+    def test_impl_generated_by_a_macro(self):
+        macro = "macro_rules! gen {\n    ($t:ty) => { impl Entropy for $t { fn fill(&mut self) {} } };\n}\ngen!(Raw);\n"
+        findings = self.found({"crates/prim/src/m.rs": macro})
+        self.assertTrue(any("must be written out" in f for f in findings), findings)
+        trait_macro = "macro_rules! gen {\n    ($tr:path, $t:ty) => { impl $tr for $t {} };\n}\n"
+        findings = self.found({"crates/prim/src/m2.rs": trait_macro})
+        self.assertTrue(any("must be written out" in f for f in findings), findings)
+
+    def test_macro_without_an_entropy_impl_is_fine(self):
+        macro = "macro_rules! gen {\n    ($t:ty) => { impl Display for $t {} };\n}\n"
+        self.assertEqual(self.found({"crates/prim/src/m.rs": macro}), [])
+
+    def test_import_or_reexport_under_another_name(self):
+        for text in ("use crate::Entropy as Src;\nimpl Src for Raw {}\n",
+                     "pub use crate::entropy::{CheckedEntropy, Entropy as Rng};\n",
+                     "use crate::Entropy as _;\n"):
+            self.assert_one_finding({"crates/prim/src/a.rs": text}, "under another name")
+
+    def test_a_compiled_file_named_tests_rs_is_scanned(self):
+        files = {"crates/prim/src/lib.rs": "pub mod tests;\n", "crates/prim/src/tests.rs": "impl Entropy for Raw {}\n"}
+        self.assert_one_finding(files, "found 2")
+        gated = {"crates/prim/src/lib.rs": "#[cfg(test)]\npub mod tests;\n", "crates/prim/src/tests.rs": "impl Entropy for Raw {}\n"}
+        self.assertEqual(self.found(gated), [])
+        nested = {**gated, "crates/prim/src/tests.rs": "mod inner;\n", "crates/prim/src/tests/inner.rs": "impl Entropy for Raw {}\n"}
+        self.assertEqual(self.found(nested), [])
+
+    def test_a_path_attribute_is_refused(self):
+        self.assert_one_finding({"crates/prim/src/lib.rs": '#[path = "x.rs"]\nmod m;\n'}, "#[path]")
+
+    def test_raw_byte_string_does_not_hide_code_after_it(self):
+        text = 'fn f() { let a = br"\\"; }\nimpl Entropy for Raw {}\nfn g() { let b = "x"; }\n'
+        self.assert_one_finding({"crates/prim/src/b.rs": text}, "found 2")
+        for src in ('let a = br"x"; b', 'let a = cr#"x"y"#; b', 'let a = r"x"; b'):
+            out = ces.blank_noise(src)
+            self.assertEqual(len(out), len(src))
+            self.assertTrue(out.startswith("let a = ") and out.endswith("; b"), out)
+            self.assertEqual(out[8:-3].strip(), "", out)
 
 
 class MainTests(unittest.TestCase):

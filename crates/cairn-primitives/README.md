@@ -21,7 +21,7 @@ randomness enters through the `Entropy` trait, so it builds for
 | `mlkem768`, `mlkem1024`, `xwing` | `keygen`, `encaps`, `decaps` with fixed-size arrays, plus `keygen_derand` and `encaps_derand` that take the seed as `SecretBytes` and draw nothing (`keygen` and `encaps` draw, then call them), and `KEYGEN_SEED_LEN` and `ENCAPS_SEED_LEN`. `encaps` rejects a public key that fails the FIPS 203 encapsulation-key check with `InvalidPublicKey`. `decaps` of a modified ciphertext returns a different secret (implicit rejection), never an error. The ML-KEM modules also have `DecapsKey::from_expanded_bytes` (`#[doc(hidden)]`, used for the NIST decapsulation vectors; a failed key check is `InvalidSecretKey`). |
 | `hash` | `sha256(parts)` and `sha3_256(parts)` over the concatenation of a list of parts. |
 | `sig` | Verification only (no signing key and no signing code path): `ed25519_verify` (strict verification, see below) and `mldsa65_verify` (FIPS 204 `ML-DSA.Verify`, empty context string, specification section 5). Fixed-size array arguments; lengths from the libraries' own types. |
-| `mlkem768_inc` | Incremental ML-KEM-768 for the Braid (specification section 10): `keygen_derand`, `validate_ek`, `encaps1_derand`, `encaps2`, `decaps`, with the key in the standard 2400-byte form and the state saved between the two encapsulation parts. `DecapsKey` and `EncapsState` are wiped on drop, never `Clone`, and print `(..)`. |
+| `mlkem768_inc` | Incremental ML-KEM-768 for the Braid (specification section 10): `keygen_derand`, `validate_ek`, `encaps1_derand`, `encaps2` (takes the header and refuses a vector that does not match it, `InvalidPublicKey`; the caller must pass the header given to `encaps1_derand` and must not use that call's shared secret before `encaps2` returns `Ok`), `decaps`, with the key in the standard 2400-byte form and the state saved between the two encapsulation parts. `DecapsKey` and `EncapsState` are wiped on drop, never `Clone`, and print `(..)`. |
 | `frodo1344` (feature `pairing-frodo`) | FrodoKEM-1344-SHAKE: `keygen`, `keygen_derand`, `encaps`, `encaps_derand`, `decaps`. `decaps` returns the shared secret only and wipes the decrypted message (advisory `GHSA-9p4m-92ff-mw8p`); two `compile_fail` doc tests show there is no message accessor. Public keys and ciphertexts are `Vec<u8>` (21,520 and 21,696 bytes) so they stay off a small stack. |
 
 Draw sizes: ML-KEM key generation draws 64 bytes (`d || z`), encapsulation 32;
@@ -75,6 +75,18 @@ sit on the heap rather than the stack of a small device.
   anywhere in its row, and in `protected.sha256`), and inputs that must be refused without a panic. `tests/phase1_frodo.rs`: the FrodoKEM wrapper.
   `scripts/check_entropy_sites.py` (a line of `make verify`) fails unless there is exactly one non-test `impl ... Entropy for` (`CheckedEntropy`) and, once
   `cairn-core` exists, exactly one non-test `CheckedEntropy::new` call, in `cairn-core/src/node.rs`.
+
+## Entropy sites and the `rand` crate
+
+`scripts/check_entropy_sites.py` is a text check, a tripwire and not a proof. It matches `impl ... Entropy for ...` with any generics, path prefix and self
+type, refuses `Entropy` imported under another name, refuses a `macro_rules!` body that implements `Entropy`, and treats a file as test code only when a
+`#[cfg(test)] mod` declaration reaches it. It cannot see procedural macros, `build.rs` output, implementations in dependencies or in directories other than
+`crates/*/src`, or an `include!` of generated code; those need a human review.
+
+`rand` 0.10.4 is in the bare-metal graph: `libcrux-ml-kem` enables the default feature of `libcrux-traits`, which pulls `rand`, but without `getrandom`. No
+operating-system random source is linked. Show it with
+`cargo tree -e normal --target riscv32imac-unknown-none-elf -p cairn-primitives --locked -i rand` (the path is `libcrux-ml-kem` and `libcrux-sha3` through
+`libcrux-traits`) and `cargo tree -e normal --target riscv32imac-unknown-none-elf -p cairn-primitives --locked | grep -c getrandom` (prints 0).
 
 ## Ed25519 verification
 

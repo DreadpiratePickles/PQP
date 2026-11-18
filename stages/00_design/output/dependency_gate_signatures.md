@@ -44,6 +44,10 @@ procedural-macro helper (build time only; the advisory is "unmaintained", not a 
 `unicode-ident` and `libloading` entries; (b) wait for a libcrux release that drops the dependency (none exists: 0.0.11 is the newest); (c) another
 incremental ML-KEM library (none with vectors was found by the spike).
 
+## `rand` in the bare-metal graph
+
+`rand` 0.10.4 is linked into the shipped bare-metal graph of `cairn-primitives`: `libcrux-ml-kem` enables the default feature of `libcrux-traits`, which depends on `rand` (and `libcrux-sha3` reaches it the same way). `getrandom` is not in that graph, so no operating-system random source is linked. Command: `cargo tree -e normal --target riscv32imac-unknown-none-elf -p cairn-primitives --locked -i rand` (shows `rand v0.10.4` under `libcrux-traits`), and `cargo tree -e normal --target riscv32imac-unknown-none-elf -p cairn-primitives --locked | grep -c getrandom` prints 0 (run 2026-11-18, fix round 1 of Task 6).
+
 ## Not checked
 
 - Execution on the target (compile only for `riscv32imac-unknown-none-elf`); constant-time behaviour and side channels of every candidate.
