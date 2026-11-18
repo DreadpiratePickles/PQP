@@ -161,8 +161,10 @@ fn frodo_seed_lengths_match_the_library_and_the_specification() {
 #[test]
 fn frodo_wrapper_exposes_no_message() {
     let _: fn(&frodo::DecapsKey, &[u8]) -> Result<SecretBytes<32>, PrimError> = frodo::decaps;
-    let _: fn(&[u8], &SecretBytes<{ frodo::ENCAPS_SEED_LEN }>) -> Result<(Vec<u8>, SecretBytes<32>), PrimError> =
-        frodo::encaps_derand;
+    let _: fn(
+        &[u8],
+        &SecretBytes<{ frodo::ENCAPS_SEED_LEN }>,
+    ) -> Result<(Vec<u8>, SecretBytes<32>), PrimError> = frodo::encaps_derand;
 }
 
 /// Too short, too long and empty inputs are errors for every function that takes a slice.

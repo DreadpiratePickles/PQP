@@ -88,6 +88,9 @@ mod seal_result_tests {
             seal_result(Err(aes_gcm_siv::aead::Error)),
             Err(PrimError::InvalidLength)
         );
-        assert_eq!(seal_result(Ok(alloc::vec![1, 2, 3])), Ok(alloc::vec![1, 2, 3]));
+        assert_eq!(
+            seal_result(Ok(alloc::vec![1, 2, 3])),
+            Ok(alloc::vec![1, 2, 3])
+        );
     }
 }

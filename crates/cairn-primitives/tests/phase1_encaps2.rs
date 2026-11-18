@@ -77,7 +77,8 @@ fn encaps2_accepts_the_matching_vector() {
     // The same inputs give the same part 2, and a decapsulation agrees on the secret.
     let (dk, _h, _v) =
         inc::keygen_derand(&SecretBytes::new([1u8; inc::KEYGEN_SEED_LEN])).expect("keygen");
-    let (ct1, state2, ss2) = inc::encaps1_derand(&header, &SecretBytes::new([7u8; 32])).expect("e1");
+    let (ct1, state2, ss2) =
+        inc::encaps1_derand(&header, &SecretBytes::new([7u8; 32])).expect("e1");
     let ct2b = second_part(&state2, &header, &vector).expect("again");
     assert_eq!(ct2, ct2b);
     assert_eq!(ss, ss2);

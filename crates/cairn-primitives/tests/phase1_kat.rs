@@ -692,7 +692,8 @@ macro_rules! mlkem_derand_kat {
                 // `dk` against the ACVP `dk`: the wrapper does not expose the key bytes, so
                 // load the ACVP key and require the same answers, for a valid ciphertext and
                 // for a modified one (implicit rejection depends on `z` and on `dk_pke`).
-                let acvp_dk = $set::DecapsKey::from_expanded_bytes(&unhex(&t["dk"])).expect("acvp dk");
+                let acvp_dk =
+                    $set::DecapsKey::from_expanded_bytes(&unhex(&t["dk"])).expect("acvp dk");
                 assert_eq!($set::decaps(&acvp_dk, &ct), ss, "dk, tcId {}", t["tcId"]);
                 let mut bad = ct;
                 bad[5] ^= 1;
