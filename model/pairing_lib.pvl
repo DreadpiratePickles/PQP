@@ -1,0 +1,365 @@
+(* Cairn symbolic model, pairing (specification §4, §6): the shared library.
+   Primitives, roles and the scenario process; no queries and no process.
+   Each pairing_*.pv file loads it (ProVerif -lib), states its queries and
+   runs one scenario, so each run stays well under 10 minutes. See
+   model/README.md for the specification revision, the abstractions and what
+   this model does not show. *)
+
+free c: channel.
+
+(* ======================= Primitives ======================= *)
+
+(* §1 SHA-256, HKDF-Expand, HMAC: hash functions with no inverse. *)
+fun sha(bitstring, bitstring): bitstring.          (* SHA-256(label || data) *)
+fun hexpand(bitstring, bitstring): bitstring.      (* Expand(K, info, 32) *)
+fun hmac(bitstring, bitstring): bitstring.
+fun fp(bitstring): bitstring.                      (* §5 fingerprint of a radio card *)
+
+(* §1 AEAD, symbolic: senc(key, plaintext). *)
+fun senc(bitstring, bitstring): bitstring.
+reduc forall k: bitstring, m: bitstring; sdec(k, senc(k, m)) = m.
+
+(* Each KEM family has a sound form and a broken form. A scenario fixes, per
+   family, which form every party and every key of that scenario uses.
+   - Sound: decapsulation needs the secret key.
+   - Broken ("algorithm break"): the attacker holds every secret of that
+     family, modelled as a public function brk_*(ct, pk) that gives the shared
+     secret of any ciphertext. Honest parties compute their secrets with the
+     same function, so honest results agree; decapsulation never fails, as
+     with the implicit rejection of ML-KEM and FrodoKEM. *)
+
+(* ML-KEM family: ML-KEM-768 (the ML-KEM half of X-Wing) and ML-KEM-1024. *)
+fun mlkem_pk(bitstring): bitstring.
+fun mlkem_ct(bitstring, bitstring): bitstring.     (* pk, encapsulation randomness *)
+fun mlkem_ss(bitstring, bitstring): bitstring.
+reduc forall sk: bitstring, r: bitstring;
+  mlkem_dec(sk, mlkem_ct(mlkem_pk(sk), r)) = mlkem_ss(mlkem_pk(sk), r).
+fun brk_mlkem(bitstring, bitstring): bitstring.
+
+(* FrodoKEM-1344. *)
+fun frodo_pk(bitstring): bitstring.
+fun frodo_ct(bitstring, bitstring): bitstring.
+fun frodo_ss(bitstring, bitstring): bitstring.
+reduc forall sk: bitstring, r: bitstring;
+  frodo_dec(sk, frodo_ct(frodo_pk(sk), r)) = frodo_ss(frodo_pk(sk), r).
+fun brk_frodo(bitstring, bitstring): bitstring.
+
+(* X25519 (the X25519 half of X-Wing), used only as a KEM: the encapsulator
+   sends exp(g, e) and both sides derive dh_ss(pk_X, e). Sound decapsulation
+   is a destructor that needs the static secret x. This is the standard
+   symbolic DH-as-KEM abstraction; it replaces the commutation equation
+   exp(exp(g,x),y) = exp(exp(g,y),x), under which saturation did not finish
+   in 5 minutes (see model/README.md). The attacker gets the shared value
+   from (pk_X, e) or from (x, exp(g, e)), as under the equation. A received
+   point that is not of the form exp(g, e) makes decapsulation fail here,
+   where X25519 would return a value; this is a stated weakening. *)
+type G.
+const g: G [data].
+fun exp(G, bitstring): G.
+fun dh_ss(G, bitstring): G.
+reduc forall x: bitstring, e: bitstring; dh_dec(x, exp(g, e)) = dh_ss(exp(g, x), e).
+fun brk_x25519(G, G): G.
+
+(* §4.1 X-Wing, modelled internally (§6.6 note for P2a and P2b): a key pair
+   is an ML-KEM-768 secret m and an X25519 secret x; pk = (pk_M, pk_X),
+   ct = (ct_M, ct_X); the X-Wing combiner hashes ss_M, ss_X, ct_X and pk_X
+   as draft -11 defines. *)
+fun xw_pk(bitstring, G): bitstring [data].
+fun xw_ct(bitstring, G): bitstring [data].
+fun xw_comb(bitstring, G, G, G): bitstring.
+
+(* §4.2 generic combiner: one hash over label, suite, fp_I, fp_R, th, ctx and
+   the component list (see root below for the inputs passed). *)
+fun combine(bitstring, bitstring, bitstring, bitstring, bitstring, bitstring, bitstring): bitstring.
+
+(* §3 labels (with the revision 3 name for the SAS transcript label). *)
+const L_transcript, L_th12, L_root, L_confirm_i, L_confirm_r, L_sas_commit,
+      L_classical_root, L_confirm_key, L_resync_i2r, L_resync_msg: bitstring.
+const SUITE1: bitstring.
+const C_os, C_xwsr, C_xwsi, C_xwee, C_mlkem1024, C_frodo1344: bitstring.
+const F1T, F2T, F3T, F4T: bitstring.
+const ZERO, BLOCK1, HELLO: bitstring.
+
+(* §6.1 modes. *)
+const OPTICAL, SAS: bitstring.
+
+(* Scenarios. Each has its own two honest devices and its own breaks.
+   H:   P3. Every family broken except X25519 (a stronger attacker than the
+        "all honest" of §6.6).
+   P1:  every family broken; os secret; optical mode.
+   P2a: os known; every family broken except X25519.
+   P2b: os known; every family broken except ML-KEM.
+   P2c: os known; every family broken except FrodoKEM. *)
+const S_H, S_P1, S_P2a, S_P2b, S_P2c: bitstring.
+
+letfun x25519_sound(scn: bitstring) = scn = S_H || scn = S_P2a.
+letfun mlkem_sound(scn: bitstring) = scn = S_P2b.
+letfun frodo_sound(scn: bitstring) = scn = S_P2c.
+
+(* os is handed to the attacker in the P2 scenarios. *)
+reduc forall x: bitstring; leak_os(S_P2a, x) = x;
+      forall x: bitstring; leak_os(S_P2b, x) = x;
+      forall x: bitstring; leak_os(S_P2c, x) = x.
+
+(* Encapsulation and decapsulation per family, sound or broken by scenario. *)
+letfun mlkem_encap_ss(scn: bitstring, pk: bitstring, r: bitstring) =
+  if mlkem_sound(scn) then mlkem_ss(pk, r) else brk_mlkem(mlkem_ct(pk, r), pk).
+letfun mlkem_decap(scn: bitstring, sk: bitstring, ct: bitstring) =
+  if mlkem_sound(scn) then mlkem_dec(sk, ct) else brk_mlkem(ct, mlkem_pk(sk)).
+letfun frodo_encap_ss(scn: bitstring, pk: bitstring, r: bitstring) =
+  if frodo_sound(scn) then frodo_ss(pk, r) else brk_frodo(frodo_ct(pk, r), pk).
+letfun frodo_decap(scn: bitstring, sk: bitstring, ct: bitstring) =
+  if frodo_sound(scn) then frodo_dec(sk, ct) else brk_frodo(ct, frodo_pk(sk)).
+letfun x_encap_ss(scn: bitstring, pkX: G, e: bitstring) =
+  if x25519_sound(scn) then dh_ss(pkX, e) else brk_x25519(exp(g, e), pkX).
+letfun x_decap(scn: bitstring, x: bitstring, ctX: G) =
+  if x25519_sound(scn) then dh_dec(x, ctX) else brk_x25519(ctX, exp(g, x)).
+
+(* §4.1 X-Wing Encapsulate / Decapsulate over the two halves. *)
+letfun xw_encap_ct(pk_M: bitstring, r: bitstring, e: bitstring) = xw_ct(mlkem_ct(pk_M, r), exp(g, e)).
+letfun xw_encap_ss(scn: bitstring, pk_M: bitstring, pk_X: G, r: bitstring, e: bitstring) =
+  xw_comb(mlkem_encap_ss(scn, pk_M, r), x_encap_ss(scn, pk_X, e), exp(g, e), pk_X).
+letfun xw_decap(scn: bitstring, m: bitstring, x: bitstring, ct_M: bitstring, ct_X: G) =
+  xw_comb(mlkem_decap(scn, m, ct_M), x_decap(scn, x, ct_X), ct_X, exp(g, x)).
+
+(* ======================= Events and ghost state ======================= *)
+
+(* P3 events: (ghost flag, mode, th, fp_I, fp_R, RK0). The flag is true when
+   the attempt is an honest in-person pairing of scenario H's two devices and
+   the certificate received is the peer device's. *)
+event IDone(bool, bitstring, bitstring, bitstring, bitstring, bitstring).
+event RPending(bool, bitstring, bitstring, bitstring, bitstring, bitstring).
+event RPromoted(bool, bitstring, bitstring, bitstring, bitstring, bitstring).
+
+(* Reachability of the secrecy outputs (scenario, role). *)
+const ROLE_I, ROLE_R, ROLE_BOTH: bitstring.
+event Keyed(bitstring, bitstring).
+
+(* Ghost: (scenario, RK0) of each honest R in an honest attempt, for P2c. *)
+table r_roots(bitstring, bitstring).
+
+(* sas mode (§6.3, §6.6 P3 note): the users' comparison as an authentic,
+   non-confidential channel. In attempt aid, each device shows its triple
+   (th12, n_I, n_R) to its user (insert, and also out on c) and continues
+   only if the other device showed the same triple in the same attempt. In an
+   attempt with an attacker device (aid = ROGUE) the attacker is the other
+   user and approves any triple. *)
+table shown(bitstring, bitstring, bitstring).    (* attempt, role, triple *)
+const ROGUE: bitstring.
+
+(* RK0 stand-ins: out(c, senc(RK0, SEC)) makes SEC derivable iff RK0 is. *)
+free SEC_P1_I, SEC_P1_R, SEC_P2a_I, SEC_P2a_R, SEC_P2b_I, SEC_P2b_R, SEC_P2c: bitstring [private].
+free NO_SEC: bitstring.  (* where a scenario makes no secrecy claim *)
+
+(* Selection hints (not axioms; they change only the order of ProVerif's
+   resolution, never the set of attacks): do not resolve on the attacker
+   knowing a KEM public key. Without them P2b did not finish in 5 minutes. *)
+nounif x: bitstring; attacker(mlkem_pk(x)).
+nounif x: bitstring; attacker(frodo_pk(x)).
+
+(* ======================= Derivations ======================= *)
+
+(* §6.3 RK0 = Combine("cairn/v1/pair/root", 0x01, fp_I, fp_R, th, u8(mode), components).
+   In sas mode the os component is absent; the model passes ZERO for it, and
+   the mode byte in ctx keeps the two modes apart. *)
+letfun root(mode: bitstring, fpI: bitstring, fpR: bitstring, th: bitstring, os: bitstring,
+            ss_sr: bitstring, ct_sr: bitstring, pkR: bitstring,
+            ss_si: bitstring, ct_si: bitstring, pkI: bitstring,
+            ss_ee: bitstring, ct_ee: bitstring, epk_xw: bitstring,
+            ss_1024: bitstring, ct_1024: bitstring, epk_1024: bitstring,
+            ss_fr: bitstring, ct_fr: bitstring, epk_fr: bitstring) =
+  combine(L_root, SUITE1, fpI, fpR, th, mode,
+    ((C_os, os), (C_xwsr, ss_sr), (C_xwsi, ss_si), (C_xwee, ss_ee),
+     (C_mlkem1024, ss_1024), (C_frodo1344, ss_fr))).
+(* Abstraction: §4.2 also feeds each component's ciphertext and public key
+   into Combine. They are omitted here because th already hashes every one of
+   them (flights 1 and 2 and ct_s_R), and they are public: dropping public
+   inputs that th binds changes neither who can compute RK0 nor which runs
+   agree on it, and it keeps ProVerif's terms small enough to finish. *)
+
+(* §6.4 hello: I's first frame under the session, a RESYNC announcing block 1
+   under resync_entry(1) of RSK_i2r,0 (§7.6, §9.1, S_0 from §6.3). P3 uses it
+   only as "the first frame from I that R accepts" (re-review note on P3). *)
+letfun hello_key(rk0: bitstring) =
+  hexpand(hexpand(hexpand(rk0, L_classical_root), L_resync_i2r), (L_resync_msg, BLOCK1)).
+
+(* ======================= Initiator I ======================= *)
+
+(* §6.4 initiator WaitF4 (also reached from WaitSas after SAS_OK): conf_R as
+   expected: save the session as Paired (Done), send the hello. *)
+let InitiatorFinish(hon: bool, mode: bitstring, th: bitstring, fpI: bitstring, fpR: bitstring,
+                    rk0: bitstring, k_conf: bitstring) =
+  in(c, (=F4T, conf_R: bitstring));
+  if conf_R = hmac(k_conf, (L_confirm_r, th)) then
+  event IDone(hon, mode, th, fpI, fpR, rk0);
+  out(c, senc(hello_key(rk0), HELLO)).
+
+let Initiator(scn: bitstring, honest_attempt: bool, mode: bitstring,
+              mI: bitstring, xI: bitstring, pkHR: bitstring, os: bitstring,
+              aid: bitstring, secI: bitstring) =
+  let pkI = xw_pk(mlkem_pk(mI), exp(g, xI)) in
+  let fpI = fp(pkI) in
+  (* §6.4 Idle, START; §6.5 draws 1 to 5 (draw 5, the encapsulation
+     randomness for ct_s_R, is made here too: a fresh value drawn earlier is
+     the same value, and the model is far smaller) *)
+  new emI: bitstring; new exI: bitstring; new e1024: bitstring; new efr: bitstring;
+  new nI_fresh: bitstring; new r_sr: bitstring; new e_sr: bitstring;
+  let epk_xw = xw_pk(mlkem_pk(emI), exp(g, exI)) in
+  let epk_1024 = mlkem_pk(e1024) in
+  let epk_fr = frodo_pk(efr) in
+  let nI = if mode = SAS then nI_fresh else ZERO in
+  (* §6.2 flight 1 field sas_commit (§6.3) *)
+  let sas_commit = if mode = SAS then sha(L_sas_commit, nI) else ZERO in
+  (* §6.2 flight 1 *)
+  let flight1 = (F1T, mode, pkI, epk_xw, epk_1024, epk_fr, sas_commit) in
+  out(c, flight1);
+  (* §6.4 WaitF2, F2: cert_R differs from I's own; n_R zero in optical mode;
+     decapsulations. The certificate checks of §5 are abstracted: a
+     certificate is its X-Wing key, and the attacker may present any key. *)
+  in(c, flight2: bitstring);
+  let (=F2T, pkR: bitstring, ct_si: bitstring, ct_ee: bitstring, ct_1024: bitstring,
+       ct_fr: bitstring, X0: G, nR: bitstring) = flight2 in
+  if pkR <> pkI then
+  if mode = SAS || nR = ZERO then
+  let xw_pk(pkR_M: bitstring, pkR_X: G) = pkR in
+  let xw_ct(ct_si_M: bitstring, ct_si_X: G) = ct_si in
+  let ss_si = xw_decap(scn, mI, xI, ct_si_M, ct_si_X) in
+  let xw_ct(ct_ee_M: bitstring, ct_ee_X: G) = ct_ee in
+  let ss_ee = xw_decap(scn, emI, exI, ct_ee_M, ct_ee_X) in
+  let ss_1024 = mlkem_decap(scn, e1024, ct_1024) in
+  let ss_fr = frodo_decap(scn, efr, ct_fr) in
+  (* §6.4 WaitPeer, PEER_OK (the phone's expiry verdict is abstracted as
+     accept): encapsulate to R's static key *)
+  let ct_sr = xw_encap_ct(pkR_M, r_sr, e_sr) in
+  let ss_sr = xw_encap_ss(scn, pkR_M, pkR_X, r_sr, e_sr) in
+  (* §6.3 transcript hash, RK0, K_conf, conf_I *)
+  let fpR = fp(pkR) in
+  let th = sha(L_transcript, (flight1, flight2, (F3T, ct_sr, nI))) in
+  let rk0 = root(mode, fpI, fpR, th, os, ss_sr, ct_sr, pkR, ss_si, ct_si, pkI,
+                 ss_ee, ct_ee, epk_xw, ss_1024, ct_1024, epk_1024, ss_fr, ct_fr, epk_fr) in
+  let hon = honest_attempt && pkR = pkHR in
+  let hon_p3 = hon && scn = S_H in
+  (* ghost outputs for the secrecy queries *)
+  (if hon && scn <> S_H && scn <> S_P2c then event Keyed(scn, ROLE_I); out(c, senc(rk0, secI))) |
+  (if hon && scn = S_P2c then
+     get r_roots(=scn, =rk0) in event Keyed(scn, ROLE_BOTH); out(c, senc(rk0, SEC_P2c))) |
+  (
+  let k_conf = hexpand(rk0, L_confirm_key) in
+  (* §6.2 flight 3 *)
+  out(c, (F3T, ct_sr, nI, hmac(k_conf, (L_confirm_i, th))));
+  if mode = OPTICAL then (
+    InitiatorFinish(hon_p3, mode, th, fpI, fpR, rk0, k_conf)
+  ) else (
+    (* §6.3 SAS, §6.4 WaitSas: I shows (th12, n_I, n_R); the users compare
+       over an authentic, non-confidential channel (§6.6 P3 note); SAS_OK
+       only if the two triples are equal *)
+    let th12 = sha(L_th12, (flight1, flight2)) in
+    out(c, (th12, nI, nR));
+    if aid = ROGUE then InitiatorFinish(hon_p3, mode, th, fpI, fpR, rk0, k_conf) else
+    insert shown(aid, ROLE_I, (th12, nI, nR));
+    get shown(=aid, =ROLE_R, =(th12, nI, nR)) in
+    InitiatorFinish(hon_p3, mode, th, fpI, fpR, rk0, k_conf)
+  )).
+
+(* ======================= Responder R ======================= *)
+
+(* §6.4 responder: save the session as Pending and commit it, then send
+   flight 4 (revision 3 and 4 order); promotion to Paired with the first
+   frame from I that R accepts (§6.4 Session status, §7.4 step 7). *)
+let ResponderFinish(hon: bool, mode: bitstring, th: bitstring, fpI: bitstring,
+                    fpR: bitstring, rk0: bitstring, k_conf: bitstring) =
+  event RPending(hon, mode, th, fpI, fpR, rk0);
+  out(c, (F4T, hmac(k_conf, (L_confirm_r, th))));
+  in(c, frame: bitstring);
+  let (=HELLO) = sdec(hello_key(rk0), frame) in
+  event RPromoted(hon, mode, th, fpI, fpR, rk0).
+
+let Responder(scn: bitstring, honest_attempt: bool, mode: bitstring,
+              mR: bitstring, xR: bitstring, pkHI: bitstring, os: bitstring,
+              aid: bitstring, secR: bitstring) =
+  let pkR = xw_pk(mlkem_pk(mR), exp(g, xR)) in
+  let fpR = fp(pkR) in
+  (* §6.5 R draws 1 to 6 (made here, before flight 1 arrives; see I) *)
+  new r_si: bitstring; new e_si: bitstring; new r_ee: bitstring; new e_ee: bitstring;
+  new r_1024: bitstring; new r_fr: bitstring; new x0: bitstring; new nR_fresh: bitstring;
+  (* §6.4 WaitF1, F1: mode equals the controller's; cert_I differs from R's
+     own; sas_commit zero in optical mode *)
+  in(c, flight1: bitstring);
+  let (=F1T, =mode, pkI: bitstring, epk_xw: bitstring, epk_1024: bitstring,
+       epk_fr: bitstring, sas_commit: bitstring) = flight1 in
+  if pkI <> pkR then
+  if mode = SAS || sas_commit = ZERO then
+  let xw_pk(pkI_M: bitstring, pkI_X: G) = pkI in
+  let xw_pk(epk_M: bitstring, epk_X: G) = epk_xw in
+  (* §6.4 WaitPeer, PEER_OK: encapsulations, x_0, and n_R in sas mode *)
+  let nR = if mode = SAS then nR_fresh else ZERO in
+  let ct_si = xw_encap_ct(pkI_M, r_si, e_si) in
+  let ss_si = xw_encap_ss(scn, pkI_M, pkI_X, r_si, e_si) in
+  let ct_ee = xw_encap_ct(epk_M, r_ee, e_ee) in
+  let ss_ee = xw_encap_ss(scn, epk_M, epk_X, r_ee, e_ee) in
+  let ct_1024 = mlkem_ct(epk_1024, r_1024) in
+  let ss_1024 = mlkem_encap_ss(scn, epk_1024, r_1024) in
+  let ct_fr = frodo_ct(epk_fr, r_fr) in
+  let ss_fr = frodo_encap_ss(scn, epk_fr, r_fr) in
+  (* §6.2 flight 2 *)
+  let flight2 = (F2T, pkR, ct_si, ct_ee, ct_1024, ct_fr, exp(g, x0), nR) in
+  out(c, flight2);
+  (* §6.4 WaitF3, F3: decapsulate ct_s_R; conf_I as expected; in sas mode the
+     commitment opens; in optical mode n_I is zero *)
+  in(c, (=F3T, ct_sr: bitstring, nI: bitstring, conf_I: bitstring));
+  let xw_ct(ct_sr_M: bitstring, ct_sr_X: G) = ct_sr in
+  let ss_sr = xw_decap(scn, mR, xR, ct_sr_M, ct_sr_X) in
+  let th = sha(L_transcript, (flight1, flight2, (F3T, ct_sr, nI))) in
+  let rk0 = root(mode, fp(pkI), fpR, th, os, ss_sr, ct_sr, pkR, ss_si, ct_si, pkI,
+                 ss_ee, ct_ee, epk_xw, ss_1024, ct_1024, epk_1024, ss_fr, ct_fr, epk_fr) in
+  let hon = honest_attempt && pkI = pkHI in
+  let hon_p3 = hon && scn = S_H in
+  (* ghost outputs for the secrecy queries *)
+  (if hon && scn <> S_H && scn <> S_P2c then event Keyed(scn, ROLE_R); out(c, senc(rk0, secR))) |
+  (if hon && scn = S_P2c then insert r_roots(scn, rk0)) |
+  (
+  let k_conf = hexpand(rk0, L_confirm_key) in
+  if conf_I = hmac(k_conf, (L_confirm_i, th)) then
+  if mode = OPTICAL then (
+    if nI = ZERO then
+    ResponderFinish(hon_p3, mode, th, fp(pkI), fpR, rk0, k_conf)
+  ) else (
+    if sas_commit = sha(L_sas_commit, nI) then
+    (* §6.3 SAS, §6.4 WaitSas, SAS_OK after the users compare *)
+    let th12 = sha(L_th12, (flight1, flight2)) in
+    out(c, (th12, nI, nR));
+    if aid = ROGUE then ResponderFinish(hon_p3, mode, th, fp(pkI), fpR, rk0, k_conf) else
+    insert shown(aid, ROLE_R, (th12, nI, nR));
+    get shown(=aid, =ROLE_I, =(th12, nI, nR)) in
+    ResponderFinish(hon_p3, mode, th, fp(pkI), fpR, rk0, k_conf)
+  )).
+
+(* ======================= Scenarios ======================= *)
+
+(* One scenario: two honest devices A (initiator) and B (responder) with
+   static X-Wing keys; unbounded in-person attempts between them in the
+   scenario's modes (fresh os and a fresh authentic user channel per
+   attempt); and unbounded attempts of each against an attacker device, for
+   which the attacker knows os and is the other user. *)
+let Scenario(scn: bitstring, with_optical: bool, with_sas: bool, with_rogue: bool,
+             secI: bitstring, secR: bitstring) =
+  new mA: bitstring; new xA: bitstring; new mB: bitstring; new xB: bitstring;
+  let pkA = xw_pk(mlkem_pk(mA), exp(g, xA)) in
+  let pkB = xw_pk(mlkem_pk(mB), exp(g, xB)) in
+  out(c, (pkA, pkB));
+  (if with_optical then
+   ! new os: bitstring; new aid: bitstring;
+     (out(c, leak_os(scn, os))) |
+     Initiator(scn, true, OPTICAL, mA, xA, pkB, os, aid, secI) |
+     Responder(scn, true, OPTICAL, mB, xB, pkA, os, aid, secR)) |
+  (if with_sas then
+   ! new aid: bitstring;
+     Initiator(scn, true, SAS, mA, xA, pkB, ZERO, aid, secI) |
+     Responder(scn, true, SAS, mB, xB, pkA, ZERO, aid, secR)) |
+  (if with_rogue && with_optical then
+   (! new os: bitstring; out(c, os); Initiator(scn, false, OPTICAL, mA, xA, pkB, os, ROGUE, NO_SEC)) |
+   (! new os: bitstring; out(c, os); Responder(scn, false, OPTICAL, mB, xB, pkA, os, ROGUE, NO_SEC))) |
+  (if with_rogue && with_sas then
+   (! Initiator(scn, false, SAS, mA, xA, pkB, ZERO, ROGUE, NO_SEC)) |
+   (! Responder(scn, false, SAS, mB, xB, pkA, ZERO, ROGUE, NO_SEC))).
+

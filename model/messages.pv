@@ -1,0 +1,188 @@
+(* Cairn symbolic model 2 of 3: the message layer (specification §7, with
+   the epoch-0 key derivations of §9.1). Queries M1, M2, and the model sanity
+   control X_M1_lazy. See model/README.md for the bounds and abstractions. *)
+
+free c: channel.
+
+(* ======================= Primitives ======================= *)
+
+(* §1 HKDF-Expand as a hash with no inverse. *)
+fun hexpand(bitstring, bitstring): bitstring.
+
+(* §7.2 Frame: message entry. An entry is 48 bytes of Expand output; its key,
+   nonce and tag are disjoint slices, modelled as three one-way functions of
+   the entry (knowing a tag reveals nothing of the key). *)
+fun ekey(bitstring): bitstring.
+fun enonce(bitstring): bitstring.
+fun etag(bitstring): bitstring.
+
+(* §1 AEAD (AES-256-GCM-SIV) with associated data. *)
+fun aead(bitstring, bitstring, bitstring, bitstring): bitstring.
+reduc forall k: bitstring, n: bitstring, ad: bitstring, p: bitstring;
+  aead_open(k, n, ad, aead(k, n, ad, p)) = p.
+
+(* Ghost encryption binding a query secret to a key: senc(k, SEC) gives SEC
+   to exactly those who know k. *)
+fun senc(bitstring, bitstring): bitstring.
+reduc forall k: bitstring, m: bitstring; sdec(k, senc(k, m)) = m.
+
+(* §3 labels; §7.1 frame type. Directions. *)
+const L_ratchet_root, L_chain_i2r, L_chain_r2i, L_resync_i2r, L_resync_r2i,
+      L_chain_next, L_msg: bitstring.
+const DATA: bitstring.
+const I2R, R2I: bitstring.
+
+(* Bounded unrolling: three blocks (j = 0, 1, 2) of each chain, and two of the
+   32 entries of each block (i = 0, 1), so six frames per direction. *)
+const J0, J1, J2, I0, I1: bitstring.
+const NONE: bitstring.  (* no M1 target in this chain *)
+
+(* ======================= Events ======================= *)
+
+(* Sent / Delivered(session, direction, block j, entry i, type, tag, plaintext).
+   Epoch c is 0 throughout this model; n = 32 j + i (§7.2). *)
+event Sent(bitstring, bitstring, bitstring, bitstring, bitstring, bitstring, bitstring).
+event Delivered(bitstring, bitstring, bitstring, bitstring, bitstring, bitstring, bitstring).
+
+free SEC_M1, SEC_LAZY: bitstring [private].
+
+(* ======================= Queries ======================= *)
+
+(* One declaration, so ProVerif saturates once for all queries; each
+   query is preceded by its QUERY comment and a plain statement. *)
+query s: bitstring, d: bitstring, j: bitstring, i: bitstring, ty: bitstring, tg: bitstring, p: bitstring;
+  (* QUERY M1 *)
+  (* An entry of a frame the receiver accepted stays secret when both full states (§7.7 list) are revealed afterwards. *)
+  attacker(SEC_M1);
+  (* QUERY M2 *)
+  (* A delivered body was sent by the peer in this session with that direction, position, type, tag and plaintext, and is delivered at most once (injective). *)
+  inj-event(Delivered(s, d, j, i, ty, tg, p)) ==> inj-event(Sent(s, d, j, i, ty, tg, p));
+  (* QUERY X_M1_lazy *)
+  (* Model sanity control (not a specification query; expected false): if the block key of the accepted frame's block were still held at the reveal, M1 would fail. *)
+  attacker(SEC_LAZY);
+  (* QUERY X_reach_messages *)
+  (* Model sanity check (not a specification query; expected false): the last i2r frame is delivered. *)
+  event(Delivered(s, I2R, J2, I1, DATA, tg, p));
+  (* QUERY X_reach_messages *)
+  (* ... and the last r2i frame. *)
+  event(Delivered(s, R2I, J2, I1, DATA, tg, p)).
+
+(* ======================= Derivations ======================= *)
+
+(* §9.1 epoch secrets from S_0; §7.2 block chain and entries. *)
+letfun bk0(s0: bitstring, d: bitstring) =
+  if d = I2R then hexpand(s0, L_chain_i2r) else hexpand(s0, L_chain_r2i).
+letfun bk(s0: bitstring, d: bitstring, j: bitstring) =
+  if j = J0 then bk0(s0, d)
+  else if j = J1 then hexpand(bk0(s0, d), L_chain_next)
+  else hexpand(hexpand(bk0(s0, d), L_chain_next), L_chain_next).
+letfun entry(s0: bitstring, d: bitstring, j: bitstring, i: bitstring) =
+  hexpand(bk(s0, d, j), (L_msg, i)).
+
+(* ======================= Sender (§7.3) ======================= *)
+
+(* §7.3: positions are used in order, each once. For each frame the body is
+   chosen by the attacker (chosen plaintext), and step 3 builds
+   type || tag || AEAD-Seal(key, nonce, type || tag, body). *)
+let Sender(sid: bitstring, s0: bitstring, d: bitstring) =
+  in(c, body00: bitstring);
+  let e00 = entry(s0, d, J0, I0) in
+  event Sent(sid, d, J0, I0, DATA, etag(e00), body00);
+  out(c, (DATA, etag(e00), aead(ekey(e00), enonce(e00), (DATA, etag(e00)), body00)));
+  in(c, body01: bitstring);
+  let e01 = entry(s0, d, J0, I1) in
+  event Sent(sid, d, J0, I1, DATA, etag(e01), body01);
+  out(c, (DATA, etag(e01), aead(ekey(e01), enonce(e01), (DATA, etag(e01)), body01)));
+  in(c, body10: bitstring);
+  let e10 = entry(s0, d, J1, I0) in
+  event Sent(sid, d, J1, I0, DATA, etag(e10), body10);
+  out(c, (DATA, etag(e10), aead(ekey(e10), enonce(e10), (DATA, etag(e10)), body10)));
+  in(c, body11: bitstring);
+  let e11 = entry(s0, d, J1, I1) in
+  event Sent(sid, d, J1, I1, DATA, etag(e11), body11);
+  out(c, (DATA, etag(e11), aead(ekey(e11), enonce(e11), (DATA, etag(e11)), body11)));
+  in(c, body20: bitstring);
+  let e20 = entry(s0, d, J2, I0) in
+  event Sent(sid, d, J2, I0, DATA, etag(e20), body20);
+  out(c, (DATA, etag(e20), aead(ekey(e20), enonce(e20), (DATA, etag(e20)), body20)));
+  in(c, body21: bitstring);
+  let e21 = entry(s0, d, J2, I1) in
+  event Sent(sid, d, J2, I1, DATA, etag(e21), body21);
+  out(c, (DATA, etag(e21), aead(ekey(e21), enonce(e21), (DATA, etag(e21)), body21))).
+
+(* ======================= Receiver (§7.4, §7.5) ======================= *)
+
+(* One held entry: §7.4 steps 3 to 7. The frame is found by its tag, opened,
+   the entry erased (this branch runs once), and the body delivered. In the
+   M1 target position, the accepted entry is bound to SEC_M1 / SEC_LAZY. *)
+let RecvOne(sid: bitstring, s0: bitstring, d: bitstring, j: bitstring, i: bitstring,
+            target_j: bitstring, target_i: bitstring, sec: bitstring) =
+  let e = entry(s0, d, j, i) in
+  in(c, (=DATA, =etag(e), ct: bitstring));
+  let body = aead_open(ekey(e), enonce(e), (DATA, etag(e)), ct) in
+  event Delivered(sid, d, j, i, DATA, etag(e), body);
+  if j = target_j && i = target_i then out(c, senc(e, sec)).
+
+(* Every position is recognisable at once: a superset of the §7.5 window
+   (look-ahead and skipped keys), so loss and reordering are attacker moves. *)
+let Receiver(sid: bitstring, s0: bitstring, d: bitstring, tj: bitstring, ti: bitstring, sec: bitstring) =
+    RecvOne(sid, s0, d, J0, I0, tj, ti, sec) | RecvOne(sid, s0, d, J0, I1, tj, ti, sec)
+  | RecvOne(sid, s0, d, J1, I0, tj, ti, sec) | RecvOne(sid, s0, d, J1, I1, tj, ti, sec)
+  | RecvOne(sid, s0, d, J2, I0, tj, ti, sec) | RecvOne(sid, s0, d, J2, I1, tj, ti, sec).
+
+(* ======================= State reveal (§7.7, M1) ======================= *)
+
+(* The state of both parties at any time after the target frame (tj, ti) of
+   direction d was sent and accepted. This is a superset of every such state
+   under §7.2, §7.5 and §9.1, built as follows:
+   - every entry of the chain other than the target (unused entries of the
+     current and next block, look-ahead, skipped keys, the sender's unused
+     entries of its current block);
+   - the block keys of every block after the target's block (BK_(b+1) and
+     BK_(b+2) with b >= tj at the receiver, BK_(j+1) at the sender);
+   - RK_0, both RSK_d,0 (resync keys are kept for the whole epoch, the stated
+     M1 exception), and the whole chain of the other direction.
+   Not in it, by the §7.7 erasure list: S_0 (erased once its five values are
+   derived), the used target entry, and the block key of any entered block. *)
+letfun other_entries(s0: bitstring, d: bitstring, tj: bitstring, ti: bitstring) =
+  ( (if tj = J0 && ti = I0 then tj else entry(s0, d, J0, I0)),
+    (if tj = J0 && ti = I1 then tj else entry(s0, d, J0, I1)),
+    (if tj = J1 && ti = I0 then tj else entry(s0, d, J1, I0)),
+    (if tj = J1 && ti = I1 then tj else entry(s0, d, J1, I1)),
+    (if tj = J2 && ti = I0 then tj else entry(s0, d, J2, I0)),
+    (if tj = J2 && ti = I1 then tj else entry(s0, d, J2, I1)) ).
+
+letfun later_block_keys(s0: bitstring, d: bitstring, tj: bitstring) =
+  if tj = J0 then (bk(s0, d, J1), bk(s0, d, J2))
+  else if tj = J1 then (bk(s0, d, J2), hexpand(bk(s0, d, J2), L_chain_next))
+  else hexpand(bk(s0, d, J2), L_chain_next).
+
+letfun other_direction(d: bitstring) = if d = I2R then R2I else I2R.
+
+letfun full_state(s0: bitstring, d: bitstring, tj: bitstring, ti: bitstring) =
+  ( other_entries(s0, d, tj, ti), later_block_keys(s0, d, tj),
+    hexpand(s0, L_ratchet_root), hexpand(s0, L_resync_i2r), hexpand(s0, L_resync_r2i),
+    bk0(s0, other_direction(d)) ).
+
+(* Sanity control: the same state plus the block key of the target's block. *)
+letfun lazy_state(s0: bitstring, d: bitstring, tj: bitstring, ti: bitstring) =
+  (full_state(s0, d, tj, ti), bk(s0, d, tj)).
+
+(* ======================= Sessions ======================= *)
+
+(* A session starts from S_0, which pairing (P1 to P3) leaves secret and
+   shared by exactly I and R. The M1 target and the state given away in
+   phase 1 are fixed per session; each session reveals one state. *)
+let Session(d: bitstring, tj: bitstring, ti: bitstring, reveal_lazy: bool) =
+  new sid: bitstring; new s0: bitstring;
+  out(c, sid);
+  let sec = if reveal_lazy then SEC_LAZY else SEC_M1 in
+  Sender(sid, s0, I2R) | Receiver(sid, s0, I2R, if d = I2R then tj else NONE, ti, sec)
+  | Sender(sid, s0, R2I) | Receiver(sid, s0, R2I, if d = R2I then tj else NONE, ti, sec)
+  | (phase 1; if reveal_lazy then out(c, lazy_state(s0, d, tj, ti)) else out(c, full_state(s0, d, tj, ti))).
+
+process
+    ! Session(I2R, J0, I0, false) | ! Session(I2R, J0, I1, false)
+  | ! Session(I2R, J1, I0, false) | ! Session(I2R, J1, I1, false)
+  | ! Session(I2R, J2, I0, false) | ! Session(R2I, J1, I1, false)
+  | ! Session(I2R, J1, I1, true)

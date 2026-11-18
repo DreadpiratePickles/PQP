@@ -1,0 +1,41 @@
+== MODEL model/example_a.pv
+== QUERY P1
+== QUERY P3
+== QUERY P3
+Process 0 (that is, the initial process):
+{1}new rk0: key;
+{2}out(c, senc(rk0, m))
+--------------------------------------------------------------
+Starting query not attacker(rk0[])
+RESULT not attacker(rk0[]) is true.
+--------------------------------------------------------------
+Starting query inj-event(IDone(x_1)) ==> inj-event(RPending(x_1))
+RESULT inj-event(IDone(x_1)) ==> inj-event(RPending(x_1)) is true.
+--------------------------------------------------------------
+Starting query event(RPromoted(x_1)) ==> event(IDone(x_1))
+RESULT event(RPromoted(x_1)) ==> event(IDone(x_1)) is true.
+
+--------------------------------------------------------------
+Verification summary:
+
+Query not attacker(rk0[]) is true.
+
+Query inj-event(IDone(x_1)) ==> inj-event(RPending(x_1)) is true.
+
+Query event(RPromoted(x_1)) ==> event(IDone(x_1)) is true.
+
+--------------------------------------------------------------
+
+== MODEL model/example_b.pv
+== QUERY M1
+--------------------------------------------------------------
+Starting query not attacker(mk[])
+RESULT not attacker(mk[]) is true.
+
+--------------------------------------------------------------
+Verification summary:
+
+Query not attacker(mk[]) is true.
+
+--------------------------------------------------------------
+

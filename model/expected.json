@@ -1,0 +1,17 @@
+{
+  "P1": true,
+  "P2a": true,
+  "P2b": true,
+  "P2c": true,
+  "P3": true,
+  "X_reach_pairing": false,
+  "M1": true,
+  "M2": true,
+  "X_M1_lazy": false,
+  "X_reach_messages": false,
+  "H1a": true,
+  "H1b": true,
+  "H2": false,
+  "H2b": false,
+  "X_reach_healing": false
+}
