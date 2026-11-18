@@ -55,3 +55,16 @@ Wire specification v0.3, revision 4, is frozen as the basis for the symbolic mod
 - **What the freeze does not mean:** nothing in the specification is proven, implemented, measured or audited.
 
 From this commit the specification is protected: a change needs a new revision, a review, and an entry here.
+
+## Specification revision 5 (2026-11-17), supersedes the freeze of revision 4
+
+The review of the symbolic model showed that property P2c was false as written in revision 4, and that four other statements were imprecise. Revision 5 corrects the wording. No on-air format, state machine, key derivation or constant changed, so nothing built from revision 4 is affected.
+
+- File: `docs/spec/cairn-wire-v0.3.md`, revision 5, SHA-256 `7dabdba89f5b9027a43c025f38df182abec2756a2fbcef8e68c3397ef007a5d9`, at commit `69c80d4`. Threat model SHA-256 `7faf350b99803641b2414af148da4e77e6ee461c9eaef8a46398968ce9624b11`.
+- What was wrong: revision 4 said the pairing root key stays secret from an attacker who holds the optical secret and every key-exchange secret except FrodoKEM's. ProVerif found the counterexample: an attacker active during the pairing, holding the optical secret and having broken X25519 and ML-KEM-768, plays one device towards the other. FrodoKEM is ephemeral and authenticates neither side, so it protects only pairings the attacker recorded.
+- How the wording was produced and approved: the corrected statements are the model reviewer's, transcribed by the controlling session with a script that required each old sentence to match exactly once. They were not sent back to the specification's author or the design reviewer. The freeze is carried forward under the owner's pre-approval of 2026-11-17.
+- Section 8 remains provisional and the Phase 1 library gate remains open, as recorded above.
+
+### Decision for the owner
+
+Authentication at pairing rests on X25519 and ML-KEM-768 static keys only. FrodoKEM adds a second lattice assumption for secrecy of recorded pairings, not for authentication. Adding a static FrodoKEM-1344 key to each device certificate (about 21.5 KB more per card, moved only over the fast link) would make an active attacker need to break both lattice families too. It is a design change (new suite, new revision, new model run) and is not made here.
