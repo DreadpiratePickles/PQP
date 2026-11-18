@@ -48,6 +48,16 @@ Revision 4 changed §6.4's handling of an unconfirmed Pending session (the user
 is asked instead of automatic deletion); the model never deletes a Pending
 session, so the change does not touch it.
 
+Specification revision 6 (2026-11-18) changes the input order of the Braid
+header hash `hek` (§10.2, §10.3): SHA3-256 of ek_vector followed by ek_seed.
+`healing.pv` represents `hek` only abstractly: the header is the constructor
+`hdr(dk)`, the ek vector is `ekv(dk)`, and the check of §10.3 Ct1Sampled is the
+reduction `hek_ok(hdr(dk), ekv(dk)) = true` (`healing.pv:30-32`), which names
+no hash function and no input order, so the change does not reach the model.
+The comment on that reduction still writes revision 5's order and was not
+edited. No other model file mentions `hek`. No query changed, and the model
+was not re-run for revision 6.
+
 ## Installing ProVerif
 
 ProVerif 2.05, installed through opam:
