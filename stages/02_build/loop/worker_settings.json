@@ -19,6 +19,8 @@
       "Write(protected.sha256)",
       "Edit(**/Cargo.toml)",
       "Write(**/Cargo.toml)",
+      "Edit(**/Cargo.lock)",
+      "Write(**/Cargo.lock)",
       "Edit(**/tests/vectors/**)",
       "Write(**/tests/vectors/**)",
       "Bash(git push:*)",

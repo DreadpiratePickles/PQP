@@ -24,11 +24,13 @@ import check_spec  # noqa: E402
 DEFAULT_SPEC = "docs/spec/cairn-wire-v0.3.md"
 HEADING_RE = re.compile(r"^(#{2,3})\s*§(\d+(?:\.\d+)?)\b")
 
-# milestone -> (state tables [(section, [table names in order])], failure-row ID prefixes or exact IDs)
-STATE_TABLES: dict[str, list[tuple[str, list[str]]]] = {
-    "m4": [("9.2", ["ratchet"])],
-    "m5": [("10.3", ["sender", "receiver"])],
-    "m6": [("6.4", ["initiator", "responder"])],
+STATE_HEADER = ["State", "Event", "Guard", "Action", "Next state"]
+# milestone -> [(section, [(table name, prefix of the line that introduces it or None)])].
+# A None prefix means: the section's single table with the state header.
+STATE_TABLES: dict[str, list[tuple[str, list[tuple[str, str | None]]]]] = {
+    "m4": [("9.2", [("ratchet", None)])],
+    "m5": [("10.3", [("sender", "Ek-sending role"), ("receiver", "Ek-receiving role")])],
+    "m6": [("6.4", [("initiator", "Initiator I:"), ("responder", "Responder R:")])],
 }
 FAILURE_SELECT: dict[str, list[str]] = {
     "m1": ["S-"],
@@ -45,8 +47,12 @@ class GenError(Exception):
     pass
 
 
-def _section_tables(lines: list[str], section: str) -> list[list[tuple[int, list[str]]]]:
-    """Tables (header first, separator dropped) inside section `section`."""
+Table = tuple[str, list[tuple[int, list[str]]]]  # (nearest non-blank line above, rows)
+
+
+def _section_tables(lines: list[str], section: str) -> list[Table]:
+    """Tables (header first, separator dropped) inside section `section`, each with
+    the nearest non-blank line above it."""
     start = level = None
     for i, line in enumerate(lines):
         match = HEADING_RE.match(line)
@@ -55,18 +61,45 @@ def _section_tables(lines: list[str], section: str) -> list[list[tuple[int, list
             break
     if start is None or level is None:
         raise GenError(f"section §{section} not found")
-    tables = []
+    tables: list[Table] = []
     i = start + 1
     while i < len(lines):
         heading = re.match(r"^(#+)\s", lines[i])
         if heading and len(heading.group(1)) <= level:
             break
         if check_spec._is_table_line(lines[i]):
+            above = next((lines[j].strip() for j in range(i - 1, start, -1) if lines[j].strip()), "")
             rows, i = check_spec._table_at(lines, i)
-            tables.append(rows)
+            tables.append((above, rows))
             continue
         i += 1
     return tables
+
+
+def _state_tables(lines: list[str], section: str, wanted: list[tuple[str, str | None]]) -> dict[str, list[tuple[int, list[str]]]]:
+    """Find each wanted state table by what the specification says about it."""
+    tables = _section_tables(lines, section)
+    found: dict[str, list[tuple[int, list[str]]]] = {}
+    used: set[int] = set()
+    for name, prefix in wanted:
+        if prefix is None:
+            hits = [k for k, (_, rows) in enumerate(tables) if rows and rows[0][1] == STATE_HEADER]
+        else:
+            hits = [k for k, (above, _) in enumerate(tables) if above.startswith(prefix)]
+        if len(hits) != 1:
+            what = "the table with the state header" if prefix is None else f"exactly one table after the line starting {prefix!r}"
+            raise GenError(f"§{section}: expected {what} for {name}, found {len(hits)}")
+        rows = tables[hits[0]][1]
+        if not rows or rows[0][1] != STATE_HEADER:
+            raise GenError(f"§{section} {name} table: header is not {' | '.join(STATE_HEADER)}")
+        if len(rows) < 2:
+            raise GenError(f"§{section} {name} table has no data rows")
+        used.add(hits[0])
+        found[name] = rows
+    for k, (_, rows) in enumerate(tables):
+        if k not in used and rows and rows[0][1] == STATE_HEADER:
+            raise GenError(f"§{section}: unexpected extra state table at line {rows[0][0] + 1}")
+    return found
 
 
 def _unit(unit_id: str, spec: str, spec_line: int) -> dict:
@@ -79,22 +112,18 @@ def _unit(unit_id: str, spec: str, spec_line: int) -> dict:
 
 def build_units(milestone: str, lines: list[str]) -> list[dict]:
     units: list[dict] = []
-    for section, names in STATE_TABLES.get(milestone, []):
-        tables = _section_tables(lines, section)
-        if len(tables) < len(names):
-            raise GenError(f"§{section}: expected {len(names)} state tables, found {len(tables)}")
-        for name, rows in zip(names, tables):
-            if len(rows) < 2:
-                raise GenError(f"§{section} {name} table has no data rows")
-            for number, (index, cells) in enumerate(rows[1:], start=1):
+    for section, wanted in STATE_TABLES.get(milestone, []):
+        found = _state_tables(lines, section, wanted)
+        for name, _ in wanted:
+            for number, (index, cells) in enumerate(found[name][1:], start=1):
                 ref = f"§{section} {name} row {number}: " + " / ".join(cells[:2])
                 units.append(_unit(f"{milestone}-s{section}-{name}-{number:02d}", ref, index + 1))
     selectors = FAILURE_SELECT.get(milestone, [])
     if selectors:
         tables = _section_tables(lines, "13")
-        if not tables or len(tables[0]) < 2:
-            raise GenError("§13 failure table not found")
-        for index, cells in tables[0][1:]:
+        if len(tables) != 1 or len(tables[0][1]) < 2 or tables[0][1][0][1][0] != "ID":
+            raise GenError("§13: expected exactly one failure table whose header starts with ID")
+        for index, cells in tables[0][1][1:]:
             fid = cells[0]
             if any(fid == s or (s.endswith("-") and fid.startswith(s)) for s in selectors):
                 units.append(_unit(f"{milestone}-s13-{fid.lower()}", f"§13 {fid}", index + 1))

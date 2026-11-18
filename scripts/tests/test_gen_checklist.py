@@ -47,8 +47,7 @@ class GenChecklistTests(unittest.TestCase):
 
     def test_every_failure_row_of_13_has_a_unit(self):
         lines = SPEC.read_text(encoding="utf-8").splitlines()
-        tables = gen_checklist._section_tables(lines, "13")
-        ids = [cells[0] for _, cells in tables[0][1:]]
+        ids = self.failure_ids(lines)
         got = []
         for m in MILESTONES:
             got += [u["id"] for u in units_of(m) if "-s13-" in u["id"]]
@@ -58,11 +57,107 @@ class GenChecklistTests(unittest.TestCase):
         self.assertEqual(len(set(got)), len(got))
 
     @staticmethod
+    def failure_ids(lines):
+        start = next(i for i, l in enumerate(lines) if l.startswith("## §13"))
+        rows = []
+        for l in lines[start:]:
+            if l.startswith("| ") and l.split("|")[1].strip()[:2] in ("S-", "M-", "R-", "B-", "C-", "P-"):
+                rows.append(l.split("|")[1].strip())
+        return rows
+
+    @staticmethod
     def _milestone_of(fid):
         for m, sel in gen_checklist.FAILURE_SELECT.items():
             if any(fid == s or (s.endswith("-") and fid.startswith(s)) for s in sel):
                 return m
         raise AssertionError(fid)
+
+    def test_failure_rows_go_to_the_stated_milestones(self):
+        ids = self.failure_ids(SPEC.read_text(encoding="utf-8").splitlines())
+        by_prefix = lambda p: sorted(i for i in ids if i.startswith(p))
+        expected = {
+            "m1": by_prefix("S-"),
+            "m2": sorted(f"M-{n:02d}" for n in [1, 2, 3, 4, 5, 6, 8, 9, 10]),
+            "m3": ["M-07"],
+            "m4": by_prefix("R-"),
+            "m5": sorted(by_prefix("B-") + by_prefix("C-")),
+            "m6": by_prefix("P-"),
+            "m7": [],
+        }
+        self.assertEqual(sorted(sum(expected.values(), [])), sorted(ids))
+        for m, want in expected.items():
+            got = sorted(u["id"].split("-s13-")[1].upper() for u in units_of(m) if "-s13-" in u["id"])
+            self.assertEqual(got, want, m)
+
+    def test_row_counts_of_every_state_table_match_the_spec(self):
+        lines = SPEC.read_text(encoding="utf-8").splitlines()
+
+        def data_rows_after(marker_index):
+            i = marker_index + 1
+            while not lines[i].startswith("|"):
+                i += 1
+            rows = []
+            while i < len(lines) and lines[i].startswith("|"):
+                rows.append(i)
+                i += 1
+            return rows[2:]  # drop header and separator
+
+        sec = lambda h: next(i for i, l in enumerate(lines) if l.startswith(h))
+        cases = {
+            ("m6", "initiator"): data_rows_after(next(i for i, l in enumerate(lines) if l == "Initiator I:")),
+            ("m6", "responder"): data_rows_after(next(i for i, l in enumerate(lines) if l == "Responder R:")),
+            ("m5", "sender"): data_rows_after(next(i for i, l in enumerate(lines) if l.startswith("Ek-sending role"))),
+            ("m5", "receiver"): data_rows_after(next(i for i, l in enumerate(lines) if l.startswith("Ek-receiving role"))),
+            ("m4", "ratchet"): data_rows_after(sec("### §9.2")),
+        }
+        for (milestone, name), rows in cases.items():
+            with self.subTest(name=name):
+                units = [u for u in units_of(milestone) if f"-{name}-" in u["id"]]
+                self.assertGreater(len(rows), 5)
+                self.assertEqual(len(units), len(rows))
+                for unit, row in ((units[0], rows[0]), (units[-1], rows[-1])):
+                    self.assertEqual(unit["spec_line"], row + 1)
+                state = lines[rows[0]].split("|")[1].strip()
+                self.assertEqual(lines[units[0]["spec_line"] - 1].split("|")[1].strip(), state)
+                self.assertEqual(lines[units[-1]["spec_line"] - 1].split("|")[1].strip(),
+                                 lines[rows[-1]].split("|")[1].strip())
+
+    def _run_on_text(self, milestone, text):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = pathlib.Path(tmp) / "spec.md"
+            spec.write_text(text, encoding="utf-8")
+            return run(milestone, "--spec", spec)
+
+    def test_inserted_table_is_an_error(self):
+        text = SPEC.read_text(encoding="utf-8")
+        extra = "Extra:\n\n| State | Event | Guard | Action | Next state |\n|---|---|---|---|---|\n| X | Y | none | Z | X |\n\n"
+        code, out = self._run_on_text("m6", text.replace("Initiator I:\n", extra + "Initiator I:\n", 1))
+        self.assertEqual(code, 1)
+        self.assertEqual(len(out.strip().splitlines()), 1)
+        self.assertEqual(self._run_on_text("m6", text)[0], 0)
+
+    def test_swapped_role_lines_swap_the_names(self):
+        text = SPEC.read_text(encoding="utf-8")
+        lines = text.splitlines()
+        a = lines.index("Initiator I:")
+        b = lines.index("Responder R:")
+        end = next(i for i in range(b + 2, len(lines)) if not lines[i].startswith("|"))
+        swapped = lines[:a] + lines[b:end] + [""] + lines[a:b] + lines[end:]
+        code, out = self._run_on_text("m6", "\n".join(swapped) + "\n")
+        self.assertEqual(code, 0, out)
+        state = lambda u: u["spec"].split(": ", 1)[1].split(" / ")[0]
+        units = json.loads(out)["units"]
+        initiator = {state(u) for u in units if "-initiator-" in u["id"]}
+        responder = {state(u) for u in units if "-responder-" in u["id"]}
+        self.assertIn("WaitF2", initiator)
+        self.assertNotIn("WaitF1", initiator)
+        self.assertIn("WaitF1", responder)
+        self.assertNotIn("WaitF2", responder)
+        # the table now sits after the responder's, so its lines moved
+        original = [u for u in units_of("m6") if "-initiator-" in u["id"]]
+        moved = [u for u in units if "-initiator-" in u["id"]]
+        self.assertEqual([u["spec"] for u in moved], [u["spec"] for u in original])
+        self.assertNotEqual(moved[0]["spec_line"], original[0]["spec_line"])
 
     def test_unit_ids_are_unique_and_stable(self):
         self.assertEqual(run("m6", "--spec", SPEC), run("m6", "--spec", SPEC))
