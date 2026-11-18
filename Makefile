@@ -14,6 +14,7 @@ verify:
 	cargo deny --locked --all-features check licenses advisories bans sources
 	python3.11 scripts/run_py_tests.py
 	python3.11 scripts/check_spec.py docs/spec
+	python3.11 scripts/check_protected.py protected.sha256
 
 # Symbolic model (Task 3). Not part of `verify`, because ProVerif is not on
 # every machine; see model/README.md for how to install it.
