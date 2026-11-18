@@ -348,6 +348,10 @@ class Stop(Exception):
         self.reason = reason
 
 
+class SecurityStop(Stop):
+    """A stop that means a protected input was touched; it stays set in the state until `clear-stop`."""
+
+
 class GitFailure(Stop):
     """A runner git command failed; inside an iteration this is a failed iteration."""
 
@@ -407,6 +411,7 @@ class Failure:
     evidence: str
     stop: str | None = None  # when set, the loop stops with this reason after recording
     status: str | None = None  # when set, the unit's status after recording (`blocked`)
+    security: bool = False  # a security stop is written to the state and refuses every later call
 
 
 def first_line(text: str) -> str:
@@ -414,6 +419,30 @@ def first_line(text: str) -> str:
         if line.strip():
             return line.strip()[:200]
     return "(no output)"
+
+
+ERROR_LINE_RE = re.compile(r"^error|panicked at|^test .* FAILED$|^test result: FAILED")
+
+
+def clean_text(text: str) -> str:
+    """No control characters (they would forge lines in a log or a terminal); stripped."""
+    return "".join(" " if ord(ch) < 32 or ord(ch) == 127 else ch for ch in text).strip()
+
+
+def error_line(text: str, tree_paths: list[str]) -> str:
+    """The first line that looks like an error (cargo `error`, a panic, a FAILED test), else
+    the first non-empty line, at most 200 characters, with each of `tree_paths` (longest first)
+    replaced by `<tree>`: the scratch path differs every iteration and must not defeat the
+    same-failure rule."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    chosen = next((line for line in lines if ERROR_LINE_RE.search(line)), lines[0] if lines else "(no output)")
+    return normalise_paths(chosen, tree_paths)[:200]
+
+
+def normalise_paths(text: str, tree_paths: list[str]) -> str:
+    for path in sorted({p for p in tree_paths if p}, key=len, reverse=True):
+        text = text.replace(path, "<tree>")
+    return text
 
 
 def ran_by_name(pattern: str, test: str, output: str) -> bool:

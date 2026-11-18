@@ -171,8 +171,8 @@ class ExternalTests(unittest.TestCase):
         self.assertEqual(env.kept(), env.baseline)
         self.assertGreaterEqual(read_state(env)["elapsed_s"], 10_000)
 
-    def stopped_prepare(self, env, expected):
-        code, result, _ = cli(env, "prepare")
+    def stopped_prepare(self, env, expected, *extra):
+        code, result, _ = cli(env, "prepare", *extra)
         self.assertEqual((code, result["status"]), (3, "stopped"), result)
         self.assertTrue(result["reason"].startswith(expected), result)
         self.assertFalse(pathlib.Path(env.tmp / "loop-clone").exists(), "nothing was prepared")
@@ -239,7 +239,11 @@ class ExternalTests(unittest.TestCase):
         code, result, _ = cli(env, "judge")
         self.assertEqual(code, 3, result)
         self.stopped_prepare(env, "protected path changed: docs/spec.md")
-        code, result, _ = cli(env, "prepare", "--reset-stops")
+        # Task 2d (I3): --reset-stops clears only the counters; a security stop needs clear-stop.
+        self.stopped_prepare(env, "protected path changed: docs/spec.md", "--reset-stops")
+        code, result, _ = cli(env, "clear-stop", "--reason", "the spec edit was reviewed")
+        self.assertEqual((code, result["status"]), (0, "cleared"), result)
+        code, result, _ = cli(env, "prepare")
         self.assertEqual((code, result["status"]), (0, "prepared"), result)
 
     def test_blocked_file_stops_at_judge(self):
@@ -411,7 +415,9 @@ class ExternalTests(unittest.TestCase):
         play(env, self.prepared(env), "edit|docs/spec.md")
         code, result, _ = cli(env, "judge")
         self.assertEqual((code, result["status"]), (3, "stopped"))
-        self.prepared(env, "--reset-stops")
+        code, result, _ = cli(env, "clear-stop", "--reason", "test: the stop is understood")  # Task 2d (I3)
+        self.assertEqual(code, 0, result)
+        self.prepared(env)
         code, result, _ = cli(env, "abandon")
         self.assertEqual((code, result["status"]), (0, "abandoned"))
         done = self.env(units=[unit("u1")])

@@ -68,8 +68,10 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import datetime
 import hashlib
 import json
+import os
 import pathlib
 import re
 import sys
@@ -153,7 +155,10 @@ class Runner:
         if state["kept_sha"] is None:
             state["kept_sha"] = actual
         elif state["kept_sha"] != actual:
-            raise Stop(f"kept moved: {ref} is {actual[:12]}, the runner recorded {state['kept_sha'][:12]}")
+            reason = f"kept moved: {ref} is {actual[:12]}, the runner recorded {state['kept_sha'][:12]}"
+            state["stop"] = reason
+            ls.save_run_state(self._loop_dir(milestone) / "run_state.json", state)
+            raise ls.SecurityStop(reason)
         return actual
 
     def _run_commands(self, commands: list[list[str]], mapping: dict[str, str], cwd: pathlib.Path,
@@ -170,13 +175,14 @@ class Runner:
                 else:
                     args.append(_subst(arg, mapping))
             result = self._exec(args, cwd, self.cfg.iteration_timeout_s, env if env is not None else self.cfg.oracle_env)
-            shown = " ".join(args)
+            paths = [str(cwd), os.path.realpath(cwd), str(cwd.parent), os.path.realpath(cwd.parent)]
+            shown = ls.normalise_paths(" ".join(args), paths)
             head = f"failing command: {shown}\nexit status: {result.returncode}\n"
-            lines = "\n".join(result.output.splitlines()[:EVIDENCE_LINES]) + "\n"
+            lines = ls.normalise_paths("\n".join(result.output.splitlines()[:EVIDENCE_LINES]) + "\n", paths)
             if result.timed_out:
                 return Failure(shown, "timeout", head + "timed out\n")
             if result.returncode != 0:
-                return Failure(shown, _first_line(result.output), head + lines)
+                return Failure(shown, ls.error_line(result.output, paths), head + lines)
             if ran_pattern and any("{unit_test}" in arg for arg in template):
                 for name in (names if combined else [mapping["unit_test"]]):
                     if not ls.ran_by_name(ran_pattern, name, result.output):
@@ -193,7 +199,8 @@ class Runner:
             tampered = self.git_ops.tampered(tree, base)
         if tampered:
             reason = f"protected path changed during oracle: {tampered}"
-            return Failure("protected path changed during oracle", tampered, reason + "\n", stop=reason)
+            return Failure("protected path changed during oracle", tampered, reason + "\n", stop=reason,
+                           security=True)
         return failure
 
     def _done_names(self, checklist: dict[str, Any], unit: dict[str, Any] | None) -> list[str]:
@@ -319,7 +326,7 @@ class Runner:
             if violations:
                 reason = f"protected path changed: {violations[0]}"
                 return Failure("protected path changed", violations[0],
-                               reason + "\n" + "\n".join(violations) + "\n", stop=reason)
+                               reason + "\n" + "\n".join(violations) + "\n", stop=reason, security=True)
             problem = ops.source_problem(base, head)
             if problem:
                 return Failure("source-check", problem, f"source-check\n{problem}\n")
@@ -354,6 +361,8 @@ class Runner:
             state["same_count"] = state["same_count"] + 1 if state["last_failure"] == key else 1
             state["last_failure"] = key
             state["since_progress"] += 1
+            if failure.security and failure.stop:
+                state["stop"] = failure.stop
         ls.append_result(loop_dir / "results.tsv", {
             "iteration": state["iterations"], "unit": unit["id"], "kept": "yes" if failure is None else "no",
             "first_failing_command": failure.command if failure else "",
@@ -384,6 +393,9 @@ class Runner:
         unit = ls.next_unit(checklist)
         if all(u["status"] == "done" for u in checklist["units"]):
             failure = self._final_oracle(milestone, kept, checklist)
+            if failure and failure.security and failure.stop:
+                state["stop"] = failure.stop
+                ls.save_run_state(self._loop_dir(milestone) / "run_state.json", state)
             if failure:
                 return "stop", failure.stop or f"oracle red on kept: {failure.command}: {failure.line}", None
             return "complete", "checklist empty", None
@@ -407,8 +419,11 @@ class Runner:
         state = ls.load_run_state(state_path)
         if state.get("pending") is not None:
             raise Stop("iteration pending: judge or abandon it before run")
-        if reset_stops:
+        if reset_stops:  # only the counters; a security stop stays until clear-stop
             state["since_progress"], state["same_count"], state["last_failure"] = 0, 0, None
+            ls.save_run_state(state_path, state)
+        if state.get("stop"):
+            raise Stop(str(state["stop"]))
         base_elapsed, began = float(state["elapsed_s"]), self._clock()
         self._out(f"results: {self._loop_dir(milestone) / 'results.tsv'}")
         try:
@@ -579,7 +594,7 @@ class Runner:
             raise Stop("iteration pending")
         if reset_stops:
             state["since_progress"], state["same_count"], state["last_failure"] = 0, 0, None
-            state.pop("stop", None)
+            ls.save_run_state(state_path, state)
         if state.get("stop"):
             raise Stop(str(state["stop"]))
         self._elapsed = float(state["elapsed_s"])
@@ -606,6 +621,25 @@ class Runner:
         return 0, {"status": "prepared", "milestone": milestone, "unit": unit["id"], "iteration": number,
                    "clone": str(cfg.loop_clone), "branch": branch, "prompt_file": str(prompt_file),
                    "deadline_epoch_s": start + cfg.iteration_timeout_s}
+
+    def clear_stop(self, milestone: str, reason: str) -> tuple[int, dict[str, Any]]:
+        """The one way to clear a security stop: an explicit act, with a reason, on the record."""
+        text = ls.clean_text(reason)
+        if not text:
+            raise Stop("clear-stop: --reason must say why the stop is cleared")
+        self._load_checklist(milestone)
+        loop_dir = self._loop_dir(milestone)
+        state = ls.load_run_state(loop_dir / "run_state.json")
+        old = state.get("stop")
+        if not old:
+            raise Stop("clear-stop: no stop is set")
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        ls.append_result(loop_dir / "results.tsv", {
+            "iteration": state["iterations"], "unit": "-", "kept": "no", "first_failing_command": "clear-stop",
+            "first_error_line": f"{text} | cleared stop: {old} | at {stamp}", "seconds": 0, "commit": ""})
+        state.pop("stop")
+        ls.save_run_state(loop_dir / "run_state.json", state)
+        return 0, {"status": "cleared", "reason": text, "cleared": old}
 
     def _prepare_baseline(self, milestone: str) -> tuple[int, dict[str, Any]]:
         cfg = self.cfg
@@ -634,6 +668,8 @@ class Runner:
         checklist = self._load_checklist(milestone)
         state_path = self._loop_dir(milestone) / "run_state.json"
         state = ls.load_run_state(state_path)
+        if state.get("stop"):
+            raise Stop(str(state["stop"]))
         pending = self._read_pending(milestone, checklist, state, False)
         self._check_manifest()
         self._prepare(milestone, checklist)
@@ -656,8 +692,6 @@ class Runner:
         span = max(0.0, self._epoch() - start)
         self._elapsed = base_elapsed + span
         state.pop("pending", None)
-        if failure is not None and failure.stop:
-            state["stop"] = failure.stop
         self._record(milestone, checklist, unit, state, number, head, failure, round(span, 1))
         result = {"unit": unit["id"], "iteration": number}
         if failure is not None and failure.stop:
@@ -724,27 +758,40 @@ class Runner:
 
 
 EXTERNAL = ("prepare", "judge", "abandon")
+JSON_COMMANDS = (*EXTERNAL, "clear-stop")
+
+
+def _usage(message: str, command: str | None) -> int:
+    """A usage error (exit 2); the commands that print JSON on their last line do so here too."""
+    if command in JSON_COMMANDS:
+        print(json.dumps({"status": "stopped", "reason": f"usage: {message}"}))
+    else:
+        print(f"usage: {message}")
+    return 2
 
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="loop_runner.py", add_help=True)
-    parser.add_argument("command", choices=["check-config", "run", "status", "baseline", *EXTERNAL])
+    parser.add_argument("command", choices=["check-config", "run", "status", "baseline", "clear-stop", *EXTERNAL])
     parser.add_argument("--milestone")
     parser.add_argument("--config", default=DEFAULT_CONFIG)
     parser.add_argument("--reset-stops", action="store_true")
     parser.add_argument("--baseline", action="store_true")
+    parser.add_argument("--reason")
     try:
         args = parser.parse_args(argv)
     except SystemExit as error:
-        return 0 if error.code in (0, None) else 2
+        if error.code in (0, None):
+            return 0
+        return _usage("bad command line", argv[0] if argv else None)
     if args.command != "check-config" and not args.milestone:
-        print("usage: --milestone is required")
-        return 2
+        return _usage("--milestone is required", args.command)
     if (args.reset_stops and args.command not in ("run", "prepare")) or (
             args.baseline and args.command not in EXTERNAL):
-        print("usage: that option does not belong to this command")
-        return 2
-    external = args.command in EXTERNAL
+        return _usage("that option does not belong to this command", args.command)
+    if (args.reason is not None) != (args.command == "clear-stop"):
+        return _usage("--reason belongs to clear-stop, and clear-stop needs it", args.command)
+    external = args.command in JSON_COMMANDS
     payload: dict[str, Any] = {}
     try:
         cfg = ls.load_config(pathlib.Path(args.config), require_trusted=args.command != "status")
@@ -761,6 +808,8 @@ def main(argv: list[str]) -> int:
             elif args.command == "prepare":
                 code, payload = runner.external(runner.external_prepare, args.milestone,
                                                 args.reset_stops, args.baseline)
+            elif args.command == "clear-stop":
+                code, payload = runner.external(runner.clear_stop, args.milestone, args.reason)
             elif args.command == "judge":
                 code, payload = runner.external(runner.external_judge, args.milestone, args.baseline)
             else:
