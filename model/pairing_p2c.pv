@@ -1,0 +1,20 @@
+(* Cairn symbolic model, pairing: query P2c (scenario S_P2c, §6.6).
+   Loads the shared roles from pairing_lib.pvl. See model/README.md. *)
+(* LIB pairing_lib.pvl *)
+
+query
+  (* QUERY P2c *)
+  (* Revision 5 wording: in optical mode, with os and every key-exchange secret but FrodoKEM's held by the attacker, an RK0 that the honest I and the honest R derived together is secret. *)
+  attacker(SEC_P2c);
+  (* QUERY X_reach_pairing *)
+  (* Model sanity check (not a specification query; expected false): an RK0 both honest parties derived, which P2c tests, is reached. *)
+  event(Keyed(S_P2c, ROLE_BOTH));
+  (* QUERY X_P2c_plain *)
+  (* Recorded control (not a specification query; expected false): I's own RK0 with its intended peer is not secret, because an attacker active during the pairing who holds os and the X-Wing and ML-KEM-1024 secrets can play R. *)
+  attacker(SEC_P2c_plain_I);
+  (* QUERY X_P2c_plain *)
+  (* ... and likewise R's own RK0, with the attacker playing I. *)
+  attacker(SEC_P2c_plain_R).
+
+process
+    Scenario(S_P2c, true, false, false, true, NO_SEC, NO_SEC)

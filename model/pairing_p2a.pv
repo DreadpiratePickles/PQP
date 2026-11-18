@@ -1,0 +1,20 @@
+(* Cairn symbolic model, pairing: query P2a (scenario S_P2a, §6.6).
+   Loads the shared roles from pairing_lib.pvl. See model/README.md. *)
+(* LIB pairing_lib.pvl *)
+
+query
+  (* QUERY P2a *)
+  (* The attacker holds os and every key-exchange secret except the X25519 ones: I's RK0 with the honest peer is secret. *)
+  attacker(SEC_P2a_I);
+  (* QUERY P2a *)
+  (* As above, R's RK0. *)
+  attacker(SEC_P2a_R);
+  (* QUERY X_reach_pairing *)
+  (* Model sanity check (not a specification query; expected false): I's RK0 output, which P2a tests, is reached. *)
+  event(Keyed(S_P2a, ROLE_I));
+  (* QUERY X_reach_pairing *)
+  (* ... and R's. *)
+  event(Keyed(S_P2a, ROLE_R)).
+
+process
+    Scenario(S_P2a, true, false, false, false, SEC_P2a_I, SEC_P2a_R)

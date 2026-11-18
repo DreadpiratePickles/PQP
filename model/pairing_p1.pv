@@ -1,0 +1,20 @@
+(* Cairn symbolic model, pairing: query P1 (scenario S_P1, §6.6).
+   Loads the shared roles from pairing_lib.pvl. See model/README.md. *)
+(* LIB pairing_lib.pvl *)
+
+query
+  (* QUERY P1 *)
+  (* Optical mode; the attacker holds every key-exchange secret and all flights, but not os: I's RK0 with the honest peer is secret. *)
+  attacker(SEC_P1_I);
+  (* QUERY P1 *)
+  (* As above, R's RK0. *)
+  attacker(SEC_P1_R);
+  (* QUERY X_reach_pairing *)
+  (* Model sanity check (not a specification query; expected false): I's RK0 output, which P1 tests, is reached. *)
+  event(Keyed(S_P1, ROLE_I));
+  (* QUERY X_reach_pairing *)
+  (* ... and R's. *)
+  event(Keyed(S_P1, ROLE_R)).
+
+process
+    Scenario(S_P1, true, false, false, true, SEC_P1_I, SEC_P1_R)

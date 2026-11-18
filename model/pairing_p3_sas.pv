@@ -1,0 +1,17 @@
+(* Cairn symbolic model, pairing: query P3 in sas mode (scenario S_H, §6.6).
+   Loads the shared roles from pairing_lib.pvl. See model/README.md. *)
+(* LIB pairing_lib.pvl *)
+
+query m: bitstring, th: bitstring, fi: bitstring, fr: bitstring, k: bitstring;
+  (* QUERY P3 *)
+  (* sas mode: every Done of I matches its own Pending save by R with equal mode, th, fp_I, fp_R and RK0 (injective). *)
+  inj-event(IDone(true, m, th, fi, fr, k)) ==> inj-event(RPending(true, m, th, fi, fr, k));
+  (* QUERY P3 *)
+  (* sas mode: every promotion of R's session to Paired matches its own Done of I with equal values (injective). *)
+  inj-event(RPromoted(true, m, th, fi, fr, k)) ==> inj-event(IDone(true, m, th, fi, fr, k));
+  (* QUERY X_reach_pairing *)
+  (* Model sanity check (not a specification query; expected false): an honest sas pairing reaches promotion. *)
+  event(RPromoted(true, SAS, th, fi, fr, k)).
+
+process
+    Scenario(S_H, false, true, false, false, NO_SEC, NO_SEC)

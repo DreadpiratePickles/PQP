@@ -1,0 +1,106 @@
+{
+  "P1": {
+    "expect": true,
+    "count": {
+      "pairing_p1.pv": 2
+    }
+  },
+  "P2a": {
+    "expect": true,
+    "count": {
+      "pairing_p2a.pv": 2
+    }
+  },
+  "P2b": {
+    "expect": true,
+    "count": {
+      "pairing_p2b.pv": 2
+    }
+  },
+  "P2c": {
+    "expect": true,
+    "count": {
+      "pairing_p2c.pv": 1
+    }
+  },
+  "X_P2c_plain": {
+    "expect": false,
+    "count": {
+      "pairing_p2c.pv": 2
+    }
+  },
+  "P3": {
+    "expect": true,
+    "count": {
+      "pairing_p3_optical.pv": 2,
+      "pairing_p3_sas.pv": 2,
+      "pairing_p3_roles.pv": 2
+    }
+  },
+  "X_reach_pairing": {
+    "expect": false,
+    "count": {
+      "pairing_p1.pv": 2,
+      "pairing_p2a.pv": 2,
+      "pairing_p2b.pv": 2,
+      "pairing_p2c.pv": 1,
+      "pairing_p3_optical.pv": 1,
+      "pairing_p3_sas.pv": 1,
+      "pairing_p3_roles.pv": 1
+    }
+  },
+  "M1": {
+    "expect": true,
+    "count": {
+      "messages.pv": 1
+    }
+  },
+  "M2": {
+    "expect": true,
+    "count": {
+      "messages.pv": 1
+    }
+  },
+  "X_M1_lazy": {
+    "expect": false,
+    "count": {
+      "messages.pv": 1
+    }
+  },
+  "X_reach_messages": {
+    "expect": false,
+    "count": {
+      "messages.pv": 2
+    }
+  },
+  "H1a": {
+    "expect": true,
+    "count": {
+      "healing.pv": 2
+    }
+  },
+  "H1b": {
+    "expect": true,
+    "count": {
+      "healing.pv": 2
+    }
+  },
+  "H2": {
+    "expect": false,
+    "count": {
+      "healing.pv": 1
+    }
+  },
+  "H2b": {
+    "expect": false,
+    "count": {
+      "healing.pv": 1
+    }
+  },
+  "X_reach_healing": {
+    "expect": false,
+    "count": {
+      "healing.pv": 4
+    }
+  }
+}

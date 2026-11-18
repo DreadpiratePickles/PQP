@@ -1,6 +1,6 @@
 # Cairn build roadmap
 
-**Status: a plan. Nothing is built.** The design this implements is `reports/Quantum safe LoRa messaging.md` (draft 0.2, reviewed once, fixes not re-reviewed). Research notes are in `research_notes/Quantum safe LoRa messaging/`.
+**Status: Phase 0 is complete and has had its final review (see `docs/status.md`). No protocol code exists; nothing has run on a radio.** The design this implements is `reports/Quantum safe LoRa messaging.md` (draft 0.2, reviewed once, fixes not re-reviewed). Research notes are in `research_notes/Quantum safe LoRa messaging/`.
 
 ## Outcome
 
@@ -33,14 +33,14 @@ Each has an ID that tasks, tests and lemmas cite.
 | R4 | After a one-time state copy, secrecy returns once a healing epoch completes, in each direction | Phase 0 model; Phase 1 tests |
 | R5 | No message key, tag or counter value is ever used twice, including across power loss | Phase 1 tests |
 | R6 | Any object sent in chunks is rebuilt from any k of its chunks, and never from fewer | Phase 0 chunker tests |
-| R7 | A healing epoch completes in at least 95% of attempts within 20 chunks at 20% loss and 30 chunks at 40% loss | Phase 0 chunker tests (independent loss); Phase 1 (bursty) |
+| R7 | For each carrier profile and each multi-chunk exchange, the chunk budget is the smallest total number of chunks that completes at least 95% of the time under independent loss of 20%, and separately of 40%, computed from the real number of data chunks in the exchange. Burst loss needs more and is measured in Phase 1. | Specification §12 table; Phase 0 chunker tests for one object; Phase 1 for a whole healing epoch |
 | R8 | Airtime figures come from the Semtech formula and match its reference values exactly | Phase 0 airtime tests |
 | R9 | Every failure on a decision path rejects: bad tag, bad chunk, unknown type, full buffer, failed confirmation | Every phase |
 | R10 | Deleted key material cannot be recovered from storage | Phase 1 (trait and host test); Phase 3 (flash dump) |
 | R11 | The core builds with no standard library for a bare-metal target | Phase 0 gate command |
 | R12 | No dependency is under a licence incompatible with shipping inside MIT firmware | Phase 0 gate command |
 
-R7 corrects the design's airtime table, which quoted the expected number of chunks (about 15 at 20% loss). Fifteen completes only 65% of the time; 20 completes 99.0% and 30 completes 99.2% at 40% loss, under independent loss.
+R7 was first written as fixed numbers (20 chunks at 20% loss, 30 at 40%), derived from one 2,368-byte object on one carrier. The second design review showed that a healing epoch is several objects in two directions and that on MeshCore the fixed numbers complete only about 21% of the time, so R7 is now a rule and the specification's §12 holds the per-carrier table. The design's own airtime table quoted averages (about 15 chunks at 20% loss), which complete only 65% of the time.
 
 ## Decisions taken, with the reason
 
@@ -52,14 +52,14 @@ R7 corrects the design's airtime table, which quoted the expected number of chun
 | Signal's ratchet code | Implement the ML-KEM Braid from its published specification; do not copy Signal's code | Signal's repository is AGPL-3.0. |
 | Licence | Apache-2.0 OR MIT | Lets the core ship inside MeshCore (MIT). Every chosen dependency is MIT, Apache-2.0 or BSD-3-Clause. |
 | FrodoKEM | Evaluate `frodo-kem-rs` 0.9.2 behind a feature, pairing only | Low adoption (about 12,000 downloads). If its known-answer test fails or it cannot be justified, pairing ships with ML-KEM-768, ML-KEM-1024, X25519 and the optical secret, and the gap is stated. |
-| Proof tool | ProVerif | Rosenpass's public models are ProVerif and permissively licensed. Not installed; needs `opam`, which is also not installed. |
+| Proof tool | ProVerif | Rosenpass's public models are ProVerif and permissively licensed. Installed through opam (ProVerif 2.05, 2026-11-17); see `model/README.md`. |
 | Radio in Phases 0 to 2 | None. Everything runs against a simulator. | No transmission, so no authorization record is needed until Phase 3. |
 
 ## Decisions for Bobby
 
-1. **Where the repository lives.** Default: this folder (`~/Downloads/change`), initialised as a git repository, renamed whenever you like.
-2. **Licence.** Default: Apache-2.0 OR MIT.
-3. **Installing the proof tool.** `opam` and ProVerif are downloads onto this machine; the plan stops and asks before running them.
+1. **Where the repository lives.** Settled: this folder (`~/Downloads/change`), a git repository, pushed to the private GitHub repository `PQP` (remote `origin`) on the owner's instruction of 2026-11-17.
+2. **Licence.** Settled: Apache-2.0 OR MIT.
+3. **Installing the proof tool.** Settled: the owner pre-approved installs on 2026-11-17; `opam` and ProVerif 2.05 are installed.
 4. **First mesh for Phase 3.** MeshCore matches TOTEM and has the smaller payload (about 155 bytes per chunk against 206); Meshtastic has the larger network. Not needed until Phase 3.
 5. **Usage.** Phase 0 needs deep-tier agents twice (the second design review and the model). Everything else runs on the standard tier.
 
@@ -68,5 +68,5 @@ R7 corrects the design's airtime table, which quoted the expected number of chun
 - **Workspace.** The security-tool method's stage folders (`stages/00_design` to `stages/05_wiki`), each with a contract. Design documents and review verdicts are stage output; `docs/spec/` holds the frozen specification; `crates/` holds code; `model/` holds the proofs.
 - **Model routing.** The session's top model plans and synthesises. Standard-tier agents implement. Deep-tier agents review the design, write the model and review security boundaries. Every agent gets an explicit model.
 - **No creator grades its own work.** Each task has a fresh reviewer. Known-answer vectors and the frozen specification are protected: implementers may add tests and may not edit vectors, the specification or an existing test. A needed change to any of them stops the task and goes to Bobby.
-- **Gates held for Bobby.** Specification freeze, any install, any push, any publication, any radio transmission, any spend.
+- **Gates held for Bobby.** Merging to `main`, making the repository public, any publication or release, any radio transmission, any spend, any security claim. The specification freeze (revision 5) was taken under the owner's pre-approval of 2026-11-17 and awaits his explicit ratification before any merge (`stages/00_design/output/decisions.md`). Feature branches may be pushed to the private repository after the secret scan passes.
 - **A false lemma or a failed review is a finding against the specification.** It goes back to the specification task; it is never patched in the model or the code.

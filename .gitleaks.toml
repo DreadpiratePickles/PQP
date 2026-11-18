@@ -1,0 +1,9 @@
+# Published cryptographic test vectors contain fields named "key" holding
+# hex strings. They are public data from RFCs and standards bodies, listed
+# with their sources in crates/cairn-primitives/tests/vectors/SOURCE.md.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "public known-answer test vectors"
+paths = ['''crates/cairn-primitives/tests/vectors/.*\.json''']
