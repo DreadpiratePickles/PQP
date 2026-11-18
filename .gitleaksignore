@@ -4,3 +4,7 @@
 cd9f7c9712450de0e3dcd38201556afce1a118f1:spikes/frodo-nostd/cand_crypto-pq/tests/kat_and_heap.rs:generic-api-key:3
 # 2026-11-18: two crate names in a Cargo.lock dependency list.
 cd9f7c9712450de0e3dcd38201556afce1a118f1:spikes/incremental-mlkem/Cargo.lock:generic-api-key:412
+# 2026-11-18: the same two crate names in a dependency list as the spike's lock file above,
+# now in the workspace lock file and the conformance package's lock file.
+42a4af48bc06c4e0389c32bb362696ebb85a2e74:Cargo.lock:generic-api-key:761
+42a4af48bc06c4e0389c32bb362696ebb85a2e74:conformance/Cargo.lock:generic-api-key:635

@@ -366,6 +366,7 @@ class Failure:
     line: str
     evidence: str
     stop: str | None = None  # when set, the loop stops with this reason after recording
+    status: str | None = None  # when set, the unit's status after recording (`blocked`)
 
 
 def first_line(text: str) -> str:

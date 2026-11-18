@@ -16,11 +16,16 @@ extern crate std;
 pub mod aead;
 mod entropy;
 mod error;
+#[cfg(feature = "pairing-frodo")]
+pub mod frodo1344;
+pub mod hash;
 mod kdf;
 pub mod mlkem1024;
 pub mod mlkem768;
+pub mod mlkem768_inc;
 mod mlkem_impl;
 mod secret;
+pub mod sig;
 pub mod x25519;
 pub mod xwing;
 

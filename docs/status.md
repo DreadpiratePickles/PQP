@@ -23,7 +23,7 @@ Plan: `docs/superpowers/plans/2026-11-17-cairn-phase0-foundations.md`. Roadmap: 
 
 No protocol code exists. Nothing has been on a radio. Nothing has been audited. The model's results are bounded as `model/README.md` says. Nothing in the specification is implemented, measured or proven.
 
-## Phase 1 (branch `phase1-core`): planned; first slice done, no protocol code yet
+## Phase 1 (branch `phase1-core`): plan Tasks 1 to 6 and 8 done; no protocol code yet, no loop has run
 
 Plan: `docs/superpowers/plans/2026-11-18-cairn-phase1-protocol-core.md` (20 tasks). No protocol code exists. Besides two throwaway spike crates under `spikes/` (outside the workspace), this branch holds the first three plan tasks, which fix items carried from the Phase 0 review:
 
@@ -32,10 +32,15 @@ Plan: `docs/superpowers/plans/2026-11-18-cairn-phase1-protocol-core.md` (20 task
 | 3 Scripts and gate fixes | Complete: lint fixes (an H1 now ends a section; a dash-only table row is kept), model results copied only on MATCH, `scripts/r7_budget.py` recomputing the section 10.5 table, a bare-metal dependency check, clippy over the FrodoKEM feature. Reviewed at the standard tier, one fix round. |
 | 4 `cairn-airtime` and `cairn-sim` fixes | Complete: duty cycle above 1,000,000 ppm rejected, an airtime sweep, `Channel::try_new` and `send_checked`, burst models at 20% and 40% loss. Reviewed at the standard tier. |
 | 5 `cairn-chunk` fixes | Complete: `Chunker::chunk_at`, `ChunkError::Internal`, exact version pins. The reassembler deliberately keeps no decoder between rebuilds (memory bound). Reviewed at the standard tier, two fix rounds. |
-| 2 Mechanical protection, loop runner, push gate | Built and reviewed at the standard tier (three review rounds on the runner): runner with runner-side protection of frozen files, checklist generator, stricter manifest check (`--require-core`), push gate test, loop contract installed. Not yet proven: the budget flag (the command line could not authenticate from the shell) and the worker settings; no real worker has run. A deep-tier review is a gate before the first loop run. See `stages/02_build/output/loop_setup.md`. |
-| 0, 1, 6 to 19 | Not started. Tasks 1, 6 and 7 need deep-tier work and wait for the weekly usage limit to reset on 2026-11-21; Task 8 is next. |
+| 2 Mechanical protection, loop runner, push gate | Built. The runner had three standard-tier review rounds, then gained an external-worker mode (`prepare`, `judge`, `abandon`) because the headless command line cannot authenticate on the build machine. A deep-tier adversarial review of the whole runner (twelve experiments) returned PASS WITH FIXES: one critical finding (done units of the current milestone were never re-run), five important ones (code under test could reach the standard library and fake the "ok" line; the repeated-failure stop never fired for cargo failures; security stops were not sticky; the runner trusted configuration in a working tree the worker sits in; a fixed clone path). **The fixes are in progress on a separate branch and are not in this branch yet. The runner must not drive a loop until they land and are re-reviewed.** Review: `stages/03_verify/output/runner_deep_review.md`. |
+| 8 Conformance package and the specification table reader | Complete: `conformance/` (outside the workspace) with a reader that takes frame sizes, labels, failure IDs and state-table rows from the frozen specification and panics on anything unexpected; `make conformance`, `conformance-done`, `conformance-list`. Deep-tier review, one fix round (the reviewer split the failure table in a scratch copy and the first reader returned 27 of 46 rows with its test green). |
+| 1 Specification revision 6 | Complete: the Braid header hash is the pinned library's `SHA3-256(ek_vector || ek_seed)`; the library gate is closed with the spike's facts; the pairing link's framing is defined at every moment. No frame total, label, failure row or state-table row changed. Deep-tier review by a separate session, FAIL then PASS after one fix round (`stages/03_verify/output/spec_r6_review.md`). **Adopted under a provisional ruling; the owner has not read or approved it and may reverse it** (`decisions.md`). |
+| 6 Primitives | Complete: SHA-256 and SHA3-256, Ed25519 (strict) and ML-DSA-65 verification, incremental ML-KEM-768 over `libcrux-ml-kem` =0.0.11, derandomised key generation and encapsulation, `try_seal`, FrodoKEM-1344 through a vendored patched copy of `frodo-kem-rs` 0.9.2 building without the standard library, one-entropy-site check. Deep-tier review, two fix rounds (the first wrapper did not refuse a key vector that does not match its header). Compile-only for the bare-metal target: nothing ran on a RISC-V core. Two gate exceptions were added by ruling: a licence exception for `libloading` (ISC) and an ignore of advisory `RUSTSEC-2026-0173` (an unmaintained build-time helper). The vendored crate contains `unsafe`; the sentence allowing that in `CLAUDE.md` waits for the owner. |
+| 7 Model follow-up (absorb queue, two Braid epochs) | Written on a separate branch (`make model-phase1`: MATCH, about 7.5 minutes by the author's run); with its deep-tier reviewer; **not in this branch yet**. |
+| 0 | Decisions D3 to D6 stand as provisional rulings (`decisions.md`); the owner may reverse each. |
+| 9 to 19 | Not started. No milestone oracle is written, no loop has run, no protocol code exists. |
 
-`make verify` exits 0 at the branch head (last run by the controlling session after Task 2). The deep-tier review of Tasks 3 to 5 is part of the Phase 1 whole-branch review (plan Task 19). The execution ledger is `.superpowers/sdd/2026-11-18-cairn-phase1-protocol-core/progress.md` (git-ignored, in the working copy).
+`make verify` and `make conformance-done` exit 0 at the branch head (run by the controlling session on 2026-11-18 after merging Task 6). The deep-tier review of Tasks 3 to 5 is part of the Phase 1 whole-branch review (plan Task 19). The execution ledger is `.superpowers/sdd/2026-11-18-cairn-phase1-protocol-core/progress.md` (git-ignored, in the working copy).
 
 | Gate from Phase 0 | State on 2026-11-18 |
 |---|---|
@@ -48,9 +53,9 @@ Plan: `docs/superpowers/plans/2026-11-18-cairn-phase1-protocol-core.md` (20 task
 
 Found while planning, not in the Phase 0 list: pairing needs Ed25519 and ML-DSA-65 signature verification on the node (specification sections 5 and 6.4) and SHA3-256 (section 10.3); no library for them is chosen yet (plan Task 6, dependency gate). The specification does not say how a frame is delimited on the pairing link after pairing completes (plan Task 1).
 
-## Before Phase 1 starts
+## Waiting for the owner
 
-The owner's decisions, listed in the plan's Task 0 (the FrodoKEM option is decided; the others have provisional rulings in `decisions.md` that he may reverse): approval of a specification revision 6 for the header hash; the licence scope for `libcrux-ml-kem`; the signature libraries; the execution approach and the loop's budget; and, carried from Phase 0, a static FrodoKEM key per device.
+None of these blocks the next tasks. Rulings taken on his behalf that he may reverse (`decisions.md`): specification revision 6; the licence exception and the advisory ignore in `deny.toml`; the signature and SHA-3 libraries; strict Ed25519 verification; the loop's external-worker mode and budget numbers. His alone: the sentence in `CLAUDE.md` that allows `unsafe` in the vendored FrodoKEM crate (needed before pairing code, plan Task 14); asking the upstream crate to take the patch; a static FrodoKEM key per device; signing the `claude` command line in again if the loop should use headless workers.
 
 ## How to check
 
