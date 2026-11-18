@@ -469,3 +469,219 @@ already role-mixed inside `make model`.
   more than one Braid epoch, and the absorb queue with more than one key.
 - Messages beyond 3 blocks of 2 entries per direction, and classical epochs
   other than 0 in `messages.pv`.
+
+## Absorb queue, two Braid epochs (Phase 1)
+
+`healing_queue.pv` answers the Phase 0 review's follow-up to `healing.pv`
+(stated weakening "the absorb queue is not modelled"): it models the §9.1
+absorb queue as a queue, across two consecutive Braid epochs, with the
+one-byte "absorb the oldest" flag on the wire and no epoch number (§10.6
+modelling note). Run it with `make model-phase1` (ProVerif from the path, or
+`PROVERIF=/path/to/proverif`). It is not part of `make model` or
+`make verify`; it has a budget of 10,800 s, the same per-file mechanism as
+`make model-roles` (`--timeout-s`). The target writes `target/model/phase1/`
+and, only on MATCH, `model/results_phase1.txt`, checked against
+`model/expected_phase1.json`.
+
+### What is modelled
+
+- **The queue.** Each party holds an ordered list of entries
+  (Braid epoch, key, confirmed flag), built with the data constructor
+  `qcons`; the head is the oldest key. A key is appended at the tail when
+  the Braid emits it (§10.3: transition 5 for the ek sender, "confirmed";
+  transition 7 for the ek receiver, "unconfirmed") and marked confirmed by
+  `qconfirm` when the ek receiver gets A(CT2, e) (§10.4).
+- **The flag.** A proposer's flag is computed from its own queue (`tx_pop`):
+  absorb = 1 exactly when the head exists and is confirmed for it (§9.1 "The
+  proposer sets it only if that key is confirmed for the proposer";
+  cadence (b)); then it pops the head. A receiver (`rx_pop`) pops its head
+  when the received flag is 1 and halts when the flag is 1 and its queue is
+  empty, or the flag is neither 0 nor 1 (§9.2 Wait, RX_P guards). It does
+  not check the confirmed flag (§9.1 "The receiver must hold that key
+  (confirmed or not)").
+- **e_abs** in the step's ctx is the epoch stored in the popped entry
+  (§9.1 "e_abs = the Braid epoch of the absorbed key"); it is never sent.
+  The `e_abs` fallback of the brief was **not** needed: the model with the
+  queue terminated (times below).
+- **Two Braid epochs.** Epoch 1 with I as ek sender, epoch 2 with R as ek
+  sender (§10.1 "roles then alternate every epoch"), each the healing.pv
+  state-machine run, with epoch 2's MACs under the authenticator after
+  epoch 1. Each object names its epoch (§10.2 object identifier).
+- **Three classical steps per party**: I proposes epochs 1 and 3 and
+  receives 2; R receives 1 and 3 and proposes 2 (§9.1 turn rule).
+- **The attacker's absorb flags.** In S_Q and S_Q2b every classical step
+  comes after both parties have completed Braid epoch 2, so (as healing.pv
+  allows after completion) the attacker may inject any proposal, with any X
+  and **any absorb flag**. healing.pv pinned the received flag to the
+  schedule's value; here a forged flag 0 or 1 is processed through the
+  receiver's queue, so the attacker can make the two queues disagree. In
+  S_Q this is a real capability, not only a modelling convenience: the chain
+  keys of classical epochs 0 and 1 are derivable there (S_0 from the reveal,
+  S_1 absorbs the compromised K_pq(1)), so the attacker can forge frames
+  under them.
+
+Scenarios (one session each, from a pairing root secret before t; reveal at
+t of each party's full state, in phase 1; every X25519 secret given to the
+attacker, as healing.pv):
+
+| Scenario | Braid epoch 1 | Braid epoch 2 | Queries |
+|---|---|---|---|
+| S_Q | began before t (dk1 in I's state at t), completes after t | begins after t, completes before the first proposal: the queue holds two keys at the first pop | H1a, H1b, H2b sub-query 1 |
+| S_Q2b | completed before t: K_pq(1) unabsorbed in both queues at t | began before t (dk2 in R's state at t), completes after t | H2b sub-query 2 |
+| S_H2 | as S_Q | begins after t; R sends HDR(2) and I takes transition 7 (K_pq(2) in I's queue, unconfirmed); nothing more | H2 |
+
+### Queries
+
+All in one `query` declaration (one saturation). IDs match `healing.pv`'s.
+
+- **H1a** (2 sub-queries, expected true). S_Q: the first i2r entry of the
+  classical epoch whose step absorbed K_pq(2), in either party's view, is
+  secret; and that of every later classical epoch up to epoch 3. "Whose step
+  absorbed K_pq(2)" is decided in each party's view by the epoch of the
+  entry its queue popped (§10.6 H1a "every classical epoch whose step
+  absorbed K_pq(e), and in every later epoch"), not by a fixed epoch number,
+  because forged flags can move the absorption.
+- **H1b** (2, expected true). As H1a for the r2i direction.
+- **H2** (2, control, expected false). S_H2: the i2r entry of classical
+  epoch 2 (R's queue is empty after it popped K_pq(1), so absorb = 0), and of
+  classical epoch 3 (I's oldest key K_pq(2) is unconfirmed, so absorb = 0),
+  are secret. What makes them false: the attacker has RK_0 and the epoch-0
+  chains (the reveal), dk1 (the reveal) and so K_pq(1) from the public
+  CT1(1) and CT2(1), and every X25519 secret; so it computes S_1, and with no
+  key absorbed after it, S_2 and S_3. Sub-query 2 is also a control on the
+  confirmation rule: if the proposer absorbed an unconfirmed key, I's epoch 3
+  would contain the secret K_pq(2) and the sub-query would come out true
+  (checked by a mutation, below).
+- **H2b** (2, control, expected false). Sub-query 1, S_Q: the i2r entry of
+  the classical epoch whose step absorbed K_pq(1), which began before t,
+  in I's view. False because dk1 is in the reveal (as for H2). It is also a
+  control on the queue's order: if the queue popped the newest key, I's
+  first step would absorb K_pq(2) and the sub-query would come out true
+  (checked by a mutation, below). Sub-query 2, S_Q2b: the i2r entry of the
+  classical epoch whose step absorbed K_pq(2), which began before t. False
+  because K_pq(1) is in the revealed queues (so S_1 is derivable) and dk2 is
+  in R's revealed state (so K_pq(2) is derivable from the public CT1(2) and
+  CT2(2)).
+- **X_reach_healing** (3, sanity check, expected false). In each scenario
+  there is a run in which both parties finish their three classical steps
+  with the same epoch-3 entry; in S_Q and S_Q2b both parties popped
+  K_pq(2) at classical step 2 in that run, in S_H2 neither popped anything
+  there. This shows the honest schedule happens, so a "true" for H1a or
+  H1b is not vacuous, and that in the honest run the two queues name the
+  same key ("oldest unabsorbed" lines up on both sides).
+
+### Abstractions and bounds
+
+Each one narrows what a "true" means. Those shared with `healing.pv`
+(perfect primitives, erasure coding and chunking abstracted, the network is
+the attacker, the reveal is one full state in phase 1, no injection or
+modification of Braid objects until a party has completed the epoch, one
+session per scenario, first entry of each chain) hold here unchanged.
+
+- **One schedule for the claim.** In S_Q both Braid epochs complete before
+  the first classical proposal. The schedule in which I proposes epoch 1
+  between the two Braid epochs is not run. Argument, not a run: Braid
+  objects and classical proposals are independent in the model except
+  through the queue; in that schedule I's first pop still takes K_pq(1)
+  (the only key), and R's first receive is from the honest table instead of
+  the attacker, a subset of what S_Q allows; so it yields no term S_Q does
+  not. The schedule in which R is ek sender of epoch 1 is not modelled (the
+  mirror image, §10.1 fixes I as first ek sender).
+- **Classical steps are bounded at epoch 3.** A run in which forged flags
+  delay a party's absorption of K_pq(2) to epoch 3 has only its absorbing
+  epoch checked (no later epoch exists in the model); a run that delays it
+  beyond epoch 3 is not covered.
+- **Queue capacity 2.** Pushing a third key fails; no schedule here pushes
+  one. A queue of three or more keys is not exercised. The specification
+  does not bound the queue either (§9.1; §10.3 transitions 5 and 7; §8 sizes
+  the record for two keys), so behaviour on a third key is open in the
+  specification, not only unmodelled.
+- **Ek-receiver confirmation through ABS(e)** (§10.3 transition 13 "A(CT2,e)
+  or ABS(e)") is not modelled; the ek receiver confirms only by A(CT2, e),
+  as in healing.pv.
+- **Epoch 1 before t in S_Q2b** is not run step by step: its key is computed
+  from fresh values and reaches the attacker through the revealed queues,
+  which gives the attacker at least what the step-by-step run would.
+- **Classical proposals in S_H2** travel on a private channel `hon_H2` that
+  only the honest parties write (each frame is also given to the attacker):
+  no Braid epoch begun after t completes there, so injection is never
+  allowed. This is the same "honest frames only" as healing.pv's table,
+  written as a channel so the classical steps share one process.
+- **Frame markers.** A proposal carries its direction and the classical
+  epoch it is "under" (§9.2 "Frame under c"), standing for which chain's tag
+  matched; the attacker can forge both once injection is allowed.
+- **H2b sub-query 1 in I's view only.** In R's view ProVerif finds a
+  derivation (R accepts an injected proposal with absorb = 1 and pops
+  K_pq(1)) but reconstructs no trace for it, which gives "cannot be
+  proved"; the R-view emission was removed so the control reports a found
+  attack. This narrows the control, not any claim.
+- **Mutation checks** (one-off scratch runs, not committed and not part of
+  `make model-phase1`): the file with the queue turned into a stack (push at
+  the head), and the file with the proposer's confirmation check removed,
+  were run once each; results below.
+
+### Results
+
+The recorded run: `make model-phase1` on commit `7afb3f9` plus this task's
+files (uncommitted at run time, identical to the committed ones), started
+2026-11-18 06:52:59 UTC, ProVerif 2.05, one file on one core of an 8-core
+Mac (two one-off mutation runs were running beside it); exit 0, wall time
+454.3 s (`/usr/bin/time -p`), checker verdict MATCH against
+`model/expected_phase1.json`. An earlier run of the same file before the
+H2b change described above took 352.8 s alone and gave the same results
+except "cannot be proved" for H2b sub-query 1. ProVerif printed no warning.
+The full run log (`target/model/phase1/run.log`, SHA-256
+`7c2e0266e46fd669797cd60740f78114d5984dfafc648dd24a6ea734f15d5fbc`) is not
+committed; `model/results_phase1.txt` is.
+
+| Query ID | Sub-queries | Expected | Result | Seconds (file) |
+|---|---:|---|---|---:|
+| H1a | 2 | true | true, true | 454.2 |
+| H1b | 2 | true | true, true | 454.2 |
+| H2 | 2 | false | false, false | 454.2 |
+| H2b | 2 | false | false, false | 454.2 |
+| X_reach_healing | 3 | false | false, false, false | 454.2 |
+
+The controls can fail. Re-checking the same run log against a copy of the
+expected file with H2, H2b and X_reach_healing set to true
+(`scripts/check_model.py check`) gives three findings and exit 1; against
+`model/expected_phase1.json`, exit 0. The two mutation runs (scratch copies,
+one line changed each):
+
+| Mutation | H1a, H1b | H2 | H2b | X_reach_healing |
+|---|---|---|---|---|
+| queue as a stack (push at the head) | true | false, **true** | **true**, cannot be proved | **true, true, true** |
+| proposer ignores confirmation | true | false, **true** | false, false | false, false, **true** |
+
+So H2b sub-query 1 and the reachability check detect a wrong queue order,
+and H2 sub-query 2 detects a proposer that absorbs an unconfirmed key. H1a
+and H1b stay true under both mutations: they are not sensitive to these two
+errors on their own, which is why the controls are part of the run. In the
+reviewer's runs, H1a/H1b were also insensitive to a receiver that does not
+pop (only X_reach_healing detects it), and no query depends on the Braid
+authenticator: Braid objects come only from the honest table, so the table,
+not the MACs, supplies authenticity in this model.
+
+### What this does not show
+
+- Anything about real cryptography, timing, storage erasure, liveness or
+  availability (as for every file here).
+- That healing holds when the attacker injects or modifies frames before a
+  party has completed Braid epoch 2. In S_Q the Braid authenticator after
+  epoch 1 is derivable (au_0 from the reveal and K_pq(1) from dk1), so
+  epoch 2's MacHdr and MacCt authenticate nothing against this attacker:
+  the no-injection condition of §10.6 is what the result rests on, not the
+  Braid MACs.
+- Schedules other than the one above; the ABS(e) confirmation route; more
+  than two Braid epochs or two queued keys; classical epochs after 3.
+- Agreement: the parties may end with different epoch secrets when the
+  attacker forges flags (the queues then disagree); the model checks only
+  secrecy, and that an honest run in which they agree exists. Whether a
+  desynchronised session halts, and how quickly, is not checked. In one
+  trace found by the reviewer's probe run of the model with an added query
+  (not part of the committed model), a forged absorb = 0 reaches R at
+  classical steps 1 and 3; R never absorbs K_pq(2) within the three steps.
+  H1a and H1b are then vacuous in R's view, and R's epoch-3 entries are not
+  secret. No §9.2 row halts on this.
+- That the protocol is secure: the results are ProVerif results for this
+  symbolic model with the bounds above.

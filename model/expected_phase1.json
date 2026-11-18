@@ -1,0 +1,7 @@
+{
+  "H1a": {"expect": true, "count": {"healing_queue.pv": 2}},
+  "H1b": {"expect": true, "count": {"healing_queue.pv": 2}},
+  "H2": {"expect": false, "count": {"healing_queue.pv": 2}},
+  "H2b": {"expect": false, "count": {"healing_queue.pv": 2}},
+  "X_reach_healing": {"expect": false, "count": {"healing_queue.pv": 3}}
+}
