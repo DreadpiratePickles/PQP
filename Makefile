@@ -1,4 +1,4 @@
-.PHONY: verify model
+.PHONY: verify model model-roles
 
 # Gate for every task. Every cargo line uses --locked, so a stale Cargo.lock
 # fails instead of being rewritten. The bare-metal line builds the whole
@@ -25,3 +25,15 @@ MODELS = model/pairing_p1.pv model/pairing_p2a.pv model/pairing_p2b.pv model/pai
 model:
 	@command -v "$(PROVERIF)" >/dev/null 2>&1 || { echo "model: ProVerif not found ('$(PROVERIF)'); install it as model/README.md says, or run make model PROVERIF=/path/to/proverif"; exit 1; }
 	python3.11 scripts/check_model.py run --proverif "$(PROVERIF)" --log target/model/run.log --results model/results.txt model/expected.json $(MODELS)
+
+# Role-mixed pairing runs: each file is its single-orientation counterpart with
+# the scenario's with_reverse argument set to true and no query changed. They
+# take 10 to 12 minutes each and more for P2b, so they are not part of `model`.
+# See model/README.md ("Role-mixed runs").
+ROLE_MODELS = model/pairing_p2a_roles.pv model/pairing_p2b_roles.pv \
+              model/pairing_p3_optical_roles.pv model/pairing_p3_sas_roles.pv
+MODEL_ROLES_TIMEOUT_S ?= 10800
+
+model-roles:
+	@command -v "$(PROVERIF)" >/dev/null 2>&1 || { echo "model-roles: ProVerif not found ('$(PROVERIF)'); see model/README.md"; exit 1; }
+	python3.11 scripts/check_model.py run --proverif "$(PROVERIF)" --timeout-s $(MODEL_ROLES_TIMEOUT_S) --log target/model/roles/run.log --results model/results_roles.txt model/expected_roles.json $(ROLE_MODELS)

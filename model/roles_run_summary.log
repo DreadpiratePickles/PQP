@@ -1,0 +1,32 @@
+#### p2a.log sha256 9f916ce871c751438c83c1af3265d48791f678f867b0aea18f62f7837019bad1 bytes 253528
+== MODEL model/pairing_p2a_roles.pv
+== QUERY P2a
+== QUERY P2a
+== QUERY X_reach_pairing
+== QUERY X_reach_pairing
+Verification summary:
+Query not attacker(SEC_P2a_I[]) is true.
+Query not attacker(SEC_P2a_R[]) is true.
+Query not event(Keyed(S_P2a,ROLE_I)) is false.
+Query not event(Keyed(S_P2a,ROLE_R)) is false.
+== SECONDS model/pairing_p2a_roles.pv 630.5
+#### p3_optical.log sha256 4005ec48a07e918020d28fc47ef8230599b5c255c20e53a9c1c08ba94a6fb0df bytes 444343
+== MODEL model/pairing_p3_optical_roles.pv
+== QUERY P3
+== QUERY P3
+== QUERY X_reach_pairing
+Verification summary:
+Query inj-event(IDone(true,m_8,th_16,fi,fr,k)) ==> inj-event(RPending(true,m_8,th_16,fi,fr,k)) is true.
+Query inj-event(RPromoted(true,m_8,th_16,fi,fr,k)) ==> inj-event(IDone(true,m_8,th_16,fi,fr,k)) is true.
+Query not event(RPromoted(true,OPTICAL,th_16,fi,fr,k)) is false.
+== SECONDS model/pairing_p3_optical_roles.pv 717.4
+#### p3_sas.log sha256 88586cdab8a97ca7a865b158c161faacbe0a0aaafbd5e6260ff13e93c34a9a86 bytes 429933
+== MODEL model/pairing_p3_sas_roles.pv
+== QUERY P3
+== QUERY P3
+== QUERY X_reach_pairing
+Verification summary:
+Query inj-event(IDone(true,m_8,th_16,fi,fr,k)) ==> inj-event(RPending(true,m_8,th_16,fi,fr,k)) is true.
+Query inj-event(RPromoted(true,m_8,th_16,fi,fr,k)) ==> inj-event(IDone(true,m_8,th_16,fi,fr,k)) is true.
+Query not event(RPromoted(true,SAS,th_16,fi,fr,k)) is false.
+== SECONDS model/pairing_p3_sas_roles.pv 568.5
