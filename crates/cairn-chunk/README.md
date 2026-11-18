@@ -36,9 +36,9 @@ the 255 chunks rebuild the object.
 
 ## Dependencies
 
-- `reed-solomon-erasure` 6.0.0 (MIT): the GF(2^8) Reed-Solomon encoder and decoder.
+- `reed-solomon-erasure` =6.0.0 (MIT): the GF(2^8) Reed-Solomon encoder and decoder.
 - Dev only: `cairn-sim` (seeded lossy channel for the completion tests) and
-  `proptest` (property tests).
+  `proptest` =1.12.0 (property tests).
 
 ## Memory bound
 
@@ -49,6 +49,19 @@ make room: a chunk for a new object when `max_objects` are in progress is
 `BufferFull` (so `max_objects` of 0 refuses everything). It remembers the last 16
 completed object ids, and a chunk for one of them returns `Ok(None)`. Rebuilding
 allocates a table of 255 shard slots, transient.
+
+`Chunker::chunk_at(index)` returns the chunk for any index the header allows (0 to
+254, data then parity) and is deterministic: the same index gives the same bytes
+however often `next_chunk` was called, so a sender can restart emission at index 0
+(specification section 10.5). It does not move the `next_chunk` position; index
+255 is `BadHeader`. The chunker builds its code matrix once and the reassembler
+keeps the matrix of the last `k` it rebuilt (at most 255 x 64 bytes plus its
+inverse), so rebuilding repeatedly for one `k` does not recompute it; rebuilding
+moves the held payloads instead of cloning them.
+
+`ChunkError::Internal` means the erasure code failed on input that passed every
+check (a bug or a broken dependency); it is never a verdict on the sender's
+chunks. A failed rebuild reports it and the object is dropped.
 
 The chunker keeps a padded copy of the object and computes all parity shards the
 first time a parity chunk is requested (at most 255 * 249 bytes).

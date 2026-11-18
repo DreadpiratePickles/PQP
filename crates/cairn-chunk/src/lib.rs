@@ -43,6 +43,9 @@ pub enum ChunkError {
     InconsistentHeader,
     /// Every slot for an object in progress is taken.
     BufferFull,
+    /// The erasure code failed on input that passed every check: a bug or a broken
+    /// dependency, never a property of the received chunks.
+    Internal,
 }
 
 /// Header of one chunk, validated.
@@ -57,7 +60,7 @@ struct Header {
 
 fn rs_for(k: u8) -> Result<ReedSolomon, ChunkError> {
     let data = usize::from(k);
-    ReedSolomon::new(data, TOTAL_SHARDS - data).map_err(|_| ChunkError::InconsistentHeader)
+    ReedSolomon::new(data, TOTAL_SHARDS - data).map_err(|_| ChunkError::Internal)
 }
 
 /// Splits one object into chunks, data first and then parity.
@@ -70,6 +73,7 @@ pub struct Chunker {
     data: Vec<u8>,
     /// All parity shards, computed the first time a parity chunk is asked for.
     parity: Vec<Vec<u8>>,
+    /// Next index handed out by `next_chunk`; `chunk_at` does not touch it.
     next_index: u16,
 }
 
@@ -116,33 +120,49 @@ impl Chunker {
     /// The next chunk, or `None` after index 254 (255 chunks in all).
     pub fn next_chunk(&mut self) -> Option<Vec<u8>> {
         let index = u8::try_from(self.next_index).ok().filter(|&i| i < 255)?;
+        let chunk = self.chunk_at(index).ok()?;
+        self.next_index += 1;
+        Some(chunk)
+    }
+
+    /// The chunk with this index, for any index the header allows (0 to 254, data
+    /// then parity). Deterministic: the same index always gives the same bytes,
+    /// however often `next_chunk` was called, so emission can restart at index 0.
+    /// Does not move the `next_chunk` position. Index 255 is `BadHeader`.
+    pub fn chunk_at(&mut self, index: u8) -> Result<Vec<u8>, ChunkError> {
+        if index == u8::MAX {
+            return Err(ChunkError::BadHeader);
+        }
+        if index >= self.k && self.parity.is_empty() {
+            self.parity = self.encode_parity()?;
+        }
         let payload = if index < self.k {
             let start = usize::from(index) * self.payload_len;
-            self.data.get(start..start + self.payload_len)?.to_vec()
+            self.data.get(start..start + self.payload_len)
         } else {
-            if self.parity.is_empty() {
-                self.parity = self.encode_parity()?;
-            }
-            self.parity.get(usize::from(index - self.k))?.clone()
-        };
+            self.parity
+                .get(usize::from(index - self.k))
+                .map(Vec::as_slice)
+        }
+        .ok_or(ChunkError::Internal)?;
         let mut chunk = Vec::with_capacity(CHUNK_HEADER_LEN + payload.len());
         chunk.extend_from_slice(&self.object_id.to_be_bytes());
         chunk.push(self.k);
         chunk.push(index);
         chunk.extend_from_slice(&self.object_len.to_be_bytes());
-        chunk.extend_from_slice(&payload);
-        self.next_index += 1;
-        Some(chunk)
+        chunk.extend_from_slice(payload);
+        Ok(chunk)
     }
 
-    fn encode_parity(&self) -> Option<Vec<Vec<u8>>> {
-        let rs = rs_for(self.k).ok()?;
+    fn encode_parity(&self) -> Result<Vec<Vec<u8>>, ChunkError> {
+        let rs = rs_for(self.k)?;
         let data: Vec<&[u8]> = self.data.chunks(self.payload_len).collect();
         let mut parity: Vec<Vec<u8>> = (0..TOTAL_SHARDS - usize::from(self.k))
             .map(|_| alloc::vec![0u8; self.payload_len])
             .collect();
-        rs.encode_sep(&data, &mut parity).ok()?;
-        Some(parity)
+        rs.encode_sep(&data, &mut parity)
+            .map_err(|_| ChunkError::Internal)?;
+        Ok(parity)
     }
 }
 
@@ -166,6 +186,8 @@ pub struct Reassembler {
     completed: [u16; COMPLETED_MEMORY],
     completed_len: usize,
     completed_next: usize,
+    /// Code matrix of the last `k` rebuilt, reused while `k` stays the same.
+    code_cache: Option<(u8, ReedSolomon)>,
 }
 
 impl Reassembler {
@@ -176,6 +198,7 @@ impl Reassembler {
             completed: [0; COMPLETED_MEMORY],
             completed_len: 0,
             completed_next: 0,
+            code_cache: None,
         }
     }
 
@@ -238,9 +261,16 @@ impl Reassembler {
             return Ok(None);
         }
         let done = self.pending.swap_remove(slot);
-        let object = rebuild(&done)?;
-        self.remember_completed(done.object_id);
-        Ok(Some((done.object_id, object)))
+        let object_id = done.object_id;
+        let rs = match self.code_cache.take() {
+            Some((k, rs)) if k == done.k => rs,
+            _ => rs_for(done.k)?,
+        };
+        let result = rebuild(done, &rs);
+        self.code_cache = Some((header.k, rs));
+        let object = result?;
+        self.remember_completed(object_id);
+        Ok(Some((object_id, object)))
     }
 
     /// Drop the object in progress with this id and free its payloads. Returns
@@ -293,22 +323,53 @@ fn parse_header(chunk: &[u8]) -> Result<Header, ChunkError> {
     })
 }
 
-/// Rebuild from exactly `k` distinct chunks.
-fn rebuild(pending: &Pending) -> Result<Vec<u8>, ChunkError> {
+/// Rebuild from exactly `k` distinct chunks, moving their payloads. A failure here
+/// cannot come from the received chunks (they are distinct, in range and
+/// consistent), so it is `Internal`.
+fn rebuild(pending: Pending, rs: &ReedSolomon) -> Result<Vec<u8>, ChunkError> {
     let k = usize::from(pending.k);
+    let (payload_len, object_len) = (pending.payload_len, usize::from(pending.object_len));
     let mut shards: Vec<Option<Vec<u8>>> = alloc::vec![None; TOTAL_SHARDS];
-    for (index, payload) in &pending.chunks {
-        shards[usize::from(*index)] = Some(payload.clone());
+    for (index, payload) in pending.chunks {
+        shards[usize::from(index)] = Some(payload);
     }
     if shards[..k].iter().any(Option::is_none) {
-        rs_for(pending.k)?
-            .reconstruct_data(&mut shards)
-            .map_err(|_| ChunkError::InconsistentHeader)?;
+        rs.reconstruct_data(&mut shards)
+            .map_err(|_| ChunkError::Internal)?;
     }
-    let mut object = Vec::with_capacity(k * pending.payload_len);
+    let mut object = Vec::with_capacity(k * payload_len);
     for shard in &shards[..k] {
-        object.extend_from_slice(shard.as_deref().ok_or(ChunkError::InconsistentHeader)?);
+        object.extend_from_slice(shard.as_deref().ok_or(ChunkError::Internal)?);
     }
-    object.truncate(usize::from(pending.object_len));
+    object.truncate(object_len);
     Ok(object)
+}
+
+#[cfg(test)]
+extern crate std;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A failure inside the erasure code is `Internal`, not a claim that the
+    /// sender's header was inconsistent. Not reachable through `push` (a valid
+    /// `Pending` always rebuilds), so a broken `Pending` is built by hand: three
+    /// copies of index 0 for `k = 3`, which leaves too few distinct shards.
+    #[test]
+    fn rebuild_failure_is_internal_not_inconsistent_header() {
+        let broken = Pending {
+            object_id: 1,
+            k: 3,
+            object_len: 90,
+            payload_len: 32,
+            chunks: alloc::vec![
+                (0, alloc::vec![1; 32]),
+                (0, alloc::vec![1; 32]),
+                (0, alloc::vec![1; 32]),
+            ],
+        };
+        let rs = rs_for(3).unwrap();
+        assert_eq!(rebuild(broken, &rs), Err(ChunkError::Internal));
+    }
 }
