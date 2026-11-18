@@ -1,0 +1,465 @@
+(* Cairn symbolic model, Phase 1 follow-up to healing.pv: the §9.1 absorb
+   queue as a queue, across two consecutive Braid epochs (§10). Queries H1a,
+   H1b (messages at and after the second absorption), the controls H2 and
+   H2b, and the reachability check X_reach_healing. See model/README.md,
+   section "Absorb queue, two Braid epochs (Phase 1)", for the scenarios,
+   the abstractions and what the results do not show.
+
+   Primitives, labels and derivations are copied from healing.pv unchanged;
+   what is new is the queue (an ordered list held by each party), the second
+   Braid epoch with the roles reversed, three classical steps per party, and
+   absorb flags chosen by the attacker once injection is allowed. *)
+
+free c: channel.
+
+(* ======================= Primitives (as healing.pv) ======================= *)
+
+(* §1 HKDF-Expand; §4.2 generic combiner (one hash over all its inputs). *)
+fun hexpand(bitstring, bitstring): bitstring.
+fun combine(bitstring, bitstring, bitstring): bitstring.     (* label, ctx, components *)
+
+(* X25519 with the commutation equation. *)
+type G.
+const g: G [data].
+fun exp(G, bitstring): G.
+equation forall x: bitstring, y: bitstring; exp(exp(g, x), y) = exp(exp(g, y), x).
+
+(* §10 incremental ML-KEM-768 as the Braid uses it (as healing.pv): hdr(dk)
+   is the header, ekv(dk) the ek vector; Encaps1 uses only the header,
+   Encaps2 adds the ek vector; Decaps needs dk. *)
+fun hdr(bitstring): bitstring.
+fun ekv(bitstring): bitstring.
+fun ict1(bitstring, bitstring): bitstring.
+fun iss(bitstring, bitstring): bitstring.
+fun ict2(bitstring, bitstring): bitstring.
+reduc forall dk: bitstring, r: bitstring;
+  idec(dk, ict1(hdr(dk), r), ict2(r, ekv(dk))) = iss(hdr(dk), r).
+(* §10.3 Ct1Sampled, C*(EK,e): "SHA3-256 of ek_seed followed by ek_vector
+   equals hek". *)
+reduc forall dk: bitstring; hek_ok(hdr(dk), ekv(dk)) = true.
+
+(* §10 Braid authenticator: KDF_AUTH, MacHdr / MacCt, KDF_OK. *)
+fun kdf_auth_init(bitstring): bitstring.
+fun kdf_auth(bitstring, bitstring, bitstring): bitstring.     (* state, epoch, K *)
+fun mac(bitstring, bitstring): bitstring.
+fun kdf_ok(bitstring, bitstring): bitstring.                   (* ss, epoch *)
+
+(* Ghost encryption for secrecy queries. *)
+fun senc(bitstring, bitstring): bitstring.
+reduc forall k: bitstring, m: bitstring; sdec(k, senc(k, m)) = m.
+
+(* §3 labels; classical epochs; Braid epochs; absorb flag values; object
+   kinds (§10.2); frame directions. *)
+const L_classical_root, L_braid_init, L_ratchet_root, L_chain_i2r, L_chain_r2i,
+      L_resync_i2r, L_resync_r2i, L_step, L_msg, L_mac_hdr, L_mac_ct: bitstring.
+const C0, C1, C2, C3: bitstring.     (* classical epochs 0 to 3 *)
+const E1, E2: bitstring.             (* Braid epochs 1 and 2 *)
+const ZERO, I0: bitstring.
+const ABSORB0, ABSORB1: bitstring.
+const HDR_T, EK_T, CT1_T, CT2_T, ACK_CT1_T, ACK_CT2_T, DATA_RK_T: bitstring.
+const I2R, R2I: bitstring.
+
+(* ======================= The absorb queue ======================= *)
+
+(* §9.1 Absorption: "Both parties keep an ordered queue of Braid output keys
+   not yet absorbed." An entry is (Braid epoch, key, confirmed flag); the
+   head is the oldest key. The epoch is stored with the key, never sent: it
+   is the e_abs of §9.1 ("e_abs = the Braid epoch of the absorbed key"). *)
+const QNIL: bitstring [data].
+const CONF, UNCONF: bitstring [data].
+fun qcons(bitstring, bitstring, bitstring, bitstring): bitstring [data].  (* epoch, key, flag, rest *)
+
+(* Append at the tail. Capacity 2 (two Braid epochs): pushing onto a full
+   queue fails, which this model's schedules never do. *)
+letfun qpush(q: bitstring, e: bitstring, k: bitstring, f: bitstring) =
+  if q = QNIL then qcons(e, k, f, QNIL)
+  else let qcons(e1: bitstring, k1: bitstring, f1: bitstring, =QNIL) = q in
+       qcons(e1, k1, f1, qcons(e, k, f, QNIL)).
+
+(* §10.4 "A key is confirmed for the ek sender when transition 5 passes
+   VfyCt, and for the ek receiver when it receives A(CT2,e) ...": mark the
+   entry of epoch e confirmed, wherever it is in the queue. *)
+letfun qconfirm(q: bitstring, e: bitstring) =
+  let qcons(e1: bitstring, k1: bitstring, f1: bitstring, r1: bitstring) = q in
+  if e1 = e then qcons(e1, k1, CONF, r1)
+  else let qcons(e2: bitstring, k2: bitstring, f2: bitstring, r2: bitstring) = r1 in
+       if e2 = e then qcons(e1, k1, f1, qcons(e2, k2, CONF, r2)).
+
+(* Proposer, §9.2 Turn, SEND: "fix absorb; if absorb = 1 pop the queue".
+   §9.1: "The proposer sets it only if that key is confirmed for the
+   proposer", and cadence (b) "its oldest unabsorbed Braid key is confirmed"
+   makes it propose then. So absorb = 1 exactly when the head exists and is
+   confirmed. Returns (absorb, e_abs, key, queue after the pop). *)
+letfun tx_pop(q: bitstring) =
+  let qcons(e1: bitstring, k1: bitstring, f1: bitstring, r1: bitstring) = q in
+    (if f1 = CONF then (ABSORB1, e1, k1, r1) else (ABSORB0, ZERO, ZERO, q))
+  else (ABSORB0, ZERO, ZERO, q).
+
+(* Receiver, §9.2 Wait, RX_P(c, X, a): guard "a in {0,1}; if a = 1 the queue
+   is non-empty"; action "If a = 1 pop the queue". §9.1: "The receiver must
+   hold that key (confirmed or not)", so the flag is not checked here. Any
+   other a, or a = 1 with an empty queue, fails: the party halts (§9.2 "any
+   guard fails | Drop; halt the session"). Returns (e_abs, key, queue after). *)
+letfun rx_pop(q: bitstring, a: bitstring) =
+  if a = ABSORB0 then (ZERO, ZERO, q)
+  else if a = ABSORB1 then
+    (let qcons(e1: bitstring, k1: bitstring, f1: bitstring, r1: bitstring) = q in (e1, k1, r1)).
+
+(* ======================= Derivations (as healing.pv) ======================= *)
+
+(* §9.1 values derived from an epoch secret S_c; §7.2 first entry of a chain. *)
+letfun rk_of(s: bitstring) = hexpand(s, L_ratchet_root).
+letfun ck_i2r(s: bitstring) = hexpand(s, L_chain_i2r).
+letfun ck_r2i(s: bitstring) = hexpand(s, L_chain_r2i).
+letfun first_entry(ck: bitstring) = hexpand(ck, (L_msg, I0)).
+
+(* §9.1 S_(c+1) = Combine("cairn/v1/ratchet/step", ..., ctx = u32(c+1) || u64(e_abs),
+   [("root", RK_c), ("x25519", dh, X_(c+1), X_c), ("braid", K_pq(e_abs)) only if absorb = 0x01]),
+   "e_abs = the Braid epoch of the absorbed key, or 0 if absorb = 0x00".
+   Here e_abs and the key are those the queue popped. *)
+letfun step(c1: bitstring, rk: bitstring, dh: G, xnew: G, xold: G,
+            absorb: bitstring, q_epoch: bitstring, q_key: bitstring) =
+  if absorb = ABSORB1 then combine(L_step, (c1, q_epoch), (rk, dh, xnew, xold, q_key))
+  else combine(L_step, (c1, ZERO), (rk, dh, xnew, xold)).
+
+(* Full state of a party in classical epoch 0 (§7.7 list, §8), as healing.pv;
+   au is the Braid authenticator the party holds at t. *)
+letfun state0(s0: bitstring, au: bitstring) =
+  (rk_of(s0), ck_i2r(s0), ck_r2i(s0), hexpand(s0, L_resync_i2r), hexpand(s0, L_resync_r2i), au).
+
+const YES, NO: bitstring.
+(* "Healed": K_pq(2) was absorbed at this step or an earlier one. *)
+letfun healed_after(h: bitstring, popped: bitstring) = if popped = E2 then YES else h.
+
+(* ======================= Scenarios and network ======================= *)
+
+(* S_Q   (H1a, H1b, H2b sub-query 1): Braid epoch 1 began before t (its dk
+         is in I's state at t); Braid epoch 2 begins after t; both complete
+         before the first classical proposal, so the queue holds two keys at
+         the first pop.
+   S_Q2b (H2b sub-query 2): Braid epoch 1 completed before t (K_pq(1) sits
+         unabsorbed in both queues at t), and Braid epoch 2 began before t
+         (its dk is in R's state at t).
+   S_H2  (H2): as S_Q, but Braid epoch 2 does not complete before the
+         messages: R sends HDR(2), I takes transition 7, and nothing more. *)
+const S_Q, S_Q2b, S_H2: bitstring.
+
+(* Braid objects, as healing.pv: the attacker reads, drops, delays, reorders
+   and replays but never injects or modifies them (§10.6 "injects no frame
+   and modifies no frame between t and the completion of a Braid epoch e");
+   honest objects go into this table and to the attacker. The object
+   identifier carries the epoch (§10.2 "object_id = (epoch mod 2^14) * 4 +
+   kind"), so each object names its epoch. *)
+table net(bitstring, bitstring).    (* scenario, object *)
+
+(* Classical proposals travel on the scenario's channel ch. In S_Q and
+   S_Q2b ch = c: every classical step comes after both parties have
+   completed Braid epoch 2, and from completion on the attacker may inject
+   any frame, with any X and any absorb flag (as healing.pv). In S_H2 no
+   Braid epoch begun after t completes, so injection is never allowed and
+   ch is a private channel that only the honest parties write; each honest
+   frame is also given to the attacker on c. *)
+free hon_H2: channel [private].
+
+(* Reachability: each party reaches the end of its three classical steps;
+   arguments: scenario, the Braid epoch it popped at classical step 2, and
+   the first i2r entry of its classical epoch 3. *)
+event ReachI(bitstring, bitstring, bitstring).
+event ReachR(bitstring, bitstring, bitstring).
+
+free SEC_H1a_1, SEC_H1a_2, SEC_H1b_1, SEC_H1b_2, SEC_H2_1, SEC_H2_2,
+     SEC_H2b_1, SEC_H2b_2, NO_SEC: bitstring [private].
+
+(* ======================= Queries ======================= *)
+
+(* One declaration, so ProVerif saturates once for all queries; each
+   query is preceded by its QUERY comment and a plain statement. *)
+query x: bitstring;
+  (* QUERY H1a *)
+  (* S_Q: the first i2r entry of the classical epoch whose step absorbed K_pq(2), in either party's view, is secret. *)
+  attacker(SEC_H1a_1);
+  (* QUERY H1a *)
+  (* ... and of every later classical epoch up to epoch 3. *)
+  attacker(SEC_H1a_2);
+  (* QUERY H1b *)
+  (* As H1a for the r2i direction: the classical epoch whose step absorbed K_pq(2). *)
+  attacker(SEC_H1b_1);
+  (* QUERY H1b *)
+  (* ... and every later classical epoch up to epoch 3. *)
+  attacker(SEC_H1b_2);
+  (* QUERY H2 *)
+  (* Control, expected false. S_H2: with Braid epoch 2 not completed, the i2r entry of classical epoch 2 (R's queue is empty, absorb = 0) is secret. *)
+  attacker(SEC_H2_1);
+  (* QUERY H2 *)
+  (* Control, expected false. S_H2: the i2r entry of classical epoch 3 (I's oldest key K_pq(2) is unconfirmed, absorb = 0) is secret. *)
+  attacker(SEC_H2_2);
+  (* QUERY H2b *)
+  (* Control, expected false. S_Q: the i2r entry of the classical epoch whose step absorbed K_pq(1), begun before t, is secret. *)
+  attacker(SEC_H2b_1);
+  (* QUERY H2b *)
+  (* Control, expected false. S_Q2b: the i2r entry of the classical epoch whose step absorbed K_pq(2), begun before t, is secret. *)
+  attacker(SEC_H2b_2);
+  (* QUERY X_reach_healing *)
+  (* Model sanity check (not a specification query; expected false): in S_Q both parties absorb K_pq(2) at classical step 2 and end with the same epoch-3 entry. *)
+  event(ReachI(S_Q, E2, x)) && event(ReachR(S_Q, E2, x));
+  (* QUERY X_reach_healing *)
+  (* ... the same in S_Q2b. *)
+  event(ReachI(S_Q2b, E2, x)) && event(ReachR(S_Q2b, E2, x));
+  (* QUERY X_reach_healing *)
+  (* ... and in S_H2 both parties end with nothing absorbed at step 2 and the same epoch-3 entry. *)
+  event(ReachI(S_H2, ZERO, x)) && event(ReachR(S_H2, ZERO, x)).
+
+(* ======================= Ghost outputs ======================= *)
+
+(* secs = (A1, B1, A2, B2, K1): the ghost secrets of a scenario.
+   A1/B1: i2r/r2i entry of the epoch whose step popped K_pq(2) (§10.6 H1a
+   "every classical epoch whose step absorbed K_pq(e)"); A2/B2: entries of
+   every later epoch ("and in every later epoch"); K1: i2r entry of the
+   epoch whose step popped K_pq(1). secC: the i2r entry of this classical
+   epoch whatever was absorbed (used by H2). *)
+let Emit(s: bitstring, popped: bitstring, healed_before: bitstring, secs: bitstring, secC: bitstring) =
+  let (secA1: bitstring, secB1: bitstring, secA2: bitstring, secB2: bitstring, secK1: bitstring) = secs in
+  out(c, senc(first_entry(ck_i2r(s)), secC))
+  | (if popped = E2 then (out(c, senc(first_entry(ck_i2r(s)), secA1)) | out(c, senc(first_entry(ck_r2i(s)), secB1))))
+  | (if healed_before = YES then (out(c, senc(first_entry(ck_i2r(s)), secA2)) | out(c, senc(first_entry(ck_r2i(s)), secB2))))
+  | (if popped = E1 then out(c, senc(first_entry(ck_i2r(s)), secK1))).
+
+(* ======================= Classical steps ======================= *)
+
+(* I: proposes classical epochs 1 and 3, receives 2. §9.1 "The turn to
+   propose epoch c+1 belongs to I when c is even and to R when c is odd." *)
+let I_Class(scn: bitstring, ch: channel, rk0: bitstring, X0: G, q0: bitstring,
+            secs: bitstring, secC2: bitstring, secC3: bitstring) =
+  (* §9.2 Turn (cs = 0), SEND with cadence met: generate x_1, fix absorb, pop *)
+  let (a1: bitstring, e1: bitstring, k1: bitstring, q1: bitstring) = tx_pop(q0) in
+  new x1: bitstring;
+  out(c, x1);                                  (* the attacker holds every X25519 secret *)
+  let X1 = exp(g, x1) in
+  let s1 = step(C1, rk0, exp(X0, x1), X1, X0, a1, e1, k1) in
+  out(c, (DATA_RK_T, I2R, C0, X1, a1));
+  (out(ch, (DATA_RK_T, I2R, C0, X1, a1))
+  | Emit(s1, e1, NO, secs, NO_SEC)
+  | (
+  (* §9.2 Proposing, RX_P(c+1, X, a): "cs := c+1; then apply the Wait row":
+     RX_P(1, X2, a2) from R; pop if a2 = 1 *)
+  in(ch, (=DATA_RK_T, =R2I, =C1, X2: G, a2: bitstring));
+  let (e2: bitstring, k2: bitstring, q2: bitstring) = rx_pop(q1, a2) in
+  let s2 = step(C2, rk_of(s1), exp(X2, x1), X2, X1, a2, e2, k2) in
+  let h2 = healed_after(healed_after(NO, e1), e2) in
+  Emit(s2, e2, healed_after(NO, e1), secs, secC2)
+  | (
+  (* §9.2 Turn (cs = 2): propose epoch 3 *)
+  let (a3: bitstring, e3: bitstring, k3: bitstring, q3: bitstring) = tx_pop(q2) in
+  new x3: bitstring;
+  out(c, x3);
+  let X3 = exp(g, x3) in
+  let s3 = step(C3, rk_of(s2), exp(X2, x3), X3, X2, a3, e3, k3) in
+  out(c, (DATA_RK_T, I2R, C2, X3, a3));
+  (out(ch, (DATA_RK_T, I2R, C2, X3, a3))
+  | Emit(s3, e3, h2, secs, secC3)
+  | event ReachI(scn, e2, first_entry(ck_i2r(s3))))))).
+
+(* R: receives classical epochs 1 and 3, proposes 2. *)
+let R_Class(scn: bitstring, ch: channel, rk0: bitstring, x0: bitstring, X0: G, q0: bitstring,
+            secs_in: bitstring, secC2: bitstring, secC3: bitstring) =
+  (* H2b sub-query 1 (the epoch that absorbed K_pq(1)) is emitted in I's view
+     only: in R's view ProVerif finds a derivation (an injected proposal that
+     R accepts with absorb = 1) but reconstructs no trace for it, so it would
+     give "cannot be proved". See model/README.md. *)
+  let (sA1: bitstring, sB1: bitstring, sA2: bitstring, sB2: bitstring, sK1: bitstring) = secs_in in
+  let secs = (sA1, sB1, sA2, sB2, NO_SEC) in
+  (* §9.2 Wait (cs = 0), RX_P(0, X1, a1): pop if a1 = 1; erase x_0 *)
+  in(ch, (=DATA_RK_T, =I2R, =C0, X1: G, a1: bitstring));
+  let (e1: bitstring, k1: bitstring, q1: bitstring) = rx_pop(q0, a1) in
+  let s1 = step(C1, rk0, exp(X1, x0), X1, X0, a1, e1, k1) in
+  Emit(s1, e1, NO, secs, NO_SEC)
+  | (
+  (* §9.2 Turn (cs = 1), SEND with cadence met: propose epoch 2 *)
+  let (a2: bitstring, e2: bitstring, k2: bitstring, q2: bitstring) = tx_pop(q1) in
+  new x2: bitstring;
+  out(c, x2);
+  let X2 = exp(g, x2) in
+  let s2 = step(C2, rk_of(s1), exp(X1, x2), X2, X1, a2, e2, k2) in
+  let h2 = healed_after(healed_after(NO, e1), e2) in
+  out(c, (DATA_RK_T, R2I, C1, X2, a2));
+  (out(ch, (DATA_RK_T, R2I, C1, X2, a2))
+  | Emit(s2, e2, healed_after(NO, e1), secs, secC2)
+  | (
+  (* §9.2 Proposing, RX_P(2, X3, a3) from I *)
+  in(ch, (=DATA_RK_T, =I2R, =C2, X3: G, a3: bitstring));
+  let (e3: bitstring, k3: bitstring, q3: bitstring) = rx_pop(q2, a3) in
+  let s3 = step(C3, rk_of(s2), exp(X3, x2), X3, X2, a3, e3, k3) in
+  Emit(s3, e3, h2, secs, secC3)
+  | event ReachR(scn, e2, first_entry(ck_i2r(s3)))))).
+
+(* ======================= Braid epoch 2: R ek sender, I ek receiver ======================= *)
+
+(* §10.1 "I is the first ek sender; roles then alternate every epoch", and
+   §10.3 "Ek-sending role (Alice in the Braid; I in odd epochs, R in even
+   epochs)". *)
+
+(* I, ek receiver of epoch 2 (§10.3 "Ek-receiving role"). *)
+let I_E2(scn: bitstring, ch: channel, au1: bitstring, q: bitstring, rk0: bitstring, X0: G,
+         secs: bitstring, secC2: bitstring, secC3: bitstring) =
+  (* NoHeaderReceived, C*(HDR,2): VfyHdr under the authenticator after epoch 1; transition 6 *)
+  get net(=scn, (=HDR_T, =E2, hd: bitstring, mac_hdr: bitstring)) in
+  if mac_hdr = mac(au1, (L_mac_hdr, E2, hd)) then
+  (* HeaderReceived, SLOT: transition 7: Encaps1; K = KDF_OK(ss, 2); Update;
+     "append K_pq(e) to the absorb queue, unconfirmed" *)
+  new r2: bitstring;
+  let ct1 = ict1(hd, r2) in
+  let k2 = kdf_ok(iss(hd, r2), E2) in
+  let au2 = kdf_auth(au1, E2, k2) in
+  let qa = qpush(q, E2, k2, UNCONF) in
+  insert net(scn, (CT1_T, E2, ct1)); out(c, (CT1_T, E2, ct1));
+  if scn = S_H2 then
+    (* S_H2: epoch 2 goes no further before the messages are sent *)
+    I_Class(scn, ch, rk0, X0, qa, secs, secC2, secC3)
+  else
+  (* Ct1Sampled, C*(EK,2) with hek matching: transition 10; A(CT1,2): transition 12 *)
+  get net(=scn, (=EK_T, =E2, ek: bitstring)) in
+  if hek_ok(hd, ek) then
+  get net(=scn, (=ACK_CT1_T, =E2)) in
+  let ct2 = ict2(r2, ek) in
+  insert net(scn, (CT2_T, E2, ct2, mac(au2, (L_mac_ct, E2, (ct1, ct2)))));
+  out(c, (CT2_T, E2, ct2, mac(au2, (L_mac_ct, E2, (ct1, ct2)))));
+  (* Ct2Sampled, A(CT2,2): transition 13, "mark K_pq(e) confirmed". Epoch 2
+     is complete for I; from here frames may come from the attacker. *)
+  get net(=scn, (=ACK_CT2_T, =E2)) in
+  let qb = qconfirm(qa, E2) in
+  I_Class(scn, ch, rk0, X0, qb, secs, secC2, secC3).
+
+(* R, ek sender of epoch 2. dk2 was drawn at KeysUnsampled, DUE (transition
+   1): after t in S_Q and S_H2, before t in S_Q2b. *)
+let R_E2(scn: bitstring, ch: channel, au1: bitstring, dk2: bitstring, q: bitstring,
+         rk0: bitstring, x0: bitstring, X0: G, secs: bitstring, secC2: bitstring, secC3: bitstring) =
+  (* transition 1: HDR(e) = header || MacHdr(epoch, header) *)
+  let hd = hdr(dk2) in
+  insert net(scn, (HDR_T, E2, hd, mac(au1, (L_mac_hdr, E2, hd))));
+  out(c, (HDR_T, E2, hd, mac(au1, (L_mac_hdr, E2, hd))));
+  if scn = S_H2 then
+    R_Class(scn, ch, rk0, x0, X0, q, secs, secC2, secC3)
+  else
+  (* KeysSampled, C*(CT1,2): transitions 2, 3; ACK(CT1,2) and EK(2) *)
+  get net(=scn, (=CT1_T, =E2, ct1: bitstring)) in
+  insert net(scn, (ACK_CT1_T, E2)); out(c, (ACK_CT1_T, E2));
+  insert net(scn, (EK_T, E2, ekv(dk2))); out(c, (EK_T, E2, ekv(dk2)));
+  (* EkSentCt1Received, C*(CT2,2): transition 5: Decaps; K = KDF_OK(ss, 2);
+     Update into a temporary; VfyCt; "append K_pq(e) = K to the absorb
+     queue, confirmed"; send ACK(CT2,2). Epoch 2 is complete for R. *)
+  get net(=scn, (=CT2_T, =E2, ct2: bitstring, mac_ct: bitstring)) in
+  let k2 = kdf_ok(idec(dk2, ct1, ct2), E2) in
+  let au2 = kdf_auth(au1, E2, k2) in
+  if mac_ct = mac(au2, (L_mac_ct, E2, (ct1, ct2))) then
+  let qb = qpush(q, E2, k2, CONF) in
+  insert net(scn, (ACK_CT2_T, E2)); out(c, (ACK_CT2_T, E2));
+  R_Class(scn, ch, rk0, x0, X0, qb, secs, secC2, secC3).
+
+(* ======================= Braid epoch 1: I ek sender, R ek receiver ======================= *)
+
+(* I, ek sender of epoch 1 (as healing.pv's HealI), dk1 drawn before t. *)
+let I_E1(scn: bitstring, ch: channel, au0: bitstring, dk1: bitstring, rk0: bitstring, X0: G,
+         secs: bitstring, secC2: bitstring, secC3: bitstring) =
+  let hd = hdr(dk1) in
+  insert net(scn, (HDR_T, E1, hd, mac(au0, (L_mac_hdr, E1, hd))));
+  out(c, (HDR_T, E1, hd, mac(au0, (L_mac_hdr, E1, hd))));
+  (* KeysSampled, C*(CT1,1): transitions 2, 3 *)
+  get net(=scn, (=CT1_T, =E1, ct1: bitstring)) in
+  insert net(scn, (ACK_CT1_T, E1)); out(c, (ACK_CT1_T, E1));
+  insert net(scn, (EK_T, E1, ekv(dk1))); out(c, (EK_T, E1, ekv(dk1)));
+  (* EkSentCt1Received, C*(CT2,1): transition 5; K_pq(1) appended, confirmed *)
+  get net(=scn, (=CT2_T, =E1, ct2: bitstring, mac_ct: bitstring)) in
+  let k1 = kdf_ok(idec(dk1, ct1, ct2), E1) in
+  let au1 = kdf_auth(au0, E1, k1) in
+  if mac_ct = mac(au1, (L_mac_ct, E1, (ct1, ct2))) then
+  let q1 = qpush(QNIL, E1, k1, CONF) in
+  insert net(scn, (ACK_CT2_T, E1)); out(c, (ACK_CT2_T, E1));
+  (* e := 2, NoHeaderReceived: I is now the ek receiver of epoch 2 *)
+  I_E2(scn, ch, au1, q1, rk0, X0, secs, secC2, secC3).
+
+(* R, ek receiver of epoch 1 (as healing.pv's HealR). *)
+let R_E1(scn: bitstring, ch: channel, au0: bitstring, rk0: bitstring, x0: bitstring, X0: G,
+         secs: bitstring, secC2: bitstring, secC3: bitstring) =
+  get net(=scn, (=HDR_T, =E1, hd: bitstring, mac_hdr: bitstring)) in
+  if mac_hdr = mac(au0, (L_mac_hdr, E1, hd)) then
+  (* transition 7: K_pq(1) appended to the absorb queue, unconfirmed *)
+  new r1: bitstring;
+  let ct1 = ict1(hd, r1) in
+  let k1 = kdf_ok(iss(hd, r1), E1) in
+  let au1 = kdf_auth(au0, E1, k1) in
+  let q1 = qpush(QNIL, E1, k1, UNCONF) in
+  insert net(scn, (CT1_T, E1, ct1)); out(c, (CT1_T, E1, ct1));
+  (* transitions 10 and 12 *)
+  get net(=scn, (=EK_T, =E1, ek: bitstring)) in
+  if hek_ok(hd, ek) then
+  get net(=scn, (=ACK_CT1_T, =E1)) in
+  let ct2 = ict2(r1, ek) in
+  insert net(scn, (CT2_T, E1, ct2, mac(au1, (L_mac_ct, E1, (ct1, ct2)))));
+  out(c, (CT2_T, E1, ct2, mac(au1, (L_mac_ct, E1, (ct1, ct2)))));
+  (* Ct2Sampled, A(CT2,1): transition 13, K_pq(1) confirmed; e := 2,
+     KeysUnsampled; then DUE: transition 1 (KeyGen) for epoch 2, after t *)
+  get net(=scn, (=ACK_CT2_T, =E1)) in
+  let q2 = qconfirm(q1, E1) in
+  new dk2: bitstring;
+  R_E2(scn, ch, au1, dk2, q2, rk0, x0, X0, secs, secC2, secC3).
+
+(* ======================= Parties: the reveal at t ======================= *)
+
+(* §10.6 H1a "the attacker obtains the full state of both parties once, at
+   time t": one full state of each party, in phase 1, before any step after t. *)
+let PartyI(scn: bitstring, ch: channel, rk_pair: bitstring, X0: G, dk1: bitstring, k1pre: bitstring,
+           secs: bitstring, secC2: bitstring, secC3: bitstring) =
+  (* §6.3, §10.1: S_0 and the Braid initial authenticator from the pairing root *)
+  let s0 = hexpand(rk_pair, L_classical_root) in
+  let au0 = kdf_auth_init(hexpand(rk_pair, L_braid_init)) in
+  phase 1;
+  if scn = S_Q2b then (
+    (* Epoch 1 completed before t: I's authenticator is au1 and K_pq(1) is
+       in its queue, confirmed (transition 5); dk1 was erased there *)
+    let au1 = kdf_auth(au0, E1, k1pre) in
+    let q1 = qcons(E1, k1pre, CONF, QNIL) in
+    out(c, (state0(s0, au1), q1));
+    I_E2(scn, ch, au1, q1, rk_of(s0), X0, secs, secC2, secC3)
+  ) else (
+    (* Epoch 1 began before t (§10.6 "A Braid epoch e begins when its ek
+       sender takes transition 1"): dk1 is in I's state at t *)
+    out(c, (state0(s0, au0), dk1));
+    I_E1(scn, ch, au0, dk1, rk_of(s0), X0, secs, secC2, secC3)
+  ).
+
+let PartyR(scn: bitstring, ch: channel, rk_pair: bitstring, x0: bitstring, k1pre: bitstring,
+           dk2pre: bitstring, secs: bitstring, secC2: bitstring, secC3: bitstring) =
+  let s0 = hexpand(rk_pair, L_classical_root) in
+  let au0 = kdf_auth_init(hexpand(rk_pair, L_braid_init)) in
+  let X0 = exp(g, x0) in
+  phase 1;
+  if scn = S_Q2b then (
+    (* Epoch 1 completed before t (K_pq(1) in R's queue, confirmed by
+       A(CT2,1)); epoch 2 began before t: dk2 is in R's state at t *)
+    let au1 = kdf_auth(au0, E1, k1pre) in
+    let q1 = qcons(E1, k1pre, CONF, QNIL) in
+    out(c, (state0(s0, au1), x0, q1, dk2pre));
+    R_E2(scn, ch, au1, dk2pre, q1, rk_of(s0), x0, X0, secs, secC2, secC3)
+  ) else (
+    (* R's full state at t, which includes x_0 (§9.1) *)
+    out(c, (state0(s0, au0), x0));
+    R_E1(scn, ch, au0, rk_of(s0), x0, X0, secs, secC2, secC3)
+  ).
+
+(* One session per scenario, from a pairing root rk_pair shared by I and R
+   and secret before t (P1 to P3); x_0 is R's epoch-0 ratchet secret. In
+   S_Q2b, epoch 1 ran before t; its key k1pre is computed here from its
+   fresh values and reaches the attacker only through the revealed queues. *)
+let Scenario(scn: bitstring, ch: channel, secs: bitstring, secC2: bitstring, secC3: bitstring) =
+  new rk_pair: bitstring; new x0: bitstring;
+  new dk1: bitstring; new r1pre: bitstring; new dk2pre: bitstring;
+  out(c, exp(g, x0));
+  out(c, x0);                       (* every X25519 secret *)
+  let k1pre = kdf_ok(iss(hdr(dk1), r1pre), E1) in
+  PartyI(scn, ch, rk_pair, exp(g, x0), dk1, k1pre, secs, secC2, secC3)
+  | PartyR(scn, ch, rk_pair, x0, k1pre, dk2pre, secs, secC2, secC3).
+
+process
+    Scenario(S_Q, c, (SEC_H1a_1, SEC_H1b_1, SEC_H1a_2, SEC_H1b_2, SEC_H2b_1), NO_SEC, NO_SEC)
+  | Scenario(S_Q2b, c, (SEC_H2b_2, NO_SEC, NO_SEC, NO_SEC, NO_SEC), NO_SEC, NO_SEC)
+  | Scenario(S_H2, hon_H2, (NO_SEC, NO_SEC, NO_SEC, NO_SEC, NO_SEC), SEC_H2_1, SEC_H2_2)

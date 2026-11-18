@@ -41,6 +41,17 @@ model-roles:
 	@command -v "$(PROVERIF)" >/dev/null 2>&1 || { echo "model-roles: ProVerif not found ('$(PROVERIF)'); see model/README.md"; exit 1; }
 	python3.11 scripts/check_model.py run --proverif "$(PROVERIF)" --timeout-s $(MODEL_ROLES_TIMEOUT_S) --log target/model/roles/run.log --results model/results_roles.txt model/expected_roles.json $(ROLE_MODELS)
 
+# Absorb queue across two Braid epochs (Phase 1 plan Task 7). Not part of
+# `model` or `verify`: a budget of 3 hours (10,800 s) per file, as model-roles.
+# See model/README.md ("Absorb queue, two Braid epochs (Phase 1)").
+PHASE1_MODELS = model/healing_queue.pv
+MODEL_PHASE1_TIMEOUT_S ?= 10800
+
+.PHONY: model-phase1
+model-phase1:
+	@command -v "$(PROVERIF)" >/dev/null 2>&1 || { echo "model-phase1: ProVerif not found ('$(PROVERIF)'); see model/README.md"; exit 1; }
+	python3.11 scripts/check_model.py run --proverif "$(PROVERIF)" --timeout-s $(MODEL_PHASE1_TIMEOUT_S) --log target/model/phase1/run.log --results model/results_phase1.txt model/expected_phase1.json $(PHASE1_MODELS)
+
 # Gate for every push: `make push-check && git push ...`. The scan's own exit
 # status decides; never pipe it through another command (a pipe hid two
 # findings on 2026-11-18 and the push went out; both were false positives).
