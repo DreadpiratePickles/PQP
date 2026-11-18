@@ -15,7 +15,7 @@ import signal
 import subprocess
 import tempfile
 import contextlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -97,6 +97,8 @@ class Config:
     mutable_globs: list[str]
     new_test_globs: list[str]
     unit_test_ran_pattern: str
+    worker_env: dict[str, str] = field(default_factory=dict)
+    oracle_env: dict[str, str] = field(default_factory=dict)
 
 
 def _is_int(value: Any) -> bool:
@@ -113,6 +115,14 @@ def _str_list(value: Any) -> bool:
 
 def _cmd_list(value: Any) -> bool:
     return isinstance(value, list) and all(_str_list(item) and item for item in value)
+
+
+def _resolve_env_value(value: str, control_root: pathlib.Path) -> str:
+    """A value that starts with ./ or ../ is a relative path: resolve it against the control
+    root. Any other value (a flag, a number, an absolute path) is used as written."""
+    if value.startswith(("./", "../")) or value in (".", ".."):
+        return os.path.normpath(control_root / value)
+    return value
 
 
 def load_config(path: pathlib.Path, require_trusted: bool = True) -> Config:
@@ -171,6 +181,13 @@ def load_config(path: pathlib.Path, require_trusted: bool = True) -> Config:
                 raise StateError(f"config: {key} is empty; the controller must set it before a run")
     config_dir = path.resolve().parent
     control_root = pathlib.Path(raw.get("control_root") or os.getcwd()).resolve()
+    envs = {}
+    for key in ("worker_env", "oracle_env"):
+        given = raw.get(key, {})
+        if not isinstance(given, dict) or not all(isinstance(k, str) and k and isinstance(v, str)
+                                                  for k, v in given.items()):
+            raise StateError(f"config: {key} must be an object of strings to strings")
+        envs[key] = {k: _resolve_env_value(v, control_root) for k, v in given.items()}
     state_dir = pathlib.Path(raw.get("state_dir") or config_dir)
     if not state_dir.is_absolute():
         state_dir = config_dir / state_dir
@@ -178,7 +195,7 @@ def load_config(path: pathlib.Path, require_trusted: bool = True) -> Config:
     if not clone.is_absolute():
         clone = control_root / clone
     return Config(path=path, state_dir=state_dir, control_root=control_root,
-                  loop_clone=pathlib.Path(os.path.normpath(clone)), **values)
+                  loop_clone=pathlib.Path(os.path.normpath(clone)), **values, **envs)
 
 
 def read_glob_file(path: pathlib.Path) -> list[str]:

@@ -1,0 +1,234 @@
+"""Git side of the loop runner: the one git helper, the worker's clone, the
+scratch oracle tree and the protected-path checks (used by scripts/loop_runner.py).
+
+Every git command of the runner is built in `GitOps.run_git`: it adds
+`-c core.hooksPath=/dev/null -c core.fsmonitor=false -c diff.external=` and the
+environment `GIT_CONFIG_NOSYSTEM=1 GIT_LITERAL_PATHSPECS=1 GIT_TERMINAL_PROMPT=0
+GIT_ALLOW_PROTOCOL=file`, and always starts the process in the controlling
+checkout's directory.
+
+Isolation of the worker's clone: the clone is created from the controlling
+repository by the runner, immediately before the worker starts, and is deleted
+as soon as the worker's branch has been fetched. The runner never runs git
+with `-C` (or a working directory) inside a clone after the worker has had it,
+because the clone's `.git/config` and `.git/info/attributes` are the worker's
+(filter drivers, `url.*.insteadOf` with the ext protocol, `core.worktree`
+would execute commands or redirect the runner). The only contact with the
+worker's repository afterwards is `git fetch <clone> refs/heads/<branch>`
+started from the controlling repository, whose configuration is the runner's.
+(That fetch starts `git upload-pack` in the clone; the runner's `-c` options
+and environment pass to it, and it runs no hook.) Everything after that (diff,
+protected-path check, scratch tree, keep) uses only objects of the controlling
+repository.
+
+Limits: worker, oracle and runner are the same operating-system user. A worker
+that writes into the controlling checkout by absolute path, or poisons a build
+cache that the oracle later reuses, is not prevented; the oracle runs worker
+code and so can write anywhere that user can.
+"""
+from __future__ import annotations
+
+import contextlib
+import os
+import pathlib
+import shutil
+import stat
+import tempfile
+from typing import Any, Callable, Iterator
+
+import loop_state as ls
+from loop_state import CmdResult, GitFailure, Stop, first_line
+
+GIT_FLAGS = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+             "-c", "diff.external=", "-c", "protocol.file.allow=always"]
+GIT_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_LITERAL_PATHSPECS": "1", "GIT_TERMINAL_PROMPT": "0",
+           "GIT_ALLOW_PROTOCOL": "file"}
+SPECIAL_MODES = ("120000", "160000")  # symlink, submodule
+CHUNK = 200
+BLOCKED_LIMIT = 4096
+ExecFn = Callable[..., CmdResult]  # (args, cwd, timeout_s=None, extra_env=None) -> CmdResult
+
+
+def _within(inner: str, outer: str) -> bool:
+    return inner == outer or inner.startswith(outer.rstrip(os.sep) + os.sep)
+
+
+def _make_writable(func: Callable[[str], Any], path: str, _exc: Any) -> None:
+    for target in (os.path.dirname(path) or ".", path):
+        with contextlib.suppress(OSError):
+            os.chmod(target, 0o700)
+    func(path)
+
+
+class GitOps:
+    def __init__(self, cfg: ls.Config, exec_fn: ExecFn) -> None:
+        self.cfg = cfg
+        self._exec = exec_fn
+
+    # The helper -----------------------------------------------------------
+
+    def run_git(self, repo: pathlib.Path | None, *args: str) -> CmdResult:
+        """The one place a git command line is built (hardened); the process always
+        starts in the controlling checkout's directory. `repo` None means no -C."""
+        prefix = ["-C", str(repo)] if repo is not None else []
+        return self._exec(["git", *GIT_FLAGS, *prefix, *args], self.cfg.control_root, None, GIT_ENV)
+
+    def git(self, repo: pathlib.Path | None, *args: str, fatal: bool = False) -> str:
+        """Run git; a failure is a GitFailure (a failed iteration) or, with fatal, a Stop."""
+        result = self.run_git(repo, *args)
+        if result.returncode != 0:
+            name = " ".join(args[:2]) if args[0] == "worktree" else args[0]
+            line = first_line(result.output)
+            if fatal:
+                raise Stop(f"git: {name} failed: {line}")
+            raise GitFailure(f"git: {name} failed: {line}", f"git {name}", line)
+        return result.output.rstrip("\n")
+
+    # The worker's clone ---------------------------------------------------
+
+    def remove_clone(self, clone: pathlib.Path) -> None:
+        """Delete a clone directory, but only the configured clone or baseline clone path,
+        never the controlling checkout, a directory inside it or one above it."""
+        cfg = self.cfg
+        allowed = {os.path.normpath(cfg.loop_clone), os.path.normpath(str(cfg.loop_clone) + "-baseline")}
+        if os.path.normpath(clone) not in allowed:
+            raise Stop(f"git: refusing to delete {clone}: it is not the configured clone path")
+        real, root = os.path.realpath(clone), os.path.realpath(cfg.control_root)
+        if _within(real, root) or _within(root, real):
+            raise Stop(f"git: refusing to delete {clone}: it is the controlling checkout, "
+                       "inside it or above it")
+        if os.path.islink(clone):
+            raise Stop(f"git: refusing to delete {clone}: it is a symbolic link")
+        if not os.path.lexists(clone):
+            return
+        try:
+            shutil.rmtree(clone, onerror=_make_writable)
+        except OSError as error:
+            raise Stop(f"git: cannot delete clone {clone}: {error}") from None
+
+    def prepare_clone(self, clone: pathlib.Path, branch: str, sha: str) -> None:
+        """A fresh clone at `sha` on a new branch. Runs before the worker starts, so
+        the clone is still the runner's own. A failure is a GitFailure."""
+        root = self.cfg.control_root
+        self.remove_clone(clone)
+        self.git(None, "clone", "--no-hardlinks", "--no-tags", str(root), str(clone))
+        self.git(clone, "remote", "remove", "origin")
+        self.git(clone, "checkout", "-q", "-b", branch, sha)
+        for key in ("user.name", "user.email"):
+            value = self.run_git(root, "config", "--get", key)
+            if value.returncode == 0 and value.output.strip():
+                self.git(clone, "config", key, value.output.strip())
+
+    def read_blocked(self, clone: pathlib.Path) -> str | None:
+        """The first line of the worker's BLOCKED.md, or None when there is none.
+        Plain file I/O: a regular file only (never followed through a symlink), size-capped."""
+        path = clone / "BLOCKED.md"
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            return f"cannot inspect BLOCKED.md: {error}"
+        if not stat.S_ISREG(info.st_mode):
+            return "BLOCKED.md is not a regular file"
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as handle:
+                data = handle.read(BLOCKED_LIMIT)
+        except OSError as error:
+            return f"cannot read BLOCKED.md: {error}"
+        return first_line(data.decode("utf-8", "replace"))
+
+    def fetch_branch(self, clone: pathlib.Path, branch: str) -> tuple[str | None, str]:
+        """Fetch the worker's branch into the controlling repository (the command runs
+        from there, not in the clone). Returns (commit sha, "") or (None, reason)."""
+        root = self.cfg.control_root
+        fetched = self.run_git(root, "fetch", "--no-tags", str(clone), f"refs/heads/{branch}")
+        if fetched.returncode != 0:
+            return None, first_line(fetched.output)
+        head = self.run_git(root, "rev-parse", "--verify", "-q", "FETCH_HEAD^{commit}")
+        if head.returncode != 0:
+            return None, "the fetched ref is not a commit"
+        return head.output.strip(), ""
+
+    def keep_branch(self, branch: str, sha: str) -> None:
+        """Evidence: refs/heads/<branch> in the controlling repository (a stale one is replaced)."""
+        self.git(self.cfg.control_root, "update-ref", f"refs/heads/{branch}", sha, fatal=True)
+
+    # Protection -----------------------------------------------------------
+
+    def protected_globs(self) -> list[str]:
+        return ls.read_glob_file(self.cfg.state_dir / "protected_paths.txt")
+
+    def _tree(self, ref: str) -> list[str]:
+        out = self.git(self.cfg.control_root, "ls-tree", "-r", "--name-only", "-z", ref)
+        return [path for path in out.split("\0") if path]
+
+    def protected_set(self, base: str) -> set[str]:
+        globs = self.protected_globs() + self.cfg.test_globs
+        return {path for path in self._tree(base) if ls.matches_any(path, globs)}
+
+    def changes(self, base: str, head: str) -> list[tuple[str, str, str]]:
+        """(status, new mode, path) for every path that differs; renames are delete plus add."""
+        raw = self.git(self.cfg.control_root, "diff", "--raw", "-z", "--no-renames", base, head)
+        tokens = raw.split("\0")
+        found = []
+        for meta, path in zip(tokens[0::2], tokens[1::2]):
+            if meta.startswith(":"):
+                fields = meta[1:].split()
+                found.append((fields[4][:1], fields[1], path))
+        return found
+
+    def violations(self, base: str, head: str) -> list[str]:
+        """Paths the worker changed that it may not change (sorted)."""
+        cfg = self.cfg
+        pglobs = self.protected_globs()
+        protected = self.protected_set(base)
+        found: set[str] = set()
+        for status, mode, path in self.changes(base, head):
+            mutable = ls.matches_any(path, cfg.mutable_globs)
+            if mode in SPECIAL_MODES or ls.matches_any(path, pglobs):
+                found.add(path)
+            elif status == "A":
+                if not (mutable or ls.matches_any(path, cfg.new_test_globs)):
+                    found.add(path)
+            elif path in protected or not mutable:
+                found.add(path)
+        return sorted(found)
+
+    @contextlib.contextmanager
+    def scratch(self, head: str, base: str) -> Iterator[pathlib.Path]:
+        """A detached worktree of `head` (controlling repository) whose protected paths
+        come from `base` and are read-only."""
+        root = self.cfg.control_root
+        temp = pathlib.Path(tempfile.mkdtemp(prefix="cairn-oracle-"))
+        tree = temp / "tree"
+        try:
+            self.git(root, "worktree", "add", "--detach", str(tree), head)
+            paths = sorted(self.protected_set(base))
+            for start in range(0, len(paths), CHUNK):
+                self.git(tree, "checkout", base, "--", *paths[start:start + CHUNK])
+            for path in paths:
+                target = tree / path
+                if target.is_file() and not target.is_symlink():
+                    target.chmod(target.stat().st_mode & ~0o222)
+            yield tree
+        finally:
+            self.run_git(root, "worktree", "remove", "--force", str(tree))
+            shutil.rmtree(temp, ignore_errors=True)
+
+    def tampered(self, tree: pathlib.Path, base: str) -> str | None:
+        """First protected path in `tree` that differs from `base` (or is missing), or a
+        new untracked, non-ignored file that matches a protected glob."""
+        paths = sorted(self.protected_set(base))
+        for start in range(0, len(paths), CHUNK):
+            out = self.git(tree, "diff", "--name-only", "-z", base, "--", *paths[start:start + CHUNK])
+            for path in out.split("\0"):
+                if path:
+                    return path
+        globs = self.protected_globs() + self.cfg.test_globs
+        status = self.git(tree, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+        for entry in status.split("\0"):
+            if entry.startswith("?? ") and ls.matches_any(entry[3:], globs):
+                return entry[3:]
+        return None

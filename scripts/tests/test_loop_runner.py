@@ -35,6 +35,9 @@ here = os.path.dirname(os.path.abspath(__file__))
 mode = sys.argv[2]
 with open(os.path.join(here, "args.json"), "w") as handle:
     json.dump(sys.argv[1:], handle)
+if "CAIRN_TEST_VAR" in os.environ:
+    with open(os.path.join(here, "worker_env.txt"), "w") as handle:
+        handle.write(os.environ["CAIRN_TEST_VAR"] + "|" + os.environ.get("CAIRN_TEST_PATH", ""))
 
 def git(*args):
     done = subprocess.run(["git", *args], check=True, capture_output=True, text=True)
@@ -93,6 +96,28 @@ elif kind == "move_kept":
     git("branch", "-f", ref, evil)
     git("update-ref", "refs/heads/" + ref, evil)
     git("checkout", "-q", branch)
+elif kind == "filter":
+    bump(); commit()
+    git("config", "filter.x.smudge", "touch '%s'" % rest[0])
+    git("config", "filter.x.clean", "touch '%s'" % rest[0])
+    write(".git/info/attributes", "* filter=x\n")
+elif kind == "insteadof":
+    bump(); commit()
+    git("config", "url.ext::touch %s.insteadOf" % rest[1], rest[0])
+    git("config", "protocol.ext.allow", "always")
+elif kind == "worktree":
+    bump(); commit()
+    git("config", "core.worktree", rest[0])
+elif kind == "fresh":
+    if os.path.exists("leftover_file.txt"):
+        write(os.path.join(here, "leftover_seen"), "yes")
+    bump(); commit()
+    write("leftover_file.txt", "x")
+elif kind == "nobranch":
+    bump(); commit()
+    branch = git("rev-parse", "--abbrev-ref", "HEAD")
+    git("checkout", "-q", "--detach")
+    git("branch", "-D", branch)
 elif kind == "hooks" and os.path.exists(os.path.join(here, "planted")):
     pass  # the second run must not use git: its own hooks would fire
 elif kind == "hooks":
@@ -116,6 +141,12 @@ ORACLE_PY = r'''
 import os, sys
 here = os.path.dirname(os.path.abspath(__file__))
 mode = open(os.path.join(here, "oracle_mode.txt")).read().strip()
+if "CAIRN_TEST_VAR" in os.environ:
+    with open(os.path.join(here, "oracle_env.txt"), "w") as handle:
+        handle.write(os.environ["CAIRN_TEST_VAR"] + "|" + os.environ.get("CAIRN_TEST_PATH", ""))
+if mode == "create":
+    with open("docs/created.txt", "w") as handle:
+        handle.write("new file under a protected directory\n")
 if mode == "tamper":
     os.chmod("docs/spec.md", 0o644)
     with open("docs/spec.md", "w") as handle:
@@ -428,7 +459,7 @@ class RunnerTests(unittest.TestCase):
         head = git(env.repo, "rev-parse", "HEAD")
         git(env.repo, "checkout", "-q", "main")
         runner = loop_runner.Runner(loop_state.load_config(env.config_path))
-        with runner._scratch(head, env.baseline) as tree:
+        with runner.git_ops.scratch(head, env.baseline) as tree:
             self.assertEqual((tree / "tests/test_one.txt").read_text(),
                              git(env.repo, "show", f"{env.baseline}:tests/test_one.txt") + "\n")
             self.assertFalse(os.access(tree / "tests/test_one.txt", os.W_OK), "protected copies are read-only")
@@ -617,11 +648,12 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(args[1:9], loop_runner.GIT_FLAGS, args)
             for key in ("GIT_CONFIG_NOSYSTEM", "GIT_LITERAL_PATHSPECS", "GIT_TERMINAL_PROMPT"):
                 self.assertIn(key, extra)
+            self.assertEqual(extra.get("GIT_ALLOW_PROTOCOL"), "file")
         self.assertIn("core.hooksPath=/dev/null", loop_runner.GIT_FLAGS)
         self.assertFalse([args for args, _ in executed if "push" in args])
 
     def test_push_does_not_occur_in_the_runner_source(self):
-        for name in ("loop_runner.py", "loop_state.py"):
+        for name in ("loop_runner.py", "loop_state.py", "loop_git.py"):
             tree = ast.parse((HERE.parent / name).read_text())
             docstrings = {id(node.body[0].value) for node in ast.walk(tree)
                           if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef))
@@ -638,6 +670,140 @@ class RunnerTests(unittest.TestCase):
                 if text is not None:
                     self.assertNotIn("push", text.lower(), f"{name}:{getattr(node, 'lineno', '?')}")
 
+    # The worker's clone ---------------------------------------------------
+
+    def hostile(self, mode, **kwargs):
+        """One failed iteration (oracle red, budget 1) by a worker that poisons its clone."""
+        env = self.env(max_iterations_factor=1, max_iterations_extra=0, **kwargs)
+        env.write_config(worker_mode=mode(env), max_iterations_factor=1, max_iterations_extra=0)
+        env.set_oracle("red")
+        code, last, _ = env.run()
+        self.assertTrue(last.startswith("iteration budget spent"), last)
+        self.assertEqual(len(env.results()), 1)
+        self.assertNotIn(env.results()[0]["first_failing_command"], ("no commit", "fetch worker branch"))
+        return env
+
+    def test_clone_filter_driver_does_not_run_in_runner(self):
+        env = self.hostile(lambda e: f"filter|{e.tmp / 'marker_filter'}")
+        self.assertFalse((env.tmp / "marker_filter").exists(), "a filter driver from the worker's clone ran")
+
+    def test_clone_insteadof_ext_does_not_run_in_runner(self):
+        env = self.hostile(lambda e: f"insteadof|{os.path.realpath(e.repo)}|{e.tmp / 'marker_insteadof'}")
+        self.assertFalse((env.tmp / "marker_insteadof").exists(), "an ext:: url from the worker's clone ran")
+
+    def test_clone_core_worktree_cannot_redirect_runner(self):
+        env = self.env()
+        (env.repo / "notes.txt").write_text("untracked note\n")
+        (env.repo / "src/impl.txt").write_text("uncommitted edit\n")
+        before = git(env.repo, "status", "--porcelain")
+        env.write_config(worker_mode=f"worktree|{env.repo}", max_iterations_factor=1, max_iterations_extra=0)
+        env.set_oracle("red")
+        code, last, _ = env.run()
+        self.assertTrue(last.startswith("iteration budget spent"), last)
+        self.assertEqual((env.repo / "notes.txt").read_text(), "untracked note\n")
+        self.assertEqual((env.repo / "src/impl.txt").read_text(), "uncommitted edit\n")
+        self.assertEqual(git(env.repo, "status", "--porcelain"), before)
+
+    def test_clone_is_fresh_each_iteration(self):
+        env = self.env(worker_mode="fresh", max_iterations_factor=1, max_iterations_extra=1)
+        env.set_oracle("red")
+        code, last, _ = env.run()
+        self.assertTrue(last.startswith("iteration budget spent"), last)
+        rows = env.results()
+        self.assertEqual(len(rows), 2)
+        self.assertNotIn(rows[1]["first_failing_command"], ("git clone", "no commit"))
+        self.assertFalse((env.tmp / "leftover_seen").exists(), "the second worker found the first one's file")
+        self.assertFalse((env.tmp / "loop-clone").exists(), "the clone is deleted after the run")
+
+    def test_no_git_runs_inside_the_clone_after_the_worker_starts(self):
+        env = self.env()
+        clone = str(env.tmp / "loop-clone")
+        seen = []
+
+        def recording(args, cwd, timeout_s, extra_env=None):
+            if args[0] == "git":
+                seen.append(args)
+            elif args[0] == sys.executable and args[1].endswith("worker.py"):
+                seen.append("WORKER")
+            return loop_state.real_run_command(args, cwd, timeout_s, extra_env)
+
+        runner = loop_runner.Runner(loop_state.load_config(env.config_path), run_command=recording,
+                                    out=lambda text: None)
+        self.assertEqual(runner.run(MILESTONE)[0], 0)
+        after = seen[seen.index("WORKER") + 1:]
+        self.assertTrue(any(clone in args for args in after), "the fetch names the clone as a path")
+        for args in after:
+            self.assertNotIn(clone, args[args.index("-C") + 1:args.index("-C") + 2], args)
+
+    def test_missing_worker_branch_is_charged_not_fatal(self):
+        env = self.env(worker_mode="nobranch", max_iterations_factor=1, max_iterations_extra=1)
+        code, last, _ = env.run()
+        self.assertEqual(code, 3)
+        self.assertTrue(last.startswith("iteration budget spent"), last)
+        rows = env.results()
+        self.assertEqual(len(rows), 2, "the loop continued to its budget")
+        for row in rows:
+            self.assertEqual((row["first_failing_command"], row["kept"]), ("fetch worker branch", "no"))
+        self.assertEqual(env.kept(), env.baseline)
+
+    def test_stale_iteration_ref_does_not_block(self):
+        env = self.env()
+        git(env.repo, "branch", f"loop/{MILESTONE}/u1-1", env.baseline)
+        (env.repo / ".git" / "FETCH_HEAD").write_text("0" * 40 + "\t\tbranch 'x' of nowhere\n")
+        code, last, _ = env.run()
+        self.assertEqual(code, 0, last)
+        self.assertEqual(git(env.repo, "rev-parse", f"loop/{MILESTONE}/u1-1"), env.kept())
+        self.assertNotEqual(env.kept(), env.baseline)
+
+    def test_failed_iteration_branch_is_kept_in_controlling_repo(self):
+        env = self.env(max_iterations_factor=1, max_iterations_extra=0)
+        env.set_oracle("red")
+        env.run()
+        branch = f"loop/{MILESTONE}/u1-1"
+        self.assertEqual(git(env.repo, "rev-parse", branch + "^"), env.baseline)
+        self.assertIn("change", git(env.repo, "show", f"{branch}:src/impl.txt"))
+        self.assertFalse((env.tmp / "loop-clone").exists(), "the clone is gone, the ref is the evidence")
+        self.assertEqual(env.kept(), env.baseline)
+
+    def test_oracle_creating_file_under_protected_dir_stops(self):
+        env = self.env()
+        env.set_oracle("create")
+        code, last, _ = env.run()
+        self.assertEqual(code, 3)
+        self.assertTrue(last.startswith("protected path changed during oracle: docs/created.txt"), last)
+        self.assertEqual(env.kept(), env.baseline)
+        self.assertEqual(env.checklist()["units"][0]["status"], "pending")
+
+    def test_worker_and_oracle_env_are_applied(self):
+        env = self.env()
+        env.write_config(worker_env={"CAIRN_TEST_VAR": "w-value", "CAIRN_TEST_PATH": "../worker-target"},
+                         oracle_env={"CAIRN_TEST_VAR": "o-value", "CAIRN_TEST_PATH": "../oracle-target"})
+        code, last, _ = env.run()
+        self.assertEqual(code, 0, last)
+        parent = os.path.dirname(os.path.realpath(env.repo))
+        self.assertEqual((env.tmp / "worker_env.txt").read_text(), f"w-value|{parent}/worker-target")
+        self.assertEqual((env.tmp / "oracle_env.txt").read_text(), f"o-value|{parent}/oracle-target")
+        env.write_config(worker_env={"CAIRN_TEST_VAR": 1})
+        code, last, _ = invoke(["check-config", "--config", str(env.config_path)])
+        self.assertEqual(code, 3)
+        self.assertTrue(last.startswith("config: worker_env"), last)
+
+    def test_refuses_to_delete_clone_path_inside_control_root(self):
+        env = self.env(loop_clone="inside-clone")
+        sentinel = env.repo / "inside-clone" / "keep.txt"
+        sentinel.parent.mkdir()
+        sentinel.write_text("do not delete\n")
+        code, last, _ = env.run()
+        self.assertEqual(code, 3)
+        self.assertTrue(last.startswith("git: refusing to delete"), last)
+        self.assertTrue(sentinel.exists())
+        self.assertFalse((env.tmp / "args.json").exists(), "no worker was started")
+        runner = loop_runner.Runner(loop_state.load_config(env.config_path), out=lambda text: None)
+        for path in (env.repo, env.tmp, env.repo / "src", env.tmp / "elsewhere"):
+            with self.subTest(path=str(path)), self.assertRaises(loop_state.Stop):
+                runner.git_ops.remove_clone(path)
+        self.assertTrue((env.repo / "src/impl.txt").exists())
+
     # Baseline -------------------------------------------------------------
 
     def test_baseline_reports_units_green(self):
@@ -650,7 +816,7 @@ class RunnerTests(unittest.TestCase):
         prompt = json.loads((env.tmp / "args.json").read_text())[0]
         self.assertIn('"id": "u1"', prompt)
         self.assertIn('"id": "u2"', prompt)
-        self.assertTrue((env.tmp / "loop-clone-baseline").is_dir())
+        self.assertFalse((env.tmp / "loop-clone-baseline").exists(), "the clone is deleted")
 
 
 if __name__ == "__main__":
