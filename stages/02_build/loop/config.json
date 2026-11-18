@@ -11,7 +11,9 @@
   "same_failure_iterations": 3,
   "trusted_baseline_commit": "",
   "trusted_manifest_sha256": "",
+  "hardened": true,
   "loop_clone": "../cairn-loop",
+  "scratch_root": "../cairn-loop-scratch",
   "worker_env": {"CARGO_TARGET_DIR": "../cairn-loop-worker-target"},
   "oracle_env": {"CARGO_TARGET_DIR": "../cairn-loop-oracle-target"},
   "oracle_commands": [
@@ -22,5 +24,7 @@
   "test_globs": ["crates/*/tests/**", "conformance/**", "scripts/tests/**"],
   "mutable_globs": ["crates/cairn-store/src/**", "crates/cairn-core/src/**", "crates/cairn-store/README.md", "crates/cairn-core/README.md", "stages/02_build/loop/*/progress.md"],
   "new_test_globs": ["crates/cairn-store/tests/*.rs", "crates/cairn-core/tests/*.rs"],
-  "unit_test_ran_pattern": "test .*{unit_test} \\.\\.\\. ok"
+  "protected_extra_globs": ["crates/cairn-store/src/lib.rs", "crates/cairn-core/src/lib.rs"],
+  "oracle_ignored_globs": ["target/**", "**/target/**"],
+  "unit_test_ran_pattern": "^test {unit_test} \\.\\.\\. ok$"
 }
