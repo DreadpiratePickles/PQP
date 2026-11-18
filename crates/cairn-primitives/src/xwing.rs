@@ -24,20 +24,53 @@ impl core::fmt::Debug for DecapsKey {
     }
 }
 
+/// Seed length for key generation (the decapsulation key), from the x-wing crate.
+pub const KEYGEN_SEED_LEN: usize = DECAPSULATION_KEY_SIZE;
+/// Randomness length for encapsulation, from the x-wing crate.
+pub const ENCAPS_SEED_LEN: usize = ENCAPSULATION_RANDOMNESS_SIZE;
+
+/// Generates an X-Wing key pair from a 32-byte seed, without drawing any randomness.
+///
+/// # Errors
+/// None today; the `Result` keeps the interface the same as the other key generators.
+pub fn keygen_derand(
+    seed: &SecretBytes<KEYGEN_SEED_LEN>,
+) -> Result<(DecapsKey, [u8; PK_LEN]), PrimError> {
+    let dk = x_wing::DecapsulationKey::from(*seed.expose());
+    let pk: [u8; PK_LEN] = dk.encapsulation_key().to_bytes().into();
+    Ok((DecapsKey(dk), pk))
+}
+
 /// Generates an X-Wing key pair from a 32-byte seed drawn from `e`.
 ///
 /// # Errors
 /// [`PrimError::Entropy`] when `e` fails.
 pub fn keygen(e: &mut impl Entropy) -> Result<(DecapsKey, [u8; PK_LEN]), PrimError> {
-    let mut seed = [0u8; DECAPSULATION_KEY_SIZE];
-    if let Err(err) = e.fill(&mut seed) {
-        seed.zeroize();
+    let mut raw = [0u8; KEYGEN_SEED_LEN];
+    if let Err(err) = e.fill(&mut raw) {
+        raw.zeroize();
         return Err(err);
     }
-    let dk = x_wing::DecapsulationKey::from(seed);
-    seed.zeroize();
-    let pk: [u8; PK_LEN] = dk.encapsulation_key().to_bytes().into();
-    Ok((DecapsKey(dk), pk))
+    let seed = SecretBytes::new(raw);
+    raw.zeroize();
+    keygen_derand(&seed)
+}
+
+/// Encapsulates to `pk` with the 64 bytes `seed` and no other randomness.
+///
+/// # Errors
+/// [`PrimError::InvalidPublicKey`] when the ML-KEM part of `pk` fails the
+/// FIPS 203 encapsulation key check.
+pub fn encaps_derand(
+    pk: &[u8; PK_LEN],
+    seed: &SecretBytes<ENCAPS_SEED_LEN>,
+) -> Result<([u8; CT_LEN], SecretBytes<32>), PrimError> {
+    let ek = <EncapsulationKey as TryKeyInit>::new(&(*pk).into())
+        .map_err(|_| PrimError::InvalidPublicKey)?;
+    let (ct, mut ss) = ek.encapsulate_deterministic(&(*seed.expose()).into());
+    let secret = SecretBytes::new(ss.into());
+    ss.zeroize();
+    Ok((ct.into(), secret))
 }
 
 /// Encapsulates a fresh shared secret to `pk`, drawing 64 bytes from `e`.
@@ -49,18 +82,14 @@ pub fn encaps(
     pk: &[u8; PK_LEN],
     e: &mut impl Entropy,
 ) -> Result<([u8; CT_LEN], SecretBytes<32>), PrimError> {
-    let ek = <EncapsulationKey as TryKeyInit>::new(&(*pk).into())
-        .map_err(|_| PrimError::InvalidPublicKey)?;
-    let mut eseed = [0u8; ENCAPSULATION_RANDOMNESS_SIZE];
-    if let Err(err) = e.fill(&mut eseed) {
-        eseed.zeroize();
+    let mut raw = [0u8; ENCAPS_SEED_LEN];
+    if let Err(err) = e.fill(&mut raw) {
+        raw.zeroize();
         return Err(err);
     }
-    let (ct, mut ss) = ek.encapsulate_deterministic(&eseed.into());
-    eseed.zeroize();
-    let secret = SecretBytes::new(ss.into());
-    ss.zeroize();
-    Ok((ct.into(), secret))
+    let seed = SecretBytes::new(raw);
+    raw.zeroize();
+    encaps_derand(pk, &seed)
 }
 
 /// Decapsulates `ct`. X-Wing decapsulation never fails: a modified ciphertext

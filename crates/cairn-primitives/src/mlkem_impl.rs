@@ -21,10 +21,12 @@ macro_rules! define_mlkem {
         /// Shared secret length in bytes.
         pub const SS_LEN: usize = <<Params as Kem>::SharedKeySize as Unsigned>::USIZE;
 
-        /// Seed length FIPS 203 draws for key generation: `d || z`.
-        const SEED_LEN: usize = 64;
-        /// Randomness length FIPS 203 draws for encapsulation: `m`.
-        const M_LEN: usize = 32;
+        /// Seed length FIPS 203 draws for key generation: `d || z`, from the
+        /// ml-kem crate's `Seed` type.
+        pub const KEYGEN_SEED_LEN: usize = core::mem::size_of::<ml_kem::Seed>();
+        /// Randomness length FIPS 203 draws for encapsulation: `m`, from the
+        /// ml-kem crate's `B32` type.
+        pub const ENCAPS_SEED_LEN: usize = core::mem::size_of::<ml_kem::B32>();
 
         /// A decapsulation (secret) key. The underlying key wipes itself on drop.
         pub struct DecapsKey(Dk);
@@ -43,16 +45,30 @@ macro_rules! define_mlkem {
             ///
             /// # Errors
             /// [`PrimError::InvalidLength`] when `bytes` is not the expanded key
-            /// length; [`PrimError::InvalidPublicKey`] when the embedded
+            /// length; [`PrimError::InvalidSecretKey`] when the embedded
             /// encapsulation key or its hash fails the FIPS 203 checks.
+            #[doc(hidden)]
             #[allow(deprecated)]
             pub fn from_expanded_bytes(bytes: &[u8]) -> Result<Self, PrimError> {
                 let expanded = ml_kem::$set::ExpandedDecapsulationKey::try_from(bytes)
                     .map_err(|_| PrimError::InvalidLength)?;
                 Dk::from_expanded(&expanded)
                     .map(DecapsKey)
-                    .map_err(|_| PrimError::InvalidPublicKey)
+                    .map_err(|_| PrimError::InvalidSecretKey)
             }
+        }
+
+        #[doc = concat!("Generates an ", $label, " key pair from the seed `d || z`, without drawing any randomness.")]
+        ///
+        /// # Errors
+        /// None today; the `Result` keeps the interface the same as the other
+        /// key generators.
+        pub fn keygen_derand(
+            seed: &SecretBytes<KEYGEN_SEED_LEN>,
+        ) -> Result<(DecapsKey, [u8; PK_LEN]), PrimError> {
+            let dk = Dk::from_seed((*seed.expose()).into());
+            let pk: [u8; PK_LEN] = dk.encapsulation_key().to_bytes().into();
+            Ok((DecapsKey(dk), pk))
         }
 
         #[doc = concat!("Generates an ", $label, " key pair from 64 bytes drawn from `e` (`d || z`).")]
@@ -60,15 +76,30 @@ macro_rules! define_mlkem {
         /// # Errors
         /// [`PrimError::Entropy`] when `e` fails.
         pub fn keygen(e: &mut impl Entropy) -> Result<(DecapsKey, [u8; PK_LEN]), PrimError> {
-            let mut seed = [0u8; SEED_LEN];
-            if let Err(err) = e.fill(&mut seed) {
-                seed.zeroize();
+            let mut raw = [0u8; KEYGEN_SEED_LEN];
+            if let Err(err) = e.fill(&mut raw) {
+                raw.zeroize();
                 return Err(err);
             }
-            let dk = Dk::from_seed(seed.into());
-            seed.zeroize();
-            let pk: [u8; PK_LEN] = dk.encapsulation_key().to_bytes().into();
-            Ok((DecapsKey(dk), pk))
+            let seed = SecretBytes::new(raw);
+            raw.zeroize();
+            keygen_derand(&seed)
+        }
+
+        /// Encapsulates to `pk` with the 32 bytes `m` and no other randomness.
+        ///
+        /// # Errors
+        /// [`PrimError::InvalidPublicKey`] when `pk` fails the FIPS 203
+        /// encapsulation key check (a coefficient is out of range).
+        pub fn encaps_derand(
+            pk: &[u8; PK_LEN],
+            m: &SecretBytes<ENCAPS_SEED_LEN>,
+        ) -> Result<([u8; CT_LEN], SecretBytes<32>), PrimError> {
+            let ek = <Ek as TryKeyInit>::new(&(*pk).into()).map_err(|_| PrimError::InvalidPublicKey)?;
+            let (ct, mut ss) = ek.encapsulate_deterministic(&(*m.expose()).into());
+            let secret = SecretBytes::new(ss.into());
+            ss.zeroize();
+            Ok((ct.into(), secret))
         }
 
         /// Encapsulates a fresh shared secret to `pk`, drawing 32 bytes from `e`.
@@ -81,17 +112,14 @@ macro_rules! define_mlkem {
             pk: &[u8; PK_LEN],
             e: &mut impl Entropy,
         ) -> Result<([u8; CT_LEN], SecretBytes<32>), PrimError> {
-            let ek = <Ek as TryKeyInit>::new(&(*pk).into()).map_err(|_| PrimError::InvalidPublicKey)?;
-            let mut m = [0u8; M_LEN];
-            if let Err(err) = e.fill(&mut m) {
-                m.zeroize();
+            let mut raw = [0u8; ENCAPS_SEED_LEN];
+            if let Err(err) = e.fill(&mut raw) {
+                raw.zeroize();
                 return Err(err);
             }
-            let (ct, mut ss) = ek.encapsulate_deterministic(&m.into());
-            m.zeroize();
-            let secret = SecretBytes::new(ss.into());
-            ss.zeroize();
-            Ok((ct.into(), secret))
+            let m = SecretBytes::new(raw);
+            raw.zeroize();
+            encaps_derand(pk, &m)
         }
 
         /// Decapsulates `ct`. A modified ciphertext yields a different secret,

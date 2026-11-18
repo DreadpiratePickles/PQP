@@ -22,12 +22,17 @@ fn cipher(key: &SecretBytes<32>) -> Aes256GcmSiv {
 
 /// Encrypts `plaintext` and returns `ciphertext || tag`.
 ///
-/// RFC 8452 limits plaintext and AAD to 2^36 bytes, more than a slice can hold
-/// on any supported target, so the library cannot refuse here. If it ever did,
-/// the empty vector returned is shorter than a tag and [`open`] rejects it with
-/// [`PrimError::InvalidLength`]; no ciphertext is ever returned unauthenticated.
-#[must_use]
-pub fn seal(key: &SecretBytes<32>, nonce: &[u8; 12], aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
+/// # Errors
+/// [`PrimError::InvalidLength`] when the library refuses the input (RFC 8452
+/// limits plaintext and AAD to 2^36 bytes, more than a slice can hold on any
+/// supported target, so this is not reachable today). A failure never returns
+/// an empty or partial ciphertext.
+pub fn try_seal(
+    key: &SecretBytes<32>,
+    nonce: &[u8; 12],
+    aad: &[u8],
+    plaintext: &[u8],
+) -> Result<Vec<u8>, PrimError> {
     cipher(key)
         .encrypt(
             &Nonce::from(*nonce),
@@ -36,7 +41,15 @@ pub fn seal(key: &SecretBytes<32>, nonce: &[u8; 12], aad: &[u8], plaintext: &[u8
                 aad,
             },
         )
-        .unwrap_or_default()
+        .map_err(|_| PrimError::InvalidLength)
+}
+
+/// Superseded by [`try_seal`]: returns an empty vector on failure, which a
+/// caller can mistake for a result. Kept only because older tests pin it.
+#[doc(hidden)]
+#[must_use]
+pub fn seal(key: &SecretBytes<32>, nonce: &[u8; 12], aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
+    try_seal(key, nonce, aad, plaintext).unwrap_or_default()
 }
 
 /// Verifies and decrypts `sealed` (`ciphertext || tag`).
