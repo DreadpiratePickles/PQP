@@ -43,7 +43,7 @@ from loop_state import CmdResult, GitFailure, Stop, first_line
 GIT_FLAGS = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
              "-c", "diff.external=", "-c", "protocol.file.allow=always"]
 GIT_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_LITERAL_PATHSPECS": "1", "GIT_TERMINAL_PROMPT": "0",
-           "GIT_ALLOW_PROTOCOL": "file"}
+           "GIT_ALLOW_PROTOCOL": "file", "GIT_OPTIONAL_LOCKS": "0"}
 SPECIAL_MODES = ("120000", "160000")  # symlink, submodule
 _SKIP = r"(?:\s|/\*.*?\*/|//[^\n]*(?:\n|$))+"
 EXTERN_STD_RE = re.compile(r"\bextern" + _SKIP + r"crate" + _SKIP + r"std\b", re.DOTALL)
@@ -94,12 +94,29 @@ class GitOps:
 
     # The worker's clone ---------------------------------------------------
 
+    def clone_path(self, unit_id: str, number: int) -> pathlib.Path:
+        """`<loop_clone>-<unit>-<n>`: a path no earlier worker can know (unit id reduced to the
+        characters a checklist id may have)."""
+        return pathlib.Path(f"{self.cfg.loop_clone}-{re.sub(r'[^A-Za-z0-9._-]', '_', unit_id)}-{number}")
+
+    def _allowed_clone(self, clone: pathlib.Path) -> bool:
+        """The configured clone path, its `-baseline`, a per-iteration `-<unit>-<n>` or an
+        unfinished `-tmp-<random>` sibling: nothing else may be deleted by the runner."""
+        base, path = os.path.normpath(self.cfg.loop_clone), os.path.normpath(clone)
+        if path in (base, base + "-baseline"):
+            return True
+        if os.path.dirname(path) != os.path.dirname(base):
+            return False
+        prefix = os.path.basename(base) + "-"
+        name = os.path.basename(path)
+        return name.startswith(prefix) and re.fullmatch(
+            r"(?:[A-Za-z0-9._-]+-\d+|tmp-[A-Za-z0-9_]+)", name[len(prefix):]) is not None
+
     def remove_clone(self, clone: pathlib.Path) -> None:
         """Delete a clone directory, but only the configured clone or baseline clone path,
         never the controlling checkout, a directory inside it or one above it."""
         cfg = self.cfg
-        allowed = {os.path.normpath(cfg.loop_clone), os.path.normpath(str(cfg.loop_clone) + "-baseline")}
-        if os.path.normpath(clone) not in allowed:
+        if not self._allowed_clone(clone):
             raise Stop(f"git: refusing to delete {clone}: it is not the configured clone path")
         real, root = os.path.realpath(clone), os.path.realpath(cfg.control_root)
         if _within(real, root) or _within(root, real):
@@ -129,9 +146,7 @@ class GitOps:
     def discard_unusable_clone(self, clone: pathlib.Path) -> None:
         """Remove a clone path that is a link or a plain file (never a directory, never
         followed), but only the configured clone or baseline clone path."""
-        cfg = self.cfg
-        allowed = {os.path.normpath(cfg.loop_clone), os.path.normpath(str(cfg.loop_clone) + "-baseline")}
-        if os.path.normpath(clone) not in allowed:
+        if not self._allowed_clone(clone):
             raise Stop(f"git: refusing to delete {clone}: it is not the configured clone path")
         if os.path.islink(clone) or (os.path.lexists(clone) and not os.path.isdir(clone)):
             try:
@@ -143,7 +158,38 @@ class GitOps:
         """A fresh clone at `sha` on a new branch. Runs before the worker starts, so
         the clone is still the runner's own. A failure is a GitFailure."""
         root = self.cfg.control_root
-        self.remove_clone(clone)
+        if not self.cfg.hardened:  # the fixed clone path of the in-process callers
+            self.remove_clone(clone)
+            self._build_clone(clone, branch, sha)
+            return
+        real, real_root = os.path.realpath(clone), os.path.realpath(root)
+        if _within(real, real_root) or _within(real_root, real):
+            raise Stop(f"git: refusing to use {clone}: it is the controlling checkout, inside it or above it")
+        if not self._allowed_clone(clone):
+            raise Stop(f"git: refusing to use {clone}: it is not a clone path of this configuration")
+        if os.path.lexists(clone):
+            raise Stop(f"git: clone path exists: {clone}; the runner does not delete it, a human decides")
+        try:
+            os.makedirs(os.path.dirname(clone), exist_ok=True)
+            temp = pathlib.Path(tempfile.mkdtemp(prefix=os.path.basename(self.cfg.loop_clone) + "-tmp-",
+                                                 dir=os.path.dirname(clone)))
+        except OSError as error:
+            raise Stop(f"git: cannot create a clone directory next to {clone}: {error}") from None
+        try:
+            self._build_clone(temp, branch, sha)
+            if os.path.lexists(clone):  # planted while the clone was being made
+                raise Stop(f"git: clone path exists: {clone}; the runner does not delete it, a human decides")
+            try:
+                os.rename(temp, clone)
+            except OSError as error:
+                raise Stop(f"git: cannot move the clone into {clone}: {error}") from None
+        except BaseException:
+            with contextlib.suppress(Stop):
+                self.remove_clone(temp)
+            raise
+
+    def _build_clone(self, clone: pathlib.Path, branch: str, sha: str) -> None:
+        root = self.cfg.control_root
         self.git(None, "clone", "--no-hardlinks", "--no-tags", str(root), str(clone))
         self.git(clone, "remote", "remove", "origin")
         self.git(clone, "checkout", "-q", "-b", branch, sha)

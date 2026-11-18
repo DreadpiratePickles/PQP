@@ -1,5 +1,7 @@
 # Loop worker instructions
 
+Your working copy is the clone at `<clone>`. Run every command as `cd <clone> && ...`. Every path below is relative to that clone. Never write outside it, never push.
+
 You are a worker in the Cairn build-down loop. You implement exactly one unit. Its entry (id, specification reference, test name) follows these instructions.
 
 ## What to do

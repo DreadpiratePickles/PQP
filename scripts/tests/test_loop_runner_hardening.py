@@ -21,7 +21,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
-import loop_git  # noqa: E402
+import loop_git  # noqa: E402,F401
 import loop_runner  # noqa: E402
 import loop_state  # noqa: E402
 import test_loop_runner as base  # noqa: E402
@@ -393,6 +393,208 @@ class StickySecurityStopTests(HardeningCase):
         code, last, _ = env.run()
         self.assertTrue(last.startswith("kept moved"), last)
         self.assertTrue(read_state(env)["stop"].startswith("kept moved"))
+
+
+class IntegrityTests(HardeningCase):
+    """I4: between `prepare` and `judge` the runner's own inputs and the controlling checkout must not change."""
+
+    def prepared_env(self):
+        env = self.henv(units=[unit("u1"), unit("u2")], plan={"*": {"files": good("test_u1")}})
+        (env.repo / "scripts").mkdir()
+        (env.repo / "scripts/loop_runner.py").write_text("# the runner\n")
+        git(env.repo, "add", "scripts")
+        git(env.repo, "commit", "-q", "-m", "scripts")
+        env.write_checklist(baseline=git(env.repo, "rev-parse", "HEAD"))
+        code, info, _ = cli_json(env, "prepare")
+        self.assertEqual((code, info["status"]), (0, "prepared"), info)
+        snapshot = read_state(env)["pending"]["integrity"]
+        self.assertEqual(snapshot["head"], git(env.repo, "rev-parse", "HEAD"))
+        self.assertEqual(snapshot["status"], [])
+        for name in ("config.json", "protected_paths.txt", "worker_prompt.md", "protected.sha256",
+                     "scripts/loop_runner.py"):
+            self.assertRegex(snapshot["sha256"][name], r"^[0-9a-f]{64}$", name)
+        return env, info
+
+    def assert_integrity_stop(self, env, info, name):
+        play_h(env, info)
+        code, result, _ = cli_json(env, "judge")
+        self.assertEqual((code, result["status"]), (3, "stopped"), result)
+        self.assertTrue(result["reason"].startswith("integrity:"), result)
+        self.assertIn(name, result["reason"])
+        self.assertEqual(env.kept(), env.baseline if False else git(env.repo, "rev-parse", f"loop/{MILESTONE}/kept"))
+        self.assertEqual(env.checklist()["units"][0]["status"], "pending")
+        self.assertFalse(env.oracle_calls(), "the oracle never ran")
+        self.assertFalse(os.path.lexists(info["clone"]), "the clone is deleted")
+        state = read_state(env)
+        self.assertEqual(state["stop"], result["reason"])
+        self.assertNotIn("pending", state)
+        code, again, _ = cli_json(env, "prepare")
+        self.assertEqual((code, again["status"]), (3, "stopped"), "sticky")
+
+    def test_each_input_change_is_a_security_stop(self):
+        changes = {
+            "config.json": lambda env: env.config_path.write_text(env.config_path.read_text() + "\n"),
+            "protected_paths.txt": lambda env: (env.state / "protected_paths.txt").write_text(""),
+            "worker_prompt.md": lambda env: (env.state / "worker_prompt.md").write_text("new instructions\n"),
+            "protected.sha256": lambda env: (env.repo / "protected.sha256").write_text("changed\n"),
+            "scripts/loop_runner.py": lambda env: (env.repo / "scripts/loop_runner.py").write_text("# evil\n"),
+            "HEAD": lambda env: git(env.repo, "commit", "-q", "--allow-empty", "-m", "worker committed here"),
+            "status": lambda env: (env.repo / "docs/spec.md").write_text("edited in the controlling checkout\n"),
+        }
+        for name, change in changes.items():
+            with self.subTest(name=name):
+                env, info = self.prepared_env()
+                change(env)
+                self.assert_integrity_stop(env, info, name)
+
+    def test_widened_mutable_globs_and_emptied_protected_list_do_not_get_a_spec_edit_kept(self):
+        env, info = self.prepared_env()
+        config = json.loads(env.config_path.read_text())
+        config["mutable_globs"] = ["**"]
+        env.config_path.write_text(json.dumps(config))
+        (env.state / "protected_paths.txt").write_text("")
+        env.plan({"*": {"files": {"docs/spec.md": "evil\n"}}})
+        self.assert_integrity_stop(env, info, "config.json")
+        self.assertEqual(git(env.repo, "show", f"{env.kept()}:docs/spec.md"), "spec")
+
+    def test_state_files_of_the_runner_itself_are_not_part_of_the_snapshot(self):
+        env, info = self.prepared_env()
+        play_h(env, info)
+        (env.state / MILESTONE / "progress.md").write_text("the worker's notes\n")
+        code, result, _ = cli_json(env, "judge")
+        self.assertEqual((code, result["status"]), (0, "kept"), result)
+
+
+class ConfigPinTests(HardeningCase):
+    """I4: --expect-config-sha256 on the command-line entry point; prompt paths; check-config's hash."""
+
+    def run_script(self, env, *args, cwd=None):
+        return subprocess.run([sys.executable, str(REPO_ROOT / "scripts/loop_runner.py"), *args], cwd=cwd or env.repo,
+                              capture_output=True, text=True)
+
+    def test_command_line_entry_requires_and_checks_the_pin(self):
+        env = self.henv(units=[unit("u1")], plan={"u1": {"files": good("test_u1")}})
+        digest = hashlib.sha256(env.config_path.read_bytes()).hexdigest()
+        for command in ("run", "prepare", "judge", "abandon"):
+            argv = [command, "--milestone", MILESTONE, "--config", str(env.config_path)]
+            missing = self.run_script(env, *argv)
+            self.assertEqual(missing.returncode, 2, (command, missing.stdout))
+            if command != "run":
+                self.assertEqual(json.loads(missing.stdout.strip().splitlines()[-1])["status"], "stopped")
+            wrong = self.run_script(env, *argv, "--expect-config-sha256", "0" * 64)
+            self.assertEqual(wrong.returncode, 3, (command, wrong.stdout))
+            self.assertIn("config:", wrong.stdout.strip().splitlines()[-1])
+        self.assertFalse(env.oracle_calls())
+        right = self.run_script(env, "run", "--milestone", MILESTONE, "--config", str(env.config_path),
+                                "--expect-config-sha256", digest)
+        self.assertEqual((right.returncode, right.stdout.strip().splitlines()[-1]), (0, "checklist empty"), right.stdout)
+
+    def test_in_process_main_still_checks_a_pin_when_given(self):
+        env = self.henv(units=[unit("u1")], plan={"u1": {"files": good("test_u1")}})
+        code, last, _ = main_cli(env, "run", "--expect-config-sha256", "f" * 64)
+        self.assertEqual(code, 3)
+        self.assertTrue(last.startswith("config: sha256"), last)
+
+    def test_check_config_prints_the_hash_and_the_command_line_requires_hardened(self):
+        env = self.henv(units=[unit("u1")])
+        digest = hashlib.sha256(env.config_path.read_bytes()).hexdigest()
+        out = self.run_script(env, "check-config", "--config", str(env.config_path))
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertIn(f"config sha256: {digest}", out.stdout)
+        env.configure(hardened=False)
+        out = self.run_script(env, "check-config", "--config", str(env.config_path))
+        self.assertEqual(out.returncode, 3)
+        self.assertIn("hardened", out.stdout)
+        real = self.run_script(env, "check-config", cwd=REPO_ROOT)
+        self.assertEqual(real.returncode, 3, real.stdout)
+        self.assertIn("config sha256:", real.stdout)
+        self.assertIn("trusted_baseline_commit is empty", real.stdout)
+
+    def test_committed_config_is_hardened_and_prompt_names_the_clone(self):
+        real = json.loads((REAL_LOOP_DIR / "config.json").read_text())
+        self.assertIs(real["hardened"], True)
+        loop_state.load_config(REAL_LOOP_DIR / "config.json", require_trusted=False, require_hardened=True)
+        text = (REAL_LOOP_DIR / "worker_prompt.md").read_text()
+        self.assertIn("<clone>", "\n".join(text.splitlines()[:6]))
+        self.assertIn("cd <clone> &&", text)
+        self.assertIn("never push", text)
+
+    def test_prompt_file_gets_the_absolute_clone_path(self):
+        env = self.henv(units=[unit("u1")])
+        (env.state / "worker_prompt.md").write_text((REAL_LOOP_DIR / "worker_prompt.md").read_text())
+        code, info, _ = cli_json(env, "prepare")
+        self.assertEqual(code, 0, info)
+        prompt = pathlib.Path(info["prompt_file"]).read_text()
+        self.assertNotIn("<clone>", prompt)
+        self.assertIn(f"cd {info['clone']} &&", prompt)
+
+
+class UniqueCloneTests(HardeningCase):
+    """I5: a clone path no earlier worker can know, renamed into place only when complete."""
+
+    def test_each_iteration_has_its_own_clone_path(self):
+        env = self.henv(units=[unit("u1")], plan={"u1": {"files": {"src/test_u1.txt": "wrong\n"}}},
+                        max_iterations_factor=3)
+        env.configure(same_failure_iterations=10)
+        paths = []
+        for _ in range(2):
+            code, info, _ = cli_json(env, "prepare")
+            self.assertEqual(code, 0, info)
+            paths.append(info["clone"])
+            play_h(env, info)
+            cli_json(env, "judge")
+        self.assertEqual(paths, [str(env.tmp / "loop-clone-u1-1"), str(env.tmp / "loop-clone-u1-2")])
+        self.assertFalse([p for p in env.tmp.glob("loop-clone*")], "nothing is left behind")
+
+    def test_a_surviving_worker_cannot_poison_the_next_clone(self):
+        env = self.henv(units=[unit("u1")], plan={"u1": {"files": {"src/test_u1.txt": "wrong\n"}}},
+                        max_iterations_factor=3)
+        env.configure(same_failure_iterations=10)
+        code, info, _ = cli_json(env, "prepare")
+        play_h(env, info)
+        cli_json(env, "judge")
+        marker = env.tmp / "marker_filter"
+        old = pathlib.Path(info["clone"])  # the first worker is still alive and recreates its clone path
+        subprocess.run(["git", "init", "-q", str(old)], check=True)
+        subprocess.run(["git", "-C", str(old), "config", "filter.x.smudge", f"touch {marker}"], check=True)
+        code, second, _ = cli_json(env, "prepare")
+        self.assertEqual(code, 0, second)
+        self.assertNotEqual(second["clone"], info["clone"])
+        self.assertFalse(marker.exists())
+        self.assertNotIn("filter.x.smudge", subprocess.run(["git", "-C", second["clone"], "config", "--local", "--list"],
+                                                         capture_output=True, text=True).stdout)
+
+    def test_a_path_at_the_final_name_is_a_stop_not_a_delete(self):
+        env = self.henv(units=[unit("u1")])
+        final = env.tmp / "loop-clone-u1-1"
+        final.mkdir()
+        (final / "keep.txt").write_text("a worker's file\n")
+        code, result, _ = cli_json(env, "prepare")
+        self.assertEqual((code, result["status"]), (3, "stopped"), result)
+        self.assertIn("exists", result["reason"])
+        self.assertEqual((final / "keep.txt").read_text(), "a worker's file\n")
+        self.assertEqual(env.results(), [], "not charged")
+
+    def test_nothing_runs_in_the_final_path_before_the_rename(self):
+        env = self.henv(units=[unit("u1")])
+        final = str(env.tmp / "loop-clone-u1-1")
+        seen = []
+
+        def recording(args, cwd, timeout_s, extra_env=None):
+            seen.append((list(args), str(cwd)))
+            if args[0] == "git" and "clone" in args:  # a surviving worker plants something at the final path
+                os.makedirs(final)
+            return loop_state.real_run_command(args, cwd, timeout_s, extra_env)
+
+        runner = loop_runner.Runner(loop_state.load_config(env.config_path), run_command=recording,
+                                    out=lambda text: None, err=lambda text: None)
+        code, result = runner.external(runner.external_prepare, MILESTONE)
+        self.assertEqual(code, 3, result)
+        for args, cwd in seen:
+            self.assertNotEqual(cwd, final)
+            self.assertNotIn(final, args[args.index("-C") + 1:args.index("-C") + 2] if "-C" in args else [])
+        self.assertEqual(os.listdir(final), [], "the planted directory is untouched")
+        self.assertEqual([p.name for p in env.tmp.glob("loop-clone-tmp-*")], [], "the unfinished clone is removed")
 
 
 if __name__ == "__main__":

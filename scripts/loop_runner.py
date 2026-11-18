@@ -218,11 +218,17 @@ class Runner:
                    "iteration_usd": str(cfg.iteration_usd)}
         return [prompt if arg == "{prompt}" else _subst(arg, mapping) for arg in cfg.worker_command]
 
-    def _prompt(self, body: str) -> str:
+    def _prompt_head(self) -> str:
+        """The worker prompt file; one that cannot be read is a stop, never a silent default."""
         try:
-            head = (self.cfg.state_dir / "worker_prompt.md").read_text(encoding="utf-8")
-        except OSError:
-            head = DEFAULT_PROMPT + "\n"
+            return (self.cfg.state_dir / "worker_prompt.md").read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as error:
+            raise Stop(f"config: cannot read worker_prompt.md: {error}") from None
+
+    def _prompt(self, body: str, clone: pathlib.Path | None = None) -> str:
+        head = self._prompt_head()
+        if clone is not None:
+            head = head.replace("<clone>", str(clone))
         return head + "\n" + body
 
     # One iteration --------------------------------------------------------
@@ -264,26 +270,29 @@ class Runner:
             return sha, Failure(error.command, error.line, f"{error.command}\n{error.line}\n")
         return sha, None
 
+    def _clone_for(self, unit_id: str, number: int) -> pathlib.Path:
+        return self.git_ops.clone_path(unit_id, number) if self.cfg.hardened else self.cfg.loop_clone
+
     def _begin(self, milestone: str, unit: dict[str, Any], number: int, branch: str,
-               base: str) -> tuple[Failure | None, str]:
+               base: str, clone: pathlib.Path) -> tuple[Failure | None, str]:
         """Everything of an iteration before the worker starts: the fresh clone on its
         branch and the worker prompt. Returns (failure, prompt)."""
-        failure = self._start(self.cfg.loop_clone, branch, base)
+        self._prompt_head()  # an unreadable prompt file stops before any clone exists
+        failure = self._start(clone, branch, base)
         if failure is not None:
             return failure, ""
         previous = self._loop_dir(milestone) / "evidence" / f"{unit['id']}-{number - 1}.txt"
         body = json.dumps(unit, indent=2)
         if number > 1 and previous.exists():
             body += "\n\nEvidence of the previous failed iteration:\n" + previous.read_text(encoding="utf-8")
-        return None, self._prompt(body)
+        return None, self._prompt(body, clone)
 
     def _after_worker(self, milestone: str, unit: dict[str, Any], base: str, branch: str,
                       timeout: Failure | None, state: dict[str, Any],
-                      checklist: dict[str, Any]) -> tuple[str, Failure | None]:
+                      checklist: dict[str, Any], clone: pathlib.Path) -> tuple[str, Failure | None]:
         """Everything of an iteration after the worker has stopped: BLOCKED.md from the file
         system, the fetch of the branch, the protected-path check, the oracle, the keep.
         Returns (commit, failure); the clone is deleted. The caller records the result."""
-        clone = self.cfg.loop_clone
         # A missing, linked or non-directory clone has no BLOCKED.md to read; _collect charges it.
         reason = None if self.git_ops.clone_problem(clone) else self.git_ops.read_blocked(clone)
         if reason is not None:
@@ -295,20 +304,21 @@ class Runner:
 
     def _iterate(self, milestone: str, checklist: dict[str, Any], unit: dict[str, Any],
                  state: dict[str, Any]) -> None:
-        cfg, clone, base = self.cfg, self.cfg.loop_clone, state["kept_sha"]
+        cfg, base = self.cfg, state["kept_sha"]
         number = unit["iterations"] + 1
+        clone = self._clone_for(unit["id"], number)
         branch = f"loop/{milestone}/{unit['id']}-{number}"
         started = self._clock()
         head = base
         try:
-            failure, prompt = self._begin(milestone, unit, number, branch, base)
+            failure, prompt = self._begin(milestone, unit, number, branch, base, clone)
             if failure is None:
                 result = self._exec(self._worker_args(prompt), clone, cfg.iteration_timeout_s, cfg.worker_env)
                 timeout = None
                 if result.timed_out:
                     timeout = Failure("worker timeout", f"no exit within {cfg.iteration_timeout_s}s",
                                       "worker timeout\n")
-                head, failure = self._after_worker(milestone, unit, base, branch, timeout, state, checklist)
+                head, failure = self._after_worker(milestone, unit, base, branch, timeout, state, checklist, clone)
         finally:
             with contextlib.suppress(Stop):
                 self.git_ops.remove_clone(clone)
@@ -465,8 +475,8 @@ class Runner:
         base = self.git_ops.git(self.cfg.control_root, "rev-parse", f"{checklist['baseline']}^{{commit}}", fatal=True)
         return checklist, clone, base, f"loop/{milestone}/baseline-single"
 
-    def _baseline_prompt(self, checklist: dict[str, Any]) -> str:
-        return self._prompt("Every unit of the milestone:\n" + json.dumps(checklist["units"], indent=2))
+    def _baseline_prompt(self, checklist: dict[str, Any], clone: pathlib.Path | None = None) -> str:
+        return self._prompt("Every unit of the milestone:\n" + json.dumps(checklist["units"], indent=2), clone)
 
     def _baseline_after(self, milestone: str, checklist: dict[str, Any], clone: pathlib.Path, branch: str,
                         base: str, timeout: Failure | None) -> tuple[str, int, bool, Failure | None]:
@@ -517,7 +527,7 @@ class Runner:
         try:
             failure = self._start(clone, branch, base)
             if failure is None:
-                result = self._exec(self._worker_args(self._baseline_prompt(checklist)), clone,
+                result = self._exec(self._worker_args(self._baseline_prompt(checklist, clone)), clone,
                                     cfg.iteration_timeout_s, cfg.worker_env)
                 timeout = Failure("worker timeout", f"no exit within {cfg.iteration_timeout_s}s",
                                   "worker timeout\n") if result.timed_out else None
@@ -606,20 +616,21 @@ class Runner:
         base, number = state["kept_sha"], unit["iterations"] + 1
         branch = f"loop/{milestone}/{unit['id']}-{number}"
         start = self._epoch()
-        failure, prompt = self._begin(milestone, unit, number, branch, base)
+        clone = self._clone_for(unit["id"], number)
+        failure, prompt = self._begin(milestone, unit, number, branch, base, clone)
         if failure is not None:  # the clone could not be made: a charged failed iteration, as in run
             self._record(milestone, checklist, unit, state, number, base, failure, 0.0)
             raise Stop(f"iteration failed to start: {failure.command}: {failure.line}")
         prompt_file = self._loop_dir(milestone) / "prompts" / f"{unit['id']}-{number}.md"
         ls.atomic_write(prompt_file, prompt)
         state["pending"] = {"unit": unit["id"], "iteration": number, "branch": branch,
-                            "clone": str(cfg.loop_clone), "prompt_file": str(prompt_file),
-                            "start_epoch_s": start}
+                            "clone": str(clone), "prompt_file": str(prompt_file),
+                            "start_epoch_s": start, "integrity": self._integrity()}
         ls.save_run_state(state_path, state)
         self._err("note: the per-iteration cost cap (iteration_usd) cannot be applied to a worker "
                   "the runner does not start")
         return 0, {"status": "prepared", "milestone": milestone, "unit": unit["id"], "iteration": number,
-                   "clone": str(cfg.loop_clone), "branch": branch, "prompt_file": str(prompt_file),
+                   "clone": str(clone), "branch": branch, "prompt_file": str(prompt_file),
                    "deadline_epoch_s": start + cfg.iteration_timeout_s}
 
     def clear_stop(self, milestone: str, reason: str) -> tuple[int, dict[str, Any]]:
@@ -651,7 +662,7 @@ class Runner:
         if failure is not None:
             raise Stop(f"baseline failed to start: {failure.command}: {failure.line}")
         prompt_file = self._loop_dir(milestone) / "prompts" / "baseline-single.md"
-        ls.atomic_write(prompt_file, self._baseline_prompt(checklist))
+        ls.atomic_write(prompt_file, self._baseline_prompt(checklist, clone))
         ls.atomic_write(self._pending_path(milestone, True), json.dumps(
             {"branch": branch, "clone": str(clone), "prompt_file": str(prompt_file),
              "start_epoch_s": start, "base": base}, indent=2) + "\n")
@@ -671,12 +682,16 @@ class Runner:
         if state.get("stop"):
             raise Stop(str(state["stop"]))
         pending = self._read_pending(milestone, checklist, state, False)
+        unit = next(u for u in checklist["units"] if u["id"] == pending["unit"])
+        number = pending["iteration"]
+        clone = self._clone_for(unit["id"], number)  # recomputed, never taken from the file
+        changed = self._integrity_changes(pending.get("integrity"))
+        if changed:
+            return self._integrity_stop(milestone, checklist, unit, state, pending, clone, changed)
         self._check_manifest()
         self._prepare(milestone, checklist)
         judge_start = self._epoch()
         base = self._check_kept(milestone, state)
-        unit = next(u for u in checklist["units"] if u["id"] == pending["unit"])
-        number = pending["iteration"]
         branch = f"loop/{milestone}/{unit['id']}-{number}"  # recomputed, never taken from the file
         start, base_elapsed = float(pending["start_epoch_s"]), float(state["elapsed_s"])
         timeout = None
@@ -685,10 +700,10 @@ class Runner:
                               f"worker\niteration timeout\n{round(judge_start - start)}s passed, "
                               f"the limit is {cfg.iteration_timeout_s}s\n")
         try:
-            head, failure = self._after_worker(milestone, unit, base, branch, timeout, state, checklist)
+            head, failure = self._after_worker(milestone, unit, base, branch, timeout, state, checklist, clone)
         finally:
             with contextlib.suppress(Stop):
-                self.git_ops.remove_clone(cfg.loop_clone)
+                self.git_ops.remove_clone(clone)
         span = max(0.0, self._epoch() - start)
         self._elapsed = base_elapsed + span
         state.pop("pending", None)
@@ -707,6 +722,58 @@ class Runner:
         if failure is not None:
             return 0, {"status": "left", **result, "reason": f"{failure.command}: {failure.line}"}
         return 0, {"status": "kept", **result, "reason": f"kept {head[:12]}"}
+
+    # Integrity of the runner's own inputs -----------------------------------
+
+    def _integrity(self) -> dict[str, Any]:
+        """HEAD and tracked changes of the controlling checkout and the SHA-256 of every file
+        the runner trusts, recorded at `prepare` and compared at `judge`. The runner's own state
+        folder is left out of the status (those files change by design)."""
+        cfg, root = self.cfg, self.cfg.control_root
+        files = {"config.json": cfg.path, "protected_paths.txt": cfg.state_dir / "protected_paths.txt",
+                 "worker_prompt.md": cfg.state_dir / "worker_prompt.md", "protected.sha256": root / "protected.sha256"}
+        for pattern in ("scripts/loop_*.py", "scripts/conformance_done.py", "scripts/check_protected.py"):
+            for path in sorted(root.glob(pattern)):
+                files[path.relative_to(root).as_posix()] = path
+        hashes = {name: ls.file_sha256(path) or "absent" for name, path in files.items()}
+        head = self.git_ops.git(root, "rev-parse", "HEAD", fatal=True)
+        status = self.git_ops.git(root, "status", "--porcelain", "-z", "--untracked-files=no", fatal=True)
+        state_rel = os.path.relpath(os.path.realpath(cfg.state_dir), os.path.realpath(root))
+        lines = []
+        for entry in status.split("\0"):
+            path = entry[3:]
+            if entry and not (not state_rel.startswith("..") and (path == state_rel or path.startswith(state_rel + "/"))):
+                lines.append(entry)
+        return {"head": head, "status": lines, "sha256": hashes}
+
+    def _integrity_changes(self, recorded: Any) -> list[str]:
+        """Names of what differs from the snapshot taken at `prepare` (empty: nothing)."""
+        if recorded is None:
+            return ["no integrity snapshot"] if self.cfg.hardened else []
+        if not isinstance(recorded, dict) or not isinstance(recorded.get("sha256"), dict):
+            return ["integrity snapshot is malformed"]
+        now = self._integrity()
+        changed = [name for name in sorted(set(now["sha256"]) | set(recorded["sha256"]))
+                   if now["sha256"].get(name) != recorded["sha256"].get(name)]
+        if now["head"] != recorded.get("head"):
+            changed.append("HEAD")
+        if now["status"] != recorded.get("status"):
+            changed.append("status")
+        return changed
+
+    def _integrity_stop(self, milestone: str, checklist: dict[str, Any], unit: dict[str, Any],
+                        state: dict[str, Any], pending: dict[str, Any], clone: pathlib.Path,
+                        changed: list[str]) -> tuple[int, dict[str, Any]]:
+        """A changed input is a charged, sticky security stop; the clone is deleted, nothing is judged."""
+        with contextlib.suppress(Stop):
+            self.git_ops.remove_clone(clone)
+        reason = f"integrity: changed between prepare and judge: {', '.join(changed)}"[:300]
+        span = max(0.0, self._epoch() - float(pending["start_epoch_s"]))
+        self._elapsed = float(state["elapsed_s"]) + span
+        state.pop("pending", None)
+        failure = Failure("integrity", ", ".join(changed)[:200], reason + "\n", stop=reason, security=True)
+        self._record(milestone, checklist, unit, state, pending["iteration"], state["kept_sha"], failure, round(span, 1))
+        return 3, {"status": "stopped", "unit": unit["id"], "iteration": pending["iteration"], "reason": reason}
 
     def _judge_baseline(self, milestone: str) -> tuple[int, dict[str, Any]]:
         cfg = self.cfg
@@ -740,7 +807,10 @@ class Runner:
         state_path = self._loop_dir(milestone) / "run_state.json"
         state = ls.load_run_state(state_path)
         pending = self._read_pending(milestone, checklist, state, baseline)
-        clone = pathlib.Path(str(cfg.loop_clone) + ("-baseline" if baseline else ""))
+        if baseline:
+            clone = pathlib.Path(str(cfg.loop_clone) + "-baseline")
+        else:
+            clone = self._clone_for(pending["unit"], pending["iteration"])
         span = max(0.0, self._epoch() - float(pending["start_epoch_s"]))
         self.git_ops.discard_unusable_clone(clone)
         self.git_ops.remove_clone(clone)
@@ -759,6 +829,7 @@ class Runner:
 
 EXTERNAL = ("prepare", "judge", "abandon")
 JSON_COMMANDS = (*EXTERNAL, "clear-stop")
+PINNED = ("run", *EXTERNAL)
 
 
 def _usage(message: str, command: str | None) -> int:
@@ -770,7 +841,10 @@ def _usage(message: str, command: str | None) -> int:
     return 2
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str], strict: bool = False) -> int:
+    """`strict` is the command-line entry point: the configuration must be `hardened` and
+    run/prepare/judge/abandon need --expect-config-sha256. In-process callers (the older tests)
+    may leave both out."""
     parser = argparse.ArgumentParser(prog="loop_runner.py", add_help=True)
     parser.add_argument("command", choices=["check-config", "run", "status", "baseline", "clear-stop", *EXTERNAL])
     parser.add_argument("--milestone")
@@ -778,6 +852,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--reset-stops", action="store_true")
     parser.add_argument("--baseline", action="store_true")
     parser.add_argument("--reason")
+    parser.add_argument("--expect-config-sha256")
     try:
         args = parser.parse_args(argv)
     except SystemExit as error:
@@ -791,10 +866,22 @@ def main(argv: list[str]) -> int:
         return _usage("that option does not belong to this command", args.command)
     if (args.reason is not None) != (args.command == "clear-stop"):
         return _usage("--reason belongs to clear-stop, and clear-stop needs it", args.command)
+    pinned = args.command in PINNED
+    if args.expect_config_sha256 is not None and not pinned:
+        return _usage("--expect-config-sha256 belongs to run, prepare, judge and abandon", args.command)
+    if strict and pinned and not args.expect_config_sha256:
+        return _usage("--expect-config-sha256 <hex> is required (check-config prints it)", args.command)
     external = args.command in JSON_COMMANDS
     payload: dict[str, Any] = {}
     try:
-        cfg = ls.load_config(pathlib.Path(args.config), require_trusted=args.command != "status")
+        if args.command == "check-config":
+            digest = ls.file_sha256(pathlib.Path(args.config))
+            if digest:
+                print(f"config sha256: {digest}")
+        cfg = ls.load_config(pathlib.Path(args.config), require_trusted=args.command != "status",
+                             require_hardened=strict)
+        if pinned and args.expect_config_sha256 is not None and cfg.config_sha256 != args.expect_config_sha256.lower():
+            raise Stop(f"config: sha256 {cfg.config_sha256} differs from --expect-config-sha256")
         if args.command == "check-config":
             code, reason = 0, "config ok"
         else:
@@ -828,4 +915,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main(sys.argv[1:], strict=True))
