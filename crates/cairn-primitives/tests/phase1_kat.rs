@@ -566,9 +566,11 @@ fn mldsa65_acvp_sigver_cases() {
         .map(|c| c["tcId"].as_u64().expect("tcId"))
         .collect();
     assert_eq!(empty_ctx, [39]);
+    let passing = cases.iter().filter(|c| c["testPassed"] == true).count();
+    let failing = cases.iter().filter(|c| c["testPassed"] == false).count();
     assert!(
-        cases.iter().filter(|c| c["testPassed"] == true).count() >= 3,
-        "valid-under-their-context cases are present"
+        passing >= 3 && failing >= 1 && passing + failing == cases.len(),
+        "both outcomes are present: {passing} expected to pass, {failing} expected to fail"
     );
     for c in cases {
         let r = sig::mldsa65_verify(&arr(&c["pk"]), &unhex(&c["message"]), &arr(&c["signature"]));
@@ -578,6 +580,38 @@ fn mldsa65_acvp_sigver_cases() {
             c["tcId"]
         );
     }
+}
+
+/// The ACVP cases that are valid under their own non-empty context do verify through the
+/// `ml-dsa` crate with that context (test-only use of the dependency), and the others do not.
+/// So the wrapper's rejection of them above comes from the context it fixes to empty, not
+/// from a parsing fault in the key or signature encoding.
+#[test]
+fn mldsa65_acvp_cases_verify_through_the_library_with_their_own_context() {
+    use ml_dsa::{EncodedSignature, EncodedVerifyingKey, MlDsa65, Signature, VerifyingKey};
+    let v = load_vectors_strict("mldsa65_sigver_acvp.json");
+    let (mut verified, mut refused) = (0, 0);
+    for c in v["cases"].as_array().expect("cases") {
+        let ctx = unhex(&c["context"]);
+        let key = VerifyingKey::<MlDsa65>::decode(
+            &EncodedVerifyingKey::<MlDsa65>::try_from(unhex(&c["pk"]).as_slice()).expect("pk"),
+        );
+        let sig_bytes = unhex(&c["signature"]);
+        let encoded =
+            EncodedSignature::<MlDsa65>::try_from(sig_bytes.as_slice()).expect("signature size");
+        let ok = match Signature::<MlDsa65>::decode(&encoded) {
+            Some(signature) => key.verify_with_context(&unhex(&c["message"]), &ctx, &signature),
+            None => false,
+        };
+        assert_eq!(ok, c["testPassed"] == true, "tcId {}", c["tcId"]);
+        if ok {
+            assert!(!ctx.is_empty(), "tcId {}", c["tcId"]);
+            verified += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    assert_eq!((verified, refused), (3, 12));
 }
 
 #[test]
@@ -655,6 +689,27 @@ macro_rules! mlkem_derand_kat {
                 let (ct, ss) =
                     $set::encaps_derand(&ek, &SecretBytes::new([7u8; 32])).expect("encaps");
                 assert_eq!($set::decaps(&dk, &ct), ss);
+                // `dk` against the ACVP `dk`: the wrapper does not expose the key bytes, so
+                // load the ACVP key and require the same answers, for a valid ciphertext and
+                // for a modified one (implicit rejection depends on `z` and on `dk_pke`).
+                let acvp_dk = $set::DecapsKey::from_expanded_bytes(&unhex(&t["dk"])).expect("acvp dk");
+                assert_eq!($set::decaps(&acvp_dk, &ct), ss, "dk, tcId {}", t["tcId"]);
+                let mut bad = ct;
+                bad[5] ^= 1;
+                assert_eq!(
+                    $set::decaps(&dk, &bad),
+                    $set::decaps(&acvp_dk, &bad),
+                    "dk on a modified ciphertext, tcId {}",
+                    t["tcId"]
+                );
+                assert_ne!($set::decaps(&dk, &bad), ss);
+                // The drawing `keygen` is "draw, then call `keygen_derand`".
+                let mut drawn = unhex(&t["d"]);
+                drawn.extend(unhex(&t["z"]));
+                let (dk2, ek2) = $set::keygen(&mut Replay::new(&drawn)).expect("keygen");
+                assert_eq!(ek2, ek, "drawn ek, tcId {}", t["tcId"]);
+                assert_eq!($set::decaps(&dk2, &ct), ss, "drawn dk, tcId {}", t["tcId"]);
+                assert_eq!($set::decaps(&dk2, &bad), $set::decaps(&dk, &bad));
             }
             for t in &enc {
                 let ek: [u8; $set::PK_LEN] = arr(&t["ek"]);
