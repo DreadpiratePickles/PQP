@@ -66,10 +66,28 @@ def _within(inner: str, outer: str) -> bool:
 
 
 def _make_writable(func: Callable[[str], Any], path: str, _exc: Any) -> None:
+    if func not in (os.unlink, os.remove, os.rmdir):  # a directory that could not be opened or listed
+        return  # (the pre-pass of _rmtree made it writable; a failure then shows at the rmdir)
     for target in (os.path.dirname(path) or ".", path):
         with contextlib.suppress(OSError, NotImplementedError):
             os.chmod(target, 0o700, follow_symlinks=False)  # never through a link to an outside file
     func(path)
+
+
+def _rmtree(path: str | pathlib.Path) -> None:
+    """Delete a tree even when it holds directories the code under test made unreadable. Only
+    real directories are changed (never through a link to something outside)."""
+    pending = [str(path)]
+    while pending:
+        folder = pending.pop()
+        with contextlib.suppress(OSError, NotImplementedError):
+            os.chmod(folder, 0o700, follow_symlinks=False)
+        try:
+            with os.scandir(folder) as entries:
+                pending += [entry.path for entry in entries if entry.is_dir(follow_symlinks=False)]
+        except OSError:
+            continue
+    shutil.rmtree(path, onerror=_make_writable)
 
 
 class GitOps:
@@ -133,7 +151,7 @@ class GitOps:
         if not os.path.lexists(clone):
             return
         try:
-            shutil.rmtree(clone, onerror=_make_writable)
+            _rmtree(clone)
         except OSError as error:
             raise Stop(f"git: cannot delete clone {clone}: {error}") from None
 
@@ -259,8 +277,8 @@ class GitOps:
         cfg = self.cfg
         pglobs = self.protected_globs()
         for status, _mode, path in sorted(self.changes(base, head), key=lambda change: change[2]):
-            if status == "D" or ls.matches_any(path, pglobs):
-                continue
+            if status == "D" or not path.endswith(".rs") or ls.matches_any(path, pglobs):
+                continue  # the source checks apply to Rust source only (a note may quote an attribute)
             text = self.git(cfg.control_root, "show", f"{head}:{path}")
             hits: list[tuple[int, str]] = []
             found = text.find(INNER_ATTRIBUTE)
@@ -344,7 +362,7 @@ class GitOps:
 
     def _remove_scratch(self, temp: pathlib.Path) -> None:
         try:
-            shutil.rmtree(temp, onerror=_make_writable)
+            _rmtree(temp)
         except OSError as error:
             self.warn(f"cannot delete the scratch directory {temp}: {error}")
 
@@ -399,7 +417,10 @@ class GitOps:
                     return path
             except OSError:
                 return path
-        for dirpath, dirnames, filenames in os.walk(tree, followlinks=False):
+        def unlistable(error: OSError) -> None:
+            raise error  # a directory that cannot be listed could hide a new file
+
+        for dirpath, dirnames, filenames in os.walk(tree, followlinks=False, onerror=unlistable):
             relative = os.path.relpath(dirpath, tree)
             if relative == ".":
                 dirnames[:] = [name for name in dirnames if name != ".git"]

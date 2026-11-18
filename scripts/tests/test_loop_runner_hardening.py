@@ -48,6 +48,12 @@ if mode == "stray":
 if mode == "ignored":
     os.makedirs("target/debug", exist_ok=True)
     open("target/debug/x", "w").write("x")
+if mode == "editinput":
+    with open(os.environ["H_EDIT"], "a") as handle:
+        handle.write("\n# edited by code under test\n")
+if mode == "unlistable":
+    os.makedirs("src/locked", exist_ok=True)
+    os.chmod("src/locked", 0)
 if mode == "chmod":
     os.chmod("docs/spec.md", 0o755)
 if mode == "symlink":
@@ -256,8 +262,14 @@ class SourceCheckTests(HardeningCase):
     def test_inner_attribute_anywhere_in_a_changed_file_is_refused(self):
         env, code, last = self.worker_commit({"crates/cairn-core/src/m.rs": "#![allow(dead_code)]\nfn a() {}\n"})
         self.assert_source_check(env, code, last, "crates/cairn-core/src/m.rs:1")
-        env, code, last = self.worker_commit({"src/notes.txt": "x\n#![forbid(unsafe_code)]\n"})
-        self.assert_source_check(env, code, last, "src/notes.txt:2")
+
+    def test_source_checks_apply_to_rust_files_only(self):  # N3 (the old test also expected a .txt file to fail)
+        for name in ("src/notes.txt", "src/progress.md", "crates/cairn-core/src/README.md"):
+            with self.subTest(name=name):
+                env, code, last = self.worker_commit({name: "note: the root has `#![no_std]`\nextern crate std;\n"})
+                self.assertEqual((code, last), (0, "checklist empty"))
+        env, code, last = self.worker_commit({"crates/cairn-core/src/m.rs": "fn a() {}\n#![no_std]\n"})
+        self.assert_source_check(env, code, last, "crates/cairn-core/src/m.rs:2")
 
     def test_new_test_file_may_not_exit_or_link_libc(self):
         for text in ("fn t() { std::process::exit(0); }", "use std::process;\nfn t() { process::exit(0) }",
@@ -439,6 +451,11 @@ class StickySecurityStopTests(HardeningCase):
         git(env.repo, "commit", "-q", "--allow-empty", "-m", "someone else")
         git(env.repo, "update-ref", f"refs/heads/loop/{MILESTONE}/kept", git(env.repo, "rev-parse", "HEAD"))
         env.configure(max_iterations_factor=3)
+        # Changed in Task 2e: HEAD and config.json differ from the loop-start snapshot now, so a
+        # human accepts them (what `clear-stop --accept-new-snapshot` does) before the kept check.
+        state = read_state(env)
+        state.pop("loop_start")
+        (env.state / MILESTONE / "run_state.json").write_text(json.dumps(state))
         code, last, _ = env.run()
         self.assertTrue(last.startswith("kept moved"), last)
         self.assertTrue(read_state(env)["stop"].startswith("kept moved"))
@@ -537,6 +554,17 @@ class ConfigPinTests(HardeningCase):
         right = self.run_script(env, "run", "--milestone", MILESTONE, "--config", str(env.config_path),
                                 "--expect-config-sha256", digest)
         self.assertEqual((right.returncode, right.stdout.strip().splitlines()[-1]), (0, "checklist empty"), right.stdout)
+
+    def test_baseline_needs_and_checks_the_pin_on_the_command_line(self):  # N4
+        env = self.henv(units=[unit("u1")], plan={"u1": {"files": good("test_u1")}})
+        argv = ["baseline", "--milestone", MILESTONE, "--config", str(env.config_path)]
+        missing = self.run_script(env, *argv)
+        self.assertEqual(missing.returncode, 2, missing.stdout)
+        self.assertIn("--expect-config-sha256", missing.stdout)
+        wrong = self.run_script(env, *argv, "--expect-config-sha256", "0" * 64)
+        self.assertEqual(wrong.returncode, 3, wrong.stdout)
+        self.assertIn("config: sha256", wrong.stdout.strip().splitlines()[-1])
+        self.assertFalse(env.oracle_calls(), "no worker and no oracle ran")
 
     def test_in_process_main_still_checks_a_pin_when_given(self):
         env = self.henv(units=[unit("u1")], plan={"u1": {"files": good("test_u1")}})
@@ -922,6 +950,132 @@ class MinorFindingTests(HardeningCase):
         self.assertEqual(code, 3)
         self.assertTrue(last.startswith("worker blocked: u1: need a human"), last)
         self.assertTrue(all(ord(ch) >= 32 for ch in last), repr(last))
+
+
+class LoopStartSnapshotTests(HardeningCase):
+    """N1: the runner's inputs are compared with their state when the loop started, before each
+    iteration, before judging and again after the oracle."""
+
+    def two_units(self, **kwargs):
+        return self.henv(units=[unit("u1"), unit("u2")], plan={"*": {"files": good("test_u1")},
+                         "u2": {"files": good("test_u2")}}, **kwargs)
+
+    def test_input_changed_during_the_oracle_in_run_mode_is_a_security_stop(self):  # E13
+        env = self.henv(units=[unit("u1")], plan={"u1": {"files": good("test_u1")}})
+        target = env.state / "protected_paths.txt"
+        env.configure(oracle_env={"H_EDIT": str(target)})
+        (env.tmp / "h_oracle_mode.txt").write_text("editinput")
+        code, last, _ = env.run()
+        self.assertEqual(code, 3, last)
+        self.assertTrue(last.startswith("integrity: changed since the loop started: protected_paths.txt"), last)
+        self.assertEqual(env.kept(), env.baseline, "nothing was kept")
+        self.assertEqual(env.checklist()["units"][0]["status"], "pending")
+        self.assertEqual(read_state(env)["stop"], last)
+        self.assertEqual(env.results()[-1]["kept"], "no")
+
+    def test_input_changed_during_the_oracle_of_judge_is_a_security_stop(self):  # E13
+        env = self.two_units()
+        env.configure(oracle_env={"H_EDIT": str(env.state / "protected_paths.txt")})
+        (env.tmp / "h_oracle_mode.txt").write_text("editinput")
+        code, info, _ = cli_json(env, "prepare")
+        self.assertEqual(code, 0, info)
+        play_h(env, info)
+        code, result, _ = cli_json(env, "judge")
+        self.assertEqual((code, result["status"]), (3, "stopped"), result)
+        self.assertTrue(result["reason"].startswith("integrity: changed since the loop started"), result)
+        self.assertEqual(env.kept(), env.baseline)
+        self.assertEqual(read_state(env)["stop"], result["reason"])
+        self.assertNotIn("pending", read_state(env))
+
+    def test_input_changed_between_judge_and_the_next_prepare_stops_at_prepare(self):
+        env = self.two_units()
+        code, info, _ = cli_json(env, "prepare")
+        play_h(env, info)
+        code, result, _ = cli_json(env, "judge")
+        self.assertEqual((code, result["status"]), (0, "kept"), result)
+        kept = env.kept()
+        (env.state / "worker_prompt.md").write_text("changed between two iterations\n")
+        code, result, _ = cli_json(env, "prepare")
+        self.assertEqual((code, result["status"]), (3, "stopped"), result)
+        self.assertTrue(result["reason"].startswith("integrity: changed since the loop started: worker_prompt.md"), result)
+        self.assertEqual(env.kept(), kept)
+        self.assertEqual(len(env.results()), 1, "no iteration was started or charged")
+        self.assertEqual(read_state(env)["stop"], result["reason"])
+
+    def test_input_changed_between_two_run_calls_stops_run_mode(self):
+        env = self.henv(units=[unit("u1")], plan={"u1": {"files": {"src/test_u1.txt": "wrong\n"}}},
+                        same_failure_iterations=1, max_iterations_factor=10)
+        code, last, _ = env.run()
+        self.assertTrue(last.startswith("same failure"), last)
+        (env.state / "worker_prompt.md").write_text("changed between two calls\n")
+        before = len(env.results())
+        code, last, _ = env.run("--reset-stops")
+        self.assertEqual(code, 3)
+        self.assertTrue(last.startswith("integrity: changed since the loop started: worker_prompt.md"), last)
+        self.assertEqual(len(env.results()), before, "no worker ran")
+
+    def test_clear_stop_needs_the_option_to_accept_a_changed_input(self):
+        env = self.two_units()
+        (env.state / "worker_prompt.md").write_text("first\n")
+        code, info, _ = cli_json(env, "prepare")
+        self.assertEqual((code, info["status"]), (0, "prepared"))
+        (env.state / "worker_prompt.md").write_text("changed on purpose\n")
+        play_h(env, info)
+        code, result, _ = cli_json(env, "judge")
+        self.assertEqual(code, 3, result)
+        code, result, _ = cli_json(env, "clear-stop", "--reason", "looked at it")
+        self.assertEqual((code, result["status"]), (0, "cleared"), result)
+        code, result, _ = cli_json(env, "prepare")
+        self.assertEqual((code, result["status"]), (3, "stopped"), "clear-stop alone does not accept the change")
+        self.assertIn("worker_prompt.md", result["reason"])
+        code, result, _ = cli_json(env, "clear-stop", "--reason", "I changed the prompt on purpose",
+                                   "--accept-new-snapshot")
+        self.assertEqual((code, result["status"]), (0, "cleared"), result)
+        self.assertIn("new snapshot accepted", env.results()[-1]["first_error_line"])
+        code, result, _ = cli_json(env, "prepare")
+        self.assertEqual((code, result["status"]), (0, "prepared"), result)
+
+    def test_the_option_belongs_to_clear_stop_only(self):
+        env = self.two_units()
+        code, result, _ = cli_json(env, "prepare", "--accept-new-snapshot")
+        self.assertEqual(code, 2, result)
+
+    def test_loop_start_is_recorded_once_by_prepare_and_by_run(self):
+        env = self.two_units()
+        code, info, _ = cli_json(env, "prepare")
+        first = read_state(env)["loop_start"]
+        self.assertRegex(first["sha256"]["config.json"], r"^[0-9a-f]{64}$")
+        play_h(env, info)
+        cli_json(env, "judge")
+        self.assertEqual(read_state(env)["loop_start"], first)
+
+
+class NewFindingTests(HardeningCase):
+    def test_an_unlistable_directory_after_the_oracle_is_a_security_stop(self):  # N2
+        env = self.henv(units=[unit("u1")], plan={"u1": {"files": good("test_u1")}})
+        (env.tmp / "h_oracle_mode.txt").write_text("unlistable")
+        code, last, _ = env.run()
+        self.assertEqual(code, 3, last)
+        self.assertTrue(last.startswith("protected path changed during oracle: tamper check failed"), last)
+        self.assertEqual(env.kept(), env.baseline)
+        self.assertEqual(read_state(env)["stop"], last)
+
+    def test_a_missing_milestone_folder_is_locked_in_the_loop_folder(self):  # N5
+        import fcntl
+        env = self.henv(units=[unit("u1")])
+        self.assertFalse((env.state / "m9").exists())
+        for command, extra in (("run", []), ("prepare", []), ("judge", []), ("abandon", []),
+                               ("clear-stop", ["--reason", "x"])):
+            code, last, _ = base.invoke([command, "--milestone", "m9", "--config", str(env.config_path), *extra])
+            self.assertEqual(code, 3, command)
+            self.assertIn("checklist", last, command)  # nobody holds the lock: the ordinary stop
+        with open(env.state / ".lock", "w") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            for command, extra in (("run", []), ("prepare", []), ("judge", []), ("abandon", []),
+                                   ("clear-stop", ["--reason", "x"])):
+                code, last, _ = base.invoke([command, "--milestone", "m9", "--config", str(env.config_path), *extra])
+                self.assertEqual(code, 3, command)
+                self.assertIn("runner busy", last, command)
 
 
 if __name__ == "__main__":

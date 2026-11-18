@@ -6,8 +6,8 @@ Usage (run from the controlling checkout, the repository root):
   python3.11 scripts/loop_runner.py status --milestone M [--config PATH]
   python3.11 scripts/loop_runner.py baseline --milestone M [--config PATH]
   python3.11 scripts/loop_runner.py prepare|judge|abandon --milestone M [--baseline] ...
-  python3.11 scripts/loop_runner.py clear-stop --milestone M --reason TEXT
-  (run, prepare, judge and abandon need --expect-config-sha256 HEX on the command line;
+  python3.11 scripts/loop_runner.py clear-stop --milestone M --reason TEXT [--accept-new-snapshot]
+  (run, baseline, prepare, judge and abandon need --expect-config-sha256 HEX on the command line;
   see stages/02_build/loop/README.md for every option)
 
 The runner, not a model, picks each unit of the milestone's checklist and
@@ -63,7 +63,7 @@ The runner never moves `main` and has no remote command.
 
 Limits: worker and runner are the same operating-system user and nothing here is an
 operating-system sandbox. The runner detects tampering through the worker's commits and through
-the oracle run, and has tripwires (integrity snapshot between prepare and judge, a tamper check
+the oracle run, and has tripwires (integrity snapshot taken when the loop started and checked before each iteration, before judging and after the oracle, a tamper check
 that runs no git in the scratch tree, a scratch root outside the repository, a refusal of cargo
 configuration above it, an empty build cache for the final oracle, no global git configuration);
 they cover the plausible routes, not a deliberate same-user attacker. A process that calls
@@ -400,6 +400,9 @@ class Runner:
         """Protected-path check, oracle, keep: uses only the controlling repository's objects."""
         cfg, ops = self.cfg, self.git_ops
         try:
+            moved = self._loop_start_failure(state)
+            if moved is not None:
+                return moved
             violations = ops.violations(base, head)
             if violations:
                 reason = f"protected path changed: {violations[0]}"
@@ -412,6 +415,10 @@ class Runner:
             names = self._done_names(checklist, unit) if cfg.hardened else None
             failure = self._oracle(head, base, cfg.oracle_commands + cfg.regression_commands,
                                    mapping, cfg.unit_test_ran_pattern, names)
+            if failure is None or not failure.security:  # after the oracle, before anything is kept
+                moved = self._loop_start_failure(state)
+                if moved is not None:
+                    return moved
             if failure is not None:
                 return failure
             if ops.run_git(cfg.control_root, "merge-base", "--is-ancestor", base, head).returncode != 0:
@@ -508,6 +515,7 @@ class Runner:
         self._out(f"results: {self._loop_dir(milestone) / 'results.tsv'}")
         try:
             while True:
+                self._check_loop_start(milestone, state)
                 self._elapsed = base_elapsed + (self._clock() - began)
                 kind, reason, unit = self._decide(milestone, checklist, state)
                 if kind != "go":
@@ -683,6 +691,7 @@ class Runner:
         if state.get("stop"):
             raise Stop(str(state["stop"]))
         self._check_cargo_home(milestone, state)
+        self._check_loop_start(milestone, state)
         self._elapsed = float(state["elapsed_s"])
         kind, reason, unit = self._decide(milestone, checklist, state)
         if kind == "complete":
@@ -709,7 +718,8 @@ class Runner:
                    "clone": str(clone), "branch": branch, "prompt_file": str(prompt_file),
                    "deadline_epoch_s": start + cfg.iteration_timeout_s}
 
-    def clear_stop(self, milestone: str, reason: str) -> tuple[int, dict[str, Any]]:
+    def clear_stop(self, milestone: str, reason: str,
+                   accept_new_snapshot: bool = False) -> tuple[int, dict[str, Any]]:
         """The one way to clear a security stop: an explicit act, with a reason, on the record."""
         text = ls.clean_text(reason)
         if not text:
@@ -723,10 +733,13 @@ class Runner:
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         ls.append_result(loop_dir / "results.tsv", {
             "iteration": state["iterations"], "unit": "-", "kept": "no", "first_failing_command": "clear-stop",
-            "first_error_line": f"{text} | cleared stop: {old} | at {stamp}", "seconds": 0, "commit": ""})
+            "first_error_line": f"{text} | cleared stop: {old} | at {stamp}" + (" | new snapshot accepted" if accept_new_snapshot else ""), "seconds": 0, "commit": ""})
         state.pop("stop")
+        if accept_new_snapshot and self.cfg.hardened:  # a human changed a runner input on purpose
+            state["loop_start"] = self._integrity()
         ls.save_run_state(loop_dir / "run_state.json", state)
-        return 0, {"status": "cleared", "reason": text, "cleared": old}
+        return 0, {"status": "cleared", "reason": text, "cleared": old,
+                   "snapshot": "re-recorded" if accept_new_snapshot else "kept"}
 
     def _prepare_baseline(self, milestone: str) -> tuple[int, dict[str, Any]]:
         cfg = self.cfg
@@ -763,7 +776,12 @@ class Runner:
         clone = self._clone_for(unit["id"], number)  # recomputed, never taken from the file
         changed = self._integrity_changes(pending.get("integrity"))
         if changed:
-            return self._integrity_stop(milestone, checklist, unit, state, pending, clone, changed)
+            return self._integrity_stop(milestone, checklist, unit, state, pending, clone, changed,
+                                        "between prepare and judge")
+        changed = self._integrity_changes(state.get("loop_start"))
+        if changed:
+            return self._integrity_stop(milestone, checklist, unit, state, pending, clone, changed,
+                                        "since the loop started")
         self._check_cargo_home(milestone, state)
         self._check_manifest()
         self._prepare(milestone, checklist)
@@ -838,13 +856,40 @@ class Runner:
             changed.append("status")
         return changed
 
+    def _loop_start_failure(self, state: dict[str, Any]) -> Failure | None:
+        """Compare the runner's inputs with the snapshot taken when the loop started; a
+        difference is a charged, sticky security stop (nothing is kept)."""
+        if not self.cfg.hardened:
+            return None
+        changed = self._integrity_changes(state.get("loop_start"))
+        if not changed:
+            return None
+        reason = f"integrity: changed since the loop started: {', '.join(changed)}"[:300]
+        return Failure("integrity", ", ".join(changed)[:200], reason + "\n", stop=reason, security=True)
+
+    def _check_loop_start(self, milestone: str, state: dict[str, Any]) -> None:
+        """`prepare` and `run`: record the loop-start snapshot at the first call of a milestone,
+        compare with it at every later one (a difference is a sticky security stop)."""
+        if not self.cfg.hardened:
+            return
+        path = self._loop_dir(milestone) / "run_state.json"
+        if state.get("loop_start") is None:
+            state["loop_start"] = self._integrity()
+            ls.save_run_state(path, state)
+            return
+        failure = self._loop_start_failure(state)
+        if failure is not None:
+            state["stop"] = failure.stop
+            ls.save_run_state(path, state)
+            raise ls.SecurityStop(str(failure.stop))
+
     def _integrity_stop(self, milestone: str, checklist: dict[str, Any], unit: dict[str, Any],
                         state: dict[str, Any], pending: dict[str, Any], clone: pathlib.Path,
-                        changed: list[str]) -> tuple[int, dict[str, Any]]:
+                        changed: list[str], where: str) -> tuple[int, dict[str, Any]]:
         """A changed input is a charged, sticky security stop; the clone is deleted, nothing is judged."""
         with contextlib.suppress(Stop):
             self.git_ops.remove_clone(clone)
-        reason = f"integrity: changed between prepare and judge: {', '.join(changed)}"[:300]
+        reason = f"integrity: changed {where}: {', '.join(changed)}"[:300]
         span = max(0.0, self._epoch() - float(pending["start_epoch_s"]))
         self._elapsed = float(state["elapsed_s"]) + span
         state.pop("pending", None)
@@ -906,7 +951,7 @@ class Runner:
 
 EXTERNAL = ("prepare", "judge", "abandon")
 JSON_COMMANDS = (*EXTERNAL, "clear-stop")
-PINNED = ("run", *EXTERNAL)
+PINNED = ("run", "baseline", *EXTERNAL)
 
 
 def _usage(message: str, command: str | None) -> int:
@@ -929,6 +974,7 @@ def main(argv: list[str], strict: bool = False) -> int:
     parser.add_argument("--reset-stops", action="store_true")
     parser.add_argument("--baseline", action="store_true")
     parser.add_argument("--reason")
+    parser.add_argument("--accept-new-snapshot", action="store_true")
     parser.add_argument("--expect-config-sha256")
     try:
         args = parser.parse_args(argv)
@@ -943,9 +989,11 @@ def main(argv: list[str], strict: bool = False) -> int:
         return _usage("that option does not belong to this command", args.command)
     if (args.reason is not None) != (args.command == "clear-stop"):
         return _usage("--reason belongs to clear-stop, and clear-stop needs it", args.command)
+    if args.accept_new_snapshot and args.command != "clear-stop":
+        return _usage("--accept-new-snapshot belongs to clear-stop", args.command)
     pinned = args.command in PINNED
     if args.expect_config_sha256 is not None and not pinned:
-        return _usage("--expect-config-sha256 belongs to run, prepare, judge and abandon", args.command)
+        return _usage("--expect-config-sha256 belongs to run, baseline, prepare, judge and abandon", args.command)
     if strict and pinned and not args.expect_config_sha256:
         return _usage("--expect-config-sha256 <hex> is required (check-config prints it)", args.command)
     external = args.command in JSON_COMMANDS
@@ -973,7 +1021,8 @@ def main(argv: list[str], strict: bool = False) -> int:
                 code, payload = runner.external(runner.external_prepare, args.milestone,
                                                 args.reset_stops, args.baseline)
             elif args.command == "clear-stop":
-                code, payload = runner.external(runner.clear_stop, args.milestone, args.reason)
+                code, payload = runner.external(runner.clear_stop, args.milestone, args.reason,
+                                                args.accept_new_snapshot)
             elif args.command == "judge":
                 code, payload = runner.external(runner.external_judge, args.milestone, args.baseline)
             else:

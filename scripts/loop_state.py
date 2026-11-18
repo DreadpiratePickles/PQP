@@ -360,9 +360,9 @@ class Stop(Exception):
 @contextlib.contextmanager
 def milestone_lock(directory: pathlib.Path) -> Iterator[None]:
     """One runner process per milestone: a non-blocking flock on `<M>/.lock`, held until exit."""
-    if not directory.is_dir():
-        yield
-        return
+    if not directory.is_dir():  # no milestone folder: the lock lives in the loop folder
+        directory = directory.parent
+        directory.mkdir(parents=True, exist_ok=True)
     handle = open(directory / ".lock", "a")
     try:
         try:
