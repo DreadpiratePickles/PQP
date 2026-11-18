@@ -88,6 +88,8 @@ def _rmtree(path: str | pathlib.Path) -> None:
         except OSError:
             continue
     shutil.rmtree(path, onerror=_make_writable)
+    if os.path.lexists(path):  # a removal that silently left the directory behind is an error
+        raise OSError(f"{path} still exists after its removal")
 
 
 class GitOps:

@@ -778,7 +778,7 @@ class Runner:
         if changed:
             return self._integrity_stop(milestone, checklist, unit, state, pending, clone, changed,
                                         "between prepare and judge")
-        changed = self._integrity_changes(state.get("loop_start"))
+        changed = self._loop_start_changes(state)
         if changed:
             return self._integrity_stop(milestone, checklist, unit, state, pending, clone, changed,
                                         "since the loop started")
@@ -856,12 +856,33 @@ class Runner:
             changed.append("status")
         return changed
 
+    def _loop_started(self, milestone: str, state: dict[str, Any]) -> bool:
+        """True once the loop has run for this milestone: an iteration charged, one pending, `kept`
+        recorded, or a data row in results.tsv. Only before that may a snapshot be recorded."""
+        if state.get("iterations") or state.get("pending") is not None or state.get("kept_sha") is not None:
+            return True
+        try:
+            text = (self._loop_dir(milestone) / "results.tsv").read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return False
+        except (OSError, UnicodeDecodeError):
+            return True  # cannot tell: fail closed
+        return len(text.splitlines()) > 1
+
+    def _loop_start_changes(self, state: dict[str, Any]) -> list[str]:
+        """What differs from the loop-start snapshot; an absent one is a difference (hardened)."""
+        if not self.cfg.hardened:
+            return []
+        if state.get("loop_start") is None:
+            return ["no loop-start snapshot"]
+        return self._integrity_changes(state["loop_start"])
+
     def _loop_start_failure(self, state: dict[str, Any]) -> Failure | None:
         """Compare the runner's inputs with the snapshot taken when the loop started; a
         difference is a charged, sticky security stop (nothing is kept)."""
         if not self.cfg.hardened:
             return None
-        changed = self._integrity_changes(state.get("loop_start"))
+        changed = self._loop_start_changes(state)
         if not changed:
             return None
         reason = f"integrity: changed since the loop started: {', '.join(changed)}"[:300]
@@ -873,7 +894,7 @@ class Runner:
         if not self.cfg.hardened:
             return
         path = self._loop_dir(milestone) / "run_state.json"
-        if state.get("loop_start") is None:
+        if state.get("loop_start") is None and not self._loop_started(milestone, state):
             state["loop_start"] = self._integrity()
             ls.save_run_state(path, state)
             return
@@ -929,6 +950,11 @@ class Runner:
         state_path = self._loop_dir(milestone) / "run_state.json"
         state = ls.load_run_state(state_path)
         pending = self._read_pending(milestone, checklist, state, baseline)
+        if not baseline and cfg.hardened and state.get("loop_start") is None:
+            reason = "integrity: changed since the loop started: no loop-start snapshot"
+            state["stop"] = reason
+            ls.save_run_state(state_path, state)
+            raise ls.SecurityStop(reason)
         if baseline:
             clone = pathlib.Path(str(cfg.loop_clone) + "-baseline")
         else:

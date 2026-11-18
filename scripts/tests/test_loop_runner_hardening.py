@@ -445,18 +445,15 @@ class StickySecurityStopTests(HardeningCase):
         self.assertEqual(len(env.oracle_calls()), calls)
 
     def test_kept_moved_is_sticky(self):
+        # Task 2e fix round 2: the repository commit happens before the first runner call (so the
+        # loop-start snapshot already contains that HEAD), and the first run stops on its own
+        # counters (same_failure_iterations=1) so `--reset-stops` continues without a config change.
         env = self.henv(units=[unit("u1")], plan={"u1": {"files": {"src/test_u1.txt": "wrong\n"}}},
-                        max_iterations_factor=1, max_iterations_extra=0)
-        env.run()
+                        same_failure_iterations=1, max_iterations_factor=10)
         git(env.repo, "commit", "-q", "--allow-empty", "-m", "someone else")
+        env.run()
         git(env.repo, "update-ref", f"refs/heads/loop/{MILESTONE}/kept", git(env.repo, "rev-parse", "HEAD"))
-        env.configure(max_iterations_factor=3)
-        # Changed in Task 2e: HEAD and config.json differ from the loop-start snapshot now, so a
-        # human accepts them (what `clear-stop --accept-new-snapshot` does) before the kept check.
-        state = read_state(env)
-        state.pop("loop_start")
-        (env.state / MILESTONE / "run_state.json").write_text(json.dumps(state))
-        code, last, _ = env.run()
+        code, last, _ = env.run("--reset-stops")
         self.assertTrue(last.startswith("kept moved"), last)
         self.assertTrue(read_state(env)["stop"].startswith("kept moved"))
 
@@ -1035,6 +1032,77 @@ class LoopStartSnapshotTests(HardeningCase):
         code, result, _ = cli_json(env, "prepare")
         self.assertEqual((code, result["status"]), (0, "prepared"), result)
 
+    def judged_once(self):
+        env = self.two_units()
+        code, info, _ = cli_json(env, "prepare")
+        play_h(env, info)
+        code, result, _ = cli_json(env, "judge")
+        self.assertEqual((code, result["status"]), (0, "kept"), result)
+        return env
+
+    def drop_loop_start(self, env, null=False):
+        state = read_state(env)
+        if null:
+            state["loop_start"] = None
+        else:
+            state.pop("loop_start")
+        (env.state / MILESTONE / "run_state.json").write_text(json.dumps(state))
+
+    def assert_no_snapshot_stop(self, env, last, rows):
+        self.assertIn("no loop-start snapshot", last)
+        self.assertIn("no loop-start snapshot", read_state(env)["stop"])
+        self.assertNotIn("loop_start", {k: v for k, v in read_state(env).items() if v is not None}, "not re-recorded")
+        self.assertEqual(len(env.results()), rows, "nothing was started or charged")
+
+    def test_an_absent_or_null_loop_start_after_the_loop_ran_is_a_sticky_stop(self):
+        for null in (False, True):
+            for command in ("prepare", "run"):
+                with self.subTest(null=null, command=command):
+                    env = self.judged_once()
+                    self.drop_loop_start(env, null)
+                    rows = len(env.results())
+                    if command == "prepare":
+                        code, result, _ = cli_json(env, "prepare")
+                        self.assertEqual((code, result["status"]), (3, "stopped"), result)
+                        last = result["reason"]
+                        self.assertNotIn("pending", read_state(env))
+                    else:
+                        code, last, _ = env.run()
+                        self.assertEqual(code, 3, last)
+                    self.assert_no_snapshot_stop(env, last, rows)
+                    code, again, _ = env.run()
+                    self.assertEqual(code, 3, "sticky")
+                    self.assertIn("no loop-start snapshot", again)
+
+    def test_an_absent_loop_start_stops_judge_and_abandon_with_an_iteration_out(self):
+        for command in ("judge", "abandon"):
+            with self.subTest(command=command):
+                env = self.two_units()
+                code, info, _ = cli_json(env, "prepare")
+                self.assertEqual(code, 0, info)
+                self.drop_loop_start(env)
+                play_h(env, info)
+                code, result, _ = cli_json(env, command)
+                self.assertEqual((code, result["status"]), (3, "stopped"), result)
+                self.assertIn("no loop-start snapshot", result["reason"])
+                self.assertIn("no loop-start snapshot", read_state(env)["stop"])
+                self.assertEqual(env.kept(), env.baseline)
+                self.assertFalse(env.oracle_calls(), "the oracle never ran")
+
+    def test_clear_stop_with_the_option_re_records_an_absent_loop_start(self):
+        env = self.judged_once()
+        self.drop_loop_start(env)
+        code, result, _ = cli_json(env, "prepare")
+        self.assertEqual(code, 3, result)
+        code, result, _ = cli_json(env, "clear-stop", "--reason", "x")
+        self.assertEqual(code, 0, result)
+        code, result, _ = cli_json(env, "prepare")
+        self.assertEqual((code, result["status"]), (3, "stopped"), "without the option it stops again")
+        code, result, _ = cli_json(env, "clear-stop", "--reason", "x", "--accept-new-snapshot")
+        self.assertEqual(code, 0, result)
+        code, result, _ = cli_json(env, "prepare")
+        self.assertEqual((code, result["status"]), (0, "prepared"), result)
+
     def test_the_option_belongs_to_clear_stop_only(self):
         env = self.two_units()
         code, result, _ = cli_json(env, "prepare", "--accept-new-snapshot")
@@ -1051,6 +1119,15 @@ class LoopStartSnapshotTests(HardeningCase):
 
 
 class NewFindingTests(HardeningCase):
+    def test_a_tree_that_is_still_there_after_removal_is_an_error(self):  # fix round 2
+        import unittest.mock
+        folder = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: loop_git.shutil.rmtree(folder, ignore_errors=True))
+        with unittest.mock.patch.object(loop_git.shutil, "rmtree", lambda path, onerror=None: None):
+            with self.assertRaises(OSError):
+                loop_git._rmtree(folder)
+
+
     def test_an_unlistable_directory_after_the_oracle_is_a_security_stop(self):  # N2
         env = self.henv(units=[unit("u1")], plan={"u1": {"files": good("test_u1")}})
         (env.tmp / "h_oracle_mode.txt").write_text("unlistable")
