@@ -4,9 +4,11 @@ Usage: python3.11 scripts/check_baremetal_graph.py
 
 Runs `cargo tree --target riscv32imac-unknown-none-elf -e normal,build
 --workspace --exclude cairn-sim --locked` (an argument list, no shell) and
-checks the crate names in its output. The `pairing-frodo` feature needs std and
-must stay out of the bare-metal build (R11); this is the negative check for it.
-Prints the offending crate names and exits 1 if any crate name contains
+checks the crate names in its output. It asserts that the default feature set
+keeps FrodoKEM out of the bare-metal graph (the `pairing-frodo` feature is off by
+default). It does not guard R11 for the feature itself: the bare-metal build with
+`--features pairing-frodo` (the vendored crate is `no_std` plus `alloc`) is a separate
+line of `make verify`. Prints the offending crate names and exits 1 if any crate name contains
 `frodo`, if cargo cannot be run, exits non-zero or prints no crates. Exits 0
 otherwise. Never raises on malformed output.
 """

@@ -10,7 +10,10 @@ pub enum PrimError {
     InvalidLength,
     /// A public key failed validation (malformed, or a low-order X25519 point).
     InvalidPublicKey,
-    /// An authentication tag did not verify.
+    /// A secret (decapsulation) key failed its integrity check: the encapsulation key
+    /// stored in it does not match its hash, or the key is otherwise malformed.
+    InvalidSecretKey,
+    /// An authentication tag or signature did not verify.
     AuthenticationFailed,
     /// More output was requested than the construction can produce.
     OutputTooLong,
@@ -22,6 +25,7 @@ impl fmt::Display for PrimError {
             PrimError::Entropy => "entropy source failed or was rejected",
             PrimError::InvalidLength => "input has an invalid length",
             PrimError::InvalidPublicKey => "public key failed validation",
+            PrimError::InvalidSecretKey => "secret key failed validation",
             PrimError::AuthenticationFailed => "authentication failed",
             PrimError::OutputTooLong => "requested output is too long",
         })

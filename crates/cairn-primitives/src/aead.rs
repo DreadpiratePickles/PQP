@@ -22,21 +22,38 @@ fn cipher(key: &SecretBytes<32>) -> Aes256GcmSiv {
 
 /// Encrypts `plaintext` and returns `ciphertext || tag`.
 ///
-/// RFC 8452 limits plaintext and AAD to 2^36 bytes, more than a slice can hold
-/// on any supported target, so the library cannot refuse here. If it ever did,
-/// the empty vector returned is shorter than a tag and [`open`] rejects it with
-/// [`PrimError::InvalidLength`]; no ciphertext is ever returned unauthenticated.
+/// # Errors
+/// [`PrimError::InvalidLength`] when the library refuses the input (RFC 8452
+/// limits plaintext and AAD to 2^36 bytes, more than a slice can hold on any
+/// supported target, so this is not reachable today). A failure never returns
+/// an empty or partial ciphertext.
+pub fn try_seal(
+    key: &SecretBytes<32>,
+    nonce: &[u8; 12],
+    aad: &[u8],
+    plaintext: &[u8],
+) -> Result<Vec<u8>, PrimError> {
+    seal_result(cipher(key).encrypt(
+        &Nonce::from(*nonce),
+        Payload {
+            msg: plaintext,
+            aad,
+        },
+    ))
+}
+
+/// Maps the library's seal result to ours: the error becomes [`PrimError::InvalidLength`]
+/// and never an empty or partial ciphertext. Used by [`try_seal`] and [`seal`].
+fn seal_result(result: Result<Vec<u8>, aes_gcm_siv::aead::Error>) -> Result<Vec<u8>, PrimError> {
+    result.map_err(|_| PrimError::InvalidLength)
+}
+
+/// Superseded by [`try_seal`]: returns an empty vector on failure, which a
+/// caller can mistake for a result. Kept only because older tests pin it.
+#[doc(hidden)]
 #[must_use]
 pub fn seal(key: &SecretBytes<32>, nonce: &[u8; 12], aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
-    cipher(key)
-        .encrypt(
-            &Nonce::from(*nonce),
-            Payload {
-                msg: plaintext,
-                aad,
-            },
-        )
-        .unwrap_or_default()
+    try_seal(key, nonce, aad, plaintext).unwrap_or_default()
 }
 
 /// Verifies and decrypts `sealed` (`ciphertext || tag`).
@@ -57,4 +74,23 @@ pub fn open(
     cipher(key)
         .decrypt(&Nonce::from(*nonce), Payload { msg: sealed, aad })
         .map_err(|_| PrimError::AuthenticationFailed)
+}
+
+#[cfg(test)]
+mod seal_result_tests {
+    use super::*;
+
+    /// A library seal error must reach the caller as an error: the mutant that turns it into
+    /// `Ok(Vec::new())` (an empty ciphertext) fails this test.
+    #[test]
+    fn library_seal_error_is_an_error_and_never_empty_output() {
+        assert_eq!(
+            seal_result(Err(aes_gcm_siv::aead::Error)),
+            Err(PrimError::InvalidLength)
+        );
+        assert_eq!(
+            seal_result(Ok(alloc::vec![1, 2, 3])),
+            Ok(alloc::vec![1, 2, 3])
+        );
+    }
 }
