@@ -17,7 +17,7 @@ Plan: `docs/superpowers/plans/2026-11-17-cairn-phase0-foundations.md`. Roadmap: 
 | 6 `cairn-chunk` | Complete and reviewed |
 | 7 `cairn-primitives` | Complete and reviewed |
 | Final whole-branch review | Done: `stages/03_verify/output/phase0_final_review.md`. Verdict: ready to merge with fixes; no critical issue, eight important ones. The fix wave addressed the gate, the hash choice in the primitives (SHA-256, as the specification uses), the frozen-file manifest and the written record. |
-| Phase 0 exit verification | Not done: the independent `phase0_verdict.md` does not exist yet. |
+| Phase 0 exit verification | PASS on 2026-11-17, on a fresh clone at commit 60b6f60: `make verify` exit 0, `make model` exit 0 with both controls false, three deliberate breakages each caught. Verdict and its recorded deviations: `stages/03_verify/output/phase0_verdict.md`. Still the owner's to do: approve specification revision 5 and decide the merge to `main`. |
 
 ## What has not run
 
