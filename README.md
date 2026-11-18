@@ -1,19 +1,28 @@
 # Cairn
 
-A plan and early workspace for a quantum-safe messaging core for LoRa mesh networks, so that two people who paired in person can exchange messages whose content stays secret from someone recording traffic today.
+A plan, a frozen wire specification, a symbolic model and four small building-block crates for a quantum-safe messaging core for LoRa mesh networks, so that two people who paired in person can exchange messages whose content stays secret from someone recording traffic today.
+
+## What exists
+
+- The wire specification `docs/spec/cairn-wire-v0.3.md`, frozen at revision 5 (section 8, the state store, is provisional), and the threat model in `stages/00_design/output/threat_model.md`.
+- A ProVerif model of pairing, the message layer and healing in `model/`; what its results do and do not show is bounded in `model/README.md`.
+- Four crates: `cairn-airtime` (Semtech airtime formula), `cairn-sim` (seeded lossy-channel simulator, host only), `cairn-chunk` (erasure-coded chunking) and `cairn-primitives` (fail-closed wrappers over vetted libraries, with known-answer tests). All but `cairn-sim` build for bare metal.
+- The specification lint, a hash manifest of frozen files, and the gate below.
+- Phase 0 is complete and has had a final whole-branch review (`stages/03_verify/output/phase0_final_review.md`); `docs/status.md` says where things stand.
 
 ## What has not run
 
-- No protocol code exists. The only crate is an empty `cairn-airtime` placeholder.
+- No protocol code exists: no pairing, message layer, healing or state store. The crates are building blocks.
 - Nothing has been on a radio.
 - Nothing has been audited, by anyone.
+- The model's results are bounds on a symbolic model under perfect cryptography, not a proof of the system; see `model/README.md`.
 - "Cairn" is a working name.
 
 Do not rely on this for security. See `docs/roadmap.md` for the plan and `reports/Quantum safe LoRa messaging.md` for the design draft.
 
 ## Gate
 
-`make verify` runs formatting, clippy, tests, the bare-metal build, and the licence and advisory check.
+`make verify` runs formatting, clippy, the workspace tests, the FrodoKEM feature test, the bare-metal build of every crate but the simulator, the licence, advisory, ban and source check over all features, the Python tests (failing if there are none), the specification lint and the frozen-file hash check. `make model` runs ProVerif separately (about 17 minutes) and is not part of `make verify`.
 
 ## Protected files
 

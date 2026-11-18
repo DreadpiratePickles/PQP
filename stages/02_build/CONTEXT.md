@@ -25,7 +25,7 @@ Implement the specification as `no_std` Rust crates, tests first, until the gate
 `make verify` exits 0.
 
 ## Approval
-No push, install, publication or radio transmission without Bobby. Vector files, the frozen spec and existing tests are protected.
+Feature branches may be pushed to the private repository `PQP` after the secret scan passes (owner's instruction of 2026-11-17, see `CLAUDE.md`). Merging to `main`, making the repository public, publication, release, spending and radio transmission need Bobby; so does any install not covered by his pre-approval. Vector files, the frozen spec and existing tests are protected.
 
 ## Failure Behavior
 The same failure three times in a row stops the task as "Blocked: needs a human", with evidence preserved. A needed change to a protected file stops the task.

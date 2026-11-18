@@ -17,7 +17,7 @@ Give an independent verdict on a build against the original requirements.
 ## Outputs
 | Path | Schema or format | Consumer |
 |---|---|---|
-| `stages/03_verify/output/<slug>/verdict.md` | PASS, FAIL or BLOCKED with evidence | 04_release |
+| `stages/03_verify/output/<name>.md` (one flat file per review, for example `design_review_2.md`, `phase0_final_review.md`) | PASS, FAIL or BLOCKED with evidence | 04_release |
 
 ## Verify
 Verdict cites commands run and results. A different session from the builder produces it.

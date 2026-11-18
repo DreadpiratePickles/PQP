@@ -13,4 +13,4 @@ Scope: defensive tool, hardening workspace or reference vault. Offensive artifac
 | 04_release | push, sign, publish | Bobby merges and publishes |
 | 05_wiki | wiki page, log entry, lessons | page and log line exist, no target data |
 
-Layer 3 references (rules, standards) stay separate from Layer 4 per-run output. Per-target output lives in `stages/*/output/<slug>/`, git-ignored, never captured into the wiki.
+Layer 3 references (rules, standards) stay separate from Layer 4 per-run output. Per-run output lives in `stages/*/output/`; it is committed (review verdicts, the threat model, decisions) except `stages/*/output/*/private/`, which is git-ignored, and none of it is captured into the wiki in bulk.

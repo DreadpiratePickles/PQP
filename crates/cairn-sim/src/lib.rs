@@ -8,6 +8,12 @@
 //! model and the send count; which are duplicated, only on the seed, `duplicate_ppm`
 //! and the send count. Delivery order does depend on how sends and delivers are
 //! interleaved: a frame can only be overtaken by frames sent before it is delivered.
+//!
+//! A caller must assert that [`Channel::oversize`] is zero after every run: a frame
+//! that does not fit is counted there and otherwise looks like an ordinary loss.
+//! Carriers whose frames exceed the 255-byte LoRa PHY limit (the specification's
+//! Reticulum profile uses 276-byte chunk frames) cannot be simulated by this crate
+//! as it stands.
 
 use std::collections::VecDeque;
 

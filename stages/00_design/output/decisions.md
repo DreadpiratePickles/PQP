@@ -68,3 +68,14 @@ The review of the symbolic model showed that property P2c was false as written i
 ### Decision for the owner
 
 Authentication at pairing rests on X25519 and ML-KEM-768 static keys only. FrodoKEM adds a second lattice assumption for secrecy of recorded pairings, not for authentication. Adding a static FrodoKEM-1344 key to each device certificate (about 21.5 KB more per card, moved only over the fast link) would make an active attacker need to break both lattice families too. It is a design change (new suite, new revision, new model run) and is not made here.
+
+## Recorded after the final review (2026-11-17)
+
+Facts recorded from the final whole-branch review (`stages/03_verify/output/phase0_final_review.md`) and the work around it. The sections above are unchanged.
+
+1. **Private repository.** On 2026-11-17 the owner instructed that a private GitHub repository `PQP` be created and that work keep being pushed to it (remote `origin`). Merging to `main`, making the repository public, publishing and releases remain his decisions.
+2. **Pre-approval and its reading.** On 2026-11-17 the owner stated that installs and the steps needed to complete the project were pre-approved. The controlling session read this as not covering making the repository public, publishing, spending, radio transmission, merging to `main` or security claims.
+3. **Freeze taken under that pre-approval.** The specification freeze (revision 5, SHA-256 `7dabdba89f5b9027a43c025f38df182abec2756a2fbcef8e68c3397ef007a5d9`) was taken under the pre-approval, not after the owner read the text. The final reviewer recommends that the owner approve revision 5 explicitly before any merge to `main`.
+4. **Known inconsistency: Reticulum carrier profile.** The specification's Reticulum profile has 276-byte chunk frames (21 + 6 + 249), which exceed the 255-byte LoRa PHY limit. `cairn-sim` and `cairn-airtime` cannot simulate that profile until the simulator models link-layer fragmentation or the profile is revised.
+5. **Open gate: FrodoKEM-1344 and the no-standard-library rule.** FrodoKEM-1344 is part of the frozen suite (section 2) and pairing runs on the node (section 6), but `frodo-kem-rs` builds only with the standard library (see the FrodoKEM entry above), while requirement R11 forbids the standard library in the core. Before pairing code is written, Phase 1 must port or find a no-standard-library FrodoKEM-1344, move that step to the phone, or define a suite without it.
+6. **Deviation from the plan.** The plan says every review is deep tier. The task reviews of Tasks 1, 2a, 4, 5, 6 and 7 were done at the standard tier to conserve usage. The deep-tier final review covered those tasks afterwards.

@@ -3,7 +3,7 @@ name = "cairn-airtime"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "LoRa airtime calculator (Semtech formula); placeholder in Task 1"
+description = "LoRa airtime calculator (Semtech formula), integer arithmetic"
 
 [lints]
 workspace = true

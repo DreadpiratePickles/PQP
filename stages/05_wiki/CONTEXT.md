@@ -6,7 +6,7 @@ Record the project page, session log entry and lessons in the wiki.
 ## Inputs
 | Path or source | Layer | Authority | Required | Relevant section |
 |---|---:|---|---:|---|
-| `~/Documents/wiki/AGENTS.md`, `CONTEXT.md` | 3 | wiki rules | yes | write rules |
+| the wiki's `AGENTS.md` and `CONTEXT.md` (on the build machine, in the wiki vault) | 3 | wiki rules | yes | write rules |
 | `stages/04_release/output/` | 4 | release record | no | latest |
 | session history | 4 | what happened | yes | this session |
 

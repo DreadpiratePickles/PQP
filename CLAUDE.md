@@ -12,7 +12,7 @@ Working name for a quantum-safe messaging core for LoRa mesh networks. Rust, `no
 - Never type a cryptographic size, parameter or test vector from memory. Copy it from the cited primary source and record the source URL and SHA-256 beside it.
 - Vector files under any `tests/vectors/` directory, the frozen specification and existing tests are protected: a worker may add tests and may not edit or delete these. A needed change stops the task as "Blocked: needs a human".
 - Interpreter is `python3.11`, never `python`.
-- No radio transmission, no network access from tests, no push, no install without Bobby's approval.
+- No radio transmission and no network access from tests. The owner instructed on 2026-11-17 that work is pushed to the private GitHub repository `PQP` (remote `origin`): feature branches may be pushed once the secret scan passes. Merging to `main`, making the repository public, publishing, releases, spending and any security claim remain the owner's decisions. Installs need the owner's approval (he pre-approved those needed to finish Phase 0 on 2026-11-17; see `stages/00_design/output/decisions.md`).
 - Commit explicit files only; never `git add .`.
 - Model tier is set explicitly on every agent: standard tier for Tasks 1 and 4 to 7; deep tier for Tasks 2 and 3 and for every review.
 

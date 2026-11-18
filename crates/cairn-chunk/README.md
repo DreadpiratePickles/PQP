@@ -2,7 +2,7 @@
 
 Splits an object (for example a 1,088-byte key-exchange ciphertext) into
 erasure-coded chunks that each fit one LoRa packet, and rebuilds it from any `k`
-of them (requirement R7). `no_std` with `alloc`, no `unsafe`.
+of them (requirement R6). `no_std` with `alloc`, no `unsafe`.
 
 ## Chunk format
 
@@ -57,14 +57,17 @@ first time a parity chunk is requested (at most 255 * 249 bytes).
 
 Measured in `tests/completion.rs`: 1,984 complete at 20% independent loss with a
 budget of 20 chunks, 1,985 at 40% with 30, 1,984 under `BURSTY_16` with 30. Under
-`BURSTY_16` a budget of 20 falls below 1,900, which is why the budget is 30.
+`BURSTY_16` a budget of 20 falls below 1,900. These are this crate's own test
+figures for one object. The per-carrier budgets are the rule and table in
+specification section 10.5 (Meshtastic 20 at 20% loss and 28 at 40%, for example);
+burst-loss budgets are measured in Phase 1.
 
 ## Security contract for callers
 
 - This layer does not authenticate anything.
 - A caller MUST push only chunks that passed authenticated decryption, and MUST
-  keep one `Reassembler` per authenticated peer or session, never one shared
-  across peers.
+  keep one `Reassembler` per authenticated session (specification section 11),
+  dropped when the session is replaced, never one shared across sessions or peers.
 - The first chunk seen for an id fixes `k`, the object length and the payload
   length. Without the rule above, one forged chunk can block an object (squatting
   its id and slot) or replace it (a forged same-id object completes first).
@@ -76,7 +79,10 @@ budget of 20 chunks, 1,985 at 40% with 30, 1,984 under `BURSTY_16` with 30. Unde
   dropped, and does not add the id to the completed set.
 - The memory bound (`max_objects * 64 * 249` payload bytes) covers held payloads
   only. Rebuilding needs extra transient memory, bounded from the code (not
-  measured) at roughly 70 KB for the largest object: a copy of the held payloads
-  (up to 15,936 bytes), the rebuilt data shards (up to 15,936 bytes), the output
-  object (up to 15,936 bytes), the 255-slot shard table, and the code matrix
-  (255 x 64 bytes plus its inverse). It is freed when `push` returns.
+  measured) at about 74 KB for the largest object. The components that sum to it:
+  a copy of the held payloads (up to 15,936 bytes), the rebuilt data shards (up to
+  15,936 bytes), the output object (up to 15,936 bytes), the 255-slot shard table
+  (6,120 bytes at 24 bytes a slot on a 64-bit host), and the code matrix (255 x 64
+  = 16,320 bytes) plus its inverse (64 x 64 = 4,096 bytes): 47,808 + 6,120 +
+  20,416 = 74,344 bytes. The matrix sizes come from the library's design, not from
+  a measurement. It is freed when `push` returns.

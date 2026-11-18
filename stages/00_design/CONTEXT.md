@@ -19,7 +19,8 @@ Turn the design draft into a threat model, a defaults table and a byte-exact wir
 | Path | Schema or format | Consumer |
 |---|---|---|
 | `docs/spec/` | Markdown, linted by `scripts/check_spec.py` | 01_scope, 02_build, model |
-| `stages/00_design/output/` | Markdown review verdicts | 03_verify |
+| `stages/00_design/output/` | Markdown: threat model and decisions record | 03_verify |
+| `stages/03_verify/output/` | Markdown review verdicts (a different session writes them) | 00_design, 03_verify |
 
 ## Verify
 Threat model names every trust boundary; spec lint passes; review verdict has no open break.
@@ -28,4 +29,4 @@ Threat model names every trust boundary; spec lint passes; review verdict has no
 Bobby approves the specification freeze. Until then no later stage treats the spec as frozen.
 
 ## Failure Behavior
-A failed review or false lemma is a finding against the specification and returns here; it is never patched downstream. Retry limit: one re-review per revision, then escalate to Bobby.
+A failed review or false lemma is a finding against the specification and returns here; it is never patched downstream. A failed review returns to the specification for a new revision and a re-review; three failed reviews in a row stop the stage for Bobby.
