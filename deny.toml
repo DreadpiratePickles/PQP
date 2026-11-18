@@ -19,6 +19,20 @@ allow = ["Unicode-3.0"]
 name = "libloading"
 allow = ["ISC"]
 
+# RUSTSEC-2026-0173: `proc-macro-error2` is unmaintained. It is a procedural-macro
+# helper reached only through libcrux-ml-kem =0.0.11's chain
+# libcrux-ml-kem -> libcrux-sha3 -> libcrux-intrinsics -> core-models -> hax-lib ->
+# hax-lib-macros -> proc-macro-error2. It runs at build time and is not linked into
+# any shipped binary. The advisory class is "unmaintained", not a vulnerability.
+# libcrux-ml-kem is the only maintained incremental ML-KEM library (specification
+# section 10.1). Re-check this ignore at every libcrux-ml-kem version change.
+# Ruled by the controlling session on 2026-11-18 on the owner's behalf. This ID
+# only; the advisory policy is unchanged for everything else.
+[advisories]
+ignore = [
+    { id = "RUSTSEC-2026-0173", reason = "build-time proc-macro helper of libcrux-ml-kem 0.0.11 (via hax-lib-macros); unmaintained, not a vulnerability; ruled 2026-11-18" },
+]
+
 # Unknown registries and git sources are refused: every dependency comes from
 # crates.io.
 [sources]
