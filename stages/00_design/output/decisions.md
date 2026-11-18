@@ -205,3 +205,7 @@ Deferred minor findings, for the whole-branch review to triage: `r7_budget.py` h
 Deferred minor findings for that review: add explicit empty values for `uploadpack.packObjectsHook` and `core.alternateRefsCommand` to the fetch, or assert a minimum git version; a helper that follows a symlink when restoring write bits in the clone; `BLOCKED.md`'s first line printed unfiltered; one docstring sentence about scratch-tree failures; the worker settings file denies only the Edit and Write tools and one spelling of `git push`.
 
 Found while trying plan Task 2 Step 8: the `claude` command line could not authenticate from the shell ("OAuth session expired"), so the budget flag is unproven and no loop can start until the owner signs it in again. Also open: how a headless worker session should be kept from the machine-wide methodology instructions and the wiki Stop hook. Both are in `stages/02_build/output/loop_setup.md`.
+
+## 2026-11-18: Execution paused until the usage reset
+
+Plan Task 2 moved the weekly usage meter from 91% to 93% (the first three tasks had not moved it). With 7% left until the reset on 2026-11-21, shared with the owner's other work, the executing session stopped after Task 2. Done and pushed: plan Tasks 2 (except Step 8), 3, 4 and 5. Next when usage allows: Task 8 (standard tier), then Tasks 1, 6 and 7 and the deep-tier review of the loop runner. The execution ledger is `.superpowers/sdd/2026-11-18-cairn-phase1-protocol-core/progress.md` in the working copy.
