@@ -22,6 +22,8 @@ pub enum AirtimeError {
     UnsupportedSpreadingFactor,
     UnsupportedBandwidth,
     UnsupportedCodingRate,
+    /// A duty cycle above 1,000,000 parts per million (more than 100%).
+    DutyCycleOutOfRange,
 }
 
 /// True when the symbol time `2^sf / bw` is 16 ms or more.
@@ -56,12 +58,15 @@ pub fn time_on_air_us(p: &LoraParams, phy_payload_len: u8) -> Result<u64, Airtim
 }
 
 /// Packets per hour allowed by a duty cycle given in parts per million, rounded down.
-/// Saturates at `u32::MAX`.
+/// Saturates at `u32::MAX`. A duty cycle above 1,000,000 ppm is an error.
 pub fn packets_per_hour(
     p: &LoraParams,
     phy_payload_len: u8,
     duty_cycle_ppm: u32,
 ) -> Result<u32, AirtimeError> {
+    if duty_cycle_ppm > 1_000_000 {
+        return Err(AirtimeError::DutyCycleOutOfRange);
+    }
     let toa = time_on_air_us(p, phy_payload_len)?;
     let count = (3_600 * u64::from(duty_cycle_ppm))
         .checked_div(toa)
