@@ -1,4 +1,4 @@
-.PHONY: verify model model-roles
+.PHONY: verify model model-roles push-check
 
 # Gate for every task. Every cargo line uses --locked, so a stale Cargo.lock
 # fails instead of being rewritten. The bare-metal line builds the whole
@@ -37,3 +37,9 @@ MODEL_ROLES_TIMEOUT_S ?= 10800
 model-roles:
 	@command -v "$(PROVERIF)" >/dev/null 2>&1 || { echo "model-roles: ProVerif not found ('$(PROVERIF)'); see model/README.md"; exit 1; }
 	python3.11 scripts/check_model.py run --proverif "$(PROVERIF)" --timeout-s $(MODEL_ROLES_TIMEOUT_S) --log target/model/roles/run.log --results model/results_roles.txt model/expected_roles.json $(ROLE_MODELS)
+
+# Gate for every push: `make push-check && git push ...`. The scan's own exit
+# status decides; never pipe it through another command (a pipe hid two
+# findings on 2026-11-18 and the push went out; both were false positives).
+push-check:
+	gitleaks detect --no-banner

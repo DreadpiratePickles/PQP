@@ -144,3 +144,9 @@ Taken by the planning session on the owner's behalf; each is cheap to reverse.
 ## 2026-11-18: Phase 0 merged; revision 5 ratified
 
 Pull request 1 ("Phase 0: foundations") was merged to `main` of the private repository on 2026-11-18 (04:53 UTC) as commit `57d1bd5`; its tree equals branch `phase0-foundations` at `5194bc1`. The controlling session records that the owner approved the pull request and that the merge is his approval of specification revision 5 (SHA-256 `7dabdba89f5b9027a43c025f38df182abec2756a2fbcef8e68c3397ef007a5d9`), which closes item 3 of "Recorded after the final review". The planning session verified the merge from the repository (`git merge-base --is-ancestor`, `gh pr view 1`); it did not witness the approval.
+
+## 2026-11-18: A push that the secret scan did not gate
+
+The planning session's first push of `phase1-core` ran as `gitleaks detect | tail && git push`. The scan reported two findings and exited 1, but the pipe replaced its exit status with `tail`'s, so the push went out. Both findings were then read and are false positives: a Rust `use` line naming an algorithm constant (`spikes/frodo-nostd/cand_crypto-pq/tests/kat_and_heap.rs:3`) and two crate names in a lock file (`spikes/incremental-mlkem/Cargo.lock:412`). No secret was pushed. This is the same failure as Phase 0's ruling 23 in a new form.
+
+What changed: `.gitleaksignore` lists the two findings by fingerprint with the reason for each; the Makefile has a `push-check` target that runs the scan alone, and a push is `make push-check && git push`, never a pipeline. The Phase 1 plan's Task 2 keeps the remaining work (anchoring the vector allowlist, documenting the rule in the README).
