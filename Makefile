@@ -7,9 +7,11 @@
 # `cargo deny --all-features` checks the optional dependency tree too.
 verify:
 	cargo fmt --all --check
+	cargo fmt --manifest-path conformance/Cargo.toml --check
 	cargo clippy --workspace --all-targets --locked -- -D warnings
 	cargo test --workspace --locked
 	cargo test -p cairn-primitives --features pairing-frodo --locked
+	cargo test --manifest-path conformance/Cargo.toml --locked --test spec_reader
 	cargo build --workspace --exclude cairn-sim --target riscv32imac-unknown-none-elf --locked
 	cargo deny --locked --all-features check licenses advisories bans sources
 	cargo clippy -p cairn-primitives --all-targets --features pairing-frodo --locked -- -D warnings
@@ -47,10 +49,19 @@ model-roles:
 push-check:
 	gitleaks detect --no-banner
 
-# Loop oracle targets. Filled in by the plan tasks named here; until then they
-# fail on purpose so no loop can pass on a missing check.
-conformance conformance-done conformance-list:
-	@echo "not built yet: Phase 1 plan Task 8"; exit 1
+# Loop oracle targets (conformance/README.md). `make conformance` runs the whole
+# package, or one milestone's tests with MILESTONE=<m>; the exit status is
+# cargo's. `conformance-done` runs the reader's tests and every checklist unit
+# marked done, by exact name. `conformance-list MILESTONE=<m>` classifies each
+# unit of a milestone. Milestone tests stay out of `verify` on purpose.
+conformance:
+	cargo test --manifest-path conformance/Cargo.toml --locked $(if $(MILESTONE),--test $(MILESTONE))
+
+conformance-done:
+	python3.11 scripts/conformance_done.py
+
+conformance-list:
+	python3.11 scripts/conformance_done.py --list "$(MILESTONE)"
 
 accept-smoke accept:
 	@echo "not built yet: Phase 1 plan Task 17"; exit 1
