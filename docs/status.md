@@ -23,9 +23,18 @@ Plan: `docs/superpowers/plans/2026-11-17-cairn-phase0-foundations.md`. Roadmap: 
 
 No protocol code exists. Nothing has been on a radio. Nothing has been audited. The model's results are bounded as `model/README.md` says. Nothing in the specification is implemented, measured or proven.
 
-## Phase 1 (branch `phase1-core`): planned, not started
+## Phase 1 (branch `phase1-core`): planned; first slice done, no protocol code yet
 
-Plan: `docs/superpowers/plans/2026-11-18-cairn-phase1-protocol-core.md` (20 tasks). No Phase 1 code exists; the only code added on this branch is two throwaway spike crates under `spikes/`, outside the workspace.
+Plan: `docs/superpowers/plans/2026-11-18-cairn-phase1-protocol-core.md` (20 tasks). No protocol code exists. Besides two throwaway spike crates under `spikes/` (outside the workspace), this branch holds the first three plan tasks, which fix items carried from the Phase 0 review:
+
+| Plan task | State on 2026-11-18 |
+|---|---|
+| 3 Scripts and gate fixes | Complete: lint fixes (an H1 now ends a section; a dash-only table row is kept), model results copied only on MATCH, `scripts/r7_budget.py` recomputing the section 10.5 table, a bare-metal dependency check, clippy over the FrodoKEM feature. Reviewed at the standard tier, one fix round. |
+| 4 `cairn-airtime` and `cairn-sim` fixes | Complete: duty cycle above 1,000,000 ppm rejected, an airtime sweep, `Channel::try_new` and `send_checked`, burst models at 20% and 40% loss. Reviewed at the standard tier. |
+| 5 `cairn-chunk` fixes | Complete: `Chunker::chunk_at`, `ChunkError::Internal`, exact version pins. The reassembler deliberately keeps no decoder between rebuilds (memory bound). Reviewed at the standard tier, two fix rounds. |
+| 0 to 2, 6 to 19 | Not started. Tasks 1, 2, 6, 7 and 8 wait for the weekly usage limit to reset on 2026-11-21. |
+
+`make verify` exits 0 at commit `611a48b`. The deep-tier review of Tasks 3 to 5 is part of the Phase 1 whole-branch review (plan Task 19). The execution ledger is `.superpowers/sdd/2026-11-18-cairn-phase1-protocol-core/progress.md` (git-ignored, in the working copy).
 
 | Gate from Phase 0 | State on 2026-11-18 |
 |---|---|

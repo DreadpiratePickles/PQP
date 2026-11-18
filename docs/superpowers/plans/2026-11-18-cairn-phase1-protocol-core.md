@@ -160,12 +160,12 @@ Single pass with a human gate: an author (deep tier), a separate reviewer (deep 
 - Modify: `scripts/check_spec.py`, `scripts/check_model.py`, `Makefile`, `research_notes/Quantum safe LoRa messaging/lora_constraints.md` (line 49 only)
 - Create: `scripts/r7_budget.py`, `scripts/tests/test_r7_budget.py`; new test files beside the existing ones in `scripts/tests/`
 
-- [ ] **Step 1 (T2a): specification lint.** New tests in `scripts/tests/test_check_spec_phase1.py`: regression tests `test_backticked_label_is_found`, `test_r01_is_not_r1` and `test_heading_without_space_before_section_sign` (cases that had no test), and two for defects the final review listed: `test_h1_after_section_15_ends_section_15` (today a later H1 stays inside §15 and inherits its exemptions) and `test_dash_only_data_row_is_kept` (today a dash-only row in a table body is dropped as if it were the separator). Make them pass without changing an existing test. (Corrected 2026-11-18: the first wording of this step took the two defects for the wanted behaviour.)
-- [ ] **Step 2 (T3): model results.** New tests: `test_results_written_only_on_match` (a mismatching run leaves `model/results.txt` untouched and writes `target/model/results.txt`), `test_plain_boolean_expected_is_rejected`. Change `run` accordingly and remove the plain-boolean path from `compare()`.
-- [ ] **Step 3: `scripts/r7_budget.py`.** `python3.11 scripts/r7_budget.py docs/spec/cairn-wire-v0.3.md` recomputes the §10.5 table from the §10.5 formula with `math.comb`, taking object sizes from the §10.2 frame totals and P from §12, compares every cell with the table in the file, prints one line per profile and exits 1 on any difference. Tests: `test_table_matches_formula_for_every_profile`, `test_changed_cell_is_reported` (fixture with one altered budget).
-- [ ] **Step 4: gate lines.** Add to `verify`: `python3.11 scripts/r7_budget.py docs/spec/cairn-wire-v0.3.md`; `cargo clippy -p cairn-primitives --all-targets --features pairing-frodo --locked -- -D warnings` (Minor 7; drop this line if D2 removes the feature); a check that the bare-metal dependency graph contains no `frodo` crate (`cargo tree --target riscv32imac-unknown-none-elf -e normal,build --workspace --exclude cairn-sim` piped to a `python3.11` one-file checker, never `grep` in a shell pipeline whose exit status is lost).
-- [ ] **Step 5 (Minor 12):** replace the absolute scratch path with a relative description.
-- [ ] **Step 6:** `make verify` exits 0. Commit.
+- [x] **Step 1 (T2a): specification lint.** New tests in `scripts/tests/test_check_spec_phase1.py`: regression tests `test_backticked_label_is_found`, `test_r01_is_not_r1` and `test_heading_without_space_before_section_sign` (cases that had no test), and two for defects the final review listed: `test_h1_after_section_15_ends_section_15` (today a later H1 stays inside §15 and inherits its exemptions) and `test_dash_only_data_row_is_kept` (today a dash-only row in a table body is dropped as if it were the separator). Make them pass without changing an existing test. (Corrected 2026-11-18: the first wording of this step took the two defects for the wanted behaviour.)
+- [x] **Step 2 (T3): model results.** New tests: `test_results_written_only_on_match` (a mismatching run leaves `model/results.txt` untouched and writes `target/model/results.txt`), `test_plain_boolean_expected_is_rejected`. Change `run` accordingly and remove the plain-boolean path from `compare()`.
+- [x] **Step 3: `scripts/r7_budget.py`.** `python3.11 scripts/r7_budget.py docs/spec/cairn-wire-v0.3.md` recomputes the §10.5 table from the §10.5 formula with `math.comb`, taking object sizes from the §10.2 frame totals and P from §12, compares every cell with the table in the file, prints one line per profile and exits 1 on any difference. Tests: `test_table_matches_formula_for_every_profile`, `test_changed_cell_is_reported` (fixture with one altered budget).
+- [x] **Step 4: gate lines.** Add to `verify`: `python3.11 scripts/r7_budget.py docs/spec/cairn-wire-v0.3.md`; `cargo clippy -p cairn-primitives --all-targets --features pairing-frodo --locked -- -D warnings` (Minor 7; drop this line if D2 removes the feature); a check that the bare-metal dependency graph contains no `frodo` crate (`cargo tree --target riscv32imac-unknown-none-elf -e normal,build --workspace --exclude cairn-sim` piped to a `python3.11` one-file checker, never `grep` in a shell pipeline whose exit status is lost).
+- [x] **Step 5 (Minor 12):** replace the absolute scratch path with a relative description.
+- [x] **Step 6:** `make verify` exits 0. Commit.
 
 ### Task 4: `cairn-airtime` and `cairn-sim` fixes
 
@@ -177,10 +177,10 @@ Single pass with a human gate: an author (deep tier), a separate reviewer (deep 
 - Produces: `Channel::try_new(config: ChannelConfig) -> Result<Channel, ConfigError>` (rejects any ppm field above 1,000,000); `Channel::send_checked(&mut self, frame: Vec<u8>) -> Result<(), Oversize>` (an oversize frame is refused, not counted as lost); `pub const BURSTY_20: LossModel` and `BURSTY_40: LossModel`, Gilbert-Elliott with a mean lost run of 4 frames like `BURSTY_16` and stationary loss of 20% and 40% (this plan's arithmetic: `good_to_bad_ppm` 62,500 and 166,667 with `bad_to_good_ppm` 250,000).
 - Decision of this plan: the Reticulum, fast-link and QR profiles are simulated with `radio: None` (no PHY limit, no airtime). Reticulum fragments at its own link layer, so its airtime is out of scope in Phase 1; `crates/cairn-sim/README.md` and `decisions.md` say so.
 
-- [ ] **Step 1: failing tests.** `sweep.rs`: `every_valid_setting_is_ok` (all valid sf, bw, cr, header and CRC flags, lengths 0 to 255), `crc_off_and_implicit_header_match_formula`, `duty_cycle_above_one_million_ppm_is_rejected`. `phase1.rs`: `try_new_rejects_ppm_above_one_million`, `send_checked_refuses_oversize`, `reorder_bound_holds_for_32_seeds_with_loss`, `loss_rate_within_tolerance_for_32_seeds` (20% and 40%, independent and the two new burst models), `bursty_models_have_mean_run_of_four`.
-- [ ] **Step 2: run** `cargo test -p cairn-airtime -p cairn-sim --locked`; expected: compile errors for the missing items.
-- [ ] **Step 3: implement.** Add the new functions beside `new` and `send`; pin `rand_chacha` and the dev-dependencies exactly.
-- [ ] **Step 4:** `make verify` exits 0. Commit.
+- [x] **Step 1: failing tests.** `sweep.rs`: `every_valid_setting_is_ok` (all valid sf, bw, cr, header and CRC flags, lengths 0 to 255), `crc_off_and_implicit_header_match_formula`, `duty_cycle_above_one_million_ppm_is_rejected`. `phase1.rs`: `try_new_rejects_ppm_above_one_million`, `send_checked_refuses_oversize`, `reorder_bound_holds_for_32_seeds_with_loss`, `loss_rate_within_tolerance_for_32_seeds` (20% and 40%, independent and the two new burst models), `bursty_models_have_mean_run_of_four`.
+- [x] **Step 2: run** `cargo test -p cairn-airtime -p cairn-sim --locked`; expected: compile errors for the missing items.
+- [x] **Step 3: implement.** Add the new functions beside `new` and `send`; pin `rand_chacha` and the dev-dependencies exactly.
+- [x] **Step 4:** `make verify` exits 0. Commit.
 
 ### Task 5: `cairn-chunk` fixes
 
@@ -191,8 +191,10 @@ Single pass with a human gate: an author (deep tier), a separate reviewer (deep 
 **Interfaces:**
 - Produces: `ChunkError::Internal` (rebuild failure, T6); `Chunker::chunk_at(&mut self, index: u8) -> Result<Vec<u8>, ChunkError>` (any index the §11 header allows, deterministic, so emission can restart at index 0 as §10.5 says; resolves Minors 3 and 5 without touching `next_chunk`).
 
-- [ ] **Step 1: failing tests:** `chunk_at_matches_next_chunk_for_every_index`, `chunk_at_after_last_index_restarts_identically`, `chunk_at_invalid_index_is_error`, `rebuild_failure_is_internal_not_inconsistent_header`, `header_property_test_reaches_validation` (at least half of generated headers pass validation).
-- [ ] **Step 2: run; expected** compile errors. **Step 3: implement**, caching the code matrix per `k` and moving payloads instead of cloning. **Step 4:** `make verify` exits 0. Commit.
+- [x] **Step 1: failing tests:** `chunk_at_matches_next_chunk_for_every_index`, `chunk_at_after_last_index_restarts_identically`, `chunk_at_invalid_index_is_error`, `rebuild_failure_is_internal_not_inconsistent_header`, `header_property_test_reaches_validation` (at least half of generated headers pass validation).
+- [x] **Step 2: run; expected** compile errors. **Step 3: implement**, caching the code matrix per `k` and moving payloads instead of cloning. **Step 4:** `make verify` exits 0. Commit.
+
+Done 2026-11-18 (commits `e498166`, `480a739`, `611a48b`). One change from this step's wording, by ruling: the reassembler does not keep a decoder between rebuilds, because the erasure library's instance holds an internal cache of up to 254 decode matrices and keeping it broke the crate's stated memory bound; the chunker keeps its parity shards.
 
 ### Task 6: Primitives for Phase 1
 
