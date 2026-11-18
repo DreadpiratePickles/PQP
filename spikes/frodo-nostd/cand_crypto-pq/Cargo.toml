@@ -1,0 +1,12 @@
+[package]
+name = "cand_crypto_pq"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+publish = false
+[workspace]
+[dependencies]
+crypto-pq = { version = "=1.0.1", default-features = false, features = ["frodokem", "hazmat"] }
+[dev-dependencies]
+serde_json = "=1.0.145"
+hex = "=0.4.3"

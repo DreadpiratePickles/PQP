@@ -336,7 +336,8 @@ These are stated weakenings. Each one narrows what a "true" means.
   one-off role-mixed runs listed above (P2a, P3 optical with attacker
   devices, P3 sas, and the unfinished P2b) have no committed log or results
   line; they are the implementer's report, not evidence, until they are
-  re-run and recorded.
+  re-run and recorded. (Re-run and recorded on 2026-11-18: see "Role-mixed
+  runs" below.)
 - The flight-4-loss run (I Failed, R Pending, never promoted) is in the
   model: R records Pending and may never be promoted, and P3 holds with no
   Done of I matching that run. The model's R sends nothing under a Pending
@@ -344,6 +345,48 @@ These are stated weakenings. Each one narrows what a "true" means.
   checked as a separate query.
 - §6.4 timeouts, the CANCEL and failure branches, and the controller message
   formats are not modelled: a failed check simply ends the role.
+
+### Role-mixed runs (2026-11-18)
+
+Four files repeat a single-orientation file with each honest device in both
+roles: `pairing_p2a_roles.pv`, `pairing_p2b_roles.pv`,
+`pairing_p3_optical_roles.pv` and `pairing_p3_sas_roles.pv`. Each differs from
+its counterpart (`pairing_p2a.pv` and so on) in one line, the `with_reverse`
+argument of the scenario process (`diff` shows nothing else); **no query was
+changed**, and `pairing_lib.pvl` is unchanged. They are not part of
+`make model` because of their run time; `make model-roles` runs them one after
+another with a budget of 10,800 s per file and writes
+`model/results_roles.txt`, checked against `model/expected_roles.json`.
+
+The recorded run: commit `5194bc1` plus the four new files, started
+2026-11-18 04:53 UTC, ProVerif 2.05, budget 10,800 s per file, the four files
+in parallel on an 8-core Mac (one `scripts/check_model.py run` per file; the
+logs were then combined and checked by `model/collect_roles.py`, which uses
+the checker's own functions). `model/roles_run_summary.log` holds each file's
+verification summary, its run time and the SHA-256 of its full log; the full
+logs (250 to 450 KB each) are under `target/model/roles/` and are not
+committed.
+
+| File | Queries | Result | Seconds |
+|---|---|---|---:|
+| `pairing_p2a_roles.pv` | P2a (I and R), X_reach_pairing | true, true; reachability false, false as expected | 630.5 |
+| `pairing_p3_optical_roles.pv` | P3 (two sub-queries), X_reach_pairing | true, true; false as expected | 717.4 |
+| `pairing_p3_sas_roles.pv` | P3 (two sub-queries), X_reach_pairing | true, true; false as expected | 568.5 |
+| `pairing_p2b_roles.pv` | P2b (I and R), X_reach_pairing | true, true; reachability false, false as expected | 1364.6 |
+
+The whole run took 23 minutes (04:53 to 05:16 UTC) and the checker's verdict
+against `model/expected_roles.json` is MATCH. P2b, which an earlier one-off
+run had left unfinished after 1,500 s with five files in parallel, finished
+in 1,364.6 s with four.
+
+What this adds and what it does not. P2a, P2b and P3 (optical and sas) now
+hold with each honest device in both roles, on a committed record. As the library
+comment says, attempts with attacker devices are in the first orientation
+only: `pairing_p3_optical_roles.pv` has attacker-device attempts with A as
+initiator and B as responder, and reversed attempts between the honest devices
+only. `pairing_p3_sas_roles.pv` still has no attempts against attacker devices
+(the bound stated above for `pairing_p3_sas.pv` is unchanged). P1 and P2c were
+already role-mixed inside `make model`.
 
 ### Message layer (`messages.pv`)
 

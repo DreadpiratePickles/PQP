@@ -46,7 +46,7 @@ Total PHY bytes in packet (255 = maximum; 100; 50); Meshtastic presets use the C
 | Long Moderate (11/125/4:8, LDRO assumed on) | 7934.0 ms | 3477.5 ms | 2035.7 ms | 336 |
 | MeshCore US preset (7/62.5/4:5) | 815.6 ms | 365.1 ms | 211.5 ms | 2 734 |
 
-Script: `/private/tmp/claude-501/-Users-builder--claude-spares-spare-OSVPW7/abe6a0a8-1669-4146-a65b-860d089e80c4/scratchpad/toa.py` (run with `python3 -I`). Long Moderate with LDRO off would be 6623.2 ms; which setting Meshtastic uses was not verified.
+Script: `toa.py` in a scratch folder outside the repository (run with `python3 -I`). Long Moderate with LDRO off would be 6623.2 ms; which setting Meshtastic uses was not verified.
 
 ### Inferences
 - A 1 KB key transfer is not meaningfully different from many small packets: every extra byte costs about 8.5 ms at Long Fast (2156.5 ms / 255 B) and 0.8 ms at Short Fast.

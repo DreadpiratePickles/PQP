@@ -36,9 +36,9 @@ the 255 chunks rebuild the object.
 
 ## Dependencies
 
-- `reed-solomon-erasure` 6.0.0 (MIT): the GF(2^8) Reed-Solomon encoder and decoder.
+- `reed-solomon-erasure` =6.0.0 (MIT): the GF(2^8) Reed-Solomon encoder and decoder.
 - Dev only: `cairn-sim` (seeded lossy channel for the completion tests) and
-  `proptest` (property tests).
+  `proptest` =1.12.0 (property tests).
 
 ## Memory bound
 
@@ -49,6 +49,27 @@ make room: a chunk for a new object when `max_objects` are in progress is
 `BufferFull` (so `max_objects` of 0 refuses everything). It remembers the last 16
 completed object ids, and a chunk for one of them returns `Ok(None)`. Rebuilding
 allocates a table of 255 shard slots, transient.
+
+`Chunker::chunk_at(index)` returns the chunk for any index the header allows (0 to
+254, data then parity) and is deterministic: the same index gives the same bytes
+however often `next_chunk` was called, so a sender can restart emission at index 0
+(specification section 10.5). It does not move the `next_chunk` position; index
+255 is `BadHeader`. The chunker computes all parity shards once, on the first parity
+request, with an encoder it builds for that call and then drops; it keeps the parity
+shards, not the encoder, for the life of that `Chunker`. The reassembler keeps no
+`ReedSolomon` instance between `push` calls: it builds one for each rebuild and
+drops it when the rebuild returns. The library caches one decode matrix per
+distinct erasure pattern, up to 254 of them (about 1 MB at k = 64), for the life of
+an instance; a long-lived instance would break the memory bound below under hostile
+chunk patterns. Rebuilding moves the held payloads instead of cloning them.
+
+The rebuild-failure case (`ChunkError::Internal` from a rebuild) is covered by the
+unit test `rebuild_failure_is_internal_not_inconsistent_header` in `src/lib.rs`,
+because it is not reachable through the public API.
+
+`ChunkError::Internal` means the erasure code failed on input that passed every
+check (a bug or a broken dependency); it is never a verdict on the sender's
+chunks. A failed rebuild reports it and the object is dropped.
 
 The chunker keeps a padded copy of the object and computes all parity shards the
 first time a parity chunk is requested (at most 255 * 249 bytes).

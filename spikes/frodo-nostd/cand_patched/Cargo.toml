@@ -1,0 +1,13 @@
+[package]
+name = "cand_patched"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+publish = false
+[workspace]
+[dependencies]
+frodo-kem-rs = { path = "../frodo-kem-rs-patched", default-features = false, features = ["frodo1344shake"] }
+[dev-dependencies]
+serde_json = "=1.0.145"
+hex = "=0.4.3"
+rand_core = "=0.10.1"

@@ -54,6 +54,35 @@ pub const BURSTY_16: LossModel = LossModel::GilbertElliott {
     loss_bad_ppm: 1_000_000,
 };
 
+/// Mean loss 1/5 and mean lost run of 4 frames. Stationary loss is
+/// g / (g + b) with g = `good_to_bad_ppm` = 62_500 and b = `bad_to_good_ppm` =
+/// 250_000: 62_500 / 312_500 = 0.2.
+pub const BURSTY_20: LossModel = LossModel::GilbertElliott {
+    good_to_bad_ppm: 62_500,
+    bad_to_good_ppm: 250_000,
+    loss_good_ppm: 0,
+    loss_bad_ppm: 1_000_000,
+};
+
+/// Mean loss 2/5 and mean lost run of 4 frames. Stationary loss is g / (g + b)
+/// with g = 166_667 and b = 250_000: 166_667 / 416_667 = 0.4 (to 6 digits).
+pub const BURSTY_40: LossModel = LossModel::GilbertElliott {
+    good_to_bad_ppm: 166_667,
+    bad_to_good_ppm: 250_000,
+    loss_good_ppm: 0,
+    loss_bad_ppm: 1_000_000,
+};
+
+/// A configuration field in parts per million is above 1,000,000.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigError {
+    PpmOutOfRange,
+}
+
+/// The frame does not fit in 255 PHY bytes, or the radio parameters are invalid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Oversize;
+
 #[derive(Debug, Clone, Copy)]
 pub struct ChannelConfig {
     pub loss: LossModel,
@@ -103,6 +132,29 @@ impl Channel {
         }
     }
 
+    /// Like [`Channel::new`], but rejects any ppm field above 1,000,000.
+    pub fn try_new(config: ChannelConfig) -> Result<Self, ConfigError> {
+        let loss_ppms = match config.loss {
+            LossModel::Independent { loss_ppm } => [loss_ppm, 0, 0, 0],
+            LossModel::GilbertElliott {
+                good_to_bad_ppm,
+                bad_to_good_ppm,
+                loss_good_ppm,
+                loss_bad_ppm,
+            } => [
+                good_to_bad_ppm,
+                bad_to_good_ppm,
+                loss_good_ppm,
+                loss_bad_ppm,
+            ],
+        };
+        let all_ppm = loss_ppms.iter().chain([&config.duplicate_ppm]);
+        if all_ppm.into_iter().any(|&ppm| u64::from(ppm) > PPM) {
+            return Err(ConfigError::PpmOutOfRange);
+        }
+        Ok(Self::new(config))
+    }
+
     fn chance(rng: &mut ChaCha8Rng, ppm: u32) -> bool {
         rng.next_u64() % PPM < u64::from(ppm)
     }
@@ -132,6 +184,31 @@ impl Channel {
                 Self::chance(&mut self.loss_rng, loss_ppm)
             }
         }
+    }
+
+    /// Airtime of a frame in microseconds; 0 without a radio. `None` when the frame
+    /// cannot be sent at all.
+    fn airtime_of(&self, frame_len: usize) -> Option<u64> {
+        let Some((params, header_len)) = self.config.radio else {
+            return Some(0);
+        };
+        let phy_len = usize::from(header_len) + frame_len;
+        u8::try_from(phy_len)
+            .ok()
+            .filter(|&len| usize::from(len) <= MAX_PHY_PAYLOAD)
+            .and_then(|len| time_on_air_us(&params, len).ok())
+    }
+
+    /// Like [`Channel::send`], but a frame that does not fit is refused: it is not
+    /// counted as sent or lost, draws no random numbers and is never delivered. It
+    /// is counted by [`Channel::oversize`].
+    pub fn send_checked(&mut self, frame: Vec<u8>) -> Result<(), Oversize> {
+        if self.airtime_of(frame.len()).is_none() {
+            self.oversize += 1;
+            return Err(Oversize);
+        }
+        self.send(frame);
+        Ok(())
     }
 
     /// Charges airtime. Returns false when the frame cannot be sent at all.

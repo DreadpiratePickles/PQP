@@ -10,4 +10,4 @@ workspace = true
 
 [dependencies]
 cairn-airtime = { path = "../cairn-airtime", version = "=0.0.0" }
-rand_chacha = "0.10.0"
+rand_chacha = "=0.10.0"

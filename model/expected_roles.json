@@ -1,0 +1,6 @@
+{
+  "P2a": {"expect": true, "count": {"pairing_p2a_roles.pv": 2}},
+  "P2b": {"expect": true, "count": {"pairing_p2b_roles.pv": 2}},
+  "P3": {"expect": true, "count": {"pairing_p3_optical_roles.pv": 2, "pairing_p3_sas_roles.pv": 2}},
+  "X_reach_pairing": {"expect": false, "count": {"pairing_p2a_roles.pv": 2, "pairing_p2b_roles.pv": 2, "pairing_p3_optical_roles.pv": 1, "pairing_p3_sas_roles.pv": 1}}
+}

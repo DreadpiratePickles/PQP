@@ -1,0 +1,14 @@
+--- /Users/builder/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/frodo-kem-0.1.0/Cargo.toml	2006-07-23 21:21:28
++++ frodo-kem-patched/Cargo.toml	2026-11-18 00:00:06
+@@ -143,9 +143,11 @@
+ 
+ [dependencies.subtle]
+ version = "2.6"
++default-features = false
+ 
+ [dependencies.thiserror]
+ version = "2.0"
++default-features = false
+ 
+ [dependencies.zeroize]
+ version = "1"

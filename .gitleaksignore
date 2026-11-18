@@ -1,0 +1,6 @@
+# Findings of the secret scan that were read and judged not to be secrets.
+# One fingerprint per line (commit:file:rule:line), each with the reason above it.
+# 2026-11-18: a Rust `use` line naming an algorithm constant (identifiers, no value).
+cd9f7c9712450de0e3dcd38201556afce1a118f1:spikes/frodo-nostd/cand_crypto-pq/tests/kat_and_heap.rs:generic-api-key:3
+# 2026-11-18: two crate names in a Cargo.lock dependency list.
+cd9f7c9712450de0e3dcd38201556afce1a118f1:spikes/incremental-mlkem/Cargo.lock:generic-api-key:412

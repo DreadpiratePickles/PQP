@@ -1,0 +1,51 @@
+# Protected paths for the build-down loop (one glob per line; ** crosses /).
+# The runner treats every path outside the config's mutable_globs as protected
+# anyway; this list is the explicit second statement of that rule, and the
+# runner also protects every existing test file (config test_globs).
+# A protected-glob match is a violation even if a mutable glob also matches.
+# Narrow on purpose: the worker's own stages/02_build/loop/<M>/progress.md is mutable.
+docs/**
+model/**
+stages/*/CONTEXT.md
+stages/*/output/**
+stages/02_build/loop/config.json
+stages/02_build/loop/protected_paths.txt
+stages/02_build/loop/worker_prompt.md
+stages/02_build/loop/worker_settings.json
+stages/02_build/loop/*/checklist.json
+stages/02_build/loop/*/results.tsv
+stages/02_build/loop/*/run_state.json
+stages/02_build/loop/*/evidence/**
+scripts/**
+conformance/**
+spikes/**
+vendor/**
+research_notes/**
+reports/**
+**/tests/vectors/**
+**/Cargo.toml
+**/Cargo.lock
+Cargo.toml
+Cargo.lock
+Makefile
+deny.toml
+rust-toolchain.toml
+protected.sha256
+.gitleaks.toml
+.gitleaksignore
+.gitignore
+CLAUDE.md
+CONTEXT.md
+README.md
+LICENSE-APACHE
+LICENSE-MIT
+**/build.rs
+**/.cargo/**
+.cargo/**
+.github/**
+.claude/**
+# Phase 0 crates
+crates/cairn-airtime/**
+crates/cairn-chunk/**
+crates/cairn-primitives/**
+crates/cairn-sim/**
