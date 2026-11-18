@@ -57,3 +57,44 @@ pub fn load_vectors_strict(name: &str) -> Value {
     );
     serde_json::from_slice(&bytes).expect("vector file is JSON")
 }
+
+/// The sizes a specification section 2 Value cell states: the integers before the first
+/// ` bytes`, separated by `, `. Any other form panics naming the row and the cell; the
+/// same rule as `suite_sizes` in `conformance/src/spec.rs`.
+pub fn parse_value_cell_sizes(label: &str, cell: &str) -> Vec<usize> {
+    let cell = cell.trim();
+    let (list, _) = cell
+        .split_once(" bytes")
+        .unwrap_or_else(|| panic!("section 2 row {label:?}: value cell has no ` bytes`: {cell:?}"));
+    list.split(", ")
+        .map(|n| {
+            if (1..=9).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()) {
+                n.parse().expect("1 to 9 digits")
+            } else {
+                panic!("section 2 row {label:?}: token {n:?} is not a size in value cell {cell:?}")
+            }
+        })
+        .collect()
+}
+
+/// Sizes in the Value cell of the one section 2 row whose line starts with `| {label}`.
+pub fn spec_row_numbers(label: &str) -> Vec<usize> {
+    let spec = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/spec/cairn-wire-v0.3.md"
+    ))
+    .expect("specification readable");
+    let prefix = format!("| {label}");
+    let rows: Vec<&str> = spec.lines().filter(|l| l.starts_with(&prefix)).collect();
+    if rows.len() != 1 {
+        panic!(
+            "expected exactly one row starting with {prefix:?}, found {}",
+            rows.len()
+        );
+    }
+    let cell = rows[0]
+        .split('|')
+        .nth(2)
+        .unwrap_or_else(|| panic!("section 2 row {label:?} has no value cell"));
+    parse_value_cell_sizes(label, cell)
+}

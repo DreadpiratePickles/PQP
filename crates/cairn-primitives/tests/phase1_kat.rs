@@ -10,7 +10,7 @@ use cairn_primitives::mlkem768_inc as inc;
 use cairn_primitives::{
     aead, hash, mlkem1024, mlkem768, sig, xwing, Entropy, PrimError, SecretBytes,
 };
-use phase1_support::{arr, load_vectors_strict, unhex};
+use phase1_support::{arr, load_vectors_strict, spec_row_numbers, unhex};
 use serde_json::Value;
 
 /// Entropy that replays fixed bytes.
@@ -63,25 +63,6 @@ fn header_of(ek: &[u8]) -> ([u8; inc::HEADER_LEN], [u8; inc::EK_VECTOR_LEN]) {
     header[..32].copy_from_slice(rho);
     header[32..].copy_from_slice(&hash::sha3_256(&[ek]));
     (header, vector.try_into().expect("1152 bytes"))
-}
-
-/// Numbers in the first spec section 2 row whose first cell starts with `label`.
-fn spec_row_numbers(label: &str) -> Vec<usize> {
-    let spec = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../docs/spec/cairn-wire-v0.3.md"
-    ))
-    .expect("specification readable");
-    let row = spec
-        .lines()
-        .find(|l| l.starts_with(&format!("| {label}")))
-        .unwrap_or_else(|| panic!("no section 2 row starting with {label:?}"));
-    let value_cell = row.split('|').nth(2).expect("value cell");
-    value_cell
-        .split(|c: char| !c.is_ascii_digit())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.parse().expect("number"))
-        .collect()
 }
 
 // ---------------------------------------------------------------- mlkem768_inc
@@ -776,4 +757,24 @@ fn try_seal_error_is_not_empty_output() {
         let sealed = aead::try_seal(&key, &[1u8; 12], b"aad", &vec![9u8; len]).expect("seal");
         assert_eq!(sealed.len(), len + aead::TAG_LEN);
     }
+}
+
+// ------------------------------------------------------ specification row parser
+
+#[test]
+fn spec_row_ignores_numbers_after_bytes() {
+    // The real row's cell continues after ` bytes` with "SHA3-256", "FIPS 203", "10.2", "6".
+    assert_eq!(spec_row_numbers("Braid header"), [64]);
+}
+
+#[test]
+#[should_panic(expected = "has no ` bytes`")]
+fn spec_cell_without_bytes_panics() {
+    phase1_support::parse_value_cell_sizes("synthetic", " 64, 32 and more ");
+}
+
+#[test]
+#[should_panic(expected = "is not a size")]
+fn spec_cell_with_non_numeric_token_panics() {
+    phase1_support::parse_value_cell_sizes("synthetic", " 64, SHA3-256 bytes ");
 }
