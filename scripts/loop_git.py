@@ -106,6 +106,31 @@ class GitOps:
         except OSError as error:
             raise Stop(f"git: cannot delete clone {clone}: {error}") from None
 
+    @staticmethod
+    def clone_problem(clone: pathlib.Path) -> str | None:
+        """Why the clone path cannot be fetched from (missing, a symbolic link, not a
+        directory), or None. A link is never followed: the worker owns what it points to."""
+        if os.path.islink(clone):
+            return "the clone is a symbolic link"
+        if not os.path.lexists(clone):
+            return "the clone is missing"
+        if not os.path.isdir(clone):
+            return "the clone is not a directory"
+        return None
+
+    def discard_unusable_clone(self, clone: pathlib.Path) -> None:
+        """Remove a clone path that is a link or a plain file (never a directory, never
+        followed), but only the configured clone or baseline clone path."""
+        cfg = self.cfg
+        allowed = {os.path.normpath(cfg.loop_clone), os.path.normpath(str(cfg.loop_clone) + "-baseline")}
+        if os.path.normpath(clone) not in allowed:
+            raise Stop(f"git: refusing to delete {clone}: it is not the configured clone path")
+        if os.path.islink(clone) or (os.path.lexists(clone) and not os.path.isdir(clone)):
+            try:
+                os.unlink(clone)
+            except OSError as error:
+                raise Stop(f"git: cannot delete clone {clone}: {error}") from None
+
     def prepare_clone(self, clone: pathlib.Path, branch: str, sha: str) -> None:
         """A fresh clone at `sha` on a new branch. Runs before the worker starts, so
         the clone is still the runner's own. A failure is a GitFailure."""
