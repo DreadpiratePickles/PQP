@@ -1,0 +1,29 @@
+{
+  "permissions": {
+    "deny": [
+      "Edit(docs/**)",
+      "Write(docs/**)",
+      "Edit(scripts/**)",
+      "Write(scripts/**)",
+      "Edit(conformance/**)",
+      "Write(conformance/**)",
+      "Edit(model/**)",
+      "Write(model/**)",
+      "Edit(stages/00_design/**)",
+      "Write(stages/00_design/**)",
+      "Edit(Makefile)",
+      "Write(Makefile)",
+      "Edit(deny.toml)",
+      "Write(deny.toml)",
+      "Edit(protected.sha256)",
+      "Write(protected.sha256)",
+      "Edit(**/Cargo.toml)",
+      "Write(**/Cargo.toml)",
+      "Edit(**/tests/vectors/**)",
+      "Write(**/tests/vectors/**)",
+      "Bash(git push:*)",
+      "WebFetch",
+      "WebSearch"
+    ]
+  }
+}
