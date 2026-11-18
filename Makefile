@@ -1,15 +1,18 @@
 .PHONY: verify model
 
-# Gate for every task. Packages not yet created are added to the bare-metal
-# line by the task that creates them. Task 2 adds the two python lines.
+# Gate for every task. Every cargo line uses --locked, so a stale Cargo.lock
+# fails instead of being rewritten. The bare-metal line builds the whole
+# workspace except the host-only simulator, so a new crate is covered by
+# default (the pairing-frodo feature stays off there: it needs std).
+# `cargo deny --all-features` checks the optional dependency tree too.
 verify:
 	cargo fmt --all --check
-	cargo clippy --workspace --all-targets -- -D warnings
-	cargo test --workspace
-	cargo test -p cairn-primitives --features pairing-frodo
-	cargo build -p cairn-airtime -p cairn-chunk -p cairn-primitives --target riscv32imac-unknown-none-elf
-	cargo deny check licenses advisories
-	python3.11 -m unittest discover -s scripts/tests -v
+	cargo clippy --workspace --all-targets --locked -- -D warnings
+	cargo test --workspace --locked
+	cargo test -p cairn-primitives --features pairing-frodo --locked
+	cargo build --workspace --exclude cairn-sim --target riscv32imac-unknown-none-elf --locked
+	cargo deny --locked --all-features check licenses advisories bans sources
+	python3.11 scripts/run_py_tests.py
 	python3.11 scripts/check_spec.py docs/spec
 
 # Symbolic model (Task 3). Not part of `verify`, because ProVerif is not on

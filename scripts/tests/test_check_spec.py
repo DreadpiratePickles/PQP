@@ -89,6 +89,56 @@ class CheckSpecTests(unittest.TestCase):
         text = fixture("spec_good.md").replace("| counter | 4 |", "| counter | \u0664 |")
         self.assertIn("frame_sum", codes(text))
 
+    def test_message_frame_total_must_be_21(self):
+        found = check_spec.check(fixture("spec_r1_wrong_total.md"))
+        self.assertEqual([f.code for f in found], ["frame_r1"])  # the sum is consistent, the value is wrong
+
+    def test_message_frame_table_must_exist(self):
+        found = codes(fixture("spec_r1_no_message_table.md"))
+        self.assertEqual(found, ["frame_r1"])
+
+    def test_message_frame_with_no_total_line_is_r1_too(self):
+        text = fixture("spec_good.md").replace("Total: 21\n", "")
+        self.assertIn("frame_r1", codes(text))
+
+    def test_message_entry_frame_is_not_the_message_frame(self):
+        text = fixture("spec_good.md").replace(
+            "Total: 21\n", "Total: 21\n\n#### Frame: message entry\n\n| Field | Bytes |\n|---|---|\n| key | 32 |\n\nTotal: 32\n"
+        )
+        self.assertEqual(codes(text), [])
+
+    def test_uppercase_suffix_is_a_malformed_label_not_the_registered_one(self):
+        self.assertEqual(codes(fixture("spec_label_malformed_case.md")), ["label_malformed"])
+
+    def test_uppercase_label_is_malformed(self):
+        self.assertEqual(codes(fixture("spec_label_malformed_upper.md")), ["label_malformed"])
+
+    def test_label_followed_by_ordinary_punctuation_is_fine(self):
+        self.assertEqual(codes(fixture("spec_label_punctuation.md")), [])
+
+    def test_malformed_label_in_registry_is_flagged(self):
+        text = fixture("spec_good.md").replace("| cairn/v1/tag | tag key |", "| cairn/v1/tagX | tag key |")
+        self.assertIn("label_malformed", codes(text))
+
+    def test_bare_prefix_is_not_a_label(self):
+        text = fixture("spec_good.md").replace("Plain text.", "Pattern `^cairn/v1/[a-z0-9/_-]+$` and cairn/v1/ alone.")
+        self.assertEqual(codes(text), [])
+
+    def test_verified_by_placeholder_is_unverified(self):
+        self.assertEqual(codes(fixture("spec_verified_placeholder.md")), ["requirement_unverified"])
+
+    def test_every_listed_placeholder_is_unverified(self):
+        for cell in ["", "-", "--", "---", "n/a", "N/A", "none", "None", "TBD", "TODO", "?", "`n/a`", "**none**"]:
+            text = fixture("spec_good.md").replace("| R7 | test_r7 |", f"| R7 | {cell} |")
+            # TBD and TODO also trip the separate placeholder rule outside section 15.
+            self.assertIn("requirement_unverified", codes(text), repr(cell))
+            self.assertEqual(set(codes(text)) - {"placeholder"}, {"requirement_unverified"}, repr(cell))
+
+    def test_real_verified_by_text_is_not_a_placeholder(self):
+        for cell in ["test_r7", "Phase 1 test, n/a before that", "none of the above is a test"]:
+            text = fixture("spec_good.md").replace("| R7 | test_r7 |", f"| R7 | {cell} |")
+            self.assertEqual(codes(text), [], repr(cell))
+
 
 class MainTests(unittest.TestCase):
     def run_main(self, directory):

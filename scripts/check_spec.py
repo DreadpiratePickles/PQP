@@ -13,7 +13,17 @@ import re
 import sys
 from dataclasses import dataclass
 
-LABEL_RE = re.compile(r"cairn/v1/[a-z0-9/_-]+")
+LABEL_PREFIX = "cairn/v1/"
+# A label is read to its full extent: everything after the prefix up to
+# whitespace, a quote, a bracket or another delimiter. Trailing sentence
+# punctuation is not part of it. The extent is then checked against the label
+# alphabet, so `cairn/v1/msgV` is malformed rather than read as `cairn/v1/msg`.
+LABEL_TOKEN_RE = re.compile(r"cairn/v1/[^\s`\"'()\[\]{}<>,;|*\\]*", re.IGNORECASE)
+LABEL_TRAILING = ".:!?"
+LABEL_OK_RE = re.compile(r"cairn/v1/[a-z0-9/_-]+")
+MESSAGE_FRAME_RE = re.compile(r"^#{1,6}\s+Frame: message\s*$")
+MESSAGE_FRAME_TOTAL = 21
+PLACEHOLDER_CELL_RE = re.compile(r"^(?:[-\u2013\u2014]+|n/a|none|tbd|todo|\?)?$", re.IGNORECASE)
 SECTION_RE = re.compile(r"^##\s+§([0-9]{1,9})\b")
 H2_RE = re.compile(r"^##\s")
 HEADING_RE = re.compile(r"^#{1,6}\s")
@@ -117,6 +127,44 @@ def _check_frames(lines: list[str]) -> list[Finding]:
     return findings
 
 
+def _check_message_frame(lines: list[str]) -> list[Finding]:
+    """R1: the frame table headed exactly `Frame: message` totals 21 bytes."""
+    heads = [i for i, line in enumerate(lines) if MESSAGE_FRAME_RE.match(line)]
+    if not heads:
+        return [Finding(1, "frame_r1", "no 'Frame: message' table (R1 needs a 21-byte message frame)")]
+    findings: list[Finding] = []
+    for i in heads:
+        j = i + 1
+        while j < len(lines) and not _is_table_line(lines[j]) and not HEADING_RE.match(lines[j]):
+            j += 1
+        total = None
+        if j < len(lines) and _is_table_line(lines[j]):
+            _, after = _table_at(lines, j)
+            k = after
+            while k < len(lines) and not lines[k].strip():
+                k += 1
+            match = TOTAL_RE.match(lines[k]) if k < len(lines) else None
+            total = int(match.group(1)) if match else None
+        if total != MESSAGE_FRAME_TOTAL:
+            said = "no Total" if total is None else f"Total: {total}"
+            findings.append(Finding(i + 1, "frame_r1", f"'Frame: message' must have Total: {MESSAGE_FRAME_TOTAL}, found {said}"))
+    return findings
+
+
+def _labels(text: str) -> list[tuple[str, bool]]:
+    """Return (token, is_well_formed) for every label-like token in `text`.
+
+    A bare `cairn/v1/` with nothing after it (a pattern or a prefix) is not a label.
+    """
+    found: list[tuple[str, bool]] = []
+    for match in LABEL_TOKEN_RE.finditer(text):
+        token = match.group(0).rstrip(LABEL_TRAILING)
+        if len(token) <= len(LABEL_PREFIX):
+            continue
+        found.append((token, LABEL_OK_RE.fullmatch(token) is not None))
+    return found
+
+
 def _check_labels(lines: list[str], sections: dict[int, tuple[int, int]]) -> list[Finding]:
     findings: list[Finding] = []
     registry: set[str] = set()
@@ -130,7 +178,10 @@ def _check_labels(lines: list[str], sections: dict[int, tuple[int, int]]) -> lis
                 rows, i = _table_at(lines, i)
                 for index, cells in rows[1:]:
                     registry_lines.add(index)
-                    for label in LABEL_RE.findall(cells[0] if cells else ""):
+                    for label, well_formed in _labels(cells[0] if cells else ""):
+                        if not well_formed:
+                            findings.append(Finding(index + 1, "label_malformed", f"{label!r} is not a valid label"))
+                            continue
                         if label in seen:
                             findings.append(
                                 Finding(index + 1, "label_duplicate",
@@ -145,8 +196,10 @@ def _check_labels(lines: list[str], sections: dict[int, tuple[int, int]]) -> lis
     for i, line in enumerate(lines):
         if i in registry_lines:
             continue
-        for label in LABEL_RE.findall(line):
-            if label not in registry:
+        for label, well_formed in _labels(line):
+            if not well_formed:
+                findings.append(Finding(i + 1, "label_malformed", f"{label!r} is not a valid label"))
+            elif label not in registry:
                 findings.append(Finding(i + 1, "label_unregistered", f"{label} is not in the §3 registry"))
     return findings
 
@@ -177,9 +230,10 @@ def _check_requirements(lines: list[str], sections: dict[int, tuple[int, int]]) 
     for req in REQUIREMENTS:
         if req not in verified:
             findings.append(Finding(heading_line, "requirement_unverified", f"{req} has no row in §14"))
-        elif not verified[req][1].strip():
+        elif PLACEHOLDER_CELL_RE.match(re.sub(r"[`*\s]", "", verified[req][1])):
             findings.append(
-                Finding(verified[req][0], "requirement_unverified", f"{req} has an empty 'Verified by' cell")
+                Finding(verified[req][0], "requirement_unverified",
+                        f"{req} has an empty or placeholder 'Verified by' cell: {verified[req][1]!r}")
             )
     return findings
 
@@ -197,8 +251,11 @@ def _check_placeholders(lines: list[str], sections: dict[int, tuple[int, int]]) 
 def check(spec_text: str) -> list[Finding]:
     lines = spec_text.splitlines()
     sections = _sections(lines)
+    # A wholly blank file is already reported by twelve missing requirement rows.
+    r1 = _check_message_frame(lines) if spec_text.strip() else []
     findings = (
-        _check_frames(lines)
+        r1
+        + _check_frames(lines)
         + _check_labels(lines, sections)
         + _check_requirements(lines, sections)
         + _check_placeholders(lines, sections)

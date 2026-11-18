@@ -4,3 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "LoRa airtime calculator (Semtech formula); placeholder in Task 1"
+
+[lints]
+workspace = true

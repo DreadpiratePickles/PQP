@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "Fail-closed wrappers over vetted cryptographic libraries"
 
+[lints]
+workspace = true
+
 [dependencies]
 aes-gcm-siv = { version = "=0.12.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
 # Direct entries only to switch on `zeroize` in the AES key schedule and POLYVAL state that aes-gcm-siv builds.
