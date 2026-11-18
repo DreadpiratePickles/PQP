@@ -301,7 +301,18 @@ class SourceCheckTests(HardeningCase):
 
     def test_runner_and_done_script_share_one_ran_definition(self):
         import conformance_done
-        self.assertIs(conformance_done.loop_state.ran_by_name, loop_state.ran_by_name)
+        self.assertIs(conformance_done.loop_state.ran_and_passed, loop_state.ran_and_passed)
+        self.assertTrue(conformance_done._ran_and_passed("^test {unit_test} \\.\\.\\. ok$", "t", "test t ... ok\n"))
+
+    def test_hardened_runner_wants_the_exact_name_even_with_a_loose_configured_pattern(self):
+        env = self.henv(units=[unit("u1")], plan={"u1": {"files": good("test_u1")}},
+                        unit_test_ran_pattern="test .*{unit_test} \\.\\.\\. ok",
+                        max_iterations_factor=1, max_iterations_extra=0)
+        (env.tmp / "h_oracle.py").write_text(H_ORACLE.replace('print("test %s ... ok" % name)',
+                                                              'print("test tests::%s ... ok" % name)'))
+        code, last, _ = env.run()
+        self.assertEqual(code, 3, last)
+        self.assertEqual(env.results()[0]["first_failing_command"], "unit test did not run")
 
 
 def main_cli(env, command, *extra):
@@ -824,6 +835,93 @@ class GitEnvironmentTests(HardeningCase):
                 os.environ["GIT_CONFIG_GLOBAL"] = saved
         self.assertEqual(code, 0, last)
         self.assertFalse(marker.exists(), "the global packObjectsHook ran inside the runner's fetch")
+
+
+class MinorFindingTests(HardeningCase):
+    def test_remove_clone_does_not_chmod_through_a_symlink(self):  # Minor 1
+        env = self.henv(units=[unit("u1")])
+        outside = env.tmp / "outside.txt"
+        outside.write_text("x\n")
+        outside.chmod(0o444)
+        clone = env.tmp / "loop-clone-u1-1"
+        (clone / "sub").mkdir(parents=True)
+        os.symlink(outside, clone / "sub" / "link")
+        (clone / "sub").chmod(0o500)
+        runner = loop_runner.Runner(loop_state.load_config(env.config_path), out=lambda text: None)
+        runner.git_ops.remove_clone(clone)
+        self.assertFalse(clone.exists())
+        self.assertEqual(oct(outside.stat().st_mode & 0o777), "0o444")
+
+    def test_a_second_process_gets_runner_busy(self):  # Minor 5
+        import fcntl
+        env = self.henv(units=[unit("u1")], plan={"u1": {"files": good("test_u1")}})
+        lock = env.state / MILESTONE / ".lock"
+        with open(lock, "w") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            for command, extra in (("run", []), ("prepare", []), ("judge", []), ("abandon", []),
+                                   ("clear-stop", ["--reason", "x"]), ("baseline", [])):
+                code, last, _ = main_cli(env, command, *extra)
+                self.assertEqual(code, 3, command)
+                self.assertIn("runner busy", last, command)
+            self.assertFalse(env.oracle_calls())
+            self.assertFalse(os.path.exists(env.tmp / "loop-clone-u1-1"))
+        code, last, _ = env.run()
+        self.assertEqual((code, last), (0, "checklist empty"))
+
+    def test_usage_errors_of_the_json_commands_end_with_json(self):  # Minor 6
+        for command in ("prepare", "judge", "abandon", "clear-stop"):
+            for argv in ([command], [command, "--milestone", "m1", "--bogus"]):
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = loop_runner.main(argv)
+                self.assertEqual(code, 2, argv)
+                last = json.loads(out.getvalue().strip().splitlines()[-1])
+                self.assertEqual(last["status"], "stopped")
+                self.assertTrue(last["reason"].startswith("usage:"), last)
+
+    def test_checklist_needs_a_unit_and_a_name_like_test(self):  # Minor 7
+        for units in ([], [{**unit("u1"), "test": ""}], [{**unit("u1"), "test": "has space"}],
+                      [{**unit("u1"), "test": "--exact"}]):
+            with self.subTest(units=units):
+                env = self.henv(units=units)
+                code, last, _ = env.run()
+                self.assertEqual(code, 3)
+                self.assertTrue(last.startswith("checklist:"), last)
+                self.assertFalse(env.oracle_calls())
+
+    def test_unreadable_worker_prompt_is_a_stop(self):  # Minor 8
+        env = self.henv(units=[unit("u1")], plan={"u1": {"files": good("test_u1")}})
+        (env.state / "worker_prompt.md").unlink()
+        code, last, _ = env.run()
+        self.assertEqual(code, 3)
+        self.assertTrue(last.startswith("config: cannot read worker_prompt.md"), last)
+        code, result, _ = cli_json(env, "prepare")
+        self.assertEqual(code, 3)
+        self.assertFalse([p for p in env.tmp.glob("loop-clone*")], "no clone was made")
+        self.assertFalse((env.tmp / "args.json").exists())
+
+    def test_missing_state_file_with_results_is_refused(self):  # Minor 9
+        env = self.henv(units=[unit("u1"), unit("u2")], plan={"u1": {"files": {"src/test_u1.txt": "wrong\n"}}},
+                        max_iterations_factor=1, max_iterations_extra=0)
+        env.run()
+        self.assertTrue((env.state / MILESTONE / "results.tsv").exists())
+        (env.state / MILESTONE / "run_state.json").unlink()
+        for command in ("run", "prepare"):
+            code, last, _ = main_cli(env, command)
+            self.assertEqual(code, 3, command)
+            self.assertIn("run_state.json is missing", last)
+        code, last, _ = main_cli(env, "status")
+        self.assertEqual(code, 3)
+
+    def test_blocked_line_has_no_control_characters(self):  # Minor 11
+        env = self.henv(units=[unit("u1")])
+        worker = "open('BLOCKED.md', 'w').write('need a human\\x1b[31m red\\x07 bell\\x00 nul\\n')\n"
+        (env.tmp / "blocked_worker.py").write_text(worker)
+        env.configure(worker_command=[sys.executable, str(env.tmp / "blocked_worker.py"), "{prompt}"])
+        code, last, _ = env.run()
+        self.assertEqual(code, 3)
+        self.assertTrue(last.startswith("worker blocked: u1: need a human"), last)
+        self.assertTrue(all(ord(ch) >= 32 for ch in last), repr(last))
 
 
 if __name__ == "__main__":

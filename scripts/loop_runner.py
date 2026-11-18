@@ -5,6 +5,10 @@ Usage (run from the controlling checkout, the repository root):
   python3.11 scripts/loop_runner.py run --milestone M [--config PATH] [--reset-stops]
   python3.11 scripts/loop_runner.py status --milestone M [--config PATH]
   python3.11 scripts/loop_runner.py baseline --milestone M [--config PATH]
+  python3.11 scripts/loop_runner.py prepare|judge|abandon --milestone M [--baseline] ...
+  python3.11 scripts/loop_runner.py clear-stop --milestone M --reason TEXT
+  (run, prepare, judge and abandon need --expect-config-sha256 HEX on the command line;
+  see stages/02_build/loop/README.md for every option)
 
 The runner, not a model, picks each unit of the milestone's checklist and
 starts one worker per iteration. Each iteration: delete the clone directory
@@ -57,12 +61,13 @@ of: `iteration budget spent`, `wall time spent`, `no progress`,
 `interrupted`. Exit 2 is a usage error.
 The runner never moves `main` and has no remote command.
 
-Limits: worker and runner are the same operating-system user, so this detects
-tampering through the worker's commits and through the oracle run; it does not
-sandbox a worker that writes into the controlling checkout by absolute path, nor
-one that poisons a build cache (`CARGO_TARGET_DIR`) the oracle reuses; keep the
-worker's and the oracle's caches apart. A process that calls setsid escapes the
-group kill.
+Limits: worker and runner are the same operating-system user and nothing here is an
+operating-system sandbox. The runner detects tampering through the worker's commits and through
+the oracle run, and has tripwires (integrity snapshot between prepare and judge, a tamper check
+that runs no git in the scratch tree, a scratch root outside the repository, a refusal of cargo
+configuration above it, an empty build cache for the final oracle, no global git configuration);
+they cover the plausible routes, not a deliberate same-user attacker. A process that calls
+setsid escapes the group kill.
 """
 from __future__ import annotations
 
@@ -107,6 +112,9 @@ class Runner:
         self._elapsed = 0.0
         self.git_ops = GitOps(cfg, self._exec)
         self.git_ops.warn = lambda text: self._err(f"warning: {text}")
+
+    def _locked(self, milestone: str) -> contextlib.AbstractContextManager[None]:
+        return ls.milestone_lock(self._loop_dir(ls.check_id(milestone, "milestone")))
 
     # Process helpers ------------------------------------------------------
 
@@ -186,7 +194,8 @@ class Runner:
                 return Failure(shown, ls.error_line(result.output, paths), head + lines)
             if ran_pattern and any("{unit_test}" in arg for arg in template):
                 for name in (names if combined else [mapping["unit_test"]]):
-                    if not ls.ran_by_name(ran_pattern, name, result.output):
+                    seen = ls.ran_and_passed if self.cfg.hardened else ls.ran_by_name
+                    if not seen(ran_pattern, name, result.output):
                         pattern = ran_pattern.replace("{unit_test}", re.escape(name))
                         return Failure("unit test did not run", f"no output matches {pattern}",
                                        f"unit test did not run\npattern: {pattern}\n" + head + lines)
@@ -445,7 +454,8 @@ class Runner:
     def run(self, milestone: str, reset_stops: bool = False) -> tuple[int, str]:
         """Run the loop; return (exit code, reason)."""
         try:
-            return self._run(milestone, reset_stops)
+            with self._locked(milestone):
+                return self._run(milestone, reset_stops)
         except (Stop, ls.StateError) as error:
             return 3, error.reason if isinstance(error, Stop) else str(error)
         except KeyboardInterrupt:
@@ -580,6 +590,10 @@ class Runner:
 
     def baseline(self, milestone: str) -> tuple[int, str]:
         """One worker, the whole milestone, same protection and oracle, in a second clone."""
+        with self._locked(milestone):
+            return self._baseline(milestone)
+
+    def _baseline(self, milestone: str) -> tuple[int, str]:
         cfg = self.cfg
         checklist, clone, base, branch = self._baseline_setup(milestone)
         started = self._clock()
@@ -612,7 +626,8 @@ class Runner:
     def external(self, call: Callable[..., tuple[int, dict[str, Any]]], *args: Any) -> tuple[int, dict[str, Any]]:
         """Run an external-mode call; every failure is a stopped result, never a traceback."""
         try:
-            return call(*args)
+            with self._locked(args[0]):
+                return call(*args)
         except (Stop, ls.StateError) as error:
             return 3, {"status": "stopped", "reason": error.reason if isinstance(error, Stop) else str(error)}
         except KeyboardInterrupt:

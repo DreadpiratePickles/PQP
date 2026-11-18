@@ -223,7 +223,7 @@ class GitOps:
                 data = handle.read(BLOCKED_LIMIT)
         except OSError as error:
             return f"cannot read BLOCKED.md: {error}"
-        return first_line(data.decode("utf-8", "replace"))
+        return ls.clean_text(first_line(data.decode("utf-8", "replace")))
 
     def fetch_branch(self, clone: pathlib.Path, branch: str) -> tuple[str | None, str]:
         """Fetch the worker's branch into the controlling repository (the command runs

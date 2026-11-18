@@ -7,6 +7,7 @@ one-line reason the runner prints.
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -17,9 +18,10 @@ import subprocess
 import tempfile
 import contextlib
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+TEST_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*$")
 STATUSES = ("pending", "done", "blocked")
 RESULT_COLUMNS = ("iteration", "unit", "kept", "first_failing_command",
                   "first_error_line", "seconds", "commit")
@@ -263,6 +265,8 @@ def load_checklist(path: pathlib.Path) -> dict[str, Any]:
     check_id(data.get("milestone"), "milestone")
     if not isinstance(data.get("baseline"), str) or not data["baseline"]:
         raise StateError("checklist: baseline must be a non-empty string")
+    if not data["units"]:
+        raise StateError("checklist: it has no unit; an empty list is not a finished milestone")
     seen: set[str] = set()
     for unit in data["units"]:
         if not isinstance(unit, dict):
@@ -274,6 +278,8 @@ def load_checklist(path: pathlib.Path) -> dict[str, Any]:
         for key in ("spec", "test"):
             if not isinstance(unit.get(key), str):
                 raise StateError(f"checklist: unit {unit_id}: {key} must be a string")
+        if not TEST_NAME_RE.match(unit["test"]):
+            raise StateError(f"checklist: unit {unit_id}: test {unit['test']!r} is not a test name")
         if not _is_int(unit.get("spec_line")) or not _is_int(unit.get("iterations")) or unit["iterations"] < 0:
             raise StateError(f"checklist: unit {unit_id}: spec_line and iterations must be integers")
         if not _str_list(unit.get("deps")):
@@ -305,6 +311,9 @@ def load_run_state(path: pathlib.Path) -> dict[str, Any]:
     state: dict[str, Any] = {"elapsed_s": 0.0, "iterations": 0, "since_progress": 0,
                              "last_failure": None, "same_count": 0, "kept_sha": None}
     if not path.exists():
+        if (path.parent / "results.tsv").exists():
+            raise StateError(f"state: {path.name} is missing but results.tsv exists; "
+                             "deleting it would reset the budgets, a human must restore it")
         return state
     try:
         loaded = json.loads(path.read_text(encoding="utf-8"))
@@ -346,6 +355,23 @@ class Stop(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+@contextlib.contextmanager
+def milestone_lock(directory: pathlib.Path) -> Iterator[None]:
+    """One runner process per milestone: a non-blocking flock on `<M>/.lock`, held until exit."""
+    if not directory.is_dir():
+        yield
+        return
+    handle = open(directory / ".lock", "a")
+    try:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise Stop(f"runner busy: another loop_runner process holds {directory / '.lock'}") from None
+        yield
+    finally:
+        handle.close()
 
 
 class SecurityStop(Stop):
@@ -449,6 +475,14 @@ def ran_by_name(pattern: str, test: str, output: str) -> bool:
     """The one definition of "this test ran and passed by name": the configured pattern with
     {unit_test} replaced by the escaped name, matched with MULTILINE so ^ and $ mean lines."""
     return re.search(pattern.replace("{unit_test}", re.escape(test)), output, re.MULTILINE) is not None
+
+
+def ran_and_passed(pattern: str, test: str, output: str) -> bool:
+    """`ran_by_name` and also a line that is exactly `test <name> ... ok` (libtest prints a test's
+    full path, so a test in a module, or one whose name merely ends with the unit's, never counts).
+    The one definition used by conformance_done.py and by the hardened runner."""
+    exact = re.search(rf"^test {re.escape(test)} \.\.\. ok$", output, re.MULTILINE)
+    return exact is not None and ran_by_name(pattern, test, output)
 
 
 def subst(arg: str, mapping: dict[str, str]) -> str:
