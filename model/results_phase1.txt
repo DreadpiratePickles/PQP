@@ -1,8 +1,8 @@
 # Written by scripts/check_model.py run; one line per model file and query ID:
 # file, ID, ProVerif results in order, seconds for the file.
 # checker verdict: MATCH
-healing_queue.pv H1a true,true 353.7 s
-healing_queue.pv H1b true,true 353.7 s
-healing_queue.pv H2 false,false 353.7 s
-healing_queue.pv H2b false,false 353.7 s
-healing_queue.pv X_reach_healing false,false,false 353.7 s
+healing_queue.pv H1a true,true 430.9 s
+healing_queue.pv H1b true,true 430.9 s
+healing_queue.pv H2 false,false 430.9 s
+healing_queue.pv H2b false,false 430.9 s
+healing_queue.pv X_reach_healing false,false,false 430.9 s
