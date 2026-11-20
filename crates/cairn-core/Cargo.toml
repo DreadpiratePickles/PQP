@@ -9,6 +9,7 @@ description = "Cairn message chain, frames and the epoch-0 session"
 workspace = true
 
 [dependencies]
+cairn-chunk = { path = "../cairn-chunk", version = "=0.0.0" }
 cairn-primitives = { path = "../cairn-primitives", version = "=0.0.0" }
 cairn-store = { path = "../cairn-store", version = "=0.0.0" }
 zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }

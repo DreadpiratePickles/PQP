@@ -11,6 +11,7 @@ extern crate alloc;
 
 pub mod audit;
 pub mod braid;
+pub mod braid_machine;
 pub mod chain;
 pub mod codec;
 pub mod combine;

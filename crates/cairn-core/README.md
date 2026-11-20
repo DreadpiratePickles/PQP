@@ -21,6 +21,7 @@ in this crate yet.
 
 | Dependency | Why |
 |---|---|
-| `cairn-primitives` =0.0.0 | HKDF-SHA-256 and AES-256-GCM-SIV, which §4.2 and §7.1 name. |
+| `cairn-chunk` =0.0.0 | Erasure-coded chunks for the Braid objects in §10.2 and §11. |
+| `cairn-primitives` =0.0.0 | HKDF-SHA-256, AES-256-GCM-SIV, and incremental ML-KEM-768, which §4.2, §7.1 and §10 name. |
 | `cairn-store` =0.0.0 | The epoch-0 session commits hot and cold records through it. |
 | `zeroize` =1.9.2 | Wipes entry nonces, derived keys and plaintext copies. Same crate the primitives use. |
