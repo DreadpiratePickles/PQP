@@ -76,7 +76,7 @@ The honest record is [docs/status.md](docs/status.md). The phase plan is [docs/r
 
 Phase 0 is complete and reviewed, and it is on `main`. That includes the specification, the threat model, the ProVerif model, and the airtime, simulator, chunk, and primitive crates. The specification text in the tree is revision 6. Revision 6 was adopted under a provisional ruling the owner can reverse. Revision 5 was ratified when pull request 1 merged.
 
-Phase 1 is in progress. Tasks 1 to 8 are on `main`. On this line of work, and not yet reviewed or merged, the state store ([§8](docs/spec/cairn-wire-v0.3.md)), epoch 0 message frames and hash chains, and the resync rules ([§7.6](docs/spec/cairn-wire-v0.3.md)) are implemented. `Session::send` still returns DATA only. The node is what will call `take_resync` first. Pairing, the classical ratchet, and the Braid are not implemented. The 10,000 conversation gate in the roadmap has not been run.
+Phase 1 is in progress. Tasks 1 to 8 are on `main`. On this line of work, and not yet reviewed or merged, the state store ([§8](docs/spec/cairn-wire-v0.3.md)), epoch 0 message frames and hash chains, the resync rules ([§7.6](docs/spec/cairn-wire-v0.3.md)), and the classical ratchet state machine ([§9](docs/spec/cairn-wire-v0.3.md)) are implemented. `Session::send` still returns DATA only and does not yet drive the ratchet. The node is what will call `take_resync` first. Pairing and the Braid are not implemented. The 10,000 conversation gate in the roadmap has not been run.
 
 Phases 2 to 5 have not started. They are contacts, firmware on two radios, a phone pairing app, and an external audit. "Cairn" is a working name.
 
