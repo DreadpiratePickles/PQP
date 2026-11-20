@@ -5,7 +5,7 @@ Working name for a quantum-safe messaging core for LoRa mesh networks. Rust, `no
 ## Global Constraints
 
 - Toolchain pinned to Rust 1.99.1; every crate except `cairn-sim` is `#![no_std]` and builds for `riscv32imac-unknown-none-elf` (R11).
-- `#![forbid(unsafe_code)]` in every crate.
+- `#![forbid(unsafe_code)]` in every crate. The vendored FrodoKEM crate is included: the configuration Cairn builds (`frodo1344shake`, no AES and no OpenSSL) carries `forbid(unsafe_code)`. Those other features still contain `unsafe` and must not be enabled (decision of 2026-11-20 in `stages/00_design/output/decisions.md`).
 - Licence of this repository: Apache-2.0 OR MIT. Allowed dependency licences: MIT, Apache-2.0, BSD-3-Clause. Any other licence fails the gate (R12). Do not copy code from Signal's repositories (AGPL-3.0).
 - One line of justification per dependency in the owning crate's `README.md`.
 - Every failure on a decision path returns an error and delivers nothing: no panic on any input, no partial output (R9).

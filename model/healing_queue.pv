@@ -69,8 +69,11 @@ const QNIL: bitstring [data].
 const CONF, UNCONF: bitstring [data].
 fun qcons(bitstring, bitstring, bitstring, bitstring): bitstring [data].  (* epoch, key, flag, rest *)
 
-(* Append at the tail. Capacity 2 (two Braid epochs): pushing onto a full
-   queue fails, which this model's schedules never do. *)
+(* Append at the tail. Capacity 2, the 2026-11-20 ruling in decisions.md:
+   a third key is not stored. The pattern match on a one-element tail fails
+   closed (this process does not continue). The schedules never push a third
+   key. The implementation's action for that failure is to halt the session;
+   this file was not re-run, because the reduction is unchanged. *)
 letfun qpush(q: bitstring, e: bitstring, k: bitstring, f: bitstring) =
   if q = QNIL then qcons(e, k, f, QNIL)
   else let qcons(e1: bitstring, k1: bitstring, f1: bitstring, =QNIL) = q in

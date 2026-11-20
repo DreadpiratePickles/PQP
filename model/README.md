@@ -491,6 +491,7 @@ and, only on MATCH, `model/results_phase1.txt`, checked against
   the Braid emits it (§10.3: transition 5 for the ek sender, "confirmed";
   transition 7 for the ek receiver, "unconfirmed") and marked confirmed by
   `qconfirm` when the ek receiver gets A(CT2, e) (§10.4).
+- **Bound (decision 2026-11-20).** `qpush` already refuses a third key: the tail pattern matches only an empty or one-element queue, and a longer queue fails that `let`. The ruling makes the implementation's action for that failure a session halt, and forbids starting a Braid epoch while two keys are unabsorbed. This file's reduction did not change, so `model/expected_phase1.json` is unchanged and `make model-phase1` was not re-run for the ruling. The refusal does not detect a forged absorb flag; that gap is stated in the threat model, residual risk 4.
 - **The flag.** A proposer's flag is computed from its own queue (`tx_pop`):
   absorb = 1 exactly when the head exists and is confirmed for it (§9.1 "The
   proposer sets it only if that key is confirmed for the proposer";

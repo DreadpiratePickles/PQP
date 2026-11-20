@@ -52,7 +52,7 @@ Each is pinned exactly (`=`) because a primitive's version is a security decisio
 | `ml-dsa` 0.1.2 (features `zeroize`) | RustCrypto ML-DSA (FIPS 204), verification only. |
 | `sha3` 0.12.0 | RustCrypto SHA3-256 for `hash::sha3_256` and the Braid header hash; `libcrux-sha3` failed the advisory gate and has no streaming interface. |
 | `libcrux-ml-kem` 0.0.11 (features `mlkem768`, `incremental`) | The only maintained library with the incremental ML-KEM-768 interface the Braid needs (specification section 10.1; spike `spikes/incremental-mlkem/RESULT.md`). Pre-1.0, no MSRV, an `Error` type that cannot be named downstream; every call site maps its error to `PrimError`. `cargo deny` reports `RUSTSEC-2026-0173` (`proc-macro-error2` unmaintained, a build-time helper of its `hax-lib-macros`): ignored by ID in `deny.toml`, to be re-checked at every version change. |
-| `frodo-kem-rs` 0.9.2, vendored (optional, feature `pairing-frodo`) | FrodoKEM-1344-SHAKE with the five-file `no_std` + `alloc` patch, carried unmodified in `vendor/frodo-kem-rs-nostd` (see `vendor/README.md`); contains `unsafe`, never audited, one maintainer; not a workspace member, so the workspace lints, `rustfmt` and `clippy` do not apply to it. |
+| `frodo-kem-rs` 0.9.2, vendored (optional, feature `pairing-frodo`) | FrodoKEM-1344-SHAKE. The `no_std` patch plus the 2026-11-20 safe XOF rewrite live in `vendor/frodo-kem-rs-nostd` (see `vendor/README.md`). The configuration Cairn builds forbids `unsafe`. Never audited, one maintainer. Not a workspace member, so workspace lints, `rustfmt` and `clippy` do not apply to it. |
 | `serde_json`, `hex` (dev only) | Read the vector files in the tests. |
 
 `default-features = false` everywhere; `ml-kem` keeps `alloc` so its large keys

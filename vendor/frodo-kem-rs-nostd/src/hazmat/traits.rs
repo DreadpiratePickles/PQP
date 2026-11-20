@@ -167,17 +167,16 @@ pub trait Kem: Params + Expanded + Sample {
         // 1st half is matrix S
         // 2nd half is matrix E
         let mut bytes_se = vec![0u16; Self::TWO_N_X_N_BAR];
+        // Safe replacement for the u16/u8 reinterpret (Cairn, 2026-11-20).
+        // `from_le_bytes` is the numeric value on either endian, so the
+        // big-endian swap that followed the old cast is not applied.
         {
-            let bytes_se = unsafe {
-                core::slice::from_raw_parts_mut(bytes_se.as_mut_ptr() as *mut u8, bytes_se.len() * 2)
-            };
-            shake.finalize_xof_reset_into(bytes_se);
-        }
-        #[cfg(target_endian = "big")]
-        {
-            for b in bytes_se.iter_mut() {
-                *b = b.swap_bytes();
+            let mut raw = vec![0u8; bytes_se.len() * 2];
+            shake.finalize_xof_reset_into(&mut raw);
+            for (dst, chunk) in bytes_se.iter_mut().zip(raw.chunks_exact(2)) {
+                *dst = u16::from_le_bytes([chunk[0], chunk[1]]);
             }
+            raw.zeroize();
         }
 
         self.sample(&mut bytes_se);
@@ -258,15 +257,12 @@ pub trait Kem: Params + Expanded + Sample {
         shake.update(&[0x96]);
         shake.update(&g2_out[..Self::BYTES_SEED_SE]);
         {
-            let bytes_sp =
-                unsafe { core::slice::from_raw_parts_mut(sp.as_mut_ptr() as *mut u8, sp.len() * 2) };
-            shake.finalize_xof_reset_into(bytes_sp);
-        }
-        #[cfg(target_endian = "big")]
-        {
-            for b in sp.iter_mut() {
-                *b = b.swap_bytes();
+            let mut raw = vec![0u8; sp.len() * 2];
+            shake.finalize_xof_reset_into(&mut raw);
+            for (dst, chunk) in sp.iter_mut().zip(raw.chunks_exact(2)) {
+                *dst = u16::from_le_bytes([chunk[0], chunk[1]]);
             }
+            raw.zeroize();
         }
 
         self.sample(&mut sp);
@@ -407,15 +403,12 @@ pub trait Kem: Params + Expanded + Sample {
         shake.update(&[0x96]);
         shake.update(&g2_out[..Self::BYTES_SEED_SE]);
         {
-            let bytes_sp =
-                unsafe { core::slice::from_raw_parts_mut(sp.as_mut_ptr() as *mut u8, sp.len() * 2) };
-            shake.finalize_xof_reset_into(bytes_sp);
-        }
-        #[cfg(target_endian = "big")]
-        {
-            for b in sp.iter_mut() {
-                *b = b.swap_bytes();
+            let mut raw = vec![0u8; sp.len() * 2];
+            shake.finalize_xof_reset_into(&mut raw);
+            for (dst, chunk) in sp.iter_mut().zip(raw.chunks_exact(2)) {
+                *dst = u16::from_le_bytes([chunk[0], chunk[1]]);
             }
+            raw.zeroize();
         }
 
         self.sample(&mut sp);

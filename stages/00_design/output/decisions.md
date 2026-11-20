@@ -276,3 +276,57 @@ Rulings of the second controlling session after the previous entry, in the order
 10. **Execution stopped after plan Tasks 1 to 8 with weekly usage at 97%** (reset 2026-11-21 13:00 UTC). The next step, plan Task 9 Step A, needs a deep-tier oracle author, a deep-tier oracle review and then a loop of about twenty standard-tier iterations; that does not fit in the remaining 3% and running the meter out would also stop the owner's other work until the reset. Cost if wrong: three days.
 
 Deferred minor findings for the whole-branch review, from the runner's reviews: a case-variant test path is stopped with a misleading reason; wiping the runner's counters, pending entry, kept SHA and results table together lets the next `prepare` record a fresh snapshot (inside the same-user limit); a git failure while taking the snapshot in `judge` is a charged, non-sticky failure; `check_model.py`'s success message names `model/expected.json` whatever file was given. From Task 6: the entropy-site checker misses an implementation whose trait bound contains a semicolon and a file that is test code in the library and plain code in a binary; the crate README's draw-sizes paragraph still calls the FrodoKEM seed lengths unsourced; by-value temporaries of secrets are not wiped (documented limit); the FrodoKEM decapsulation key is built from a plain slice. For plan Task 13: `encaps2` cannot bind the header to the Encaps1 state, so the Braid sender must store the header beside the state and never take it again from the peer, with a test. For plan Task 14: a change of pairing-link framing discards any partly read record.
+
+## 2026-11-20: Absorb queue bound, and the detection claim (owner delegated the ruling)
+
+The owner (Bobby) delegated both open findings from the two-epoch model review, with the instruction to choose whatever makes Cairn the most secure it can be. This entry is that ruling. He can reverse either part by deleting it and restoring the previous threat-model sentences (their previous SHA-256 is `117729a2f6f751a3c27824723b7c7c44d34d3b7d6976d56956a28399fd9cc638`).
+
+### Absorb queue
+
+**Chosen.** The queue holds at most two unabsorbed Braid keys, which is the most the cold record was already sized for and the most `qpush` in `model/healing_queue.pv` can store. A party does not start a new Braid epoch while two keys are unabsorbed. If an append would be a third key anyway, the session halts: the key is not stored, neither existing key is dropped, nothing is delivered and nothing is transmitted. The session stays Halted until the user re-pairs. Until a reviewed specification revision adds a row, the implementation reports `CoreError::Halted` and does not invent a §13 identifier. The proposed row, for that revision, is: "R-05 | absorb queue already holds two keys | Drop; halt | Session Halted".
+
+**Options considered.**
+
+| Option | Why it was not chosen |
+|---|---|
+| No bound (the specification today) | A dropped classical proposal while Braid frames pass grows the queue without a defined action. The cold record is sized for two. |
+| Bound of one | Smaller state, but the reviewed tables already hold two: a confirmed key waiting for the next classical step, and the next epoch's key. Bound one would halt that ordinary state. |
+| Bound of two, drop the oldest or the newest | Dropping a key is a silent choice of which post-quantum secret survives. An attacker who can complete extra epochs would be choosing it. |
+| Bound of two, halt only, still start new epochs | A party that drops classical proposals and passes Braid frames can force a halt. Refusing to start the epoch removes that availability lever and still fails closed if a third key appears. |
+| Put the Braid epoch number on the air instead of the one-byte flag | This would make the two parties absorb the same named key or reject the proposal, which detects the desynchronisation below. It changes DATA_RK and needs its own specification revision, model run and review. It is not done here. |
+
+**Why this one.** It is fail-closed and it adds no stored state. It matches the model, which already fails a third push. It does not change any byte on the air, so the frozen specification stays the reviewed text. Task 12 implements the queue with this bound. Task 13 must not start a Braid epoch at length two.
+
+**How to reverse.** Delete this section, restore the threat-model hash above, and let the queue grow as §9.1 and §10.3 write it. Code written against the bound has to be reverted with it.
+
+**Model.** `qpush` already fails on a third key, and the comment now cites this ruling. The reduction is unchanged, so `model/expected_phase1.json` was not edited and `make model-phase1` was not re-run. ProVerif is not installed on the machine that wrote this entry. The existing controls (H1a, H1b true; H2, H2b, X_reach_healing false) stand as last recorded.
+
+### Detection claim
+
+**Chosen.** Correct the threat model. Do not change the wire format in this ruling.
+
+Residual risk 4 used to say that an attacker who stops healing by injecting frames is detected, because the honest party sees a Braid MAC failure and the session halts. That is true of a modified Braid object. It is not true of an attacker who holds a full state copy and forges the absorb flag: the reviewer's ProVerif trace left the queues naming different oldest keys, with no MAC failure and no halt. The "silently dead or relayed" continuation is the reviewer's hand derivation, not a model result, and the threat model now says so. The secrecy claims that do hold (H1a, H1b) stay. The "Captures a device" row and the "what may not be claimed" paragraph were updated in the same commit. New SHA-256 of `stages/00_design/output/threat_model.md`: `9b45e441df29d011a2e40b899be52f758ea07320a598b09462c11d5396fc76c7`, recorded in `protected.sha256`. The frozen wire specification was not edited.
+
+**How to reverse.** Restore the previous threat-model sentences and the previous hash. The design change that would make the claim true (name the Braid epoch in the proposal, and halt if the peer does not hold that key) remains available as a future revision.
+
+## 2026-11-20: Vendored FrodoKEM `unsafe` (owner delegated the ruling)
+
+The owner delegated the `CLAUDE.md` sentence that would have allowed `unsafe` in `vendor/frodo-kem-rs-nostd`. The instruction was the same: the most secure choice, and eliminate `unsafe` if the ESP32-S3 cost is acceptable.
+
+**Chosen.** Eliminate `unsafe` on the configuration Cairn builds. The SHAKE XOF writes and the shared keygen, encaps and decaps samples now write a byte buffer and copy with `u16::from_le_bytes`. `src/lib.rs` has `forbid(unsafe_code)` unless an AES or OpenSSL feature is on. Cairn's dependency line enables only `frodo1344shake`. No exception was added to `CLAUDE.md`. A sentence was added that those other features must not be enabled.
+
+**Options considered.**
+
+| Option | Why it was not chosen |
+|---|---|
+| Allow `unsafe` with a narrow `CLAUDE.md` exception and extra tests | Leaves pointer casts in the pairing parser of 21.7 KB of attacker-controlled input. The casts were an allocation optimisation, not an algorithm. |
+| Keep FrodoKEM behind the feature gate and document the risk | The feature gate already exists. It does not remove the casts from the build that pairing will run. |
+| Replace the crate with another implementation | No second maintained `no_std` FrodoKEM-1344-SHAKE implementation is in the tree. Switching would be a new dependency gate, not a smaller risk on the evidence here. |
+| Remove FrodoKEM from the suite (option 3 of 2026-11-18) | Drops the second lattice family. The owner already chose to keep it. This ruling does not reopen that. |
+| Rewrite the AES and OpenSSL features as well | They are not compiled. OpenSSL FFI cannot be expressed without `unsafe`. Leaving them, and forbidding `unsafe` when they are off, keeps the Cairn build closed without pretending the unused features are safe. |
+
+**Cost.** One temporary buffer the size of the `u16` output: about 43 KB for the secret-and-error sample, and 2,688 bytes for a matrix row. The spike's heap estimate for one pairing operation was about 130 KB. An ESP32-S3 class part has 512 KB of SRAM, and pairing is rare, so the extra buffer is acceptable. The known-answer test and the wrapper round trip passed after the rewrite.
+
+**Miri.** Not run. `rustup component add miri` on toolchain 1.99.1 reports the component unavailable, and edition 2024 of this crate is beyond the older toolchain that is installed. The command to run when a toolchain ships Miri is in `vendor/README.md`.
+
+**How to reverse.** Restore the five `unsafe` casts from the spike tree `spikes/frodo-nostd/frodo-kem-rs-patched/`, remove the `forbid` attribute, and put the exception sentence back as an open owner question. The known-answer file does not change either way.
