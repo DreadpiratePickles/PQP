@@ -7,10 +7,7 @@
 //! as Cairn §10.1 requires. Signal's source code is not used.
 
 use alloc::vec::Vec;
-use cairn_primitives::mlkem768_inc::{
-    self, DecapsKey, EncapsState, CT1_LEN, CT2_LEN, EK_VECTOR_LEN, ENCAPS_SEED_LEN, HEADER_LEN,
-    KEYGEN_SEED_LEN,
-};
+use cairn_primitives::mlkem768_inc::{self, DecapsKey, CT1_LEN, CT2_LEN, ENCAPS_SEED_LEN, KEYGEN_SEED_LEN};
 use cairn_primitives::{
     hkdf_expand_sha256, hkdf_extract_sha256, hmac_sha256, hmac_sha256_verify, Entropy, SecretBytes,
 };
