@@ -2,9 +2,12 @@
 #![forbid(unsafe_code)]
 
 use cairn_core::{
-    epoch_keys, step, AbsorbQueue, Ratchet, RatchetEffect, RatchetEvent, RatchetState, Role,
+    epoch_keys, step, AbsorbQueue, NoAudit, Ratchet, RatchetEffect, RatchetEvent, RatchetState,
+    Role, Session, SessionSeed, MESHTASTIC,
 };
 use cairn_primitives::{x25519, CheckedEntropy, Entropy, PrimError, SecretBytes};
+use cairn_store::mem::MemMedium;
+use cairn_store::Store;
 
 struct SeqEntropy {
     next: u128,
@@ -210,4 +213,68 @@ fn m4_confirmed_key_proposes_before_thirty_two_frames() {
         RatchetEffect::SendProposal { absorb: true, .. }
     ));
     assert!(queue.is_empty());
+}
+
+#[test]
+fn session_proposes_on_the_33rd_frame_and_the_peer_reads_it() {
+    let mut rng = CheckedEntropy::new(SeqEntropy { next: 1 });
+    let (x0, x0_public) =
+        x25519::keygen(&mut CheckedEntropy::new(SeqEntropy { next: 50 })).unwrap();
+    let mut store_i = Store::format_keeping(MemMedium::new(4, 8), &mut rng).unwrap();
+    let mut store_r = Store::format_keeping(MemMedium::new(4, 8), &mut rng).unwrap();
+    let secret = [0x5a; 32];
+    let seed = |role| SessionSeed {
+        role,
+        s0: SecretBytes::new(secret),
+        th: [3; 32],
+        fp_i: [1; 32],
+        fp_r: [2; 32],
+    };
+    let mut initiator = Session::establish_ratcheted(
+        &mut store_i,
+        0,
+        [2; 32],
+        seed(Role::I),
+        MESHTASTIC,
+        &mut rng,
+        x0_public,
+        None,
+    )
+    .unwrap();
+    let mut responder = Session::establish_ratcheted(
+        &mut store_r,
+        0,
+        [1; 32],
+        seed(Role::R),
+        MESHTASTIC,
+        &mut rng,
+        x0_public,
+        Some(x0),
+    )
+    .unwrap();
+    for n in 0..32u8 {
+        let frame = initiator
+            .send::<_, SeqEntropy>(&mut store_i, &[n], &mut NoAudit, Some(&mut rng))
+            .unwrap();
+        assert_eq!(frame[0], 0x01, "frame {n} is data");
+        let body = responder
+            .recv::<_, SeqEntropy>(&mut store_r, &frame, &mut NoAudit, None)
+            .unwrap();
+        assert_eq!(body.unwrap(), vec![n]);
+    }
+    let proposal = initiator
+        .send::<_, SeqEntropy>(&mut store_i, b"rk", &mut NoAudit, Some(&mut rng))
+        .unwrap();
+    assert_eq!(proposal[0], 0x02);
+    let body = responder
+        .recv::<_, SeqEntropy>(&mut store_r, &proposal, &mut NoAudit, None)
+        .unwrap();
+    assert_eq!(body.unwrap(), b"rk");
+    let reply = responder
+        .send::<_, SeqEntropy>(&mut store_r, b"back", &mut NoAudit, Some(&mut rng))
+        .unwrap();
+    let back = initiator
+        .recv::<_, SeqEntropy>(&mut store_i, &reply, &mut NoAudit, None)
+        .unwrap();
+    assert_eq!(back.unwrap(), b"back");
 }

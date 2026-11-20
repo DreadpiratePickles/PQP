@@ -17,6 +17,7 @@ use crate::labels::{
     LABEL_CHAIN_I2R, LABEL_CHAIN_R2I, LABEL_RATCHET_ROOT, LABEL_RESYNC_I2R, LABEL_RESYNC_R2I,
 };
 use crate::profile::Profile;
+use crate::ratchet::{AbsorbQueue, Ratchet, RatchetEffect, RatchetEvent, RatchetState};
 use crate::resync::{self, ReplyLimiter, ResyncRule, ResyncSend, ResyncWindow};
 use crate::skipped::Skipped;
 use crate::{Dir, Fingerprint, Role};
@@ -46,6 +47,10 @@ pub struct Session {
     limiter: ReplyLimiter,
     heard_this_block: bool,
     now_ms: u64,
+    ratchet: Option<Ratchet>,
+    absorb: AbsorbQueue,
+    next_recv: Option<RecvChain>,
+    next_send: Option<SecretBytes<32>>,
 }
 
 impl Session {
@@ -87,6 +92,10 @@ impl Session {
             limiter: ReplyLimiter::new(),
             heard_this_block: false,
             now_ms: 0,
+            ratchet: None,
+            absorb: AbsorbQueue::new(),
+            next_recv: None,
+            next_send: None,
         };
         let hot = codec::encode_hot(&session.send, &session.recv, &session.skipped, None)?;
         let cold = codec::encode_cold(
@@ -149,7 +158,35 @@ impl Session {
             limiter: ReplyLimiter::new(),
             heard_this_block: false,
             now_ms: 0,
+            ratchet: None,
+            absorb: AbsorbQueue::new(),
+            next_recv: None,
+            next_send: None,
         })
+    }
+
+    /// Epoch 0 with the classical ratchet. `x0_secret` is set only for R.
+    #[allow(clippy::too_many_arguments)]
+    pub fn establish_ratcheted<M: Medium, E: Entropy>(
+        store: &mut Store<M>,
+        index: u8,
+        peer: Fingerprint,
+        seed: SessionSeed,
+        profile: Profile,
+        rng: &mut CheckedEntropy<E>,
+        x0_public: [u8; 32],
+        x0_secret: Option<SecretBytes<32>>,
+    ) -> Result<Self, CoreError> {
+        let s0 = SecretBytes::new(*seed.s0.expose());
+        let role = seed.role;
+        let fp_i = seed.fp_i;
+        let fp_r = seed.fp_r;
+        let th = seed.th;
+        let mut session = Self::establish(store, index, peer, seed, profile, rng)?;
+        session.ratchet = Some(Ratchet::start(
+            role, s0, x0_secret, x0_public, fp_i, fp_r, th,
+        )?);
+        Ok(session)
     }
 
     /// Monotonic time for the reply limiter only. A repeated, earlier or wrapped value grants no extra reply.
@@ -239,6 +276,17 @@ impl Session {
         if body.len() + FRAME_OVERHEAD > self.profile.max_frame {
             return Err(CoreError::BodyTooLong);
         }
+        let proposal = self.proposal_due();
+        if proposal && body.len() + FRAME_OVERHEAD + 33 > self.profile.max_frame {
+            return Err(CoreError::BodyTooLong);
+        }
+        let mut plain_rk: Option<([u8; 32], bool)> = None;
+        if self.ratchet.is_some() {
+            let mut ratchet = self.ratchet.take().unwrap();
+            let effects = ratchet.on_event(RatchetEvent::Send, &mut self.absorb, _reseed)?;
+            self.ratchet = Some(ratchet);
+            self.apply_ratchet(effects, &mut plain_rk)?;
+        }
         if !self.send.entered() {
             let lease = self.send.position().1.saturating_add(1);
             self.commit::<M, E>(store, Some(lease), FailureId::M08)?;
@@ -254,12 +302,18 @@ impl Session {
             });
         }
         let counter = block.saturating_mul(32) + u32::from(index);
-        let frame = seal_frame(
-            entry,
-            &Plain::Data {
+        let plain = if let Some((pk, absorb)) = plain_rk {
+            Plain::DataRk {
+                ratchet_pk: pk,
+                absorb,
                 body: body.to_vec(),
-            },
-        )?;
+            }
+        } else {
+            Plain::Data {
+                body: body.to_vec(),
+            }
+        };
+        let frame = seal_frame(entry, &plain)?;
         self.commit::<M, E>(store, None, FailureId::M08)?;
         let _ = counter;
         Ok(frame)
@@ -281,30 +335,39 @@ impl Session {
         }
         let mut tag = [0u8; 4];
         tag.copy_from_slice(&frame[1..5]);
-        let mut refs = Vec::new();
-        for (held, reference) in self.recv.tags() {
-            if held == tag {
-                refs.push(reference);
-            }
-        }
-        let opened = {
-            let mut borrowed = Vec::new();
-            for reference in &refs {
-                if let Some(entry) = self.recv.peek(*reference) {
-                    borrowed.push(entry);
+        let mut tried_next = false;
+        let (index, ty, bytes, refs) = loop {
+            let mut refs = Vec::new();
+            for (held, reference) in self.recv.tags() {
+                if held == tag {
+                    refs.push(reference);
                 }
             }
-            for _ in borrowed.iter().take(4) {
-                audit.event(AuditEvent::AeadTrial);
+            let opened = {
+                let mut borrowed = Vec::new();
+                for reference in &refs {
+                    if let Some(entry) = self.recv.peek(*reference) {
+                        borrowed.push(entry);
+                    }
+                }
+                for _ in borrowed.iter().take(4) {
+                    audit.event(AuditEvent::AeadTrial);
+                }
+                open_frame(&borrowed, frame)
+            };
+            match opened {
+                Ok(opened) => break (opened.0, opened.1, opened.2, refs),
+                Err(FailureId::M03) if !tried_next && self.next_recv.is_some() => {
+                    let mut next = self.next_recv.take().unwrap();
+                    core::mem::swap(&mut self.recv, &mut next);
+                    self.next_recv = Some(next);
+                    tried_next = true;
+                }
+                Err(FailureId::M01 | FailureId::M02 | FailureId::M03 | FailureId::M04) => {
+                    return Ok(None)
+                }
+                Err(other) => return Err(CoreError::Reject(other)),
             }
-            open_frame(&borrowed, frame)
-        };
-        let (index, ty, bytes) = match opened {
-            Ok(opened) => opened,
-            Err(FailureId::M01 | FailureId::M02 | FailureId::M03 | FailureId::M04) => {
-                return Ok(None)
-            }
-            Err(other) => return Err(CoreError::Reject(other)),
         };
         let reference = refs[index];
         if let Err(id) = source_fits(false, ty) {
@@ -325,11 +388,116 @@ impl Session {
         self.window.drop_kept();
         self.limiter.reset();
         self.heard_this_block = true;
+        let opened_epoch = self.recv.epoch();
+        self.note_message::<E>(opened_epoch, &plain)?;
         self.commit::<M, E>(store, None, FailureId::M09)?;
         match plain {
-            Plain::Data { body } => Ok(Some(body)),
+            Plain::Data { body } | Plain::DataRk { body, .. } => Ok(Some(body)),
             _ => Ok(None),
         }
+    }
+
+    fn proposal_due(&self) -> bool {
+        let Some(ratchet) = &self.ratchet else {
+            return false;
+        };
+        ratchet.state() == RatchetState::Proposing
+            || (ratchet.state() == RatchetState::Turn && ratchet.proposal_due(&self.absorb))
+    }
+
+    fn apply_ratchet(
+        &mut self,
+        effects: Vec<RatchetEffect>,
+        plain_rk: &mut Option<([u8; 32], bool)>,
+    ) -> Result<(), CoreError> {
+        for effect in effects {
+            match effect {
+                RatchetEffect::SendData { .. } => {}
+                RatchetEffect::SendProposal { x, absorb, .. } => *plain_rk = Some((x, absorb)),
+                RatchetEffect::NewEpoch(keys, epoch) => self.install_epoch(keys, epoch)?,
+                RatchetEffect::Deliver => {}
+                RatchetEffect::Halt(id) => {
+                    self.status = SessionStatus::Halted;
+                    return Err(CoreError::Reject(id));
+                }
+                RatchetEffect::Refuse => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn install_epoch(
+        &mut self,
+        keys: crate::ratchet::EpochKeys,
+        epoch: u32,
+    ) -> Result<(), CoreError> {
+        let (send_key, recv_key, send_rsk) = match self.role {
+            Role::I => (keys.ck_i2r, keys.ck_r2i, keys.rsk_i2r),
+            Role::R => (keys.ck_r2i, keys.ck_i2r, keys.rsk_r2i),
+        };
+        self.send_rsk = send_rsk;
+        if self
+            .ratchet
+            .as_ref()
+            .is_some_and(|ratchet| ratchet.sending_epoch() == epoch)
+        {
+            self.send = SendChain::new(epoch, send_key);
+            self.next_recv = Some(RecvChain::new(epoch, recv_key)?);
+        } else {
+            self.next_send = Some(send_key);
+            self.next_recv = Some(RecvChain::new(epoch, recv_key)?);
+        }
+        Ok(())
+    }
+
+    fn note_message<E: Entropy>(&mut self, epoch: u32, plain: &Plain) -> Result<(), CoreError> {
+        let Some(mut ratchet) = self.ratchet.take() else {
+            return Ok(());
+        };
+        let effects = match plain {
+            Plain::DataRk {
+                ratchet_pk, absorb, ..
+            } => ratchet.on_event::<E>(
+                RatchetEvent::RxProposal {
+                    epoch,
+                    x: ratchet_pk,
+                    absorb: *absorb,
+                },
+                &mut self.absorb,
+                None,
+            )?,
+            _ => ratchet.on_event::<E>(RatchetEvent::RxData { epoch }, &mut self.absorb, None)?,
+        };
+        self.ratchet = Some(ratchet);
+        self.apply_ratchet(effects, &mut None)?;
+        if self
+            .ratchet
+            .as_ref()
+            .is_some_and(|ratchet| ratchet.sending_epoch() == epoch)
+        {
+            if let Some(key) = self.next_send.take() {
+                self.send = SendChain::new(epoch, key);
+            }
+            if self
+                .next_recv
+                .as_ref()
+                .is_some_and(|chain| chain.epoch() == epoch)
+            {
+                if let Some(chain) = self.next_recv.take() {
+                    self.recv = chain;
+                }
+            } else if self.recv.epoch() == epoch {
+                self.next_recv = None;
+            }
+        }
+        if self
+            .ratchet
+            .as_ref()
+            .is_some_and(|ratchet| ratchet.state() == RatchetState::Halted)
+        {
+            self.status = SessionStatus::Halted;
+        }
+        Ok(())
     }
 
     fn recv_resync<M: Medium, E: Entropy>(

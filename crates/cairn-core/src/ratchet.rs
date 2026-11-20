@@ -263,6 +263,11 @@ impl Ratchet {
         self.state
     }
 
+    /// The next `Send` in `Turn` will be a proposal.
+    pub fn proposal_due(&self, queue: &AbsorbQueue) -> bool {
+        self.state == RatchetState::Turn && self.cadence_met(queue)
+    }
+
     pub fn sending_epoch(&self) -> u32 {
         self.cs
     }
