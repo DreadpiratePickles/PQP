@@ -7,6 +7,7 @@
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
+use zeroize::Zeroize;
 
 use crate::keyring::KEY_SLOT_LEN;
 use crate::medium::{Medium, MediumError, RecordSlot, SlotAddr};
@@ -37,6 +38,16 @@ pub enum MemOp {
         slot: RecordSlot,
         complete: bool,
     },
+}
+
+impl MemOp {
+    fn wipe(&mut self) {
+        match self {
+            MemOp::WriteKeySlot { bytes, .. } => bytes.zeroize(),
+            MemOp::WriteRecord { bytes, .. } => bytes.zeroize(),
+            MemOp::DestroyKeySlot { .. } | MemOp::DestroyRecord { .. } => {}
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -240,7 +251,7 @@ impl MemMedium {
                 (dead && live).then_some(id)
             })?;
         let sector = self.sectors.get_mut(usize::from(sector_index))?;
-        let saved: Vec<(usize, [u8; KEY_SLOT_LEN])> = sector
+        let mut saved: Vec<(usize, [u8; KEY_SLOT_LEN])> = sector
             .slots
             .iter()
             .enumerate()
@@ -250,12 +261,33 @@ impl MemMedium {
         for slot in &mut sector.slots {
             *slot = Cell::erased();
         }
-        for (index, bytes) in saved {
-            if let Some(slot) = sector.slots.get_mut(index) {
-                slot.bytes = bytes;
+        for (index, bytes) in &saved {
+            if let Some(slot) = sector.slots.get_mut(*index) {
+                slot.bytes = *bytes;
             }
         }
+        for (_, bytes) in &mut saved {
+            bytes.zeroize();
+        }
         self.find_erased(forbidden)
+    }
+}
+
+impl Drop for MemMedium {
+    fn drop(&mut self) {
+        for sector in &mut self.sectors {
+            for slot in &mut sector.slots {
+                slot.bytes.zeroize();
+            }
+        }
+        for slots in self.records.values_mut() {
+            for slot in slots.iter_mut().flatten() {
+                slot.zeroize();
+            }
+        }
+        for op in &mut self.log {
+            op.wipe();
+        }
     }
 }
 

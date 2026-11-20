@@ -91,9 +91,11 @@ plaintexts, are treated as not loadable. The global record failing that way is
 `format_keeping` and `boot_keeping` return it. Real flash outlives the call;
 the in-memory medium is the flash, so power-loss tests need the medium back.
 `MemMedium::reboot` clears a fault and keeps the bytes. Its operation log is a
-test instrument and retains programmed bytes, including wrapping keys; a device
-medium must not keep one. `dump` is the flash image and must not contain a
-retired wrapping key.
+test instrument and retains programmed bytes, including wrapping keys, until
+the medium is dropped; drop wipes slots, records and the log. A device medium
+must not keep a log. `dump` is the flash image and must not contain a retired
+wrapping key. Reclaiming a sector copies its live slots aside and wipes that
+copy after they are programmed back at the same addresses.
 
 The one-loadable-generation rule holds once `format` has returned. A power loss
 while the first global record is not yet durable is S-01: there was never a

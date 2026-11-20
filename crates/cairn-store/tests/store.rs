@@ -448,6 +448,31 @@ fn format_refuses_a_used_medium_and_an_empty_medium_is_lost() {
 }
 
 #[test]
+fn torn_destroy_does_not_leave_the_old_key() {
+    let mut rng = entropy(31);
+    let mut store = fresh();
+    store
+        .create_session(0, fp(1), SessionStatus::Paired, b"v", b"c", &mut rng)
+        .unwrap();
+    let old = highest_key(&store, 1).1;
+    let old_key = *old.key.expose();
+    let n = store.medium().mutations();
+    // Key write, record write, then a torn destroy of the key just superseded.
+    store.medium_mut().fail_at(n + 2, true);
+    assert_eq!(
+        store.commit_session::<SeqEntropy>(0, b"v2", None, None),
+        Err(StoreError::Medium(MediumError::PowerLoss))
+    );
+    let (store, report) = boot(store.into_medium().reboot());
+    assert!(report.lost_sessions.is_empty());
+    // The record write finished before the torn destroy, so boot loads v2 and
+    // the superseded key must still be gone, including the half a torn destroy leaves.
+    assert_eq!(store.load_session(0).unwrap().0, b"v2");
+    let dump = store.medium().dump();
+    assert!(dump.windows(old_key.len()).all(|window| window != old_key));
+}
+
+#[test]
 fn torn_key_is_invalid_and_boot_keeps_the_previous_plaintext() {
     let mut rng = entropy(11);
     let mut store = fresh();

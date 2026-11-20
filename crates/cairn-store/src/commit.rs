@@ -204,11 +204,12 @@ impl<M: Medium> Store<M> {
         // End the borrow of `session` before mutating the medium.
         let _ = session;
 
-        let next = keyring::next_wrapping(&from.key, reseed)?;
         let generation = match from.generation.checked_add(1) {
             Some(generation) => generation,
             None => return Err(StoreError::Parse),
         };
+        // Draw only after the generation is known to fit, so a refusal does not consume entropy.
+        let next = keyring::next_wrapping(&from.key, reseed)?;
         let addr = match program_key(
             &mut self.medium,
             hot_id(index),
