@@ -1,0 +1,249 @@
+//! State-record frame, the global-record table and the hot-record envelope (§8).
+//!
+//! The on-medium frame is version, record_id, generation, then AES-256-GCM-SIV
+//! with a 12-byte zero nonce. Associated data is the label
+//! `cairn/v1/store/record` followed by those three header fields.
+//!
+//! The specification fixes that frame and not the plaintext inside it. The
+//! table encoding and the hot envelope below are this crate's layout; they are
+//! recorded in the crate README.
+
+use alloc::vec::Vec;
+use cairn_primitives::{aead, SecretBytes};
+use zeroize::Zeroize;
+
+use crate::medium::{RecordSlot, SessionStatus, SessionTable};
+use crate::StoreError;
+use crate::MAX_SESSIONS;
+
+/// Header bytes of "Frame: state record", which is the frame's Total minus the
+/// AEAD tag. Conformance tests compare this with the specification.
+pub const RECORD_HEADER_LEN: usize = 11;
+
+pub(crate) const GLOBAL_ID: u16 = 0;
+const RECORD_VERSION: u8 = 0x01;
+const LABEL_RECORD: &[u8] = b"cairn/v1/store/record";
+const NONCE: [u8; 12] = [0u8; 12];
+
+const TABLE_VERSION: u8 = 0x01;
+const TABLE_ENTRY: usize = 33;
+
+const HOT_VERSION: u8 = 0x01;
+const HOT_PREFIX: usize = 46;
+
+/// record_id of session `s`'s hot record, `2s+1`.
+pub(crate) const fn hot_id(session: usize) -> u16 {
+    (session as u16) * 2 + 1
+}
+
+/// record_id of session `s`'s cold record, `2s+2`.
+pub(crate) const fn cold_id(session: usize) -> u16 {
+    (session as u16) * 2 + 2
+}
+
+/// A record that opened under `key`. `plaintext` may hold a cold key; the
+/// caller wipes it.
+pub struct OpenedRecord {
+    pub record_id: u16,
+    pub generation: u64,
+    pub plaintext: Vec<u8>,
+}
+
+/// Seal `plaintext` into a state-record frame. The plaintext is not wiped here.
+pub fn seal_record(
+    record_id: u16,
+    generation: u64,
+    key: &SecretBytes<32>,
+    plaintext: &[u8],
+) -> Result<Vec<u8>, StoreError> {
+    let aad = aad(record_id, generation);
+    let sealed = aead::try_seal(key, &NONCE, &aad, plaintext).map_err(|_| StoreError::Parse)?;
+    let mut out = Vec::with_capacity(RECORD_HEADER_LEN + sealed.len());
+    out.push(RECORD_VERSION);
+    out.extend_from_slice(&record_id.to_be_bytes());
+    out.extend_from_slice(&generation.to_be_bytes());
+    out.extend_from_slice(&sealed);
+    Ok(out)
+}
+
+/// Open a frame. `None` if it is short, the wrong version, or the AEAD rejects
+/// it. The header is in the associated data, so a swapped header does not open.
+#[must_use]
+pub fn open_record(bytes: &[u8], key: &SecretBytes<32>) -> Option<OpenedRecord> {
+    if bytes.len() < RECORD_HEADER_LEN + aead::TAG_LEN || bytes[0] != RECORD_VERSION {
+        return None;
+    }
+    let record_id = u16::from_be_bytes([bytes[1], bytes[2]]);
+    let mut gen_bytes = [0u8; 8];
+    gen_bytes.copy_from_slice(&bytes[3..11]);
+    let generation = u64::from_be_bytes(gen_bytes);
+    let aad = aad(record_id, generation);
+    let plaintext = aead::open(key, &NONCE, &aad, &bytes[RECORD_HEADER_LEN..]).ok()?;
+    Some(OpenedRecord {
+        record_id,
+        generation,
+        plaintext,
+    })
+}
+
+fn aad(record_id: u16, generation: u64) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(LABEL_RECORD.len() + RECORD_HEADER_LEN);
+    aad.extend_from_slice(LABEL_RECORD);
+    aad.push(RECORD_VERSION);
+    aad.extend_from_slice(&record_id.to_be_bytes());
+    aad.extend_from_slice(&generation.to_be_bytes());
+    aad
+}
+
+pub(crate) fn encode_table(table: &SessionTable) -> Result<Vec<u8>, StoreError> {
+    if table.entries.len() != MAX_SESSIONS || table.settings.len() > u16::MAX as usize {
+        return Err(StoreError::Parse);
+    }
+    if duplicate_fingerprint(table) {
+        return Err(StoreError::SessionExists);
+    }
+    let mut out = Vec::with_capacity(1 + MAX_SESSIONS * TABLE_ENTRY + 2 + table.settings.len());
+    out.push(TABLE_VERSION);
+    for entry in &table.entries {
+        match entry {
+            None => {
+                out.push(0);
+                out.extend_from_slice(&[0u8; 32]);
+            }
+            Some((fingerprint, status)) => {
+                out.push(status_byte(*status));
+                out.extend_from_slice(fingerprint);
+            }
+        }
+    }
+    let len = u16::try_from(table.settings.len()).map_err(|_| StoreError::Parse)?;
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(&table.settings);
+    Ok(out)
+}
+
+pub(crate) fn decode_table(bytes: &[u8]) -> Result<SessionTable, StoreError> {
+    let need = 1 + MAX_SESSIONS * TABLE_ENTRY + 2;
+    if bytes.len() < need || bytes[0] != TABLE_VERSION {
+        return Err(StoreError::Parse);
+    }
+    let mut entries = [None; MAX_SESSIONS];
+    for (index, entry) in entries.iter_mut().enumerate() {
+        let start = 1 + index * TABLE_ENTRY;
+        let status = bytes[start];
+        let mut fingerprint = [0u8; 32];
+        fingerprint.copy_from_slice(&bytes[start + 1..start + 33]);
+        *entry = match status {
+            0 => {
+                if fingerprint != [0u8; 32] {
+                    return Err(StoreError::Parse);
+                }
+                None
+            }
+            1 => Some((fingerprint, SessionStatus::Pending)),
+            2 => Some((fingerprint, SessionStatus::Paired)),
+            3 => Some((fingerprint, SessionStatus::Halted)),
+            4 => Some((fingerprint, SessionStatus::Lost)),
+            _ => return Err(StoreError::Parse),
+        };
+    }
+    let len_at = 1 + MAX_SESSIONS * TABLE_ENTRY;
+    let settings_len = usize::from(u16::from_be_bytes([bytes[len_at], bytes[len_at + 1]]));
+    let settings = bytes.get(len_at + 2..).ok_or(StoreError::Parse)?;
+    if settings.len() != settings_len {
+        return Err(StoreError::Parse);
+    }
+    let table = SessionTable {
+        entries,
+        settings: settings.to_vec(),
+    };
+    if duplicate_fingerprint(&table) {
+        return Err(StoreError::Parse);
+    }
+    Ok(table)
+}
+
+fn status_byte(status: SessionStatus) -> u8 {
+    match status {
+        SessionStatus::Pending => 1,
+        SessionStatus::Paired => 2,
+        SessionStatus::Halted => 3,
+        SessionStatus::Lost => 4,
+    }
+}
+
+fn duplicate_fingerprint(table: &SessionTable) -> bool {
+    for i in 0..MAX_SESSIONS {
+        let Some((fingerprint, _)) = &table.entries[i] else {
+            continue;
+        };
+        for other in table.entries.iter().skip(i + 1).flatten() {
+            if &other.0 == fingerprint {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Hot plaintext: version, cold slot, cold generation, cold key, then the
+/// caller's hot bytes with a u32 length. The cold key is inside the encrypted
+/// record, which is the only copy the next boot has.
+pub(crate) fn encode_hot(
+    cold_slot: RecordSlot,
+    cold_generation: u64,
+    cold_key: &SecretBytes<32>,
+    hot: &[u8],
+) -> Result<Vec<u8>, StoreError> {
+    let hot_len = u32::try_from(hot.len()).map_err(|_| StoreError::Parse)?;
+    let mut out = Vec::with_capacity(HOT_PREFIX + hot.len());
+    out.push(HOT_VERSION);
+    out.push(match cold_slot {
+        RecordSlot::A => 0,
+        RecordSlot::B => 1,
+    });
+    out.extend_from_slice(&cold_generation.to_be_bytes());
+    out.extend_from_slice(cold_key.expose());
+    out.extend_from_slice(&hot_len.to_be_bytes());
+    out.extend_from_slice(hot);
+    Ok(out)
+}
+
+pub(crate) struct HotParts {
+    pub cold_slot: RecordSlot,
+    pub cold_generation: u64,
+    pub cold_key: SecretBytes<32>,
+    pub hot: Vec<u8>,
+}
+
+pub(crate) fn decode_hot(bytes: &[u8]) -> Result<HotParts, StoreError> {
+    if bytes.len() < HOT_PREFIX || bytes[0] != HOT_VERSION {
+        return Err(StoreError::Parse);
+    }
+    let cold_slot = match bytes[1] {
+        0 => RecordSlot::A,
+        1 => RecordSlot::B,
+        _ => return Err(StoreError::Parse),
+    };
+    let mut gen_bytes = [0u8; 8];
+    gen_bytes.copy_from_slice(&bytes[2..10]);
+    let cold_generation = u64::from_be_bytes(gen_bytes);
+    let mut key_bytes = [0u8; 32];
+    key_bytes.copy_from_slice(&bytes[10..42]);
+    let cold_key = SecretBytes::new(key_bytes);
+    key_bytes.zeroize();
+    let hot_len = usize::try_from(u32::from_be_bytes([
+        bytes[42], bytes[43], bytes[44], bytes[45],
+    ]))
+    .map_err(|_| StoreError::Parse)?;
+    let rest = bytes.get(HOT_PREFIX..).ok_or(StoreError::Parse)?;
+    if rest.len() != hot_len {
+        return Err(StoreError::Parse);
+    }
+    Ok(HotParts {
+        cold_slot,
+        cold_generation,
+        cold_key,
+        hot: rest.to_vec(),
+    })
+}

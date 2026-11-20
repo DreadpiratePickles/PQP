@@ -214,6 +214,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cairn-store"
+version = "0.0.0"
+dependencies = [
+ "cairn-primitives",
+ "zeroize",
+]
+
+[[package]]
 name = "cc"
 version = "1.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

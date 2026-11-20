@@ -1,0 +1,13 @@
+[package]
+name = "cairn-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Encrypted session state store with a one-way wrapping-key ratchet"
+
+[lints]
+workspace = true
+
+[dependencies]
+cairn-primitives = { path = "../cairn-primitives", version = "=0.0.0" }
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
