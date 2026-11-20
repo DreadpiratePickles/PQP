@@ -6,13 +6,13 @@ A plan, a frozen wire specification, a symbolic model and four small building-bl
 
 - The wire specification `docs/spec/cairn-wire-v0.3.md`, frozen at revision 5 (section 8, the state store, is provisional), and the threat model in `stages/00_design/output/threat_model.md`.
 - A ProVerif model of pairing, the message layer and healing in `model/`; what its results do and do not show is bounded in `model/README.md`.
-- Four crates: `cairn-airtime` (Semtech airtime formula), `cairn-sim` (seeded lossy-channel simulator, host only), `cairn-chunk` (erasure-coded chunking) and `cairn-primitives` (fail-closed wrappers over vetted libraries, with known-answer tests). All but `cairn-sim` build for bare metal.
+- Five crates: `cairn-airtime` (Semtech airtime formula), `cairn-sim` (seeded lossy-channel simulator, host only), `cairn-chunk` (erasure-coded chunking), `cairn-primitives` (fail-closed wrappers over vetted libraries, with known-answer tests) and `cairn-store` (the §8 state store: wrapping-key ratchet, commit order and boot). All but `cairn-sim` build for bare metal.
 - The specification lint, a hash manifest of frozen files, and the gate below.
 - Phase 0 is complete and has had a final whole-branch review (`stages/03_verify/output/phase0_final_review.md`); `docs/status.md` says where things stand.
 
 ## What has not run
 
-- No protocol code exists: no pairing, message layer, healing or state store. The crates are building blocks.
+- No pairing, message layer or healing code exists. The state store is implemented and tested; it has not been reviewed, and it has not been on a device.
 - Nothing has been on a radio.
 - Nothing has been audited, by anyone.
 - The model's results are bounds on a symbolic model under perfect cryptography, not a proof of the system; see `model/README.md`.

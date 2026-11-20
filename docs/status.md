@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-11-18. This file says where the work stands, so a fresh clone or a new session can continue without the chat history.
+Updated 2026-11-20. This file says where the work stands, so a fresh clone or a new session can continue without the chat history.
 
 ## Phase 0 (branch `phase0-foundations`, merged to `main` on 2026-11-18 as commit `57d1bd5`, pull request 1)
 
@@ -21,11 +21,11 @@ Plan: `docs/superpowers/plans/2026-11-17-cairn-phase0-foundations.md`. Roadmap: 
 
 ## What has not run
 
-No protocol code exists. Nothing has been on a radio. Nothing has been audited. The model's results are bounded as `model/README.md` says. Nothing in the specification is implemented, measured or proven.
+Nothing has been on a radio. Nothing has been audited. The model's results are bounded as `model/README.md` says. Of the specification, only the state store (§8) has an implementation, and that implementation is not yet reviewed; nothing has been measured or proven.
 
-## Phase 1 (branch `phase1-core`): plan Tasks 1 to 8 done; no protocol code yet, no loop has run
+## Phase 1: plan Tasks 1 to 8 are on `main`; Task 9 (the state store) is implemented on this branch
 
-Plan: `docs/superpowers/plans/2026-11-18-cairn-phase1-protocol-core.md` (20 tasks). No protocol code exists. Besides two throwaway spike crates under `spikes/` (outside the workspace), this branch holds the first three plan tasks, which fix items carried from the Phase 0 review:
+Plan: `docs/superpowers/plans/2026-11-18-cairn-phase1-protocol-core.md` (20 tasks). Tasks 1 to 8 are the `phase1-core` history merged to `main` as pull request 4 (`61aace5`). No pairing, message, ratchet or Braid code exists yet. The state store of §8 does: `crates/cairn-store`. It was written in one session, with the conformance tests in `conformance/tests/m1.rs` beside it. The build-down loop has still never run (the headless worker cannot authenticate; `stages/02_build/output/loop_setup.md`). A later session can still put Task 9 through the loop; the tests are the oracle.
 
 | Plan task | State on 2026-11-18 |
 |---|---|
@@ -38,7 +38,8 @@ Plan: `docs/superpowers/plans/2026-11-18-cairn-phase1-protocol-core.md` (20 task
 | 6 Primitives | Complete: SHA-256 and SHA3-256, Ed25519 (strict) and ML-DSA-65 verification, incremental ML-KEM-768 over `libcrux-ml-kem` =0.0.11, derandomised key generation and encapsulation, `try_seal`, FrodoKEM-1344 through a vendored patched copy of `frodo-kem-rs` 0.9.2 building without the standard library, one-entropy-site check. Deep-tier review, two fix rounds (the first wrapper did not refuse a key vector that does not match its header). Compile-only for the bare-metal target: nothing ran on a RISC-V core. Two gate exceptions were added by ruling: a licence exception for `libloading` (ISC) and an ignore of advisory `RUSTSEC-2026-0173` (an unmaintained build-time helper). The vendored crate contains `unsafe`; the sentence allowing that in `CLAUDE.md` waits for the owner. |
 | 7 Model follow-up (absorb queue, two Braid epochs) | Complete: `model/healing_queue.pv`, `make model-phase1` (MATCH; 354 s on the controlling session's run). Deep-tier review PASS WITH FIXES (wording only), reproduced every verdict and added four mutations. **The review found two things about the specification and threat model that are the owner's to decide** (`decisions.md`, "Findings for the owner from the review of the two-epoch absorb-queue model"): the threat model's claim that interference with healing is detected does not hold against an attacker with a full state copy, and the absorb queue has no bound or defined action for a third key. The second must be settled before plan Task 12. |
 | 0 | Decisions D3 to D6 stand as provisional rulings (`decisions.md`); the owner may reverse each. |
-| 9 to 19 | Not started. No milestone oracle is written, no loop has run, no protocol code exists. Execution stopped here on 2026-11-18 with the weekly usage limit at 97% (reset 2026-11-21 13:00 UTC); the next step is plan Task 9, Step A (a deep-tier oracle author for the store milestone). |
+| 9 `cairn-store` (§8) | Implemented 2026-11-20, not yet reviewed and not run through the loop. Records, the one-way wrapping-key ratchet, commit order, boot steps 1 to 3, create (P-15) and delete. Conformance tests in `conformance/tests/m1.rs` take frame sizes and the store labels from the frozen specification. `crates/cairn-store/tests/power.rs` injects power loss at every medium mutation of format, two creates, 40 commits, a delete and a boot, torn and clean: boot does not mark a session lost, and no generation is sealed twice. `make verify` runs that test. The plaintext layouts inside the record frame are this crate's and are written in its README; §8 does not fix them. Open choices are listed below. Next is plan Task 10 (labels, frames, the message chain). |
+| 10 to 19 | Not started. |
 
 `make verify`, `make conformance-done` and `make model-phase1` exit 0 at the branch head (run by the controlling session on 2026-11-18 after merging the runner fixes and Task 7). The deep-tier review of Tasks 3 to 5 is part of the Phase 1 whole-branch review (plan Task 19). The execution ledger is `.superpowers/sdd/2026-11-18-cairn-phase1-protocol-core/progress.md` (git-ignored, in the working copy).
 
@@ -55,7 +56,20 @@ Found while planning, not in the Phase 0 list: pairing needs Ed25519 and ML-DSA-
 
 ## Waiting for the owner
 
-None of these blocks the next tasks. Rulings taken on his behalf that he may reverse (`decisions.md`): specification revision 6; the licence exception and the advisory ignore in `deny.toml`; the signature and SHA-3 libraries; strict Ed25519 verification; the loop's external-worker mode and budget numbers. To decide before plan Task 12: the two findings from the model review (threat-model wording on detection; a bound and a defined action for the absorb queue). His alone: the sentence in `CLAUDE.md` that allows `unsafe` in the vendored FrodoKEM crate (needed before pairing code, plan Task 14); asking the upstream crate to take the patch; a static FrodoKEM key per device; signing the `claude` command line in again if the loop should use headless workers.
+None of these blocks Task 10. Rulings taken on his behalf that he may reverse (`decisions.md`): specification revision 6; the licence exception and the advisory ignore in `deny.toml`; the signature and SHA-3 libraries; strict Ed25519 verification; the loop's external-worker mode and budget numbers. To decide before plan Task 12: the two findings from the model review (threat-model wording on detection; a bound and a defined action for the absorb queue). His alone: the sentence in `CLAUDE.md` that allows `unsafe` in the vendored FrodoKEM crate (needed before pairing code, plan Task 14); asking the upstream crate to take the patch; a static FrodoKEM key per device; signing the `claude` command line in again if the loop should use headless workers.
+
+### Choices made while implementing the store (Task 9)
+
+§8 fixes the record frame, the slot frame, the ratchet and the commit and boot order. It does not fix the bytes inside a record. The following are reversible; the wire format does not depend on them. They are specified in `crates/cairn-store/README.md`.
+
+1. Global-record plaintext: version byte, then 64 rows of status and fingerprint, then a `u16` length and the settings. Empty rows are status 0 and 32 zero fingerprint bytes. Status codes are 1 pending, 2 paired, 3 halted, 4 lost. The row index is the session index, so the record id is not stored again.
+2. Hot-record plaintext: a 46-byte envelope (version, cold slot, cold generation, cold key, hot length) then the caller's hot bytes. The cold record's plaintext is the caller's bytes. The first cold generation is 0.
+3. Settings longer than 65535 bytes are `Parse`. Creating a session with status lost, or with a fingerprint already in the table, is refused (`Parse`, `SessionExists`).
+4. Two different valid keys for one generation, or two slots of one generation that open to different plaintexts, are not loadable. For the global record that is `Lost`. A session whose cold record does not open is marked lost; the other sessions continue.
+5. A global record that opens but does not parse is `Parse` and is not committed (S-02). The same failure of a hot record marks that session lost and boot continues.
+6. Power loss is always `Medium(PowerLoss)`, including during boot, so the in-memory medium can be rebooted. Any other failure of the boot commit is `BootCommit` (S-04). `format` and `boot` drop the medium on error; `format_keeping` and `boot_keeping` return it, because the in-memory medium is the flash rather than a handle to it.
+7. The "boot succeeds, no session lost" property holds after `format` has returned. A power loss while the first global record is not yet durable is S-01: nothing was stored. That is the only power-loss point at which boot returns `Lost`.
+8. `commit.rs`, `boot.rs` and `mem.rs` are over the plan's 400-line aim. The reason is in the crate README: each is one procedure, and splitting it would hide the order.
 
 ## How to check
 
