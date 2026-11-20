@@ -80,6 +80,10 @@ Rulings taken on his behalf that he may reverse (`decisions.md`): specification 
 
 `make verify` runs formatting, lints, tests, the bare-metal build, the licence, advisory, ban and source check, the Python tests, the specification lint and the frozen-file hash check. `make model` runs ProVerif (about 17 minutes); on the build machine ProVerif is installed through opam, see `model/README.md`. `make model-roles` runs the four role-mixed pairing files (not part of `make model`). The spike crates have their own commands in their `RESULT.md` files.
 
+## Long plan from 2026-11-20
+
+The owner adopted the strategy report's order: finish and harden the Phase 1 core, then simulate one session over two carriers, then draft specification v0.4 for the internet, and only then write an internet carrier. v0.3 stays frozen. No internet code exists. Delegated defaults, all reversible, are in `decisions.md` ("Internet plan, delegated defaults"): Reticulum stays optional and later, suite 2 with HQC is not started, remote pairing will be a v0.4 draft with remote SAS first, and the Phase 3 mesh is still not chosen.
+
 ## Decisions waiting for the owner
 
-See `docs/roadmap.md` ("Decisions for Bobby") and `stages/00_design/output/decisions.md`.
+See `docs/roadmap.md` ("Decisions for Bobby") and `stages/00_design/output/decisions.md`. The four choices in the strategy report's "Decisions for Bobby" now have delegated defaults, recorded in that log. He can reverse each one.

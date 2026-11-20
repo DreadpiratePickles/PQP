@@ -330,3 +330,17 @@ The owner delegated the `CLAUDE.md` sentence that would have allowed `unsafe` in
 **Miri.** Not run. `rustup component add miri` on toolchain 1.99.1 reports the component unavailable, and edition 2024 of this crate is beyond the older toolchain that is installed. The command to run when a toolchain ships Miri is in `vendor/README.md`.
 
 **How to reverse.** Restore the five `unsafe` casts from the spike tree `spikes/frodo-nostd/frodo-kem-rs-patched/`, remove the `forbid` attribute, and put the exception sentence back as an open owner question. The known-answer file does not change either way.
+
+## 2026-11-20: Internet plan, delegated defaults
+
+The owner said to go ahead with the suggestions in the strategy report of 2026-11-20, and to make Cairn work over the internet on the basis of that research. He had already delegated the open choices. These four defaults follow the report's "Decisions for Bobby". Each can be reversed by deleting this section and stopping the work it allows. No byte of the frozen v0.3 specification changes here. No internet code is written here. The order is correctness, then proofs, then reach: the Phase 1 core finishes before any mailbox or remote pairing implementation, and a v0.4 draft plus model queries come before that implementation.
+
+1. **Reticulum stays optional, and later.** It is not a dependency of the core. A carrier adapter may be added only after a licence review. The report records that Reticulum's licence restricts some uses, so it is not treated as an OSI open source licence. How to reverse: decide the licence is acceptable for the uses you want, and then an adapter may be written. Until then the fast link and a Cairn mailbox are the internet carriers.
+
+2. **Suite 2 with HQC is a future item, and no work starts now.** ML-KEM and FrodoKEM are both lattice schemes. HQC would be a code based input at pairing, where size matters less, once FIPS 207 is final. Suite 1 is unchanged. How to reverse: drop the future item, or start a suite 2 design when the standard exists. Starting it now would be the wrong reversal, because the standard is not final.
+
+3. **Remote pairing belongs in a v0.4 draft, remote SAS first.** The trust order, strongest first, is: in person QR, in person SAS, introduction, remote SAS over a call, hybrid post quantum PAKE, cold contact plus key transparency. The draft may describe all six. The first implementation, when the draft and its model queries exist, is remote SAS only. Cold contact and PAKE stay specification text until a later decision. v0.3 pairing stays in person. How to reverse: delete the remote tiers from the draft before it is frozen, and ship only in person pairing.
+
+4. **The Phase 3 mesh is still undecided.** MeshCore (MIT, smaller payload) and Meshtastic (larger network) both remain open. No board target is chosen. How to reverse: name one, in this file, before firmware work starts.
+
+The report's security order is adopted with these defaults. No internet mailbox or QUIC transport ships before its specification section and its ProVerif queries exist. No remote pairing ships without its own trust label. Nothing is called secure before an external audit.

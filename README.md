@@ -80,6 +80,8 @@ Phase 1 is in progress. Tasks 1 to 8 are on `main`. On this line of work, and no
 
 Phases 2 to 5 have not started. They are contacts, firmware on two radios, a phone pairing app, and an external audit. "Cairn" is a working name.
 
+An internet carrier is not started. The frames already treat the carrier as untrusted, and [§12](docs/spec/cairn-wire-v0.3.md) already has a fast link profile, but mailbox addressing and remote pairing are not in the frozen text. They will be a v0.4 draft, with model queries, before any such code. The order and the reversible defaults are in [decisions.md](stages/00_design/output/decisions.md). v0.3 stays frozen.
+
 ## Security model
 
 Read [the threat model](stages/00_design/output/threat_model.md) before quoting this project. It lists what must not be claimed, including side channels, anonymity, and a guarantee that healing survives an attacker who injects frames during the healing epoch.
