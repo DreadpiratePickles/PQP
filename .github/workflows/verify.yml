@@ -1,0 +1,80 @@
+# The gate for every pull request and for main. The commands are the same ones
+# a developer runs: `make verify` and `make push-check` (gitleaks).
+name: verify
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Python 3.11
+        run: |
+          set -eux
+          if ! command -v python3.11 >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y software-properties-common
+            sudo add-apt-repository -y ppa:deadsnakes/ppa
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y python3.11
+          fi
+          python3.11 --version
+
+      - name: Install Rust 1.99.1
+        run: |
+          set -eux
+          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | \
+            sh -s -- -y --default-toolchain 1.99.1 --profile minimal \
+            --component rustfmt,clippy --target riscv32imac-unknown-none-elf
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            conformance/target
+          key: cargo-1.99.1-${{ hashFiles('Cargo.lock', 'conformance/Cargo.lock') }}
+
+      - name: Install gitleaks and cargo-deny
+        run: |
+          set -eux
+          mkdir -p "$HOME/.local/bin"
+          tmp=$(mktemp -d)
+          curl -fsSL -o "$tmp/gitleaks.tar.gz" \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $tmp/gitleaks.tar.gz" | sha256sum -c -
+          tar -C "$tmp" -xzf "$tmp/gitleaks.tar.gz"
+          install -m 0755 "$tmp/gitleaks" "$HOME/.local/bin/gitleaks"
+          curl -fsSL -o "$tmp/deny.tar.gz" \
+            https://github.com/EmbarkStudios/cargo-deny/releases/download/0.21.0/cargo-deny-0.21.0-x86_64-unknown-linux-musl.tar.gz
+          echo "a2170b854ff697e79e39c4c538981c9c1bdd803addbae6719a4cb66b4585a903  $tmp/deny.tar.gz" | sha256sum -c -
+          tar -C "$tmp" -xzf "$tmp/deny.tar.gz"
+          install -m 0755 "$tmp/cargo-deny-0.21.0-x86_64-unknown-linux-musl/cargo-deny" "$HOME/.local/bin/cargo-deny"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          gitleaks version
+          cargo deny --version
+
+      - name: make verify and secret scan
+        run: |
+          set -eux
+          git config --global user.name cairn-ci
+          git config --global user.email cairn-ci@example.invalid
+          git config --global commit.gpgsign false
+          make verify
+          make push-check
