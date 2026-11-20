@@ -18,6 +18,7 @@ pub mod frame;
 pub mod labels;
 pub mod node;
 pub mod profile;
+pub mod resync;
 pub mod session;
 pub mod skipped;
 
@@ -33,6 +34,10 @@ pub use labels::{
     all as all_labels, LABEL_CHAIN_I2R, LABEL_CHAIN_NEXT, LABEL_CHAIN_R2I, LABEL_MSG,
 };
 pub use profile::{Profile, FAST_LINK, MESHCORE, MESHTASTIC, RETICULUM};
+pub use resync::{
+    block_to_announce, resync_entry, ReplyLimiter, ResyncAccept, ResyncRule, ResyncSend,
+    ResyncWindow,
+};
 pub use session::{Session, SessionSeed};
 pub use skipped::Skipped;
 
