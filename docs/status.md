@@ -57,6 +57,10 @@ Found while planning, not in the Phase 0 list: pairing needs Ed25519 and ML-DSA-
 
 None of these blocks the next tasks. Rulings taken on his behalf that he may reverse (`decisions.md`): specification revision 6; the licence exception and the advisory ignore in `deny.toml`; the signature and SHA-3 libraries; strict Ed25519 verification; the loop's external-worker mode and budget numbers. To decide before plan Task 12: the two findings from the model review (threat-model wording on detection; a bound and a defined action for the absorb queue). His alone: the sentence in `CLAUDE.md` that allows `unsafe` in the vendored FrodoKEM crate (needed before pairing code, plan Task 14); asking the upstream crate to take the patch; a static FrodoKEM key per device; signing the `claude` command line in again if the loop should use headless workers.
 
+## Continuous integration
+
+`.github/workflows/verify.yml` runs `make verify` and `make push-check` on every pull request and on pushes to `main`. The toolchain is Rust 1.99.1, Python is 3.11, gitleaks is 8.30.1 and cargo-deny is 0.21.0. The archive hashes are in the workflow. This file is the copy on `main`; the stacked branches record the same workflow once it is in their history.
+
 ## How to check
 
 `make verify` runs formatting, lints, tests, the bare-metal build, the licence, advisory, ban and source check, the Python tests, the specification lint and the frozen-file hash check. `make model` runs ProVerif (about 17 minutes); on the build machine ProVerif is installed through opam, see `model/README.md`. `make model-roles` runs the four role-mixed pairing files (not part of `make model`). The spike crates have their own commands in their `RESULT.md` files.
