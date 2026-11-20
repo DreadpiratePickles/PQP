@@ -10,6 +10,7 @@
 extern crate alloc;
 
 pub mod audit;
+pub mod braid;
 pub mod chain;
 pub mod codec;
 pub mod combine;
@@ -24,6 +25,7 @@ pub mod session;
 pub mod skipped;
 
 pub use audit::{Audit, AuditEvent, NoAudit};
+pub use braid::{kdf_ok, lossless_epoch, Authenticator};
 pub use chain::{EntryRef, RecvChain, SendChain};
 pub use combine::{combine, Component};
 pub use error::{CoreError, FailureId};
