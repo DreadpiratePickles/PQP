@@ -1,0 +1,314 @@
+//! §7.1 frames and the 48-byte message entry of §7.2.
+//!
+//! `seal_frame` consumes the entry. `open_frame` tries at most four candidates
+//! and leaves them in place when none opens.
+
+use alloc::vec::Vec;
+use cairn_primitives::{aead, SecretBytes};
+use zeroize::Zeroize;
+
+use crate::error::{CoreError, FailureId};
+
+/// Overhead of a message frame: type, tag, AEAD tag (§7.1, R1).
+pub const FRAME_OVERHEAD: usize = 21;
+const TYPE_LEN: usize = 1;
+const TAG_LEN: usize = 4;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FrameType {
+    Data,
+    DataRk,
+    Chunk,
+    Ack,
+    Resync,
+}
+
+impl FrameType {
+    pub fn code(self) -> u8 {
+        match self {
+            FrameType::Data => 0x01,
+            FrameType::DataRk => 0x02,
+            FrameType::Chunk => 0x03,
+            FrameType::Ack => 0x04,
+            FrameType::Resync => 0x05,
+        }
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0x01 => Some(FrameType::Data),
+            0x02 => Some(FrameType::DataRk),
+            0x03 => Some(FrameType::Chunk),
+            0x04 => Some(FrameType::Ack),
+            0x05 => Some(FrameType::Resync),
+            _ => None,
+        }
+    }
+
+    fn is_resync_type(self) -> bool {
+        matches!(self, FrameType::Resync)
+    }
+}
+
+/// A message or resync entry. The key and nonce are wiped on drop. The tag is public.
+pub struct Entry {
+    key: SecretBytes<32>,
+    nonce: [u8; 12],
+    tag: [u8; 4],
+    resync: bool,
+}
+
+impl Entry {
+    pub fn from_bytes(bytes: &[u8; 48], resync: bool) -> Self {
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&bytes[..32]);
+        let mut nonce = [0u8; 12];
+        nonce.copy_from_slice(&bytes[32..44]);
+        let mut tag = [0u8; 4];
+        tag.copy_from_slice(&bytes[44..48]);
+        let entry = Self {
+            key: SecretBytes::new(key),
+            nonce,
+            tag,
+            resync,
+        };
+        key.zeroize();
+        entry
+    }
+
+    pub fn tag(&self) -> [u8; 4] {
+        self.tag
+    }
+
+    pub fn is_resync(&self) -> bool {
+        self.resync
+    }
+
+    /// The 48-byte entry. The caller wipes the copy; it holds the key.
+    pub fn to_bytes(&self) -> [u8; 48] {
+        let mut out = [0u8; 48];
+        out[..32].copy_from_slice(self.key.expose());
+        out[32..44].copy_from_slice(&self.nonce);
+        out[44..].copy_from_slice(&self.tag);
+        out
+    }
+}
+
+impl Drop for Entry {
+    fn drop(&mut self) {
+        self.nonce.zeroize();
+        self.tag.zeroize();
+    }
+}
+
+impl core::fmt::Debug for Entry {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Entry(..)")
+    }
+}
+
+/// RESYNC plaintext fields (§7.1).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ResyncFields {
+    pub epoch: u32,
+    pub block: u32,
+    pub ack_epoch: u32,
+    pub ack_block: u32,
+    pub capped: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Plain {
+    Data {
+        body: Vec<u8>,
+    },
+    DataRk {
+        ratchet_pk: [u8; 32],
+        absorb: bool,
+        body: Vec<u8>,
+    },
+    Chunk {
+        chunk: Vec<u8>,
+    },
+    Ack {
+        object_id: u16,
+    },
+    Resync(ResyncFields),
+}
+
+impl Plain {
+    pub fn frame_type(&self) -> FrameType {
+        match self {
+            Plain::Data { .. } => FrameType::Data,
+            Plain::DataRk { .. } => FrameType::DataRk,
+            Plain::Chunk { .. } => FrameType::Chunk,
+            Plain::Ack { .. } => FrameType::Ack,
+            Plain::Resync(_) => FrameType::Resync,
+        }
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        match self {
+            Plain::Data { body } => body.clone(),
+            Plain::DataRk {
+                ratchet_pk,
+                absorb,
+                body,
+            } => {
+                let mut out = Vec::with_capacity(33 + body.len());
+                out.extend_from_slice(ratchet_pk);
+                out.push(u8::from(*absorb));
+                out.extend_from_slice(body);
+                out
+            }
+            Plain::Chunk { chunk } => chunk.clone(),
+            Plain::Ack { object_id } => object_id.to_be_bytes().to_vec(),
+            Plain::Resync(fields) => {
+                let mut out = Vec::with_capacity(17);
+                out.extend_from_slice(&fields.epoch.to_be_bytes());
+                out.extend_from_slice(&fields.block.to_be_bytes());
+                out.extend_from_slice(&fields.ack_epoch.to_be_bytes());
+                out.extend_from_slice(&fields.ack_block.to_be_bytes());
+                out.push(u8::from(fields.capped));
+                out
+            }
+        }
+    }
+
+    /// Parse a plaintext that has already opened. Length failures are M-06.
+    pub fn parse(ty: FrameType, bytes: &[u8]) -> Result<Plain, FailureId> {
+        match ty {
+            FrameType::Data => {
+                if bytes.is_empty() {
+                    return Err(FailureId::M06);
+                }
+                Ok(Plain::Data {
+                    body: bytes.to_vec(),
+                })
+            }
+            FrameType::DataRk => {
+                if bytes.len() < 33 || (bytes[32] != 0 && bytes[32] != 1) {
+                    return Err(FailureId::M06);
+                }
+                let mut ratchet_pk = [0u8; 32];
+                ratchet_pk.copy_from_slice(&bytes[..32]);
+                Ok(Plain::DataRk {
+                    ratchet_pk,
+                    absorb: bytes[32] == 1,
+                    body: bytes[33..].to_vec(),
+                })
+            }
+            FrameType::Chunk => {
+                if bytes.len() < 38 {
+                    return Err(FailureId::M06);
+                }
+                Ok(Plain::Chunk {
+                    chunk: bytes.to_vec(),
+                })
+            }
+            FrameType::Ack => {
+                if bytes.len() != 2 {
+                    return Err(FailureId::M06);
+                }
+                Ok(Plain::Ack {
+                    object_id: u16::from_be_bytes([bytes[0], bytes[1]]),
+                })
+            }
+            FrameType::Resync => {
+                if bytes.len() != 17 || (bytes[16] != 0 && bytes[16] != 1) {
+                    return Err(FailureId::M06);
+                }
+                Ok(Plain::Resync(ResyncFields {
+                    epoch: u32::from_be_bytes(bytes[0..4].try_into().unwrap_or([0; 4])),
+                    block: u32::from_be_bytes(bytes[4..8].try_into().unwrap_or([0; 4])),
+                    ack_epoch: u32::from_be_bytes(bytes[8..12].try_into().unwrap_or([0; 4])),
+                    ack_block: u32::from_be_bytes(bytes[12..16].try_into().unwrap_or([0; 4])),
+                    capped: bytes[16] == 1,
+                }))
+            }
+        }
+    }
+}
+
+/// A RESYNC type needs a resync entry; every other type needs a message entry (M-05).
+pub fn source_fits(resync_entry: bool, ty: FrameType) -> Result<(), FailureId> {
+    if resync_entry == ty.is_resync_type() {
+        Ok(())
+    } else {
+        Err(FailureId::M05)
+    }
+}
+
+/// Seal `plain` under `entry` and wipe the entry. The frame is `type || tag || seal`.
+pub fn seal_frame(entry: Entry, plain: &Plain) -> Result<Vec<u8>, CoreError> {
+    let ty = plain.frame_type();
+    let body = plain.encode();
+    let mut aad = [0u8; TYPE_LEN + TAG_LEN];
+    aad[0] = ty.code();
+    aad[1..].copy_from_slice(&entry.tag);
+    let sealed = aead::try_seal(&entry.key, &entry.nonce, &aad, &body).map_err(CoreError::Prim)?;
+    let mut frame = Vec::with_capacity(FRAME_OVERHEAD + body.len());
+    frame.extend_from_slice(&aad);
+    frame.extend_from_slice(&sealed);
+    Ok(frame)
+}
+
+/// Open `frame` with at most the first four candidates. A failure keeps every entry.
+pub fn open_frame(
+    candidates: &[&Entry],
+    frame: &[u8],
+) -> Result<(usize, FrameType, Vec<u8>), FailureId> {
+    if frame.len() < FRAME_OVERHEAD {
+        return Err(FailureId::M01);
+    }
+    let ty = FrameType::from_code(frame[0]).ok_or(FailureId::M02)?;
+    let mut tag = [0u8; TAG_LEN];
+    tag.copy_from_slice(&frame[1..5]);
+    let aad = &frame[..TYPE_LEN + TAG_LEN];
+    let mut tried = 0usize;
+    for (index, entry) in candidates.iter().enumerate() {
+        if entry.tag != tag {
+            continue;
+        }
+        if tried == 4 {
+            break;
+        }
+        tried += 1;
+        if let Ok(plain) = aead::open(&entry.key, &entry.nonce, aad, &frame[TYPE_LEN + TAG_LEN..]) {
+            return Ok((index, ty, plain));
+        }
+    }
+    if tried == 0 {
+        Err(FailureId::M03)
+    } else {
+        Err(FailureId::M04)
+    }
+}
+
+/// `length u16 || frame` (§12).
+pub fn fast_link_record(frame: &[u8]) -> Result<Vec<u8>, CoreError> {
+    let len = u16::try_from(frame.len()).map_err(|_| CoreError::BodyTooLong)?;
+    let mut out = Vec::with_capacity(2 + frame.len());
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(frame);
+    Ok(out)
+}
+
+/// Whole frames in `stream`, and how many leading bytes they occupy.
+/// A trailing partial record is left unconsumed.
+pub fn split_fast_link(stream: &[u8]) -> Result<(Vec<&[u8]>, usize), CoreError> {
+    let mut frames = Vec::new();
+    let mut at = 0usize;
+    while at + 2 <= stream.len() {
+        let len = usize::from(u16::from_be_bytes([stream[at], stream[at + 1]]));
+        if len == 0 {
+            return Err(CoreError::Reject(FailureId::M01));
+        }
+        if at + 2 + len > stream.len() {
+            break;
+        }
+        frames.push(&stream[at + 2..at + 2 + len]);
+        at += 2 + len;
+    }
+    Ok((frames, at))
+}

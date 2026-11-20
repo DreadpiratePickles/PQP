@@ -1,0 +1,54 @@
+#![no_std]
+#![forbid(unsafe_code)]
+//! Message frames, the double ratchet's hash chain, and an epoch-0 session.
+//!
+//! Chain and frame code does not touch the store, a clock or entropy. The
+//! epoch-0 [`session`] commits through [`cairn_store::Store`] and releases a
+//! frame or a delivery only after that commit returns. Later milestones move
+//! that commit into `node.rs`.
+
+extern crate alloc;
+
+pub mod audit;
+pub mod chain;
+pub mod codec;
+pub mod combine;
+pub mod error;
+pub mod frame;
+pub mod labels;
+pub mod node;
+pub mod profile;
+pub mod session;
+pub mod skipped;
+
+pub use audit::{Audit, AuditEvent, NoAudit};
+pub use chain::{EntryRef, RecvChain, SendChain};
+pub use combine::{combine, Component};
+pub use error::{CoreError, FailureId};
+pub use frame::{
+    fast_link_record, open_frame, seal_frame, source_fits, split_fast_link, Entry, FrameType,
+    Plain, ResyncFields,
+};
+pub use labels::{
+    all as all_labels, LABEL_CHAIN_I2R, LABEL_CHAIN_NEXT, LABEL_CHAIN_R2I, LABEL_MSG,
+};
+pub use profile::{Profile, FAST_LINK, MESHCORE, MESHTASTIC, RETICULUM};
+pub use session::{Session, SessionSeed};
+pub use skipped::Skipped;
+
+/// Device fingerprint, 32 bytes (§5).
+pub type Fingerprint = [u8; 32];
+
+/// Pairing role (§6).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Role {
+    I,
+    R,
+}
+
+/// Direction of a chain (§1).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Dir {
+    I2R,
+    R2I,
+}
