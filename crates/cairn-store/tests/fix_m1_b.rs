@@ -294,27 +294,46 @@ fn f11_a_failed_session_boot_commit_stops_only_that_session() {
 }
 
 /// A valid-looking slot at generation `u64::MAX` leaves the record no next
-/// generation: the boot commit can never be made. That session is lost and
-/// purged; the node boots and the other session is in service.
+/// generation: the boot commit can never be made. That session is lost
+/// (R7-22 iii) and the node boots with the other session in service. Its
+/// material follows R7-20: nothing of it is destroyed or written, at this
+/// boot or the next. The first version of this test required the session's
+/// keys to be purged.
 #[test]
 fn f11_an_exhausted_generation_loses_that_session_not_the_node() {
     let mut store = two_sessions();
     let planted = encode_slot(1, u64::MAX, &SecretBytes::new([0x77; 32]));
     store.medium_mut().write_key_slot(&planted, None).unwrap();
     let mut medium = store.into_medium();
+    let keys = |medium: &Flaky| -> Vec<(u64, [u8; 32])> {
+        let mut found: Vec<(u64, [u8; 32])> = valid_slots(medium, 1)
+            .iter()
+            .map(|slot| (slot.generation, *slot.key.expose()))
+            .collect();
+        found.sort_unstable();
+        found
+    };
+    let records = |medium: &Flaky| -> Vec<Option<Vec<u8>>> {
+        [1u16, 2]
+            .iter()
+            .flat_map(|id| [RecordSlot::A, RecordSlot::B].map(|slot| medium.read_record(*id, slot)))
+            .collect()
+    };
+    let keys_before = keys(&medium);
+    assert_eq!(
+        keys_before.len(),
+        2,
+        "the session's key and the planted one"
+    );
+    let records_before = records(&medium);
     for round in 0..2u128 {
         let (store, report) = boot(medium, 410 + round);
         assert_eq!(report.lost_sessions, vec![0]);
         assert!(report.unavailable_sessions.is_empty());
         assert_eq!(store.load_session(0), Err(StoreError::Lost));
         assert_eq!(store.load_session(1).unwrap().0, b"b");
-        assert!(valid_slots(store.medium(), 1).is_empty());
-        assert!(store
-            .medium()
-            .inner
-            .dump()
-            .windows(32)
-            .all(|window| window != [0x77; 32]));
+        assert_eq!(keys(store.medium()), keys_before, "round {round}");
+        assert_eq!(records(store.medium()), records_before, "round {round}");
         medium = store.into_medium();
     }
 }

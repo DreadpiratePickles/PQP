@@ -566,11 +566,21 @@ fn load_refuses_a_cold_record_with_another_id_or_generation() {
     }
 }
 
-/// S-01 and S-02 mark the row lost in the global record, durably (mutation
-/// M25): the next boot reads `Lost` from the table without looking at the
-/// session's slots, and the other session is untouched.
+/// S-01 and S-02 are shown, not stored (R7-20): the table the store returns
+/// shows the row as `Lost`, the global record on the medium keeps the row's
+/// own status (also through a `commit_table` of the shown table), and the
+/// next boot determines it again from the session's slots. The other session
+/// is untouched. This replaces `a_lost_row_is_durable_in_the_global_record`,
+/// which asserted the opposite (mutation M25 of the first review).
 #[test]
-fn a_lost_row_is_durable_in_the_global_record() {
+fn a_lost_row_is_shown_and_not_written_to_the_global_record() {
+    // Table encoding (crate README): version, then status and fingerprint per
+    // row; Paired is 2 and Pending is 1. Read from the medium, not from RAM.
+    fn stored_statuses(medium: &MemMedium) -> (u8, u8) {
+        let global = only_key(medium, 0);
+        let (_, plain) = opening_slot(medium, 0, &global);
+        (plain[1], plain[1 + 33])
+    }
     let (mut store, mut rng) = with_session();
     store
         .create_session(1, fp(2), SessionStatus::Pending, b"stay", b"c", &mut rng)
@@ -578,17 +588,30 @@ fn a_lost_row_is_durable_in_the_global_record() {
     let mut medium = store.into_medium();
     medium.destroy_record(1, RecordSlot::A).unwrap();
     medium.destroy_record(1, RecordSlot::B).unwrap();
-    let (store, report) = boot(medium, 90);
+    let (mut store, report) = boot(medium, 90);
     assert_eq!(report.lost_sessions, vec![0]);
-    // Read the table back from the medium, not from the store's RAM.
-    let global = only_key(store.medium(), 0);
-    let (_, plain) = opening_slot(store.medium(), 0, &global);
-    // Table encoding (crate README): version, then status and fingerprint per row.
-    assert_eq!(plain[1], 4, "row 0 status on the medium is not Lost");
-    assert_eq!(plain[1 + 33], 1, "row 1 status changed");
+    assert_eq!(store.table().entries[0], Some((fp(1), SessionStatus::Lost)));
+    assert_eq!(stored_statuses(store.medium()), (2, 1));
+
+    // The caller cannot clear the shown status, and committing the shown
+    // table writes the stored one.
+    let mut cleared = store.table().clone();
+    cleared.entries[0] = Some((fp(1), SessionStatus::Paired));
+    assert_eq!(
+        store.commit_table(&cleared, &mut rng),
+        Err(StoreError::Parse)
+    );
+    let mut shown = store.table().clone();
+    shown.settings = b"s".to_vec();
+    store.commit_table(&shown, &mut rng).unwrap();
+    assert_eq!(stored_statuses(store.medium()), (2, 1));
+    assert_eq!(store.table().entries[0], Some((fp(1), SessionStatus::Lost)));
+
     let (store, report) = boot(store.into_medium(), 91);
     assert_eq!(report.lost_sessions, vec![0]);
     assert_eq!(store.table().entries[0], Some((fp(1), SessionStatus::Lost)));
+    assert_eq!(store.table().settings, b"s");
+    assert_eq!(stored_statuses(store.medium()), (2, 1));
     assert_eq!(store.load_session(1).unwrap().0, b"stay");
 }
 

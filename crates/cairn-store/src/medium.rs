@@ -62,7 +62,9 @@ pub enum StoreError {
     NotImplemented,
     /// The medium returned [`MediumError`].
     Medium(MediumError),
-    /// No loadable generation (failure S-01).
+    /// No loadable generation (failure S-01), or a record lost by rulings
+    /// R7-19 (iii) and R7-22 (iii). Determined at each boot; nothing of the
+    /// session is written or destroyed because of it (R7-20).
     Lost,
     /// A record opened but its contents are not the store's encoding (S-02),
     /// or an argument cannot be stored.
@@ -79,9 +81,20 @@ pub enum StoreError {
     SessionExists,
     /// The entropy source refused a draw the store cannot skip.
     Entropy,
+    /// Out of service until the next boot, and nothing was destroyed: a record
+    /// that opens under its own key but carries a `version` byte this build does
+    /// not know (R7-20), or [`Store::format`](crate::Store::format) on a medium
+    /// whose global record does not load and that is not an interrupted first
+    /// format (R7-21).
+    Unavailable,
 }
 
 /// Per-session status stored in the global record (§8, §13).
+///
+/// `Lost` is never stored by this store: whether a session is lost is
+/// determined again at every boot and only shown (R7-20). [`crate::Store::table`]
+/// shows `Lost` for a row whose records did not load at this boot; the global
+/// record keeps the row's own status.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SessionStatus {
     Pending,
@@ -114,14 +127,21 @@ impl SessionTable {
 /// What boot did besides returning a store.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct BootReport {
-    /// Sessions marked lost because their hot or cold record did not load (S-01, S-02).
+    /// Sessions lost at this boot: no generation of the hot record opens, or the
+    /// cold record it names does not (S-01); a record opens and its contents do
+    /// not parse (S-02); two valid key slots of one generation hold different
+    /// keys (R7-19 iii); or the highest valid generation is 2^64 - 1 (R7-22 iii).
+    /// Nothing of these sessions was written or destroyed, and the next boot
+    /// determines it again (R7-20).
     pub lost_sessions: Vec<u8>,
     /// Record ids destroyed because the global record does not list them.
     pub destroyed_unlisted: Vec<u16>,
-    /// Sessions whose boot commit failed for a reason other than a power loss
-    /// (S-04). They are not lost: nothing is sent or accepted for them until a
-    /// later boot commits them. [`crate::Store::load_session`] and
-    /// [`crate::Store::commit_session`] return [`StoreError::BootCommit`].
+    /// Sessions out of service for this boot that are not lost, and of which
+    /// nothing was destroyed: the boot commit failed for a reason other than a
+    /// power loss (S-04; [`StoreError::BootCommit`]), or a record carries a
+    /// `version` byte this build does not know (R7-20;
+    /// [`StoreError::Unavailable`]). [`crate::Store::load_session`] and
+    /// [`crate::Store::commit_session`] return that error until a later boot.
     pub unavailable_sessions: Vec<u8>,
 }
 

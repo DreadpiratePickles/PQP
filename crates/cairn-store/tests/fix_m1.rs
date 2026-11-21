@@ -1,8 +1,14 @@
 //! Tests for the findings of the M1 review (`stages/03_verify/output/m1_store_review.md`).
 //!
 //! Each test states the behaviour §8 asks for and fails while the finding is
-//! open. The reviewer's own experiments (`review_m1*.rs`) assert the opposite:
-//! that the defect is present.
+//! open. The reviewer's own experiments, kept as records under
+//! `stages/03_verify/output/experiments/`, assert the opposite: that the
+//! defect is present.
+//!
+//! The M1-F2 and M1-F4 tests and the M1-F5 wipe test follow the rulings of
+//! `stages/00_design/output/revision7_rulings.md` (R7-19 iii, R7-20, R7-21),
+//! which replaced the reading this file first pinned: a lost session is now
+//! kept, not purged, and `format` no longer wipes a medium that holds sessions.
 #![forbid(unsafe_code)]
 
 mod common;
@@ -10,7 +16,9 @@ mod common;
 use cairn_primitives::{hkdf_expand_sha256, SecretBytes};
 use cairn_store::keyring::{decode_slot, encode_slot, DecodedSlot};
 use cairn_store::mem::MemMedium;
-use cairn_store::{Medium, MediumError, RecordSlot, SessionStatus, Store, StoreError};
+use cairn_store::{
+    Medium, MediumError, RecordSlot, SessionStatus, Store, StoreError, KEY_SLOT_LEN,
+};
 
 use common::{entropy, fp, SeqEntropy};
 
@@ -239,61 +247,116 @@ fn about_to_be_lost() -> (MemMedium, Vec<[u8; 32]>) {
     (medium, keys)
 }
 
-fn assert_session_0_is_purged(store: &Store<MemMedium>, keys: &[[u8; 32]], label: &str) {
+/// Everything the medium holds for session 0: every key slot that claims its
+/// hot or cold id and is not destroyed, and its four record slots. Two equal
+/// values mean nothing of session 0 was written or destroyed.
+type Material = (Vec<[u8; KEY_SLOT_LEN]>, Vec<Option<Vec<u8>>>);
+
+fn session_0_material(medium: &MemMedium) -> Material {
+    let mut slots: Vec<[u8; KEY_SLOT_LEN]> = medium
+        .key_slots()
+        .iter()
+        .filter(|(_, bytes)| {
+            bytes.iter().any(|byte| *byte != 0)
+                && matches!(u16::from_be_bytes([bytes[0], bytes[1]]), 1 | 2)
+        })
+        .map(|(_, bytes)| *bytes)
+        .collect();
+    slots.sort_unstable();
+    let mut records = Vec::new();
+    for id in [1u16, 2] {
+        for slot in [RecordSlot::A, RecordSlot::B] {
+            records.push(medium.read_record(id, slot));
+        }
+    }
+    (slots, records)
+}
+
+/// R7-20 default: the session is shown lost, sends and accepts nothing, and
+/// every key and record of it is still on the medium.
+fn assert_session_0_is_lost_and_kept(
+    store: &mut Store<MemMedium>,
+    keys: &[[u8; 32]],
+    before: &Material,
+    label: &str,
+) {
     assert_eq!(
         store.table().entries[0],
         Some((fp(1), SessionStatus::Lost)),
         "{label}"
     );
     assert_eq!(store.load_session(0), Err(StoreError::Lost), "{label}");
-    assert_eq!(claiming_slots(store.medium(), 1), 0, "{label}");
+    let mutations = store.medium().mutations();
+    assert_eq!(
+        store.commit_session::<SeqEntropy>(0, b"x", None, None),
+        Err(StoreError::Lost),
+        "{label}"
+    );
+    assert_eq!(store.medium().mutations(), mutations, "{label}");
+    assert_eq!(&session_0_material(store.medium()), before, "{label}");
     for key in keys {
-        assert!(!in_dump(store.medium(), key), "{label}");
-    }
-    for id in [1u16, 2] {
-        for slot in [RecordSlot::A, RecordSlot::B] {
-            assert!(store.medium().read_record(id, slot).is_none(), "{label}");
-        }
+        assert!(in_dump(store.medium(), key), "{label}");
     }
     assert_eq!(store.load_session(1).unwrap().0, b"other", "{label}");
 }
 
-/// §8 boot step 2 and the r2 decision "no older key survives a boot" (R10):
-/// a session marked lost keeps no key slot and no record slot. The user is
-/// told to re-pair, so nothing of the session is worth keeping.
+/// R7-20 (default until the owner decides): a lost session's row stays, it is
+/// shown lost at every boot that finds it so, and nothing of it is destroyed
+/// until DELETE_SESSION, which then destroys everything (§8 Session deletion).
+/// Replaces `f4_a_lost_session_keeps_no_key_and_no_record`.
 #[test]
-fn f4_a_lost_session_keeps_no_key_and_no_record() {
+fn f4_a_lost_session_keeps_its_material_until_it_is_deleted() {
     let (medium, keys) = about_to_be_lost();
-    let (store, report) = boot(medium, 300);
+    let before = session_0_material(&medium);
+    let (mut store, report) = boot(medium, 300);
     assert_eq!(report.lost_sessions, vec![0]);
-    assert_session_0_is_purged(&store, &keys, "first boot");
-    let (store, report) = boot(store.into_medium(), 301);
+    assert_session_0_is_lost_and_kept(&mut store, &keys, &before, "first boot");
+    let (mut store, report) = boot(store.into_medium(), 301);
     assert_eq!(report.lost_sessions, vec![0]);
     assert!(report.destroyed_unlisted.is_empty(), "{report:?}");
-    assert_session_0_is_purged(&store, &keys, "second boot");
+    assert_session_0_is_lost_and_kept(&mut store, &keys, &before, "second boot");
+
+    store.delete_session(0, &mut entropy(302)).unwrap();
+    for key in &keys {
+        assert!(!in_dump(store.medium(), key), "delete left a key");
+    }
+    let (store, report) = boot(store.into_medium(), 303);
+    assert!(store.table().entries[0].is_none());
+    assert_eq!(report.destroyed_unlisted, vec![1, 2]);
+    assert_eq!(claiming_slots(store.medium(), 1), 0);
+    for id in [1u16, 2] {
+        for slot in [RecordSlot::A, RecordSlot::B] {
+            assert!(store.medium().read_record(id, slot).is_none());
+        }
+    }
+    assert_eq!(store.load_session(1).unwrap().0, b"other");
 }
 
-/// The purge is finished by a later boot wherever power fails in it, and a
-/// session once found lost never loads again at an older generation: the Lost
-/// status is durable before the first of its keys is destroyed.
+/// Lost is not written anywhere (R7-20), so a power loss at any mutation of
+/// the boot that finds the session lost changes nothing of it, and the next
+/// boot finds it lost again. Replaces
+/// `f4_power_loss_while_marking_lost_never_resurrects_the_session`.
 #[test]
-fn f4_power_loss_while_marking_lost_never_resurrects_the_session() {
+fn f4_power_loss_in_a_boot_that_finds_a_session_lost_changes_nothing_of_it() {
     let (clean, _) = about_to_be_lost();
     let before = clean.mutations();
     let (store, _) = boot(clean, 300);
     let total = store.medium().mutations() - before;
-    assert!(total > 6);
+    assert!(total > 0);
     for offset in 0..total {
         for torn in [false, true] {
+            let label = format!("offset {offset} torn {torn}");
             let (mut medium, keys) = about_to_be_lost();
+            let material = session_0_material(&medium);
             let start = medium.mutations();
             medium.fail_at(start + offset, torn);
             let mut rng = entropy(300);
             let kept = Store::boot_keeping(medium, &mut rng).expect_err("armed");
             assert_eq!(kept.error, StoreError::Medium(MediumError::PowerLoss));
-            let (store, report) = boot(kept.medium, 302);
-            assert_eq!(report.lost_sessions, vec![0], "offset {offset} torn {torn}");
-            assert_session_0_is_purged(&store, &keys, &format!("offset {offset} torn {torn}"));
+            assert_eq!(session_0_material(&kept.medium), material, "{label}");
+            let (mut store, report) = boot(kept.medium, 302);
+            assert_eq!(report.lost_sessions, vec![0], "{label}");
+            assert_session_0_is_lost_and_kept(&mut store, &keys, &material, &label);
         }
     }
 }
@@ -302,7 +365,7 @@ fn f4_power_loss_while_marking_lost_never_resurrects_the_session() {
 /// still load: a commit stopped before step 4 (both keys valid, both hot
 /// records open), and the cold record of the newer one is then damaged. The
 /// newer generation opens and its cold record does not, so the session is
-/// lost (S-02); the older generation, its key and its cold record are intact.
+/// lost (S-01); the older generation, its key and its cold record are intact.
 fn lost_with_an_older_loadable_generation() -> MemMedium {
     let mut rng = entropy(5);
     let mut store = fresh();
@@ -335,15 +398,19 @@ fn lost_and_interrupted(first: u64, torn: bool) -> MemMedium {
     kept.medium.reboot()
 }
 
-/// Lost is final (R5: a session must never come back at an older generation,
-/// which would reuse message keys and counters). Wherever power fails in the
-/// boot that finds the session lost, and then in the boot after that, the
-/// session stays lost, is reported, and ends with no key and no record. This
-/// needs the Lost status to be durable before the first key is destroyed, and
-/// a row already Lost never to be loaded again.
+/// A session must never come back at an older generation (R5: that would
+/// reuse message keys and counters). Boot step 1 loads the highest generation
+/// that opens, and its cold record does not, so the session is lost; it never
+/// falls back to the older generation that would open. Wherever power fails in
+/// the boot that finds the session lost, and then in the boot after that, the
+/// session stays lost and is reported, and nothing of it is written or
+/// destroyed (R7-20: lost is determined again at every boot, not recorded).
+/// The old version of this test also required the row to be stored `Lost`
+/// and the material to be destroyed.
 #[test]
 fn f4_a_lost_session_never_comes_back_at_an_older_generation() {
     let clean = lost_with_an_older_loadable_generation();
+    let material = session_0_material(&clean);
     let before = clean.mutations();
     let (store, report) = boot(clean, 300);
     assert_eq!(report.lost_sessions, vec![0]);
@@ -372,12 +439,7 @@ fn f4_a_lost_session_never_comes_back_at_an_older_generation() {
                     "{label}"
                 );
                 assert_eq!(store.load_session(0), Err(StoreError::Lost), "{label}");
-                assert_eq!(claiming_slots(store.medium(), 1), 0, "{label}");
-                for id in [1u16, 2] {
-                    for slot in [RecordSlot::A, RecordSlot::B] {
-                        assert!(store.medium().read_record(id, slot).is_none(), "{label}");
-                    }
-                }
+                assert_eq!(session_0_material(store.medium()), material, "{label}");
             }
         }
     }
@@ -430,12 +492,13 @@ fn f5_format_recovers_from_a_power_loss_during_format() {
     }
 }
 
-/// S-01 or S-02 of the global record: nothing can be loaded, and the sessions'
-/// wrapping keys are still in the ring. `format` destroys every key slot, then
-/// every record slot, and starts again. A power loss anywhere in that wipe is
-/// finished by calling `format` again.
+/// S-01 or S-02 of the global record while a session's records and wrapping
+/// key are still on the medium. That is not an interrupted first format, so
+/// neither `boot` nor `format` destroys or writes anything, at this start-up
+/// or the next (R7-21, default until the owner decides). Replaces
+/// `f5_format_wipes_a_medium_whose_global_record_cannot_be_loaded`.
 #[test]
-fn f5_format_wipes_a_medium_whose_global_record_cannot_be_loaded() {
+fn f5_format_destroys_nothing_while_session_records_remain() {
     let build = |parse_failure: bool| {
         let mut rng = entropy(8);
         let mut store = fresh();
@@ -466,32 +529,22 @@ fn f5_format_wipes_a_medium_whose_global_record_cannot_be_loaded() {
         } else {
             StoreError::Lost
         };
-        let (medium, session_key) = build(parse_failure);
-        let (error, medium) = boot_error(medium, 9);
-        assert_eq!(error, expected);
-        let before = medium.mutations();
-        let store = format(medium, 10).unwrap_or_else(|(error, _)| panic!("{error:?}"));
-        let total = store.medium().mutations() - before;
-        assert!(!in_dump(store.medium(), &session_key));
-        assert_eq!(store.medium().record_ids(), vec![0]);
-        assert_eq!(valid_slots(store.medium(), 7).len(), 0);
-        assert_usable(store, "clean wipe");
-
-        for offset in 0..total {
-            for torn in [false, true] {
-                let (mut medium, session_key) = build(parse_failure);
-                let start = medium.mutations();
-                medium.fail_at(start + offset, torn);
-                let mut rng = entropy(10);
-                let kept = Store::format_keeping(medium, &mut rng).unwrap_err();
-                assert_eq!(kept.error, StoreError::Medium(MediumError::PowerLoss));
-                let label = format!("parse {parse_failure} offset {offset} torn {torn}");
-                let store = format(kept.medium, 11)
-                    .unwrap_or_else(|(error, _)| panic!("{label}: {error:?}"));
-                assert!(!in_dump(store.medium(), &session_key), "{label}");
-                assert_eq!(store.medium().record_ids(), vec![0], "{label}");
-                assert_usable(store, &label);
-            }
+        let (mut medium, session_key) = build(parse_failure);
+        for round in 0..2u128 {
+            let label = format!("parse {parse_failure} round {round}");
+            let dump = medium.dump();
+            let mutations = medium.mutations();
+            let (error, kept) = boot_error(medium, 9 + round);
+            assert_eq!(error, expected, "{label}");
+            let Err((error, kept)) = format(kept, 10 + round) else {
+                panic!("{label}: format accepted a medium that holds a session");
+            };
+            assert_eq!(error, StoreError::Unavailable, "{label}");
+            assert_eq!(kept.dump(), dump, "{label}");
+            assert_eq!(kept.mutations(), mutations, "{label}");
+            assert!(in_dump(&kept, &session_key), "{label}");
+            assert_eq!(valid_slots(&kept, 7).len(), 1, "{label}");
+            medium = kept;
         }
     }
 }
@@ -568,11 +621,14 @@ fn f3_create_clears_stale_keys_and_records_of_its_record_ids() {
     assert_ne!(now[0].key.expose(), &expand_next(&stale));
 }
 
-/// §8 boot step 1: load the highest generation whose record opens under its
-/// own valid slot. A second valid slot of the same generation with another key
-/// does not make the session lost; the slot that opens the record is the key.
+/// R7-19 (iii): two valid slots of one record and generation with different
+/// keys are a corrupted key ring, and the record is lost (S-01), even though
+/// one of them opens the record. By R7-20 nothing of it is destroyed and lost
+/// is not recorded: once the foreign slot is gone, the next boot loads the
+/// session from its own key. Replaces
+/// `f2_a_foreign_key_of_the_same_generation_does_not_lose_the_session`.
 #[test]
-fn f2_a_foreign_key_of_the_same_generation_does_not_lose_the_session() {
+fn f2_a_foreign_key_of_the_same_generation_loses_the_session_and_destroys_nothing() {
     let mut rng = entropy(7);
     let mut store = fresh();
     store
@@ -580,11 +636,29 @@ fn f2_a_foreign_key_of_the_same_generation_does_not_lose_the_session() {
         .unwrap();
     let own = SecretBytes::new(*valid_slots(store.medium(), 1)[0].key.expose());
     let foreign = SecretBytes::new([0x4f; 32]);
-    store
-        .medium_mut()
-        .write_key_slot(&encode_slot(1, 0, &foreign), None)
-        .unwrap();
-    let (store, report) = boot(store.into_medium(), 600);
+    let planted = encode_slot(1, 0, &foreign);
+    store.medium_mut().write_key_slot(&planted, None).unwrap();
+    let before = session_0_material(store.medium());
+    let (mut store, report) = boot(store.into_medium(), 600);
+    assert_eq!(report.lost_sessions, vec![0]);
+    assert_eq!(store.load_session(0), Err(StoreError::Lost));
+    assert_eq!(
+        store.commit_session::<SeqEntropy>(0, b"x", None, None),
+        Err(StoreError::Lost)
+    );
+    assert_eq!(session_0_material(store.medium()), before);
+    assert!(in_dump(store.medium(), own.expose()));
+    assert!(in_dump(store.medium(), foreign.expose()));
+
+    let mut medium = store.into_medium();
+    let at = medium
+        .key_slots()
+        .iter()
+        .find(|(_, bytes)| *bytes == planted)
+        .map(|(addr, _)| *addr)
+        .expect("the planted slot is still there");
+    medium.destroy_key_slot(at).unwrap();
+    let (store, report) = boot(medium, 601);
     assert!(report.lost_sessions.is_empty(), "{report:?}");
     assert_eq!(
         store.load_session(0).unwrap(),
@@ -594,7 +668,6 @@ fn f2_a_foreign_key_of_the_same_generation_does_not_lose_the_session() {
     assert_eq!(now.len(), 1);
     assert_eq!(now[0].generation, 1);
     assert_eq!(now[0].key.expose(), &expand_next(&own));
-    assert!(!in_dump(store.medium(), foreign.expose()));
     assert!(!in_dump(store.medium(), own.expose()));
 }
 

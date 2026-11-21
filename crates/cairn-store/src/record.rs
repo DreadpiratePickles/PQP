@@ -94,6 +94,31 @@ pub fn open_record(bytes: &[u8], key: &SecretBytes<32>) -> Option<OpenedRecord> 
     })
 }
 
+/// True when `bytes` is a frame of `record_id` whose `version` byte is not the
+/// one this build writes and that opens under `key` with its own header as
+/// associated data (§8 AAD). Such a record was written by a build that held
+/// this key and knows a later layout: it is unavailable, not S-02 (R7-20).
+/// Bytes that do not open, noise included, are not such a record. The opened
+/// plaintext is wiped at once.
+pub(crate) fn opens_as_other_version(bytes: &[u8], record_id: u16, key: &SecretBytes<32>) -> bool {
+    if bytes.len() < RECORD_HEADER_LEN + aead::TAG_LEN || bytes[0] == RECORD_VERSION {
+        return false;
+    }
+    if u16::from_be_bytes([bytes[1], bytes[2]]) != record_id {
+        return false;
+    }
+    let mut aad = Vec::with_capacity(LABEL_RECORD.len() + RECORD_HEADER_LEN);
+    aad.extend_from_slice(LABEL_RECORD);
+    aad.extend_from_slice(&bytes[..RECORD_HEADER_LEN]);
+    match aead::open(key, &NONCE, &aad, &bytes[RECORD_HEADER_LEN..]) {
+        Ok(mut plaintext) => {
+            plaintext.zeroize();
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 /// record_id and generation of a programmed frame, read without opening it.
 /// `None` if the bytes are shorter than the header or the version is wrong.
 /// Nothing here is authenticated.

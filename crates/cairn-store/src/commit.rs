@@ -46,11 +46,20 @@ pub(crate) struct StepError {
 /// them back from the medium and opens them under the keys of the last commit.
 pub struct Store<M: Medium> {
     medium: M,
+    /// The session table as the global record holds it.
+    stored: SessionTable,
+    /// `stored` with [`SessionStatus::Lost`] shown for every row in `lost`.
+    /// Never encoded: lost is not stored (R7-20).
     table: SessionTable,
     global: LoadedKey,
     sessions: [Option<LoadedSession>; MAX_SESSIONS],
-    /// Sessions whose boot commit failed (S-04): out of service until a boot.
-    unavailable: [bool; MAX_SESSIONS],
+    /// Sessions out of service until a boot, and the error their calls return:
+    /// [`StoreError::BootCommit`] (S-04) or [`StoreError::Unavailable`] (a
+    /// record of a later version, R7-20).
+    down: [Option<StoreError>; MAX_SESSIONS],
+    /// Sessions found lost at this boot (S-01, S-02). Held in RAM only and
+    /// determined again at the next boot (R7-20).
+    lost: [bool; MAX_SESSIONS],
     poison: Option<StoreError>,
 }
 
@@ -77,15 +86,31 @@ impl<M: Medium> Store<M> {
         table: SessionTable,
         global: LoadedKey,
         sessions: [Option<LoadedSession>; MAX_SESSIONS],
-        unavailable: [bool; MAX_SESSIONS],
+        down: [Option<StoreError>; MAX_SESSIONS],
+        lost: [bool; MAX_SESSIONS],
     ) -> Self {
+        let shown = shown_table(&table, &lost);
         Self {
             medium,
-            table,
+            stored: table,
+            table: shown,
             global,
             sessions,
-            unavailable,
+            down,
+            lost,
             poison: None,
+        }
+    }
+
+    /// Why session `index` is out of service, if it is: lost at this boot, or
+    /// down until the next one.
+    fn out_of_service(&self, index: usize) -> Result<(), StoreError> {
+        if self.lost[index] {
+            return Err(StoreError::Lost);
+        }
+        match self.down[index] {
+            Some(error) => Err(error),
+            None => Ok(()),
         }
     }
 
@@ -112,7 +137,9 @@ impl<M: Medium> Store<M> {
         step.error
     }
 
-    /// The session table of the last successful global commit.
+    /// The session table of the last successful global commit, with each row
+    /// found lost at this boot shown as [`SessionStatus::Lost`]. The global
+    /// record keeps such a row's own status: lost is not stored (R7-20).
     #[must_use]
     pub fn table(&self) -> &SessionTable {
         &self.table
@@ -161,13 +188,15 @@ impl<M: Medium> Store<M> {
     /// The set of rows is not the caller's to change here: a row is added only
     /// by [`Store::create_session`], which writes its records first, and
     /// removed only by [`Store::delete_session`], which destroys its keys
-    /// (§8 Session creation and Session deletion). `Lost` is set only by boot
-    /// and is never cleared.
+    /// (§8 Session creation and Session deletion). `Lost` is shown by boot
+    /// and is not the caller's to set or clear. A row shown lost keeps its
+    /// stored status in the global record, whatever `table` says for it.
     ///
     /// # Errors
     /// [`StoreError::Parse`] if `table` adds or removes a row, changes a row's
-    /// fingerprint, or moves a row into or out of [`SessionStatus::Lost`], or
-    /// if settings do not fit in a `u16` length. Nothing is written.
+    /// fingerprint, or moves a row into or out of [`SessionStatus::Lost`]
+    /// compared with [`Store::table`], or if settings do not fit in a `u16`
+    /// length. Nothing is written.
     /// A medium error, which poisons the store when the medium may have changed.
     pub fn commit_table<E: Entropy>(
         &mut self,
@@ -178,7 +207,13 @@ impl<M: Medium> Store<M> {
         if !same_rows(&self.table, table) {
             return Err(StoreError::Parse);
         }
-        self.commit_global(table, rng)
+        let mut stored = table.clone();
+        for (index, row) in stored.entries.iter_mut().enumerate() {
+            if self.lost[index] {
+                *row = self.stored.entries[index];
+            }
+        }
+        self.commit_global(&stored, rng)
     }
 
     /// Commit `table` as the next generation of the global record.
@@ -198,12 +233,15 @@ impl<M: Medium> Store<M> {
         ) {
             Ok(global) => {
                 self.global = global;
-                self.table = table.clone();
+                self.stored = table.clone();
                 for index in 0..MAX_SESSIONS {
-                    if self.table.entries[index].is_none() {
+                    if self.stored.entries[index].is_none() {
                         self.sessions[index] = None;
+                        self.down[index] = None;
+                        self.lost[index] = false;
                     }
                 }
+                self.table = shown_table(&self.stored, &self.lost);
                 Ok(())
             }
             Err(step) => Err(self.poison_from(step)),
@@ -216,9 +254,11 @@ impl<M: Medium> Store<M> {
     ///
     /// # Errors
     /// [`StoreError::NoSuchSession`] if `s` is out of range or empty;
-    /// [`StoreError::Lost`] if the row is lost;
+    /// [`StoreError::Lost`] if the session was found lost at this boot;
     /// [`StoreError::BootCommit`] if this session's boot commit failed (S-04);
+    /// [`StoreError::Unavailable`] if a record of it is of a later version;
     /// a medium error, which poisons the store when the medium may have changed.
+    /// A refusal writes nothing.
     pub fn commit_session<E: Entropy>(
         &mut self,
         s: u8,
@@ -228,15 +268,10 @@ impl<M: Medium> Store<M> {
     ) -> Result<(), StoreError> {
         self.guard()?;
         let index = session_index(s)?;
-        if self.table.entries[index].is_none() {
+        if self.stored.entries[index].is_none() {
             return Err(StoreError::NoSuchSession);
         }
-        if matches!(self.table.entries[index], Some((_, SessionStatus::Lost))) {
-            return Err(StoreError::Lost);
-        }
-        if self.unavailable[index] {
-            return Err(StoreError::BootCommit);
-        }
+        self.out_of_service(index)?;
         let Some(session) = self.sessions[index].as_ref() else {
             return Err(StoreError::Lost);
         };
@@ -363,7 +398,7 @@ impl<M: Medium> Store<M> {
     ) -> Result<(), StoreError> {
         self.guard()?;
         let index = session_index(s)?;
-        if self.table.entries[index].is_some() {
+        if self.stored.entries[index].is_some() {
             return Err(StoreError::SessionExists);
         }
         if self
@@ -417,7 +452,7 @@ impl<M: Medium> Store<M> {
         ) {
             return Err(self.fail_create(index, step));
         }
-        let mut table = self.table.clone();
+        let mut table = self.stored.clone();
         table.entries[index] = Some((fingerprint, status));
         let plain = match record::encode_table(&table) {
             Ok(plain) => SecretBuf::new(plain),
@@ -433,8 +468,10 @@ impl<M: Medium> Store<M> {
         ) {
             Ok(global) => {
                 self.global = global;
-                self.table = table;
-                self.unavailable[index] = false;
+                self.stored = table;
+                self.down[index] = None;
+                self.lost[index] = false;
+                self.table = shown_table(&self.stored, &self.lost);
                 self.sessions[index] = Some(LoadedSession {
                     hot: LoadedKey {
                         generation: 0,
@@ -474,6 +511,9 @@ impl<M: Medium> Store<M> {
 
     /// Commit the global record without this session, then destroy its wrapping keys.
     /// Record slots are left for boot step 3; without the key they do not open.
+    /// A session that is lost or unavailable at this boot is deleted the same
+    /// way: this is the only call that destroys a lost session's material
+    /// (R7-20; a replacing pairing deletes the old session through it).
     ///
     /// # Errors
     /// [`StoreError::NoSuchSession`] if `s` is out of range or empty; a medium error.
@@ -484,14 +524,13 @@ impl<M: Medium> Store<M> {
     ) -> Result<(), StoreError> {
         self.guard()?;
         let index = session_index(s)?;
-        if self.table.entries[index].is_none() {
+        if self.stored.entries[index].is_none() {
             return Err(StoreError::NoSuchSession);
         }
-        let mut table = self.table.clone();
+        let mut table = self.stored.clone();
         table.entries[index] = None;
         self.commit_global(&table, rng)?;
         self.sessions[index] = None;
-        self.unavailable[index] = false;
         match destroy_record_keys(&mut self.medium, hot_id(index)) {
             Ok(()) => Ok(()),
             Err(error) => {
@@ -505,21 +544,17 @@ impl<M: Medium> Store<M> {
     ///
     /// # Errors
     /// [`StoreError::NoSuchSession`], [`StoreError::Lost`], [`StoreError::Parse`],
-    /// or [`StoreError::BootCommit`] if this session's boot commit failed (S-04).
+    /// [`StoreError::BootCommit`] if this session's boot commit failed (S-04), or
+    /// [`StoreError::Unavailable`] if a record of it is of a later version.
     /// A failure returns no plaintext, and every opened copy is wiped on every
     /// path: the hot frame holds the cold key. The two buffers returned on
     /// success are the caller's to wipe.
     pub fn load_session(&self, s: u8) -> Result<(Vec<u8>, Vec<u8>), StoreError> {
         let index = session_index(s)?;
-        if self.table.entries[index].is_none() {
+        if self.stored.entries[index].is_none() {
             return Err(StoreError::NoSuchSession);
         }
-        if matches!(self.table.entries[index], Some((_, SessionStatus::Lost))) {
-            return Err(StoreError::Lost);
-        }
-        if self.unavailable[index] {
-            return Err(StoreError::BootCommit);
-        }
+        self.out_of_service(index)?;
         let Some(session) = self.sessions[index].as_ref() else {
             return Err(StoreError::Lost);
         };
@@ -549,6 +584,17 @@ impl<M: Medium> Store<M> {
         }
         Ok((parts.hot.release(), core::mem::take(&mut cold.plaintext)))
     }
+}
+
+/// `table` with the status of every row in `lost` shown as `Lost`.
+fn shown_table(table: &SessionTable, lost: &[bool; MAX_SESSIONS]) -> SessionTable {
+    let mut shown = table.clone();
+    for (row, is_lost) in shown.entries.iter_mut().zip(lost.iter()) {
+        if let (Some((_, status)), true) = (row.as_mut(), *is_lost) {
+            *status = SessionStatus::Lost;
+        }
+    }
+    shown
 }
 
 /// True when `new` has the rows of `old`: the same indices occupied, each by
@@ -795,8 +841,9 @@ pub(crate) fn destroy_slots<M: Medium>(
 /// Destroy every key slot that claims the session's hot or cold record id,
 /// then the record slots of both that are still programmed. Keys go first, so
 /// a power loss in between leaves ciphertext without a key. Used before a
-/// create, for P-15 cleanup and for a lost session. A blank (all-zero) key
-/// slot is already destroyed and is skipped; an absent record slot is skipped.
+/// create (R7-19 i) and for P-15 cleanup, only ever at an index the loaded
+/// global record does not list. A blank (all-zero) key slot is already
+/// destroyed and is skipped; an absent record slot is skipped.
 pub(crate) fn erase_session_material<M: Medium>(
     medium: &mut M,
     index: usize,
