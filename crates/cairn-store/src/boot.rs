@@ -41,6 +41,8 @@ struct Found {
     highest_generation: u64,
     highest_addr: SlotAddr,
     highest_key: SecretBytes<32>,
+    /// Slot of the generation that opened, when that is not the highest one.
+    loaded_elsewhere: Option<SlotAddr>,
 }
 
 enum Scan {
@@ -156,7 +158,14 @@ impl<M: Medium> Store<M> {
             addr: found.highest_addr,
             key: found.highest_key,
         };
-        let global = match advance(&mut medium, GLOBAL_ID, &from, found.plaintext, Some(rng)) {
+        let global = match advance(
+            &mut medium,
+            GLOBAL_ID,
+            &from,
+            found.plaintext,
+            Some(rng),
+            found.loaded_elsewhere,
+        ) {
             Ok(global) => global,
             Err(step) => return Err(fail(medium, step)),
         };
@@ -223,7 +232,7 @@ impl<M: Medium> Store<M> {
                 Ok(plain) => SecretBuf::new(plain),
                 Err(error) => return Err(KeptMedium { error, medium }),
             };
-            match advance(&mut medium, GLOBAL_ID, &global, plain, Some(rng)) {
+            match advance(&mut medium, GLOBAL_ID, &global, plain, Some(rng), None) {
                 Ok(global) => {
                     if let Err(error) =
                         destroy_below(&mut medium, GLOBAL_ID, global.generation, global.addr)
@@ -374,7 +383,14 @@ fn load_session_record<M: Medium, E: Entropy>(
     // A boot commit is not a Braid-epoch reseed. The global record reseeds; a
     // hot record uses the ordinary step from the highest key (§8).
     let reseed: Option<&mut CheckedEntropy<E>> = None;
-    let hot = match advance(medium, hot_id(index), &from, found.plaintext, reseed) {
+    let hot = match advance(
+        medium,
+        hot_id(index),
+        &from,
+        found.plaintext,
+        reseed,
+        found.loaded_elsewhere,
+    ) {
         Ok(hot) => hot,
         Err(step) => return session_failure(step),
     };
@@ -489,6 +505,7 @@ fn scan<M: Medium>(medium: &M, record_id: u16) -> Scan {
         highest_generation,
         highest_addr: keys[highest].1,
         highest_key: copy_key(&keys[highest].2),
+        loaded_elsewhere: (winner != highest).then_some(keys[winner].1),
     })
 }
 

@@ -458,3 +458,77 @@ fn f13_a_create_that_fails_before_it_is_listed_destroys_its_parts() {
         assert_eq!(store.load_session(0).unwrap().0, b"a1", "{fault:?}");
     }
 }
+
+// ---------------------------------------------------------------- M1-F14
+
+/// A commit lost power after its key slot: generation 1 has a key and no
+/// record, generation 0 is the only loadable one. Returns the medium and the
+/// addresses of the two hot slots (generation 0, generation 1).
+fn loaded_below_highest(sectors: u16, slots: u16) -> (MemMedium, SlotAddr, SlotAddr) {
+    let mut rng = entropy(10);
+    let mut store = Store::format_keeping(MemMedium::new(sectors, slots), &mut rng).unwrap();
+    store
+        .create_session(0, fp(1), SessionStatus::Paired, b"h", b"c", &mut rng)
+        .unwrap();
+    let n = store.medium().mutations();
+    store.medium_mut().fail_at(n + 1, false);
+    assert!(store
+        .commit_session::<SeqEntropy>(0, b"h1", None, None)
+        .is_err());
+    let medium = store.into_medium().reboot();
+    let at = |generation: u64| {
+        medium
+            .key_slots()
+            .iter()
+            .find_map(|(addr, bytes)| {
+                decode_slot(bytes)
+                    .filter(|slot| slot.record_id == 1 && slot.generation == generation)
+                    .map(|_| *addr)
+            })
+            .expect("slot")
+    };
+    let (loaded, highest) = (at(0), at(1));
+    assert_ne!(loaded.sector, highest.sector);
+    (medium, loaded, highest)
+}
+
+fn boot_slot_of_record_1(medium: MemMedium) -> (Store<MemMedium>, SlotAddr) {
+    use cairn_store::mem::MemOp;
+    let mark = medium.op_log().len();
+    let (store, report) = boot(medium, 600);
+    assert!(report.lost_sessions.is_empty());
+    let addr = store.medium().op_log()[mark..]
+        .iter()
+        .find_map(|op| match op {
+            MemOp::WriteKeySlot { addr, bytes, .. } => decode_slot(bytes)
+                .filter(|slot| slot.record_id == 1)
+                .map(|_| *addr),
+            _ => None,
+        })
+        .expect("boot wrote a hot slot");
+    (store, addr)
+}
+
+/// §8 commit step 1 and "never into the sector that holds the slot they
+/// supersede". At a boot that loads G below H, slot G is the only loadable
+/// generation, so with a third sector to go to the new slot H+1 shares an
+/// erase sector with neither H nor G.
+#[test]
+fn f14_boot_slot_avoids_the_sector_of_the_loaded_generation_too() {
+    let (medium, loaded, highest) = loaded_below_highest(8, 32);
+    let (store, new) = boot_slot_of_record_1(medium);
+    assert_ne!(new.sector, highest.sector);
+    assert_ne!(new.sector, loaded.sector);
+    assert_eq!(store.load_session(0).unwrap().0, b"h");
+}
+
+/// With only two sectors there is nowhere else: the rule of §8 (not the
+/// sector of the superseded slot H) still holds and the boot still succeeds.
+#[test]
+fn f14_a_two_sector_ring_still_boots() {
+    let (medium, loaded, highest) = loaded_below_highest(2, 8);
+    let (store, new) = boot_slot_of_record_1(medium);
+    assert_ne!(new.sector, highest.sector);
+    assert_eq!(new.sector, loaded.sector);
+    assert_eq!(store.load_session(0).unwrap().0, b"h");
+}

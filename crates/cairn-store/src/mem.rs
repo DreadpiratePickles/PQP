@@ -179,9 +179,10 @@ impl MemMedium {
             .ok_or(MediumError::Io)
     }
 
-    fn find_erased(&self, forbidden: Option<u16>) -> Option<SlotAddr> {
+    fn find_erased(&self, forbidden: Option<u16>, avoid: Option<u16>) -> Option<SlotAddr> {
         for (sector_index, sector) in self.sectors.iter().enumerate() {
-            if forbidden == Some(u16::try_from(sector_index).unwrap_or(u16::MAX)) {
+            let id = Some(u16::try_from(sector_index).unwrap_or(u16::MAX));
+            if forbidden == id || avoid == id {
                 continue;
             }
             for (index, slot) in sector.slots.iter().enumerate() {
@@ -197,14 +198,17 @@ impl MemMedium {
     }
 
     /// Erase an allowed sector that holds no live key, and return one of its slots.
-    fn reclaim(&mut self, forbidden: Option<u16>) -> Option<SlotAddr> {
+    fn reclaim(&mut self, forbidden: Option<u16>, avoid: Option<u16>) -> Option<SlotAddr> {
         let candidate = self
             .sectors
             .iter()
             .enumerate()
             .find_map(|(sector_index, sector)| {
                 let sector_u16 = u16::try_from(sector_index).ok()?;
-                if forbidden == Some(sector_u16) || sector.slots.is_empty() {
+                if forbidden == Some(sector_u16)
+                    || avoid == Some(sector_u16)
+                    || sector.slots.is_empty()
+                {
                     return None;
                 }
                 let live = sector
@@ -268,7 +272,7 @@ impl MemMedium {
         for (_, bytes) in &mut saved {
             bytes.zeroize();
         }
-        self.find_erased(forbidden)
+        self.find_erased(forbidden, None)
     }
 }
 
@@ -318,11 +322,33 @@ impl Medium for MemMedium {
         bytes: &[u8; KEY_SLOT_LEN],
         not_in_sector_of: Option<SlotAddr>,
     ) -> Result<SlotAddr, MediumError> {
+        self.write_key_slot_avoiding(bytes, not_in_sector_of, None)
+    }
+
+    fn write_key_slot_avoiding(
+        &mut self,
+        bytes: &[u8; KEY_SLOT_LEN],
+        not_in_sector_of: Option<SlotAddr>,
+        prefer_not_in_sector_of: Option<SlotAddr>,
+    ) -> Result<SlotAddr, MediumError> {
         let torn = self.gate()?;
         let forbidden = not_in_sector_of.map(|addr| addr.sector);
-        let addr = if let Some(addr) = self.find_erased(forbidden) {
+        let avoid = prefer_not_in_sector_of.map(|addr| addr.sector);
+        // The wish is granted when an erased location, or a sector with no
+        // live key to erase, satisfies it. Otherwise only the rule holds.
+        let granted = if avoid.is_some() {
+            match self.find_erased(forbidden, avoid) {
+                Some(addr) => Some(addr),
+                None => self.reclaim(forbidden, avoid),
+            }
+        } else {
+            None
+        };
+        let addr = if let Some(addr) = granted {
             addr
-        } else if let Some(addr) = self.reclaim(forbidden) {
+        } else if let Some(addr) = self.find_erased(forbidden, None) {
+            addr
+        } else if let Some(addr) = self.reclaim(forbidden, None) {
             addr
         } else {
             // A sector may hold a live key beside destroyed slots. Erase it and

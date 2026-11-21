@@ -143,6 +143,25 @@ pub trait Medium {
         not_in_sector_of: Option<SlotAddr>,
     ) -> Result<SlotAddr, MediumError>;
 
+    /// [`Medium::write_key_slot`] with a second, weaker wish. `not_in_sector_of`
+    /// is the rule of §8 and is never broken. When the ring has an erased
+    /// location that satisfies it and is also outside the erase sector of
+    /// `prefer_not_in_sector_of`, that location is used.
+    ///
+    /// Boot uses it when it loaded a generation G below the highest key H:
+    /// the new slot must not share a sector with H (the slot it supersedes)
+    /// and should not share one with G, the only loadable generation. A ring
+    /// of two sectors cannot grant the wish. The default ignores it.
+    fn write_key_slot_avoiding(
+        &mut self,
+        bytes: &[u8; KEY_SLOT_LEN],
+        not_in_sector_of: Option<SlotAddr>,
+        prefer_not_in_sector_of: Option<SlotAddr>,
+    ) -> Result<SlotAddr, MediumError> {
+        let _ = prefer_not_in_sector_of;
+        self.write_key_slot(bytes, not_in_sector_of)
+    }
+
     /// Destroy the key at `at` so a dump no longer contains it (§8).
     fn destroy_key_slot(&mut self, at: SlotAddr) -> Result<(), MediumError>;
 

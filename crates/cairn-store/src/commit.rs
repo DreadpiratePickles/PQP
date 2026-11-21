@@ -180,7 +180,14 @@ impl<M: Medium> Store<M> {
         rng: &mut CheckedEntropy<E>,
     ) -> Result<(), StoreError> {
         let plain = SecretBuf::new(record::encode_table(table)?);
-        match advance(&mut self.medium, GLOBAL_ID, &self.global, plain, Some(rng)) {
+        match advance(
+            &mut self.medium,
+            GLOBAL_ID,
+            &self.global,
+            plain,
+            Some(rng),
+            None,
+        ) {
             Ok(global) => {
                 self.global = global;
                 self.table = table.clone();
@@ -249,6 +256,7 @@ impl<M: Medium> Store<M> {
             generation,
             &next,
             Some(from.addr),
+            None,
         ) {
             Ok(addr) => addr,
             Err(step) => return Err(self.poison_from(step)),
@@ -375,7 +383,7 @@ impl<M: Medium> Store<M> {
                 wrote: false,
             }));
         }
-        let addr = match program_key(&mut self.medium, hot_id(index), 0, &key, None) {
+        let addr = match program_key(&mut self.medium, hot_id(index), 0, &key, None, None) {
             Ok(addr) => addr,
             Err(step) => return Err(self.fail_create(index, step)),
         };
@@ -410,7 +418,14 @@ impl<M: Medium> Store<M> {
             Ok(plain) => SecretBuf::new(plain),
             Err(error) => return Err(self.fail_create(index, StepError { error, wrote: true })),
         };
-        match advance(&mut self.medium, GLOBAL_ID, &self.global, plain, Some(rng)) {
+        match advance(
+            &mut self.medium,
+            GLOBAL_ID,
+            &self.global,
+            plain,
+            Some(rng),
+            None,
+        ) {
             Ok(global) => {
                 self.global = global;
                 self.table = table;
@@ -559,12 +574,18 @@ pub(crate) fn session_index(session: u8) -> Result<usize, StoreError> {
 
 /// Commit `plaintext` as generation H+1 derived from `from`, into the record
 /// slot that does not hold the loaded generation. `plain` is wiped.
+///
+/// The new key slot is never in the erase sector of `from` (§8 step 1).
+/// `loaded_elsewhere` is the slot of the generation that is loaded when that
+/// is not `from` itself (a boot that loaded G below H): the new slot keeps out
+/// of its sector too when the ring has room (M1-F14).
 pub(crate) fn advance<M: Medium, E: Entropy>(
     medium: &mut M,
     record_id: u16,
     from: &LoadedKey,
     mut plain: SecretBuf,
     reseed: Option<&mut CheckedEntropy<E>>,
+    loaded_elsewhere: Option<SlotAddr>,
 ) -> Result<LoadedKey, StepError> {
     let generation = from.generation.checked_add(1).ok_or(StepError {
         error: StoreError::Parse,
@@ -574,7 +595,14 @@ pub(crate) fn advance<M: Medium, E: Entropy>(
         error,
         wrote: false,
     })?;
-    let addr = program_key(medium, record_id, generation, &next, Some(from.addr))?;
+    let addr = program_key(
+        medium,
+        record_id,
+        generation,
+        &next,
+        Some(from.addr),
+        loaded_elsewhere,
+    )?;
     if let Err(step) = program_record(
         medium,
         record_id,
@@ -605,7 +633,7 @@ pub(crate) fn write_initial<M: Medium>(
     key: SecretBytes<32>,
     mut plaintext: SecretBuf,
 ) -> Result<LoadedKey, StepError> {
-    let addr = program_key(medium, record_id, 0, &key, None)?;
+    let addr = program_key(medium, record_id, 0, &key, None, None)?;
     if let Err(step) = program_record(medium, record_id, RecordSlot::A, 0, &key, &mut plaintext) {
         return Err(StepError {
             error: step.error,
@@ -626,9 +654,10 @@ fn program_key<M: Medium>(
     generation: u64,
     key: &SecretBytes<32>,
     not_in: Option<SlotAddr>,
+    prefer_not_in: Option<SlotAddr>,
 ) -> Result<SlotAddr, StepError> {
     let mut image = keyring::encode_slot(record_id, generation, key);
-    let result = medium.write_key_slot(&image, not_in);
+    let result = medium.write_key_slot_avoiding(&image, not_in, prefer_not_in);
     image.zeroize();
     match result {
         Ok(addr) => Ok(addr),
