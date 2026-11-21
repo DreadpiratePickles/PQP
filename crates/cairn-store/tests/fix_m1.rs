@@ -298,6 +298,91 @@ fn f4_power_loss_while_marking_lost_never_resurrects_the_session() {
     }
 }
 
+/// A session that is lost at its highest generation while an older one could
+/// still load: a commit stopped before step 4 (both keys valid, both hot
+/// records open), and the cold record of the newer one is then damaged. The
+/// newer generation opens and its cold record does not, so the session is
+/// lost (S-02); the older generation, its key and its cold record are intact.
+fn lost_with_an_older_loadable_generation() -> MemMedium {
+    let mut rng = entropy(5);
+    let mut store = fresh();
+    store
+        .create_session(0, fp(1), SessionStatus::Paired, b"v0", b"c0", &mut rng)
+        .unwrap();
+    store
+        .commit_session::<SeqEntropy>(0, b"v1", Some(b"c1"), None)
+        .unwrap();
+    let n = store.medium().mutations();
+    // Key, cold record and hot record land; the destroy of the old key does not.
+    store.medium_mut().fail_at(n + 3, false);
+    assert!(store
+        .commit_session::<SeqEntropy>(0, b"v2", Some(b"c2"), None)
+        .is_err());
+    let mut medium = store.into_medium().reboot();
+    assert_eq!(valid_slots(&medium, 1).len(), 2);
+    // Cold writes alternate A (create), B, A: the newest is in slot A.
+    medium.write_record(2, RecordSlot::A, b"garbage").unwrap();
+    medium
+}
+
+/// The medium above after a boot that lost power at mutation `first` of it.
+fn lost_and_interrupted(first: u64, torn: bool) -> MemMedium {
+    let mut medium = lost_with_an_older_loadable_generation();
+    let start = medium.mutations();
+    medium.fail_at(start + first, torn);
+    let kept = Store::boot_keeping(medium, &mut entropy(300)).expect_err("armed");
+    assert_eq!(kept.error, StoreError::Medium(MediumError::PowerLoss));
+    kept.medium.reboot()
+}
+
+/// Lost is final (R5: a session must never come back at an older generation,
+/// which would reuse message keys and counters). Wherever power fails in the
+/// boot that finds the session lost, and then in the boot after that, the
+/// session stays lost, is reported, and ends with no key and no record. This
+/// needs the Lost status to be durable before the first key is destroyed, and
+/// a row already Lost never to be loaded again.
+#[test]
+fn f4_a_lost_session_never_comes_back_at_an_older_generation() {
+    let clean = lost_with_an_older_loadable_generation();
+    let before = clean.mutations();
+    let (store, report) = boot(clean, 300);
+    assert_eq!(report.lost_sessions, vec![0]);
+    let total = store.medium().mutations() - before;
+    for first in 0..total {
+        for torn in [false, true] {
+            let medium = lost_and_interrupted(first, torn);
+            let before = medium.mutations();
+            let (store, _) = boot(medium, 301);
+            let next_boot = store.medium().mutations() - before;
+            // `next_boot` itself is past the end: that run has no second fault.
+            for second in 0..=next_boot {
+                let label = format!("first fault +{first} torn {torn}, second +{second}");
+                let mut medium = lost_and_interrupted(first, torn);
+                let start = medium.mutations();
+                medium.fail_at(start + second, false);
+                let medium = match Store::boot_keeping(medium, &mut entropy(301)) {
+                    Ok((store, _)) => store.into_medium(),
+                    Err(kept) => kept.medium,
+                };
+                let (store, report) = boot(medium, 302);
+                assert_eq!(report.lost_sessions, vec![0], "{label}");
+                assert_eq!(
+                    store.table().entries[0],
+                    Some((fp(1), SessionStatus::Lost)),
+                    "{label}"
+                );
+                assert_eq!(store.load_session(0), Err(StoreError::Lost), "{label}");
+                assert_eq!(claiming_slots(store.medium(), 1), 0, "{label}");
+                for id in [1u16, 2] {
+                    for slot in [RecordSlot::A, RecordSlot::B] {
+                        assert!(store.medium().read_record(id, slot).is_none(), "{label}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- M1-F5
 
 fn format(medium: MemMedium, seed: u128) -> Result<Store<MemMedium>, (StoreError, MemMedium)> {
