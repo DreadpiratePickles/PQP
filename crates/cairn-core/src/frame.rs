@@ -8,6 +8,7 @@
 //! out of a vector leaves no copy of its key in the vector's memory.
 
 use alloc::vec::Vec;
+use cairn_primitives::hash::sha256;
 use cairn_primitives::{aead, SecretBytes};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -126,6 +127,15 @@ impl Entry {
         self.key = SecretBytes::new([0u8; 32]);
         self.nonce.zeroize();
         self.tag.zeroize();
+    }
+
+    /// SHA-256 of the 48 entry bytes, for the audit hook. Not a key.
+    pub(crate) fn digest(&self) -> [u8; 32] {
+        let mut wire = [0u8; ENTRY_LEN];
+        self.write_wire(&mut wire);
+        let digest = sha256(&[&wire]);
+        wire.zeroize();
+        digest
     }
 
     /// The entry, leaving a wiped one behind.

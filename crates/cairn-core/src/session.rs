@@ -4,12 +4,13 @@
 //! chains themselves do not touch the store.
 
 use alloc::vec::Vec;
+use cairn_primitives::hash::sha256;
 use cairn_primitives::{hkdf_expand_sha256, CheckedEntropy, Entropy, SecretBytes};
 use cairn_store::{Medium, SessionStatus, Store};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::audit::{Audit, AuditEvent};
-use crate::chain::{RecvChain, SendChain, MAX_BLOCK};
+use crate::chain::{counter_at, RecvChain, SendChain, MAX_BLOCK};
 use crate::codec::{self, decode_hot};
 use crate::error::{CoreError, FailureId};
 use crate::frame::{
@@ -322,7 +323,7 @@ impl Session {
         }
         // §7.3 steps 3 and 4: the entry seals the frame where it lies, is
         // erased there, and the commit comes before the frame is handed back.
-        let frame = {
+        let (frame, entry_digest) = {
             let (entry, entered) = self.send.front()?;
             if entered {
                 audit.event(AuditEvent::BlockEntered {
@@ -332,7 +333,7 @@ impl Session {
                     block,
                 });
             }
-            match plain_rk {
+            let frame = match plain_rk {
                 Some((ratchet_pk, absorb)) => {
                     // DATA_RK plaintext: ratchet_pk, absorb, body (§7.1).
                     let mut plaintext = Zeroizing::new(Vec::with_capacity(33 + body.len()));
@@ -342,10 +343,21 @@ impl Session {
                     seal_with(entry, FrameType::DataRk, &plaintext)?
                 }
                 None => seal_with(entry, FrameType::Data, body)?,
-            }
+            };
+            (frame, audit.wants_digests().then(|| entry.digest()))
         };
         self.send.erase_front();
-        let _ = index;
+        if let Some(entry_digest) = entry_digest {
+            audit.event(AuditEvent::Sealed {
+                session: self.peer,
+                dir,
+                epoch,
+                counter: counter_at(block, index),
+                resync: false,
+                entry_digest,
+                frame_digest: sha256(&[&frame]),
+            });
+        }
         self.commit::<M, E>(store, None, FailureId::M08)?;
         Ok(frame)
     }

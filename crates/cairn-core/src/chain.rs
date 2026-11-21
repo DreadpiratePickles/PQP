@@ -38,7 +38,7 @@ pub struct EntryRef {
 
 /// The message counter `n = 32 j + i` of §7.2. It cannot overflow for a
 /// block below 2^19; the arithmetic saturates all the same.
-fn counter_at(block: u32, index: u8) -> u32 {
+pub(crate) fn counter_at(block: u32, index: u8) -> u32 {
     block
         .saturating_mul(u32::from(ENTRIES_PER_BLOCK))
         .saturating_add(u32::from(index))

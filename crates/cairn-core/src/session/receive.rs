@@ -13,6 +13,7 @@ use crate::audit::{Audit, AuditEvent};
 use crate::chain::EntryRef;
 use crate::error::{CoreError, FailureId};
 use crate::frame::{open_counted, Entry, FrameType, Plain, FRAME_OVERHEAD, MAX_CANDIDATES};
+use crate::{Dir, Role};
 
 /// A held message entry, named without borrowing it.
 #[derive(Clone, Copy)]
@@ -63,11 +64,15 @@ impl Session {
                 audit.event(AuditEvent::AeadTrial);
             });
             match result {
-                Ok((index, _, bytes)) => (Some((candidates[index].0, bytes)), candidates.len()),
+                Ok((index, _, bytes)) => {
+                    let (held, entry) = candidates[index];
+                    let digest = audit.wants_digests().then(|| entry.digest());
+                    (Some((held, digest, bytes)), candidates.len())
+                }
                 Err(_) => (None, candidates.len()),
             }
         };
-        let Some((held, bytes)) = opened else {
+        let Some((held, entry_digest, bytes)) = opened else {
             if ty == FrameType::Resync {
                 // Resync entries come after message entries in table order and
                 // share the four trials.
@@ -99,14 +104,33 @@ impl Session {
             Err(other) => return Err(CoreError::Reject(other)),
         };
         // Step 7: erase, update, commit, and only then deliver.
-        let (epoch, _counter) = self.position_of(held);
+        let (epoch, counter) = self.position_of(held);
         self.erase(held)?;
         self.window.drop_kept();
         self.limiter.reset();
         self.heard_this_block = true;
         self.note_message::<E>(epoch, &plain)?;
         self.commit::<M, E>(store, None, FailureId::M09)?;
+        if let Some(entry_digest) = entry_digest {
+            audit.event(AuditEvent::Opened {
+                session: self.peer,
+                dir: self.receive_dir(),
+                epoch,
+                counter,
+                resync: false,
+                reopen_of_kept: false,
+                entry_digest,
+            });
+        }
         Ok(plain.take_body())
+    }
+
+    /// The direction of the frames this party receives.
+    fn receive_dir(&self) -> Dir {
+        match self.role {
+            Role::I => Dir::R2I,
+            Role::R => Dir::I2R,
+        }
     }
 
     pub(super) fn count_aead_failure(&mut self) {
