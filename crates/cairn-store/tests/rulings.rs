@@ -11,6 +11,7 @@ mod common;
 use cairn_primitives::{aead, hkdf_expand_sha256, SecretBytes};
 use cairn_store::keyring::{decode_slot, encode_slot};
 use cairn_store::mem::{MemMedium, MemOp};
+use cairn_store::record::{open_record, seal_record};
 use cairn_store::{
     Medium, MediumError, RecordSlot, SessionStatus, SlotAddr, Store, StoreError, KEY_SLOT_LEN,
 };
@@ -516,4 +517,81 @@ fn no_later_global_commit_writes_lost_into_the_row() {
     );
     assert_eq!(store.table().settings, b"s".to_vec());
     assert_eq!(store.load_session(0).unwrap().0, b"h");
+}
+
+/// R7-22 (iii): a global record whose highest valid generation is `u64::MAX`
+/// has no generation H+1, so it is lost (S-01), not a parse failure, and the
+/// boot writes and destroys nothing.
+#[test]
+fn a_global_record_at_the_last_generation_is_lost_and_untouched() {
+    let mut medium = fresh().into_medium().reboot();
+    let global = medium
+        .key_slots()
+        .iter()
+        .filter_map(|(_, bytes)| decode_slot(bytes))
+        .find(|slot| slot.record_id == 0)
+        .expect("global key");
+    let opened = [RecordSlot::A, RecordSlot::B]
+        .into_iter()
+        .filter_map(|slot| medium.read_record(0, slot))
+        .find_map(|bytes| open_record(&bytes, &global.key))
+        .expect("global record");
+    let key = SecretBytes::new([0x7a; 32]);
+    medium
+        .write_key_slot(&encode_slot(0, u64::MAX, &key), None)
+        .unwrap();
+    let frame = seal_record(0, u64::MAX, &key, &opened.plaintext).unwrap();
+    let slot = if medium.read_record(0, RecordSlot::A).is_some() {
+        RecordSlot::B
+    } else {
+        RecordSlot::A
+    };
+    medium.write_record(0, slot, &frame).unwrap();
+    let before = medium.dump();
+    let mutations = medium.mutations();
+    let kept = match Store::boot_keeping(medium, &mut entropy(70)) {
+        Ok(_) => panic!("a global record at u64::MAX booted"),
+        Err(kept) => kept,
+    };
+    assert_eq!(kept.error, StoreError::Lost);
+    assert_eq!(kept.medium.mutations(), mutations);
+    assert_eq!(kept.medium.dump(), before);
+}
+
+/// R7-20 and R7-21: a global record of a later version that opens under its
+/// own key is unavailable, and `format` does not wipe it, even on a medium that
+/// holds no session record.
+#[test]
+fn format_keeps_a_global_record_of_a_later_version() {
+    let mut medium = fresh().into_medium().reboot();
+    let global = medium
+        .key_slots()
+        .iter()
+        .filter_map(|(_, bytes)| decode_slot(bytes))
+        .find(|slot| slot.record_id == 0)
+        .expect("global key");
+    let mut raw = [0u8; 32];
+    raw.copy_from_slice(global.key.expose());
+    let later = frame(0x02, 0, global.generation, &raw, b"a later layout");
+    let slot = if medium.read_record(0, RecordSlot::A).is_some() {
+        RecordSlot::B
+    } else {
+        RecordSlot::A
+    };
+    medium.write_record(0, slot, &later).unwrap();
+    let kept = match Store::boot_keeping(medium, &mut entropy(71)) {
+        Ok(_) => panic!("booted over a later version"),
+        Err(kept) => kept,
+    };
+    assert_eq!(kept.error, StoreError::Unavailable);
+    let medium = kept.medium.reboot();
+    let before = medium.dump();
+    let mutations = medium.mutations();
+    let kept = match Store::format_keeping(medium, &mut entropy(72)) {
+        Ok(_) => panic!("format wiped a global record of a later version"),
+        Err(kept) => kept,
+    };
+    assert_eq!(kept.error, StoreError::Unavailable);
+    assert_eq!(kept.medium.mutations(), mutations);
+    assert_eq!(kept.medium.dump(), before);
 }
