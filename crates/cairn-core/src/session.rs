@@ -6,13 +6,15 @@
 use alloc::vec::Vec;
 use cairn_primitives::{hkdf_expand_sha256, CheckedEntropy, Entropy, SecretBytes};
 use cairn_store::{Medium, SessionStatus, Store};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::audit::{Audit, AuditEvent};
 use crate::chain::{RecvChain, SendChain, MAX_BLOCK};
 use crate::codec::{self, decode_hot};
 use crate::error::{CoreError, FailureId};
-use crate::frame::{open_counted, seal_frame, source_fits, Entry, Plain, FRAME_OVERHEAD};
+use crate::frame::{
+    open_counted, seal_frame, seal_with, source_fits, Entry, FrameType, Plain, FRAME_OVERHEAD,
+};
 use crate::labels::{
     LABEL_CHAIN_I2R, LABEL_CHAIN_R2I, LABEL_RATCHET_ROOT, LABEL_RESYNC_I2R, LABEL_RESYNC_R2I,
 };
@@ -69,14 +71,14 @@ impl Session {
             Role::I => (
                 keys.ck_i2r,
                 keys.ck_r2i,
-                SecretBytes::new(*keys.rsk_i2r.expose()),
-                SecretBytes::new(*keys.rsk_r2i.expose()),
+                copy_secret(&keys.rsk_i2r),
+                copy_secret(&keys.rsk_r2i),
             ),
             Role::R => (
                 keys.ck_r2i,
                 keys.ck_i2r,
-                SecretBytes::new(*keys.rsk_r2i.expose()),
-                SecretBytes::new(*keys.rsk_i2r.expose()),
+                copy_secret(&keys.rsk_r2i),
+                copy_secret(&keys.rsk_i2r),
             ),
         };
         let session = Self {
@@ -108,7 +110,7 @@ impl Session {
             &keys.rk,
             &keys.rsk_i2r,
             &keys.rsk_r2i,
-        );
+        )?;
         store
             .create_session(index, peer, SessionStatus::Paired, &hot, &cold, rng)
             .map_err(CoreError::Store)?;
@@ -120,7 +122,9 @@ impl Session {
         index: u8,
         profile: Profile,
     ) -> Result<Self, CoreError> {
+        // Both plaintexts hold keys: they are wiped when this function returns.
         let (hot, cold) = store.load_session(index).map_err(CoreError::Store)?;
+        let (hot, cold) = (Zeroizing::new(hot), Zeroizing::new(cold));
         let cold = codec::decode_cold(&cold)?;
         let mut parts = decode_hot(&hot)?;
         while parts.send.position().1 < parts.send.send_lease() {
@@ -131,14 +135,8 @@ impl Session {
             Role::R => cold.fp_i,
         };
         let (send_rsk, recv_rsk) = match cold.role {
-            Role::I => (
-                SecretBytes::new(*cold.rsk_i2r.expose()),
-                SecretBytes::new(*cold.rsk_r2i.expose()),
-            ),
-            Role::R => (
-                SecretBytes::new(*cold.rsk_r2i.expose()),
-                SecretBytes::new(*cold.rsk_i2r.expose()),
-            ),
+            Role::I => (cold.rsk_i2r, cold.rsk_r2i),
+            Role::R => (cold.rsk_r2i, cold.rsk_i2r),
         };
         let mut control = ResyncSend::new();
         control.mark_boot();
@@ -179,7 +177,7 @@ impl Session {
         x0_public: [u8; 32],
         x0_secret: Option<SecretBytes<32>>,
     ) -> Result<Self, CoreError> {
-        let s0 = SecretBytes::new(*seed.s0.expose());
+        let s0 = copy_secret(&seed.s0);
         let role = seed.role;
         let fp_i = seed.fp_i;
         let fp_r = seed.fp_r;
@@ -297,35 +295,39 @@ impl Session {
         }
         // §7.3 step 2: the lease of the block about to be entered is in the
         // store before the block is derived, for every block and not only the first.
+        let dir = self.dir();
         let epoch = self.send.position().0;
         let (block, index, enters) = self.send.next_position()?;
         if enters {
             self.commit::<M, E>(store, Some(block.saturating_add(1)), FailureId::M08)?;
         }
-        let (entry, entered) = self.send.next_entry()?;
-        if entered {
-            audit.event(AuditEvent::BlockEntered {
-                session: self.peer,
-                dir: self.dir(),
-                epoch,
-                block,
-            });
-        }
-        let counter = block.saturating_mul(32) + u32::from(index);
-        let plain = if let Some((pk, absorb)) = plain_rk {
-            Plain::DataRk {
-                ratchet_pk: pk,
-                absorb,
-                body: body.to_vec(),
+        // §7.3 steps 3 and 4: the entry seals the frame where it lies, is
+        // erased there, and the commit comes before the frame is handed back.
+        let frame = {
+            let (entry, entered) = self.send.front()?;
+            if entered {
+                audit.event(AuditEvent::BlockEntered {
+                    session: self.peer,
+                    dir,
+                    epoch,
+                    block,
+                });
             }
-        } else {
-            Plain::Data {
-                body: body.to_vec(),
+            match plain_rk {
+                Some((ratchet_pk, absorb)) => {
+                    // DATA_RK plaintext: ratchet_pk, absorb, body (§7.1).
+                    let mut plaintext = Zeroizing::new(Vec::with_capacity(33 + body.len()));
+                    plaintext.extend_from_slice(&ratchet_pk);
+                    plaintext.push(u8::from(absorb));
+                    plaintext.extend_from_slice(body);
+                    seal_with(entry, FrameType::DataRk, &plaintext)?
+                }
+                None => seal_with(entry, FrameType::Data, body)?,
             }
         };
-        let frame = seal_frame(entry, &plain)?;
+        self.send.erase_front();
+        let _ = index;
         self.commit::<M, E>(store, None, FailureId::M08)?;
-        let _ = counter;
         Ok(frame)
     }
 
@@ -537,6 +539,14 @@ struct EpochKeys {
     ck_r2i: SecretBytes<32>,
     rsk_i2r: SecretBytes<32>,
     rsk_r2i: SecretBytes<32>,
+}
+
+/// A second copy of a secret, made without leaving the bytes in a temporary.
+fn copy_secret(secret: &SecretBytes<32>) -> SecretBytes<32> {
+    let mut bytes = *secret.expose();
+    let copy = SecretBytes::new(bytes);
+    bytes.zeroize();
+    copy
 }
 
 fn expand_label(secret: &SecretBytes<32>, label: &str) -> Result<SecretBytes<32>, CoreError> {

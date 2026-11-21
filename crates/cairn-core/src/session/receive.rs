@@ -146,17 +146,20 @@ impl Session {
     /// the only place the two are exchanged, and it runs after an AEAD success.
     fn erase(&mut self, held: Held) -> Result<(), CoreError> {
         match held {
-            Held::Live(reference) => self.recv.take(reference, &mut self.skipped).map(|_| ()),
+            Held::Live(reference) => self.recv.take(reference, &mut self.skipped),
             Held::Next(reference) => {
                 let Some(next) = self.next_recv.as_mut() else {
                     return Err(CoreError::Reject(FailureId::M03));
                 };
                 core::mem::swap(&mut self.recv, next);
-                self.recv.take(reference, &mut self.skipped).map(|_| ())
+                self.recv.take(reference, &mut self.skipped)
             }
             Held::Skipped { epoch, counter } => {
-                drop(self.skipped.take(epoch, counter));
-                Ok(())
+                if self.skipped.take(epoch, counter) {
+                    Ok(())
+                } else {
+                    Err(CoreError::Reject(FailureId::M03))
+                }
             }
         }
     }

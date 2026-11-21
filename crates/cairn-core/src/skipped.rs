@@ -1,14 +1,18 @@
 //! Skipped message entries of specification §7.5.
 //!
 //! A contact holds at most 64. The 65th erases the lowest counter of the oldest
-//! epoch. Entries are wiped on drop.
+//! epoch. An entry is wiped where it lies when it is used or evicted, and the
+//! window grows by copying entries out and wiping the old slots, so no key is
+//! left in memory the window has given up.
 
 use alloc::vec::Vec;
 
-use crate::frame::Entry;
+use crate::frame::{remove_wiped, Entry};
 
-/// The §2 skipped-key window.
+/// The §2 skipped-key window ("Skipped-key window: 64 stored keys per contact").
 pub const SKIPPED_CAP: usize = 64;
+/// Slots the window starts with. It doubles from here up to [`SKIPPED_CAP`].
+const FIRST_SLOTS: usize = 8;
 
 struct Item {
     epoch: u32,
@@ -59,6 +63,7 @@ impl Skipped {
         if self.items.len() >= SKIPPED_CAP {
             self.evict_one();
         }
+        self.make_room();
         self.items.push(Item {
             epoch,
             counter,
@@ -66,19 +71,44 @@ impl Skipped {
         });
     }
 
-    pub fn export(&self) -> Vec<(u32, u32, [u8; 48])> {
-        self.items
-            .iter()
-            .map(|item| (item.epoch, item.counter, item.entry.to_bytes()))
-            .collect()
+    /// Make sure one more item fits without the vector moving itself: a move
+    /// would free the old memory with every key still in it.
+    fn make_room(&mut self) {
+        if self.items.len() < self.items.capacity() {
+            return;
+        }
+        let slots = (self.items.capacity() * 2).clamp(FIRST_SLOTS, SKIPPED_CAP);
+        let mut bigger = Vec::with_capacity(slots.max(self.items.len() + 1));
+        for item in &mut self.items {
+            bigger.push(Item {
+                epoch: item.epoch,
+                counter: item.counter,
+                entry: item.entry.move_out(),
+            });
+        }
+        // The old vector now holds wiped entries only.
+        self.items = bigger;
     }
 
-    pub fn take(&mut self, epoch: u32, counter: u32) -> Option<Entry> {
-        let index = self
+    /// Erase the entry at this position: it has opened a frame, and can never
+    /// open another. `false` when it was not held.
+    pub fn take(&mut self, epoch: u32, counter: u32) -> bool {
+        let Some(index) = self
             .items
             .iter()
-            .position(|item| item.epoch == epoch && item.counter == counter)?;
-        Some(self.items.remove(index).entry)
+            .position(|item| item.epoch == epoch && item.counter == counter)
+        else {
+            return false;
+        };
+        self.erase_at(index);
+        true
+    }
+
+    fn erase_at(&mut self, index: usize) {
+        if let Some(item) = self.items.get_mut(index) {
+            item.entry.wipe();
+            remove_wiped(&mut self.items, index);
+        }
     }
 
     fn evict_one(&mut self) {
@@ -94,7 +124,7 @@ impl Skipped {
             }
         }
         if let Some(index) = best {
-            self.items.remove(index);
+            self.erase_at(index);
         }
     }
 }

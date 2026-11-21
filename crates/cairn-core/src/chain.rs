@@ -3,22 +3,27 @@
 //! Entering block `j` derives its 32 entries and `BK_(j+1)`, then erases `BK_j`.
 //! A receive chain stores the unused entries of block `b` and `BK_(b+1)`. The
 //! entries of `b+1` and `BK_(b+2)` exist only in RAM.
+//!
+//! Entries are wiped where they lie. A used entry is overwritten in its slot
+//! before the slot is given up, and an entry that moves to the skipped window
+//! is copied out and then overwritten, so no vector here ever frees or keeps a
+//! second copy of a key.
 
 use alloc::vec::Vec;
 use cairn_primitives::{hkdf_expand_sha256, SecretBytes};
 use zeroize::Zeroize;
 
 use crate::error::{CoreError, FailureId};
-use crate::frame::Entry;
+use crate::frame::{remove_wiped, Entry};
 use crate::labels::{LABEL_CHAIN_NEXT, LABEL_MSG};
 use crate::skipped::Skipped;
 
-/// Entries derived from one block key (§2).
+/// Entries derived from one block key (§2 "Message keys per block").
 pub const ENTRIES_PER_BLOCK: u8 = 32;
 /// Block index must stay below this (§7.2: `j < 2^19`).
 pub const MAX_BLOCK: u32 = 1 << 19;
 /// A RESYNC jump walks at most this many blocks (§7.6).
-const MAX_JUMP: u32 = 255;
+pub const MAX_JUMP: u32 = 255;
 
 /// Which held entry a tag named.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -44,34 +49,42 @@ fn expand32(key: &SecretBytes<32>, info: &[u8]) -> Result<SecretBytes<32>, CoreE
     Ok(secret)
 }
 
-fn derive_entries(
-    bk: &SecretBytes<32>,
-    resync: bool,
-) -> Result<(Vec<Entry>, SecretBytes<32>), CoreError> {
-    let mut info = Vec::from(LABEL_MSG.as_bytes());
+/// `entry(j, i) = Expand(BK_j, "cairn/v1/msg" || u8(i), 48)` for `i = 0..31`,
+/// and `BK_(j+1) = Expand(BK_j, "cairn/v1/chain/next", 32)` (§7.2).
+fn derive_entries(bk: &SecretBytes<32>) -> Result<(Vec<Entry>, SecretBytes<32>), CoreError> {
+    let mut info = Vec::with_capacity(LABEL_MSG.len() + 1);
+    info.extend_from_slice(LABEL_MSG.as_bytes());
+    // The capacity is exact, so filling the vector never moves it.
     let mut entries = Vec::with_capacity(usize::from(ENTRIES_PER_BLOCK));
     for index in 0..ENTRIES_PER_BLOCK {
         info.truncate(LABEL_MSG.len());
         info.push(index);
         let mut out = [0u8; 48];
-        if hkdf_expand_sha256(bk, &info, &mut out).is_err() {
+        if let Err(error) = hkdf_expand_sha256(bk, &info, &mut out) {
             out.zeroize();
-            return Err(CoreError::Prim(cairn_primitives::PrimError::OutputTooLong));
+            return Err(CoreError::Prim(error));
         }
-        let mut sized = [0u8; 48];
-        sized.copy_from_slice(&out);
+        entries.push(Entry::from_bytes(&out, false));
         out.zeroize();
-        entries.push(Entry::from_bytes(&sized, resync));
-        sized.zeroize();
     }
     let next = expand32(bk, LABEL_CHAIN_NEXT.as_bytes())?;
     Ok((entries, next))
+}
+
+/// True when `a` and `b` are equal, in time that does not depend on where they differ.
+fn secret_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    core::hint::black_box(diff) == 0
 }
 
 pub struct SendChain {
     epoch: u32,
     block: u32,
     index: u8,
+    /// The unused entries of the entered block, next one first.
     entries: Vec<Entry>,
     /// `BK` of the block that has not been entered yet. After entry it is `BK_(j+1)`.
     pending_bk: SecretBytes<32>,
@@ -135,20 +148,23 @@ impl SendChain {
     }
 
     /// True when the held block key is `bytes`. Used to show `BK_j` was erased.
+    /// The comparison is constant-time.
     pub fn holds_block_key(&self, bytes: &[u8; 32]) -> bool {
-        self.pending_bk.expose() == bytes
+        secret_eq(self.pending_bk.expose(), bytes)
     }
 
     pub fn remaining_tags(&self) -> Vec<[u8; 4]> {
         self.entries.iter().map(Entry::tag).collect()
     }
 
-    pub fn export_entries(&self) -> Vec<[u8; 48]> {
-        self.entries.iter().map(Entry::to_bytes).collect()
+    /// The unused entries, next one first, for the hot record.
+    pub(crate) fn unused(&self) -> &[Entry] {
+        &self.entries
     }
 
-    pub fn pending_key(&self) -> &[u8; 32] {
-        self.pending_bk.expose()
+    /// The held block key, for the hot record.
+    pub(crate) fn pending_key(&self) -> &SecretBytes<32> {
+        &self.pending_bk
     }
 
     /// Where the next entry lies: `(block, index, enters)`. `enters` is true
@@ -179,8 +195,9 @@ impl SendChain {
         }
         // `pending_bk` is the key of `block` in both cases: a block that was
         // never entered, or the one after a block whose entries are all used.
-        let (entries, next) = derive_entries(&self.pending_bk, false)?;
+        let (entries, next) = derive_entries(&self.pending_bk)?;
         self.expands += u64::from(ENTRIES_PER_BLOCK) + 1;
+        // Both assignments drop the old value in place, which wipes it there.
         self.pending_bk = next;
         self.entries = entries;
         self.block = block;
@@ -190,15 +207,33 @@ impl SendChain {
         Ok(true)
     }
 
+    /// The next entry, left where it lies, entering its block first if needed.
+    /// The flag is true when this call entered a block.
+    pub(crate) fn front(&mut self) -> Result<(&Entry, bool), CoreError> {
+        let entered_now = self.enter()?;
+        match self.entries.first() {
+            Some(entry) => Ok((entry, entered_now)),
+            None => Err(CoreError::Reject(FailureId::M10)),
+        }
+    }
+
+    /// Erase the entry `front` returned and advance the position (§7.3 step 4).
+    pub(crate) fn erase_front(&mut self) {
+        if let Some(entry) = self.entries.first_mut() {
+            entry.wipe();
+            remove_wiped(&mut self.entries, 0);
+            self.index = self.index.saturating_add(1);
+        }
+    }
+
     /// Next entry. `true` means this call entered a new block, so the lease
     /// `block + 1` must already be stored (§7.3 step 2).
     pub fn next_entry(&mut self) -> Result<(Entry, bool), CoreError> {
-        let entered_now = self.enter()?;
-        if self.entries.is_empty() {
-            return Err(CoreError::Reject(FailureId::M10));
-        }
-        let entry = self.entries.remove(0);
-        self.index = self.index.saturating_add(1);
+        let (entry, entered_now) = {
+            let (front, entered_now) = self.front()?;
+            (front.duplicate(), entered_now)
+        };
+        self.erase_front();
         Ok((entry, entered_now))
     }
 
@@ -208,12 +243,13 @@ impl SendChain {
         if self.block >= MAX_BLOCK {
             return Err(CoreError::Reject(FailureId::M10));
         }
-        self.entries.clear();
         if !self.entered {
-            self.expands += 1;
             let next = expand32(&self.pending_bk, LABEL_CHAIN_NEXT.as_bytes())?;
+            self.expands += 1;
             self.pending_bk = next;
         }
+        // Dropping the entries wipes each one where it lies.
+        self.entries.clear();
         self.block = self.block.saturating_add(1);
         self.entered = false;
         self.index = 0;
@@ -253,8 +289,8 @@ impl RecvChain {
     /// Restore the stored half. RAM for `b+1` is derived again (§7.5).
     ///
     /// Refused as a record that does not parse (S-02): a block at or beyond
-    /// 2^19, more than 32 entries, an entry without its index, or indexes that
-    /// are not below 32 and strictly increasing.
+    /// 2^19, an entry without its index, or indexes that are not below 32 and
+    /// strictly increasing.
     pub fn restored(
         epoch: u32,
         b: u32,
@@ -286,7 +322,7 @@ impl RecvChain {
 
     fn derive_initial(&mut self) -> Result<(), CoreError> {
         self.expands += u64::from(ENTRIES_PER_BLOCK) + 1;
-        let (entries, bk1) = derive_entries(&self.bk_b1, false)?;
+        let (entries, bk1) = derive_entries(&self.bk_b1)?;
         self.stored = entries;
         self.stored_index = (0..ENTRIES_PER_BLOCK).collect();
         self.bk_b1 = bk1;
@@ -302,7 +338,7 @@ impl RecvChain {
             return Ok(());
         }
         self.expands += u64::from(ENTRIES_PER_BLOCK) + 1;
-        let (entries, bk2) = derive_entries(&self.bk_b1, false)?;
+        let (entries, bk2) = derive_entries(&self.bk_b1)?;
         self.ram = entries;
         self.ram_index = (0..ENTRIES_PER_BLOCK).collect();
         self.bk_b2 = bk2;
@@ -354,62 +390,59 @@ impl RecvChain {
     }
 
     pub fn peek(&self, reference: EntryRef) -> Option<&Entry> {
-        let (indexes, entries) = if reference.ahead == 0 {
-            (&self.stored_index, &self.stored)
-        } else if reference.ahead == 1 {
-            (&self.ram_index, &self.ram)
-        } else {
-            return None;
+        let (indexes, entries) = match reference.ahead {
+            0 => (&self.stored_index, &self.stored),
+            1 => (&self.ram_index, &self.ram),
+            _ => return None,
         };
-        indexes
-            .iter()
-            .position(|index| *index == reference.index)
-            .map(|at| &entries[at])
+        let at = indexes.iter().position(|index| *index == reference.index)?;
+        entries.get(at)
     }
 
-    pub fn take(&mut self, reference: EntryRef, skipped: &mut Skipped) -> Result<Entry, CoreError> {
-        if reference.ahead == 0 {
-            return self.take_stored(reference.index);
+    /// Erase the entry `reference` names: it has opened a frame. An entry of
+    /// block `b+1` also sets `b := b+1`, and the unused entries of the old
+    /// block become skipped keys (§7.5). An entry that is not held is M-03 and
+    /// changes nothing.
+    pub fn take(&mut self, reference: EntryRef, skipped: &mut Skipped) -> Result<(), CoreError> {
+        match reference.ahead {
+            0 => erase_slot(&mut self.stored, &mut self.stored_index, reference.index),
+            1 => {
+                erase_slot(&mut self.ram, &mut self.ram_index, reference.index)?;
+                self.advance_block(skipped)
+            }
+            _ => Err(CoreError::Reject(FailureId::M03)),
         }
-        if reference.ahead != 1 {
-            return Err(CoreError::Reject(FailureId::M03));
+    }
+
+    /// Move every stored entry of `block` to the skipped window, wiping each
+    /// slot it leaves. Highest index first, as the window is filled.
+    fn park_block(
+        epoch: u32,
+        block: u32,
+        entries: &mut Vec<Entry>,
+        indexes: &mut Vec<u8>,
+        skipped: &mut Skipped,
+    ) {
+        for (index, entry) in indexes.iter().zip(entries.iter_mut()).rev() {
+            skipped.push(epoch, counter_at(block, *index), entry.move_out());
         }
-        let entry = self.take_ram(reference.index)?;
-        self.advance_block(skipped)?;
-        Ok(entry)
-    }
-
-    fn take_stored(&mut self, index: u8) -> Result<Entry, CoreError> {
-        let at = self
-            .stored_index
-            .iter()
-            .position(|slot| *slot == index)
-            .ok_or(CoreError::Reject(FailureId::M03))?;
-        self.stored_index.remove(at);
-        Ok(self.stored.remove(at))
-    }
-
-    fn take_ram(&mut self, index: u8) -> Result<Entry, CoreError> {
-        let at = self
-            .ram_index
-            .iter()
-            .position(|slot| *slot == index)
-            .ok_or(CoreError::Reject(FailureId::M03))?;
-        self.ram_index.remove(at);
-        Ok(self.ram.remove(at))
+        entries.clear();
+        indexes.clear();
     }
 
     fn advance_block(&mut self, skipped: &mut Skipped) -> Result<(), CoreError> {
-        let old_b = self.b;
-        while let Some(index) = self.stored_index.pop() {
-            if let Some(entry) = self.stored.pop() {
-                skipped.push(self.epoch, counter_at(old_b, index), entry);
-            }
-        }
+        Self::park_block(
+            self.epoch,
+            self.b,
+            &mut self.stored,
+            &mut self.stored_index,
+            skipped,
+        );
         self.stored = core::mem::take(&mut self.ram);
         self.stored_index = core::mem::take(&mut self.ram_index);
         self.b = self.b.saturating_add(1);
-        self.bk_b1 = SecretBytes::new(*self.bk_b2.expose());
+        // `BK_(b+2)` becomes `BK_(b+1)`; the place it leaves is overwritten.
+        self.bk_b1 = core::mem::replace(&mut self.bk_b2, SecretBytes::new([0u8; 32]));
         self.fill_ram()
     }
 
@@ -427,38 +460,54 @@ impl RecvChain {
         if distance > MAX_JUMP {
             return Err(CoreError::Reject(FailureId::M07));
         }
-        self.park(skipped);
-        let mut cursor = SecretBytes::new(*self.bk_b2.expose());
-        let steps = block - self.b - 2;
+        // Everything that can fail is derived before anything is changed.
+        let steps = distance - 2;
+        let mut walked: Option<SecretBytes<32>> = None;
         for _ in 0..steps {
-            self.expands += 1;
-            cursor = expand32(&cursor, LABEL_CHAIN_NEXT.as_bytes())?;
+            let from = walked.as_ref().unwrap_or(&self.bk_b2);
+            walked = Some(expand32(from, LABEL_CHAIN_NEXT.as_bytes())?);
         }
+        let (entries, next) = derive_entries(walked.as_ref().unwrap_or(&self.bk_b2))?;
+        self.expands += u64::from(steps) + u64::from(ENTRIES_PER_BLOCK) + 1;
+        Self::park_block(
+            self.epoch,
+            self.b,
+            &mut self.stored,
+            &mut self.stored_index,
+            skipped,
+        );
+        Self::park_block(
+            self.epoch,
+            self.b.saturating_add(1),
+            &mut self.ram,
+            &mut self.ram_index,
+            skipped,
+        );
         self.b = block;
-        self.expands += u64::from(ENTRIES_PER_BLOCK) + 1;
-        let (entries, next) = derive_entries(&cursor, false)?;
         self.stored = entries;
         self.stored_index = (0..ENTRIES_PER_BLOCK).collect();
         self.bk_b1 = next;
         self.fill_ram()
     }
 
-    fn park(&mut self, skipped: &mut Skipped) {
-        let block = self.b;
-        while let Some(index) = self.stored_index.pop() {
-            if let Some(entry) = self.stored.pop() {
-                skipped.push(self.epoch, counter_at(block, index), entry);
-            }
-        }
-        let ahead = block.saturating_add(1);
-        while let Some(index) = self.ram_index.pop() {
-            if let Some(entry) = self.ram.pop() {
-                skipped.push(self.epoch, counter_at(ahead, index), entry);
-            }
-        }
+    /// The stored half, for the hot record: entries of block `b` with their
+    /// indexes, and `BK_(b+1)`.
+    pub(crate) fn stored_parts(&self) -> (&[Entry], &[u8], &SecretBytes<32>) {
+        (&self.stored, &self.stored_index, &self.bk_b1)
     }
+}
 
-    pub fn stored_parts(&self) -> (&[Entry], &[u8], &[u8; 32]) {
-        (&self.stored, &self.stored_index, self.bk_b1.expose())
-    }
+/// Wipe and remove the entry with index `index`. Not held: M-03, nothing changed.
+fn erase_slot(entries: &mut Vec<Entry>, indexes: &mut Vec<u8>, index: u8) -> Result<(), CoreError> {
+    let at = indexes
+        .iter()
+        .position(|slot| *slot == index)
+        .ok_or(CoreError::Reject(FailureId::M03))?;
+    let Some(entry) = entries.get_mut(at) else {
+        return Err(CoreError::Reject(FailureId::M03));
+    };
+    entry.wipe();
+    remove_wiped(entries, at);
+    indexes.remove(at);
+    Ok(())
 }
