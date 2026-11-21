@@ -1,0 +1,246 @@
+{
+  "baseline": "c060294090ed7c4683ef9ac20c850b48db66a8fc",
+  "milestone": "m1_rulings",
+  "units": [
+    {
+      "deps": [],
+      "id": "m1-create-only-at-unlisted-index",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-19 (i); \u00a78 Session creation",
+      "spec_line": 685,
+      "status": "pending",
+      "test": "m1_create_only_at_unlisted_index"
+    },
+    {
+      "deps": [],
+      "id": "m1-create-destroys-stale-slots-first",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-19 (i), E1 continued; \u00a78 Session creation",
+      "spec_line": 685,
+      "status": "pending",
+      "test": "m1_create_destroys_stale_slots_first"
+    },
+    {
+      "deps": [],
+      "id": "m1-new-session-ratchet-rooted-on-fresh-key",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-19 (i), E2b; \u00a78 key ratchet",
+      "spec_line": 659,
+      "status": "pending",
+      "test": "m1_new_session_ratchet_rooted_on_fresh_key"
+    },
+    {
+      "deps": [],
+      "id": "m1-identical-duplicate-slot-is-one",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-19 (ii); \u00a78 Destroying a key slot, case (b)",
+      "spec_line": 684,
+      "status": "pending",
+      "test": "m1_identical_duplicate_slot_is_one"
+    },
+    {
+      "deps": [],
+      "id": "m1-conflicting-keys-same-generation-is-s01",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-19 (iii); \u00a713 S-01",
+      "spec_line": 1068,
+      "status": "pending",
+      "test": "m1_conflicting_keys_same_generation_is_s01"
+    },
+    {
+      "deps": [],
+      "id": "m1-lost-session-is-inert",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-20 default; \u00a713 S-01, S-02",
+      "spec_line": 1068,
+      "status": "pending",
+      "test": "m1_lost_session_is_inert"
+    },
+    {
+      "deps": [],
+      "id": "m1-lost-row-stays-listed",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-20 default; \u00a78 No restore and no rollback",
+      "spec_line": 689,
+      "status": "pending",
+      "test": "m1_lost_row_stays_listed"
+    },
+    {
+      "deps": [],
+      "id": "m1-lost-is-determined-again-at-every-boot",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-20 default (re-review note); \u00a713 S-01",
+      "spec_line": 1068,
+      "status": "pending",
+      "test": "m1_lost_is_determined_again_at_every_boot"
+    },
+    {
+      "deps": [],
+      "id": "m1-lost-material-destroyed-only-by-delete-or-replace",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-20 default; \u00a78 Session deletion",
+      "spec_line": 688,
+      "status": "pending",
+      "test": "m1_lost_material_destroyed_only_by_delete_or_replace"
+    },
+    {
+      "deps": [],
+      "id": "m1-unknown-record-version-is-unavailable",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-20 default; \u00a78 Frame: state record, version",
+      "spec_line": 633,
+      "status": "pending",
+      "test": "m1_unknown_record_version_is_unavailable"
+    },
+    {
+      "deps": [],
+      "id": "m1-interrupted-format-recovers",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-21 (ruled part), E3; \u00a78 key ratchet, first boot",
+      "spec_line": 665,
+      "status": "pending",
+      "test": "m1_interrupted_format_recovers"
+    },
+    {
+      "deps": [],
+      "id": "m1-global-s01-with-session-keys-destroys-nothing",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-21 default; \u00a78 Boot step 1",
+      "spec_line": 678,
+      "status": "pending",
+      "test": "m1_global_s01_with_session_keys_destroys_nothing"
+    },
+    {
+      "deps": [],
+      "id": "m1-unreadable-noise-does-not-wipe",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-21 (re-review amendment); \u00a78 wrap key slot check",
+      "spec_line": 650,
+      "status": "pending",
+      "test": "m1_unreadable_noise_does_not_wipe"
+    },
+    {
+      "deps": [],
+      "id": "m1-s04-is-per-session",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-22 (A), E6; \u00a713 S-04",
+      "spec_line": 1071,
+      "status": "pending",
+      "test": "m1_s04_is_per_session"
+    },
+    {
+      "deps": [],
+      "id": "m1-global-boot-commit-failure-stops-node",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-22 (i); \u00a713 S-04",
+      "spec_line": 1071,
+      "status": "pending",
+      "test": "m1_global_boot_commit_failure_stops_node"
+    },
+    {
+      "deps": [],
+      "id": "m1-read-error-is-not-s01",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-22 (ii); \u00a78 Boot step 1",
+      "spec_line": 678,
+      "status": "pending",
+      "test": "m1_read_error_is_not_s01"
+    },
+    {
+      "deps": [],
+      "id": "m1-key-ring-read-error-stops-node-destroys-nothing",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-22 (ii); \u00a78 Boot steps 2 and 3",
+      "spec_line": 679,
+      "status": "pending",
+      "test": "m1_key_ring_read_error_stops_node_destroys_nothing"
+    },
+    {
+      "deps": [],
+      "id": "m1-unreadable-slot-is-not-invalid",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-22 (ii); \u00a78 Boot step 2",
+      "spec_line": 679,
+      "status": "pending",
+      "test": "m1_unreadable_slot_is_not_invalid"
+    },
+    {
+      "deps": [],
+      "id": "m1-generation-limit-is-s01",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-22 (iii); \u00a713 S-01",
+      "spec_line": 1068,
+      "status": "pending",
+      "test": "m1_generation_limit_is_s01"
+    },
+    {
+      "deps": [],
+      "id": "m1-cold-counter-unique-per-cold-key",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-23 (a), E11; \u00a78 Frame: state record, generation",
+      "spec_line": 635,
+      "status": "pending",
+      "test": "m1_cold_counter_unique_per_cold_key"
+    },
+    {
+      "deps": [],
+      "id": "m1-failed-commit-stops-store-until-boot",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-23 (b), E9; \u00a78 commit procedure",
+      "spec_line": 665,
+      "status": "pending",
+      "test": "m1_failed_commit_stops_store_until_boot"
+    },
+    {
+      "deps": [],
+      "id": "m1-no-second-write-under-one-generation-key",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-23 (b); \u00a78 key ratchet",
+      "spec_line": 665,
+      "status": "pending",
+      "test": "m1_no_second_write_under_one_generation_key"
+    },
+    {
+      "deps": [],
+      "id": "m1-boot-slot-prefers-third-sector",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-23 (c), E12; \u00a78 Boot step 2",
+      "spec_line": 679,
+      "status": "pending",
+      "test": "m1_boot_slot_prefers_third_sector"
+    },
+    {
+      "deps": [],
+      "id": "m1-boot-commit-succeeds-on-two-sector-ring-after-interrupted-commit",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-23 (c); \u00a78 commit step 1",
+      "spec_line": 669,
+      "status": "pending",
+      "test": "m1_boot_commit_succeeds_on_two_sector_ring_after_interrupted_commit"
+    }
+  ]
+}
