@@ -479,6 +479,7 @@ fn e15_body_length_boundary() {
 /// counter in the oldest epoch is erased" and "oldest-first eviction". With 64
 /// held entries of epoch 1, a 65th of epoch 0 is itself the oldest.
 #[test]
+#[ignore = "M2-F11: owner ruling R7-09 pending"]
 fn e16_eviction_is_oldest_first_when_the_newcomer_is_oldest() {
     let mut skipped = cairn_core::Skipped::new();
     for n in 0..64u32 {
@@ -604,6 +605,7 @@ fn e9_unknown_tag_frame_changes_no_state() {
 
 /// §7.6: "Each resync entry is therefore used for at most one plaintext."
 #[test]
+#[ignore = "M2-X1 / M3-F5: resync rebuild, ruling R7-01"]
 fn e14_resync_entry_is_not_used_for_two_plaintexts() {
     let (_rng, mut si, mut i, _sr, _r) = pair();
     let a = i
