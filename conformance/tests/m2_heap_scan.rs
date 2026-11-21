@@ -1,14 +1,23 @@
 //! Milestone M2, finding M2-F5: no message key lies in a heap block at the
-//! moment the block is freed (specification §7.2 "Each entry is erased when
-//! used", §7.7 "M1 erasures": full state includes RAM).
+//! moment the block is given back (specification §7.2 "Each entry is erased
+//! when used", §7.7 "M1 erasures": full state includes RAM).
 //!
-//! The allocator below looks into every block as it is freed, and into every
-//! block a reallocation leaves behind, for the first 16 bytes of a chosen key.
+//! The allocator below looks into every block it is asked to free, and into
+//! the old block of every reallocation, for the first 16 bytes of a chosen
+//! key. It looks before it hands the block back to the system, records what
+//! it found, and frees only then; the test asserts from that record.
 //!
-//! This file holds the only `unsafe` in the repository's own code: a global
-//! allocator cannot be written without it. It is a host test in the
-//! conformance package, which is not a member of the `forbid(unsafe_code)`
-//! workspace, and nothing here is built for the node.
+//! `unsafe` (controller's ruling on M2R-6). This file holds the only `unsafe`
+//! in the repository's own code, because a `GlobalAlloc` cannot be written
+//! without it. It is a host test in the conformance package, which is not a
+//! member of the `forbid(unsafe_code)` workspace, and nothing here is built
+//! for the node. The allocator never reads a block after freeing it. It also
+//! never reads memory nobody wrote: every block is handed out zero-filled, and
+//! a reallocation zero-fills the new block before copying the old bytes in, so
+//! each byte the scan reads was written by this allocator or by the program.
+//! (One caveat for a checker of the abstract machine: where the program
+//! stores a value that has padding, the language calls the padding bytes
+//! undefined again although the memory still holds the zeros or older bytes.)
 //!
 //! One test function only: the allocator's needle is process-wide state.
 
@@ -40,35 +49,75 @@ fn holds_needle(block: &[u8]) -> bool {
     })
 }
 
-// SAFETY: every call is passed straight to the system allocator. `dealloc`
-// first reads the block it was given, which the caller still owns and which is
-// `layout.size()` bytes long by the contract of `GlobalAlloc::dealloc`. The
-// default `realloc` is kept, so a grown buffer's old block passes through
-// `dealloc` too.
+/// Record a block that is about to be given back, if it holds the needle.
+/// Allocates nothing, so it cannot re-enter the allocator.
+fn inspect(block: &[u8]) {
+    if ARMED.load(Ordering::Relaxed) && block.len() >= NEEDLE_LEN && holds_needle(block) {
+        let n = HITS.fetch_add(1, Ordering::Relaxed);
+        if n < SIZES {
+            HIT_SIZES[n].store(block.len(), Ordering::Relaxed);
+        }
+    }
+}
+
+// SAFETY: every request is served by the system allocator with the caller's
+// own layout, so the `GlobalAlloc` contract holds because `System` upholds it.
+// The only additions are that blocks are zero-filled when handed out and read
+// (never written) just before they are handed back.
 unsafe impl GlobalAlloc for Scan {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        unsafe { System.alloc(layout) }
+        // SAFETY: the caller guarantees `layout` has a non-zero size, which is
+        // all `alloc_zeroed` requires. Zero-filling makes every byte of the
+        // block initialised from the start.
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: as for `alloc`.
+        unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        if ARMED.load(Ordering::Relaxed) && layout.size() >= NEEDLE_LEN {
-            let block = unsafe { core::slice::from_raw_parts(ptr, layout.size()) };
-            if holds_needle(block) {
-                let n = HITS.fetch_add(1, Ordering::Relaxed);
-                if n < SIZES {
-                    HIT_SIZES[n].store(layout.size(), Ordering::Relaxed);
-                }
-            }
-        }
+        // SAFETY: the caller guarantees `ptr` is a live block of this
+        // allocator with this `layout`, so it is valid for reads of
+        // `layout.size()` bytes until it is freed below, and nothing else can
+        // write to it meanwhile because the caller is giving it up. Every byte
+        // was written by `alloc` (zeros) or later by the program.
+        inspect(unsafe { core::slice::from_raw_parts(ptr, layout.size()) });
+        // SAFETY: same guarantee; the block is not touched after this call.
         unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: the caller guarantees `new_size` is non-zero and does not
+        // overflow when rounded up to `layout.align()`, so this is a valid layout.
+        let new_layout = unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
+        // SAFETY: `new_layout` has a non-zero size.
+        let new = unsafe { System.alloc_zeroed(new_layout) };
+        if new.is_null() {
+            // The contract: on failure the old block is left as it was.
+            return new;
+        }
+        let kept = layout.size().min(new_size);
+        // SAFETY: `ptr` is a live block of `layout.size()` bytes and `new` a
+        // fresh one of `new_size` bytes, so both are valid for `kept` bytes,
+        // and two live blocks do not overlap.
+        unsafe { core::ptr::copy_nonoverlapping(ptr, new, kept) };
+        // SAFETY: as in `dealloc`: the old block is still live and is read
+        // before it is freed.
+        inspect(unsafe { core::slice::from_raw_parts(ptr, layout.size()) });
+        // SAFETY: `ptr` came from this allocator with `layout`; it is not
+        // touched after this call.
+        unsafe { System.dealloc(ptr, layout) };
+        new
     }
 }
 
 #[global_allocator]
 static GLOBAL: Scan = Scan;
 
-/// Run `work` while every freed block is searched for `needle`. Returns the
-/// sizes of the blocks that held it (at most eight are remembered).
+/// Run `work` while every block given back is searched for `needle`. Returns
+/// the sizes of the blocks that held it (at most eight are remembered).
 fn freed_blocks_holding<T>(needle: &[u8; NEEDLE_LEN], work: impl FnOnce() -> T) -> (T, Vec<usize>) {
     for (slot, byte) in NEEDLE.iter().zip(needle.iter()) {
         slot.store(*byte, Ordering::Relaxed);
@@ -143,6 +192,8 @@ fn seed(role: Role) -> SessionSeed {
     }
 }
 
+const NONE: Vec<usize> = Vec::new();
+
 #[test]
 fn m2_no_message_key_in_a_freed_heap_block() {
     assert_eq!(spec::frame_total("message entry"), 48);
@@ -164,11 +215,7 @@ fn m2_no_message_key_in_a_freed_heap_block() {
     let (r, sizes) = freed_blocks_holding(&key(0, 1), || {
         Session::establish(&mut sr, 0, [1; 32], seed(Role::R), MESHTASTIC, &mut rng).unwrap()
     });
-    assert_eq!(
-        sizes,
-        Vec::<usize>::new(),
-        "receiver establish freed key (0,1)"
-    );
+    assert_eq!(sizes, NONE, "receiver establish freed key (0,1)");
     let mut r = r;
     let mut i =
         Session::establish(&mut si, 0, [2; 32], seed(Role::I), MESHTASTIC, &mut rng).unwrap();
@@ -179,24 +226,27 @@ fn m2_no_message_key_in_a_freed_heap_block() {
         i.send::<_, SeqEntropy>(&mut si, b"zero", &mut NoAudit, None)
             .unwrap()
     });
-    assert_eq!(sizes, Vec::<usize>::new(), "send 0 freed key (0,1)");
+    assert_eq!(sizes, NONE, "send 0 freed key (0,1)");
 
     // The key a send has just used.
     let (frame1, sizes) = freed_blocks_holding(&key(0, 1), || {
         i.send::<_, SeqEntropy>(&mut si, b"one", &mut NoAudit, None)
             .unwrap()
     });
-    assert_eq!(sizes, Vec::<usize>::new(), "send 1 freed its own key (0,1)");
+    assert_eq!(sizes, NONE, "send 1 freed its own key (0,1)");
 
     // The last entry of a block, through the end of the block and the entry
     // into the next one (a vector that shifts its tail keeps a copy of it).
-    let (_, sizes) = freed_blocks_holding(&key(0, 31), || {
-        for _ in 2..34 {
-            i.send::<_, SeqEntropy>(&mut si, b"more", &mut NoAudit, None)
-                .unwrap();
-        }
+    let (later, sizes) = freed_blocks_holding(&key(0, 31), || {
+        (2..34u8)
+            .map(|n| {
+                i.send::<_, SeqEntropy>(&mut si, &[n], &mut NoAudit, None)
+                    .unwrap()
+            })
+            .collect::<Vec<Vec<u8>>>()
     });
-    assert_eq!(sizes, Vec::<usize>::new(), "sends 2..34 freed key (0,31)");
+    assert_eq!(sizes, NONE, "sends 2..34 freed key (0,31)");
+    // `later[k]` is frame k + 2: entry (0, k + 2) up to k = 29, then (1,0), (1,1).
 
     // Receiving: the key that opens the frame, and a key still held.
     let (_, sizes) = freed_blocks_holding(&key(0, 1), || {
@@ -204,31 +254,45 @@ fn m2_no_message_key_in_a_freed_heap_block() {
             .unwrap()
             .expect("frame 1 is delivered")
     });
-    assert_eq!(
-        sizes,
-        Vec::<usize>::new(),
-        "receive of frame 1 freed key (0,1)"
-    );
+    assert_eq!(sizes, NONE, "receive of frame 1 freed key (0,1)");
     let (_, sizes) = freed_blocks_holding(&key(0, 5), || {
         r.recv::<_, SeqEntropy>(&mut sr, &frame0, &mut NoAudit, None)
             .unwrap()
             .expect("frame 0 is delivered")
     });
-    assert_eq!(
-        sizes,
-        Vec::<usize>::new(),
-        "receive of frame 0 freed key (0,5)"
-    );
+    assert_eq!(sizes, NONE, "receive of frame 0 freed key (0,5)");
 
-    // Reloading from the store, then dropping the session.
+    // M2R-4. A block advance: accepting entry (1,0) moves the 30 unused
+    // entries of block 0 into the skipped window, which grows from nothing
+    // through several sizes on the way. Entry (0,5) is one of them and stays
+    // held, so no block given back may hold its key.
+    let (_, sizes) = freed_blocks_holding(&key(0, 5), || {
+        r.recv::<_, SeqEntropy>(&mut sr, &later[30], &mut NoAudit, None)
+            .unwrap()
+            .expect("entry (1,0) is delivered")
+    });
+    assert_eq!(sizes, NONE, "the block advance freed skipped key (0,5)");
+    // Using one skipped key and then another: the first is erased where it
+    // lies, the second stays held while the window closes the gap.
+    let (_, sizes) = freed_blocks_holding(&key(0, 9), || {
+        r.recv::<_, SeqEntropy>(&mut sr, &later[7], &mut NoAudit, None)
+            .unwrap()
+            .expect("the late frame under skipped key (0,9) is delivered")
+    });
+    assert_eq!(sizes, NONE, "using skipped key (0,9) freed it");
+    let (_, sizes) = freed_blocks_holding(&key(0, 5), || {
+        r.recv::<_, SeqEntropy>(&mut sr, &later[8], &mut NoAudit, None)
+            .unwrap()
+            .expect("the late frame under skipped key (0,10) is delivered")
+    });
+    assert_eq!(sizes, NONE, "using skipped key (0,10) freed key (0,5)");
+
+    // Reloading from the store rebuilds the skipped window entry by entry,
+    // growing it again; then the session is dropped.
     drop(r);
     let (r, sizes) =
         freed_blocks_holding(&key(0, 5), || Session::reload(&sr, 0, MESHTASTIC).unwrap());
-    assert_eq!(sizes, Vec::<usize>::new(), "reload freed key (0,5)");
+    assert_eq!(sizes, NONE, "reload freed skipped key (0,5)");
     let (_, sizes) = freed_blocks_holding(&key(0, 5), || drop(r));
-    assert_eq!(
-        sizes,
-        Vec::<usize>::new(),
-        "dropping the session freed key (0,5)"
-    );
+    assert_eq!(sizes, NONE, "dropping the session freed key (0,5)");
 }
