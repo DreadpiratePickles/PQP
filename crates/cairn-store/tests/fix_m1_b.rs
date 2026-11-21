@@ -30,6 +30,7 @@ fn boot<M: Medium>(medium: M, seed: u128) -> (Store<M>, cairn_store::BootReport)
 fn valid_slots<M: Medium>(medium: &M, record_id: u16) -> Vec<DecodedSlot> {
     medium
         .key_slots()
+        .expect("ring")
         .iter()
         .filter_map(|(_, bytes)| decode_slot(bytes))
         .filter(|slot| slot.record_id == record_id)
@@ -81,7 +82,11 @@ fn f10_commit_table_cannot_add_remove_or_reassign_a_row() {
     // The refusals did not poison the store, and the session is untouched.
     assert_eq!(store.load_session(0).unwrap().0, b"hot");
     assert_eq!(valid_slots(store.medium(), 1).len(), 1);
-    assert!(store.medium().read_record(1, RecordSlot::A).is_some());
+    assert!(store
+        .medium()
+        .read_record(1, RecordSlot::A)
+        .expect("record")
+        .is_some());
 }
 
 /// What `commit_table` is for still works: a status change that is not `Lost`
@@ -174,7 +179,7 @@ impl Flaky {
 }
 
 impl Medium for Flaky {
-    fn key_slots(&self) -> Vec<(SlotAddr, [u8; KEY_SLOT_LEN])> {
+    fn key_slots(&self) -> Result<Vec<(SlotAddr, [u8; KEY_SLOT_LEN])>, MediumError> {
         self.inner.key_slots()
     }
     fn write_key_slot(
@@ -193,10 +198,14 @@ impl Medium for Flaky {
         }
         self.inner.destroy_key_slot(at)
     }
-    fn record_ids(&self) -> Vec<u16> {
+    fn record_ids(&self) -> Result<Vec<u16>, MediumError> {
         self.inner.record_ids()
     }
-    fn read_record(&self, record_id: u16, slot: RecordSlot) -> Option<Vec<u8>> {
+    fn read_record(
+        &self,
+        record_id: u16,
+        slot: RecordSlot,
+    ) -> Result<Option<Vec<u8>>, MediumError> {
         self.inner.read_record(record_id, slot)
     }
     fn write_record(
@@ -316,7 +325,10 @@ fn f11_an_exhausted_generation_loses_that_session_not_the_node() {
     let records = |medium: &Flaky| -> Vec<Option<Vec<u8>>> {
         [1u16, 2]
             .iter()
-            .flat_map(|id| [RecordSlot::A, RecordSlot::B].map(|slot| medium.read_record(*id, slot)))
+            .flat_map(|id| {
+                [RecordSlot::A, RecordSlot::B]
+                    .map(|slot| medium.read_record(*id, slot).expect("record"))
+            })
             .collect()
     };
     let keys_before = keys(&medium);
@@ -373,7 +385,7 @@ fn f13_a_refused_create_leaves_nothing_and_does_not_poison() {
     );
     assert_eq!(store.poisoned(), None);
     assert!(store.table().entries[0].is_none());
-    assert_eq!(store.medium().record_ids(), vec![0]);
+    assert_eq!(store.medium().record_ids().expect("record ids"), vec![0]);
     assert!(valid_slots(store.medium(), 1).is_empty());
     let (store, report) = boot_mem(store.into_medium());
     assert!(store.table().entries[0].is_none());
@@ -440,7 +452,10 @@ fn f13_after_a_poisoning_create_the_caller_reboots_and_reconciles() {
         .all(|window| window != key));
     let (store, _) = boot(store.into_medium(), 101);
     assert!(store.table().entries[5].is_none());
-    assert_eq!(store.medium().inner.record_ids(), vec![0, 1, 2, 3, 4]);
+    assert_eq!(
+        store.medium().inner.record_ids().expect("record ids"),
+        vec![0, 1, 2, 3, 4]
+    );
 }
 
 /// P-15 when the medium fails before the global record lists the session:
@@ -467,7 +482,7 @@ fn f13_a_create_that_fails_before_it_is_listed_destroys_its_parts() {
         assert!(store.poisoned().is_some(), "{fault:?}");
         assert!(valid_slots(store.medium(), 11).is_empty(), "{fault:?}");
         assert_eq!(
-            store.medium().inner.record_ids(),
+            store.medium().inner.record_ids().expect("record ids"),
             vec![0, 1, 2, 3, 4],
             "{fault:?}"
         );
@@ -498,6 +513,7 @@ fn loaded_below_highest(sectors: u16, slots: u16) -> (MemMedium, SlotAddr, SlotA
     let at = |generation: u64| {
         medium
             .key_slots()
+            .expect("ring")
             .iter()
             .find_map(|(addr, bytes)| {
                 decode_slot(bytes)

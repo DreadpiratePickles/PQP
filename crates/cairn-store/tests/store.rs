@@ -47,7 +47,7 @@ fn highest_key(
     record_id: u16,
 ) -> (cairn_store::SlotAddr, cairn_store::keyring::DecodedSlot) {
     let mut best: Option<(cairn_store::SlotAddr, cairn_store::keyring::DecodedSlot)> = None;
-    for (addr, bytes) in store.medium().key_slots() {
+    for (addr, bytes) in store.medium().key_slots().expect("ring") {
         if let Some(slot) = decode_slot(&bytes) {
             if slot.record_id == record_id {
                 let replace = match &best {
@@ -239,7 +239,11 @@ fn cold_key_is_expand_of_the_new_wrapping_key() {
         .unwrap();
     let (_, hot) = highest_key(&store, 1);
     let cold_key = expand(&hot.key, LABEL_COLD);
-    let stored = store.medium().read_record(2, RecordSlot::A).unwrap();
+    let stored = store
+        .medium()
+        .read_record(2, RecordSlot::A)
+        .expect("record")
+        .unwrap();
     let opened = open_record(&stored, &cold_key).unwrap();
     assert_eq!(opened.plaintext, b"cold-body");
     assert_eq!(opened.generation, 0);
@@ -250,7 +254,11 @@ fn cold_key_is_expand_of_the_new_wrapping_key() {
         .unwrap();
     let (_, after) = highest_key(&store, 1);
     let cold_key = expand(&after.key, LABEL_COLD);
-    let stored = store.medium().read_record(2, RecordSlot::B).unwrap();
+    let stored = store
+        .medium()
+        .read_record(2, RecordSlot::B)
+        .expect("record")
+        .unwrap();
     let opened = open_record(&stored, &cold_key).unwrap();
     assert_eq!(opened.plaintext, b"cold-2");
     assert!(open_record(&stored, &expand(&before.key, LABEL_COLD)).is_none());
@@ -266,8 +274,14 @@ fn commit_order_keeps_the_loaded_slot_and_changes_sector() {
         .unwrap();
     let mark = store.medium().op_log().len();
     let (addr, slot) = highest_key(&store, 1);
-    let loaded_a = store.medium().read_record(1, RecordSlot::A);
-    let loaded_b = store.medium().read_record(1, RecordSlot::B);
+    let loaded_a = store
+        .medium()
+        .read_record(1, RecordSlot::A)
+        .expect("record");
+    let loaded_b = store
+        .medium()
+        .read_record(1, RecordSlot::B)
+        .expect("record");
     store
         .commit_session::<SeqEntropy>(0, b"next", Some(b"c2"), None)
         .unwrap();
@@ -298,8 +312,16 @@ fn commit_order_keeps_the_loaded_slot_and_changes_sector() {
     let (new_addr, new_slot) = highest_key(&store, 1);
     assert_ne!(addr.sector, new_addr.sector);
     assert_eq!(new_slot.generation, slot.generation + 1);
-    let same_a = store.medium().read_record(1, RecordSlot::A) == loaded_a;
-    let same_b = store.medium().read_record(1, RecordSlot::B) == loaded_b;
+    let same_a = store
+        .medium()
+        .read_record(1, RecordSlot::A)
+        .expect("record")
+        == loaded_a;
+    let same_b = store
+        .medium()
+        .read_record(1, RecordSlot::B)
+        .expect("record")
+        == loaded_b;
     assert!(same_a ^ same_b, "the loaded record slot was overwritten");
 }
 
@@ -369,6 +391,7 @@ fn create_and_delete_follow_the_specified_order() {
     assert!(store
         .medium()
         .key_slots()
+        .expect("ring")
         .iter()
         .all(|(_, bytes)| { decode_slot(bytes).map(|slot| slot.record_id) != Some(7) }));
 }
@@ -385,6 +408,7 @@ fn create_cleans_up_when_the_global_commit_cannot_allocate() {
     assert!(store
         .medium()
         .key_slots()
+        .expect("ring")
         .iter()
         .all(|(_, bytes)| { decode_slot(bytes).is_none_or(|slot| slot.record_id == 0) }));
     // The store is still usable: the failed create did not poison it.
@@ -548,6 +572,7 @@ fn boot_commits_the_global_record_before_destroying_lower_and_invalid_slots() {
     assert!(store
         .medium()
         .key_slots()
+        .expect("ring")
         .iter()
         .all(|(_, bytes)| *bytes != junk));
 }
@@ -579,6 +604,7 @@ fn boot_destroys_records_a_failed_delete_left_behind() {
     assert!(store
         .medium()
         .key_slots()
+        .expect("ring")
         .iter()
         .all(|(_, bytes)| { decode_slot(bytes).is_none_or(|slot| slot.record_id != 1) }));
 }
@@ -658,7 +684,7 @@ fn reclaim_lets_a_two_sector_ring_keep_committing() {
             .unwrap_or_else(|error| {
                 panic!(
                     "commit {i} failed: {error:?}; slots {}",
-                    store.medium().key_slots().len()
+                    store.medium().key_slots().expect("ring").len()
                 );
             });
     }

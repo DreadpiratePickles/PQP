@@ -111,6 +111,7 @@ impl Model {
 fn ring_of(medium: &MemMedium) -> Vec<(SlotAddr2, [u8; KEY_SLOT_LEN])> {
     let mut ring: Vec<_> = medium
         .key_slots()
+        .expect("ring")
         .into_iter()
         .map(|(addr, bytes)| ((addr.sector, addr.index), bytes))
         .collect();
@@ -251,7 +252,7 @@ fn script(geometry: (u16, u16), fault: Option<(u64, bool)>) -> Result<MemMedium,
 /// than the one key each listed record is loaded under now (R10).
 fn assert_only_current_keys_remain(store: &Store<MemMedium>, label: &str) {
     let mut current: BTreeMap<u16, (u64, [u8; 32])> = BTreeMap::new();
-    for (_, bytes) in store.medium().key_slots() {
+    for (_, bytes) in store.medium().key_slots().expect("ring") {
         if let Some(slot) = decode_slot(&bytes) {
             let listed =
                 slot.record_id == 0 || (slot.record_id == 1 && store.table().entries[0].is_some());
@@ -309,6 +310,7 @@ fn stopped_inside_reclaim(medium: &MemMedium) -> bool {
         Some(MemOp::EraseSector { .. }) => true,
         Some(MemOp::WriteKeySlot { addr, bytes, .. }) => medium
             .key_slots()
+            .expect("ring")
             .iter()
             .any(|(other, stored)| other != addr && stored[..25] == bytes[..25]),
         _ => false,

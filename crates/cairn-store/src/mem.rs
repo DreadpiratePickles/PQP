@@ -21,12 +21,31 @@
 //! is still left: a ring that waits until it is full can end with a live slot
 //! in every sector and nowhere to copy one to.
 
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use zeroize::Zeroize;
 
 use crate::keyring::KEY_SLOT_LEN;
 use crate::medium::{Medium, MediumError, RecordSlot, SlotAddr};
+
+/// A read the in-memory medium fails with [`MediumError::Io`], armed with
+/// [`MemMedium::fail_reads`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ReadFault {
+    /// Both slots of this record id cannot be read. Because the listing reads
+    /// every record slot, [`Medium::record_ids`] fails as well.
+    Record(u16),
+    /// The key location at this address cannot be read. [`Medium::key_slots`]
+    /// returns the whole ring, so the call fails.
+    KeySlot(SlotAddr),
+    /// The listing of record ids cannot be completed. Slot reads still work.
+    RecordIds,
+}
+
+/// The armed read faults. Behind a `Box` in [`MemMedium`], which tests move by
+/// value and return inside errors, so that the medium stays small.
+struct ReadFaults(Vec<ReadFault>);
 
 /// One change the medium made, in order. `complete` is false when power failed
 /// halfway through the program. The log is a test instrument: it keeps the
@@ -165,6 +184,8 @@ pub struct MemMedium {
     fail_at: Option<u64>,
     torn: bool,
     dead: bool,
+    /// Armed read faults, cleared by `reboot`.
+    read_faults: Box<ReadFaults>,
 }
 
 impl MemMedium {
@@ -187,7 +208,27 @@ impl MemMedium {
             fail_at: None,
             torn: false,
             dead: false,
+            read_faults: Box::new(ReadFaults(Vec::new())),
         }
+    }
+
+    /// Arm a read fault. The reads it names return [`MediumError::Io`], count
+    /// no mutation and log nothing, until [`MemMedium::reboot`] clears every
+    /// armed fault (a reboot models a fresh power-up of the part). Several
+    /// may be armed at once. [`MemMedium::dump`] is not affected: it is the
+    /// attacker's view of the chip and reads everything.
+    pub fn fail_reads(&mut self, fault: ReadFault) {
+        self.read_faults.0.push(fault);
+    }
+
+    fn ring_unreadable(&self) -> bool {
+        self.read_faults.0.iter().any(|fault| match fault {
+            ReadFault::KeySlot(at) => self
+                .sectors
+                .get(usize::from(at.sector))
+                .is_some_and(|sector| usize::from(at.index) < sector.slots.len()),
+            _ => false,
+        })
     }
 
     /// The mutation whose index is `nth_mutation` (the first mutation is 0),
@@ -235,6 +276,7 @@ impl MemMedium {
         self.dead = false;
         self.fail_at = None;
         self.torn = false;
+        self.read_faults.0.clear();
         self
     }
 
@@ -524,7 +566,10 @@ impl Drop for MemMedium {
 }
 
 impl Medium for MemMedium {
-    fn key_slots(&self) -> Vec<(SlotAddr, [u8; KEY_SLOT_LEN])> {
+    fn key_slots(&self) -> Result<Vec<(SlotAddr, [u8; KEY_SLOT_LEN])>, MediumError> {
+        if self.ring_unreadable() {
+            return Err(MediumError::Io);
+        }
         // One allocation of the final size: a growing `Vec` would leave
         // unwiped copies of the ring behind at every reallocation.
         let total = self.sectors.iter().map(|sector| sector.slots.len()).sum();
@@ -543,7 +588,7 @@ impl Medium for MemMedium {
                 out.push((SlotAddr { sector, index }, slot.bytes));
             }
         }
-        out
+        Ok(out)
     }
 
     fn write_key_slot(
@@ -598,12 +643,31 @@ impl Medium for MemMedium {
         }
     }
 
-    fn record_ids(&self) -> Vec<u16> {
-        self.records.keys().copied().collect()
+    fn record_ids(&self) -> Result<Vec<u16>, MediumError> {
+        if self
+            .read_faults
+            .0
+            .iter()
+            .any(|fault| matches!(fault, ReadFault::RecordIds | ReadFault::Record(_)))
+        {
+            return Err(MediumError::Io);
+        }
+        Ok(self.records.keys().copied().collect())
     }
 
-    fn read_record(&self, record_id: u16, slot: RecordSlot) -> Option<Vec<u8>> {
-        self.records.get(&record_id)?.get(slot.index())?.clone()
+    fn read_record(
+        &self,
+        record_id: u16,
+        slot: RecordSlot,
+    ) -> Result<Option<Vec<u8>>, MediumError> {
+        if self.read_faults.0.contains(&ReadFault::Record(record_id)) {
+            return Err(MediumError::Io);
+        }
+        Ok(self
+            .records
+            .get(&record_id)
+            .and_then(|slots| slots.get(slot.index()))
+            .and_then(Clone::clone))
     }
 
     fn write_record(

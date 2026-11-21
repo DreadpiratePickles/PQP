@@ -560,6 +560,7 @@ impl<M: Medium> Store<M> {
         let hot_bytes = self
             .medium
             .read_record(hot_id(index), session.hot.record_slot)
+            .map_err(StoreError::Medium)?
             .ok_or(StoreError::Lost)?;
         let opened = record::open_record(&hot_bytes, &session.hot.key).ok_or(StoreError::Lost)?;
         if opened.record_id != hot_id(index) || opened.generation != session.hot.generation {
@@ -575,6 +576,7 @@ impl<M: Medium> Store<M> {
         let cold_bytes = self
             .medium
             .read_record(cold_id(index), session.cold_slot)
+            .map_err(StoreError::Medium)?
             .ok_or(StoreError::Lost)?;
         let mut cold =
             record::open_record(&cold_bytes, &session.cold_key).ok_or(StoreError::Lost)?;
@@ -706,7 +708,10 @@ fn locate<M: Medium>(
     record_id: u16,
     loaded: &LoadedKey,
 ) -> Result<Vec<SlotAddr>, StepError> {
-    let slots = KeySlots::read(medium);
+    let slots = KeySlots::read(medium).map_err(|error| StepError {
+        error: StoreError::Medium(error),
+        wrote: false,
+    })?;
     let found: Vec<SlotAddr> = slots
         .iter()
         .filter_map(|(addr, bytes)| {
@@ -819,7 +824,7 @@ pub(crate) fn destroy_slots<M: Medium>(
 ) -> Result<(), StoreError> {
     let mut budget: Option<usize> = None;
     loop {
-        let slots = KeySlots::read(medium);
+        let slots = KeySlots::read(medium).map_err(StoreError::Medium)?;
         let Some(addr) = slots
             .iter()
             .find(|(_, bytes)| !is_blank(bytes) && doomed(bytes))
@@ -851,7 +856,11 @@ pub(crate) fn erase_session_material<M: Medium>(
     destroy_record_keys(medium, cold_id(index))?;
     for id in [hot_id(index), cold_id(index)] {
         for slot in [RecordSlot::A, RecordSlot::B] {
-            if medium.read_record(id, slot).is_some() {
+            if medium
+                .read_record(id, slot)
+                .map_err(StoreError::Medium)?
+                .is_some()
+            {
                 medium
                     .destroy_record(id, slot)
                     .map_err(StoreError::Medium)?;
@@ -868,9 +877,14 @@ pub(crate) fn destroy_record_keys<M: Medium>(
     destroy_slots(medium, |bytes| claims_record(bytes, record_id))
 }
 
-/// True when any generation of the global record that actually opens lists `index`.
+/// True when any generation of the global record that actually opens lists
+/// `index`, and also when the key ring or a global record slot cannot be
+/// read: a read error never leads to a destroy (R7-22 ii), so the material is
+/// kept for boot to judge.
 fn session_is_listed<M: Medium>(medium: &M, index: usize) -> bool {
-    let slots = KeySlots::read(medium);
+    let Ok(slots) = KeySlots::read(medium) else {
+        return true;
+    };
     for (_, bytes) in slots.iter() {
         let Some(slot) = decode_slot(bytes) else {
             continue;
@@ -879,8 +893,10 @@ fn session_is_listed<M: Medium>(medium: &M, index: usize) -> bool {
             continue;
         }
         for which in [RecordSlot::A, RecordSlot::B] {
-            let Some(stored) = medium.read_record(GLOBAL_ID, which) else {
-                continue;
+            let stored = match medium.read_record(GLOBAL_ID, which) {
+                Ok(Some(stored)) => stored,
+                Ok(None) => continue,
+                Err(_) => return true,
             };
             let Some(opened) = record::open_record(&stored, &slot.key) else {
                 continue;

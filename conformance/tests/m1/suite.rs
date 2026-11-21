@@ -194,11 +194,11 @@ pub fn m1_ratchet_ordinary() {
     store
         .create_session(0, fp(1), SessionStatus::Paired, b"h", b"c", &mut rng)
         .expect("create");
-    let before = highest(store.medium().key_slots().iter(), 1);
+    let before = highest(store.medium().key_slots().expect("ring").iter(), 1);
     store
         .commit_session::<SeqEntropy>(0, b"h2", None, None)
         .expect("commit");
-    let after = highest(store.medium().key_slots().iter(), 1);
+    let after = highest(store.medium().key_slots().expect("ring").iter(), 1);
     assert_eq!(after.key.expose(), expand(&before.key, &info).expose());
     assert_eq!(after.generation, before.generation + 1);
 }
@@ -209,7 +209,7 @@ pub fn m1_ratchet_reseed() {
     store
         .create_session(0, fp(1), SessionStatus::Paired, b"h", b"c", &mut rng)
         .expect("create");
-    let before = highest(store.medium().key_slots().iter(), 1);
+    let before = highest(store.medium().key_slots().expect("ring").iter(), 1);
     let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Vec<u8>>::new()));
     let mut reseed = CheckedEntropy::new(Recording {
         inner: SeqEntropy::new(40),
@@ -222,7 +222,7 @@ pub fn m1_ratchet_reseed() {
     let prk = hkdf_extract_sha256(before.key.expose(), &ikm);
     let mut expect = [0u8; 32];
     hkdf_expand_sha256(&prk, &info, &mut expect).expect("expand");
-    let after = highest(store.medium().key_slots().iter(), 1);
+    let after = highest(store.medium().key_slots().expect("ring").iter(), 1);
     assert_eq!(after.key.expose(), &expect);
     assert_ne!(after.key.expose(), expand(&before.key, &info).expose());
 }
@@ -246,12 +246,12 @@ pub fn m1_reseed_falls_back_when_entropy_fails() {
     store
         .create_session(0, fp(1), SessionStatus::Paired, b"h", b"c", &mut rng)
         .expect("create");
-    let before = highest(store.medium().key_slots().iter(), 1);
+    let before = highest(store.medium().key_slots().expect("ring").iter(), 1);
     let mut failing = CheckedEntropy::new(FailEntropy);
     store
         .commit_session(0, b"h2", None, Some(&mut failing))
         .expect("fallback");
-    let after = highest(store.medium().key_slots().iter(), 1);
+    let after = highest(store.medium().key_slots().expect("ring").iter(), 1);
     assert_eq!(after.key.expose(), expand(&before.key, &info).expose());
 }
 
@@ -268,10 +268,11 @@ pub fn m1_cold_key() {
             &mut rng,
         )
         .expect("create");
-    let hot = highest(store.medium().key_slots().iter(), 1);
+    let hot = highest(store.medium().key_slots().expect("ring").iter(), 1);
     let stored = store
         .medium()
         .read_record(2, RecordSlot::A)
+        .expect("record")
         .expect("cold record");
     let opened = open_record(&stored, &expand(&hot.key, &info)).expect("cold key opens the record");
     assert_eq!(opened.plaintext, b"cold-body");
@@ -315,7 +316,7 @@ pub fn m1_new_slot_in_other_sector() {
     store
         .create_session(0, fp(1), SessionStatus::Paired, b"h", b"c", &mut rng)
         .expect("create");
-    let before = store.medium().key_slots();
+    let before = store.medium().key_slots().expect("ring");
     let old = before.iter().find_map(|(addr, bytes)| {
         decode_slot(bytes)
             .filter(|slot| slot.record_id == 1)
@@ -324,7 +325,7 @@ pub fn m1_new_slot_in_other_sector() {
     store
         .commit_session::<SeqEntropy>(0, b"n", None, None)
         .expect("commit");
-    let after = store.medium().key_slots();
+    let after = store.medium().key_slots().expect("ring");
     let new = after.iter().find_map(|(addr, bytes)| {
         let slot = decode_slot(bytes)?;
         (slot.record_id == 1 && slot.generation > 0).then_some(*addr)
@@ -337,13 +338,27 @@ pub fn m1_loaded_record_never_overwritten() {
     store
         .create_session(0, fp(1), SessionStatus::Paired, b"h", b"c", &mut rng)
         .expect("create");
-    let a = store.medium().read_record(1, RecordSlot::A);
-    let b = store.medium().read_record(1, RecordSlot::B);
+    let a = store
+        .medium()
+        .read_record(1, RecordSlot::A)
+        .expect("record");
+    let b = store
+        .medium()
+        .read_record(1, RecordSlot::B)
+        .expect("record");
     store
         .commit_session::<SeqEntropy>(0, b"n", None, None)
         .expect("commit");
-    let same_a = store.medium().read_record(1, RecordSlot::A) == a;
-    let same_b = store.medium().read_record(1, RecordSlot::B) == b;
+    let same_a = store
+        .medium()
+        .read_record(1, RecordSlot::A)
+        .expect("record")
+        == a;
+    let same_b = store
+        .medium()
+        .read_record(1, RecordSlot::B)
+        .expect("record")
+        == b;
     assert!(same_a ^ same_b);
 }
 
@@ -411,6 +426,7 @@ pub fn m1_boot_destroys_lower_and_invalid_slots() {
     let generations: Vec<u64> = store
         .medium()
         .key_slots()
+        .expect("ring")
         .iter()
         .filter_map(|(_, bytes)| decode_slot(bytes))
         .filter(|slot| slot.record_id == 0)
@@ -490,7 +506,7 @@ pub fn m1_delete_order() {
 pub fn m1_global_commit_always_reseeds() {
     let info = label("/store/next");
     let (mut store, _rng) = fresh();
-    let old = highest(store.medium().key_slots().iter(), 0);
+    let old = highest(store.medium().key_slots().expect("ring").iter(), 0);
     let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Vec<u8>>::new()));
     let mut reseed = CheckedEntropy::new(Recording {
         inner: SeqEntropy::new(15),
@@ -503,7 +519,7 @@ pub fn m1_global_commit_always_reseeds() {
     let prk = hkdf_extract_sha256(old.key.expose(), &ikm);
     let mut expect = [0u8; 32];
     hkdf_expand_sha256(&prk, &info, &mut expect).expect("expand");
-    let now = highest(store.medium().key_slots().iter(), 0);
+    let now = highest(store.medium().key_slots().expect("ring").iter(), 0);
     assert_eq!(now.key.expose(), &expect);
     assert_ne!(now.key.expose(), expand(&old.key, &info).expose());
 }
@@ -545,7 +561,7 @@ pub fn m1_s13_s_02() {
     let row = failure("S-02");
     assert!(row[3].to_lowercase().contains("lost") || row[2].to_lowercase().contains("parse"));
     let (store, _rng) = fresh();
-    let slot = highest(store.medium().key_slots().iter(), 0);
+    let slot = highest(store.medium().key_slots().expect("ring").iter(), 0);
     let frame = seal_record(0, slot.generation, &slot.key, b"not-a-table").expect("seal");
     let mut medium = store.into_medium();
     medium
@@ -602,7 +618,7 @@ pub fn destroyed_keys_are_not_in_the_dump() {
     let store = script(None).expect("clean");
     let dump = store.medium().dump();
     let mut current = std::collections::BTreeMap::<u16, u64>::new();
-    for (_, bytes) in store.medium().key_slots() {
+    for (_, bytes) in store.medium().key_slots().expect("ring") {
         if let Some(slot) = decode_slot(&bytes) {
             current
                 .entry(slot.record_id)

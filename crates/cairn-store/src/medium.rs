@@ -178,7 +178,12 @@ pub trait Medium {
     /// `Vec` it receives as soon as it has used it. An implementation must
     /// allocate the `Vec` once at its final size (a growing `Vec` leaves
     /// unwiped copies behind) and must keep no other copy.
-    fn key_slots(&self) -> Vec<(SlotAddr, [u8; KEY_SLOT_LEN])>;
+    ///
+    /// # Errors
+    /// [`MediumError::Io`] when any location of the ring could not be read:
+    /// the caller then knows nothing about the ring, so no partial list is
+    /// returned. A failed read is never reported as an erased location.
+    fn key_slots(&self) -> Result<Vec<(SlotAddr, [u8; KEY_SLOT_LEN])>, MediumError>;
 
     /// Program `bytes` into an erased location. When `not_in_sector_of` is
     /// `Some`, the location is not in that slot's erase sector (§8).
@@ -211,10 +216,21 @@ pub trait Medium {
     fn destroy_key_slot(&mut self, at: SlotAddr) -> Result<(), MediumError>;
 
     /// Record ids that still have a programmed record slot.
-    fn record_ids(&self) -> Vec<u16>;
+    ///
+    /// # Errors
+    /// [`MediumError::Io`] when the listing could not be completed, which
+    /// includes any record slot that could not be read. An id is never
+    /// omitted because a read failed.
+    fn record_ids(&self) -> Result<Vec<u16>, MediumError>;
 
-    /// Bytes last programmed into that record slot, if any.
-    fn read_record(&self, record_id: u16, slot: RecordSlot) -> Option<Vec<u8>>;
+    /// Bytes last programmed into that record slot: `Ok(Some(bytes))`, or
+    /// `Ok(None)` only when the slot reads as erased or destroyed.
+    ///
+    /// # Errors
+    /// [`MediumError::Io`] when the slot could not be read. A failed read is
+    /// never `Ok(None)`.
+    fn read_record(&self, record_id: u16, slot: RecordSlot)
+        -> Result<Option<Vec<u8>>, MediumError>;
 
     /// Erase the slot, then program `bytes`.
     fn write_record(

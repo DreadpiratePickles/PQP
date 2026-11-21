@@ -40,6 +40,7 @@ fn boot(medium: MemMedium, seed: u128) -> (Store<MemMedium>, cairn_store::BootRe
 fn valid_slots(medium: &MemMedium, record_id: u16) -> Vec<DecodedSlot> {
     medium
         .key_slots()
+        .expect("ring")
         .iter()
         .filter_map(|(_, bytes)| decode_slot(bytes))
         .filter(|slot| slot.record_id == record_id)
@@ -51,6 +52,7 @@ fn valid_slots(medium: &MemMedium, record_id: u16) -> Vec<DecodedSlot> {
 fn claiming_slots(medium: &MemMedium, record_id: u16) -> usize {
     medium
         .key_slots()
+        .expect("ring")
         .iter()
         .filter(|(_, bytes)| {
             bytes.iter().any(|byte| *byte != 0)
@@ -136,10 +138,26 @@ fn f1_deleted_session_key_is_gone_after_any_two_power_losses() {
                 }
                 assert!(!in_dump(store.medium(), &key), "{label}");
                 assert_eq!(claiming_slots(store.medium(), 1), 0, "{label}");
-                assert!(store.medium().read_record(1, RecordSlot::A).is_none());
-                assert!(store.medium().read_record(1, RecordSlot::B).is_none());
-                assert!(store.medium().read_record(2, RecordSlot::A).is_none());
-                assert!(store.medium().read_record(2, RecordSlot::B).is_none());
+                assert!(store
+                    .medium()
+                    .read_record(1, RecordSlot::A)
+                    .expect("record")
+                    .is_none());
+                assert!(store
+                    .medium()
+                    .read_record(1, RecordSlot::B)
+                    .expect("record")
+                    .is_none());
+                assert!(store
+                    .medium()
+                    .read_record(2, RecordSlot::A)
+                    .expect("record")
+                    .is_none());
+                assert!(store
+                    .medium()
+                    .read_record(2, RecordSlot::B)
+                    .expect("record")
+                    .is_none());
             }
         }
     }
@@ -174,7 +192,10 @@ fn f1_boot_step_3_covers_keys_without_records_and_records_without_keys() {
         assert!(!in_dump(store.medium(), &key), "{key:02x?}");
     }
     assert_eq!(report.destroyed_unlisted, vec![1, 3, 6, 9, 129, 65535]);
-    assert_eq!(store.medium().record_ids(), vec![0, 5, 6]);
+    assert_eq!(
+        store.medium().record_ids().expect("record ids"),
+        vec![0, 5, 6]
+    );
     assert_eq!(store.load_session(2).unwrap().0, b"keep");
     assert_eq!(valid_slots(store.medium(), 5).len(), 1);
 }
@@ -255,6 +276,7 @@ type Material = (Vec<[u8; KEY_SLOT_LEN]>, Vec<Option<Vec<u8>>>);
 fn session_0_material(medium: &MemMedium) -> Material {
     let mut slots: Vec<[u8; KEY_SLOT_LEN]> = medium
         .key_slots()
+        .expect("ring")
         .iter()
         .filter(|(_, bytes)| {
             bytes.iter().any(|byte| *byte != 0)
@@ -266,7 +288,7 @@ fn session_0_material(medium: &MemMedium) -> Material {
     let mut records = Vec::new();
     for id in [1u16, 2] {
         for slot in [RecordSlot::A, RecordSlot::B] {
-            records.push(medium.read_record(id, slot));
+            records.push(medium.read_record(id, slot).expect("record"));
         }
     }
     (slots, records)
@@ -326,7 +348,11 @@ fn f4_a_lost_session_keeps_its_material_until_it_is_deleted() {
     assert_eq!(claiming_slots(store.medium(), 1), 0);
     for id in [1u16, 2] {
         for slot in [RecordSlot::A, RecordSlot::B] {
-            assert!(store.medium().read_record(id, slot).is_none());
+            assert!(store
+                .medium()
+                .read_record(id, slot)
+                .expect("record")
+                .is_none());
         }
     }
     assert_eq!(store.load_session(1).unwrap().0, b"other");
@@ -598,8 +624,16 @@ fn f3_create_clears_stale_keys_and_records_of_its_record_ids() {
         )
         .unwrap();
     assert!(!in_dump(store.medium(), stale.expose()));
-    assert!(store.medium().read_record(1, RecordSlot::B).is_none());
-    assert!(store.medium().read_record(2, RecordSlot::B).is_none());
+    assert!(store
+        .medium()
+        .read_record(1, RecordSlot::B)
+        .expect("record")
+        .is_none());
+    assert!(store
+        .medium()
+        .read_record(2, RecordSlot::B)
+        .expect("record")
+        .is_none());
     let wk0 = SecretBytes::new(*valid_slots(store.medium(), 1)[0].key.expose());
     store
         .commit_session::<SeqEntropy>(0, b"new-1", None, None)
@@ -653,6 +687,7 @@ fn f2_a_foreign_key_of_the_same_generation_loses_the_session_and_destroys_nothin
     let mut medium = store.into_medium();
     let at = medium
         .key_slots()
+        .expect("ring")
         .iter()
         .find(|(_, bytes)| *bytes == planted)
         .map(|(addr, _)| *addr)

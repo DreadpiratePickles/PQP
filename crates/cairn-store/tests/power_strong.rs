@@ -317,7 +317,7 @@ fn audit_r10(store: &Store<MemMedium>, model: &Model, label: &str) {
                 && u8::try_from((record_id - 1) / 2).is_ok_and(|s| model.rows.contains_key(&s)))
     };
     let mut live: BTreeMap<u16, (u64, [u8; 32])> = BTreeMap::new();
-    for (addr, bytes) in medium.key_slots() {
+    for (addr, bytes) in medium.key_slots().expect("ring") {
         if bytes.iter().all(|byte| *byte == 0) {
             continue;
         }
@@ -369,13 +369,14 @@ fn audit_r10(store: &Store<MemMedium>, model: &Model, label: &str) {
     // Second half: what still opens.
     let slots: Vec<_> = medium
         .key_slots()
+        .expect("ring")
         .iter()
         .filter_map(|(_, bytes)| decode_slot(bytes))
         .collect();
-    for record_id in medium.record_ids() {
+    for record_id in medium.record_ids().expect("record ids") {
         let mut opened_generations = Vec::new();
         for which in [RecordSlot::A, RecordSlot::B] {
-            let Some(bytes) = medium.read_record(record_id, which) else {
+            let Some(bytes) = medium.read_record(record_id, which).expect("record") else {
                 continue;
             };
             for slot in &slots {
@@ -415,7 +416,7 @@ fn audit_r10(store: &Store<MemMedium>, model: &Model, label: &str) {
         let key = cairn_primitives::SecretBytes::new(live[&hot_id].1);
         let envelope = [RecordSlot::A, RecordSlot::B]
             .into_iter()
-            .filter_map(|which| medium.read_record(hot_id, which))
+            .filter_map(|which| medium.read_record(hot_id, which).expect("record"))
             .find_map(|bytes| open_record(&bytes, &key))
             .unwrap_or_else(|| panic!("{label}: hot record of session {s} does not open"));
         let plain = &envelope.plaintext;
@@ -435,10 +436,11 @@ fn audit_r10(store: &Store<MemMedium>, model: &Model, label: &str) {
         let cold_key = cairn_primitives::SecretBytes::new(cold_key);
         let current = medium
             .read_record(cold_id, named)
+            .expect("record")
             .and_then(|bytes| open_record(&bytes, &cold_key))
             .unwrap_or_else(|| panic!("{label}: cold record of session {s} does not open"));
         assert_eq!(current.generation, cold_generation, "{label}");
-        if let Some(bytes) = medium.read_record(cold_id, other) {
+        if let Some(bytes) = medium.read_record(cold_id, other).expect("record") {
             assert!(
                 open_record(&bytes, &cold_key).is_none(),
                 "{label}: the superseded cold record of session {s} opens under the current cold key"

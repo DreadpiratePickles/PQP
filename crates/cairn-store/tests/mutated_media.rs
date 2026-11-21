@@ -72,7 +72,7 @@ fn mutate(medium: &mut MemMedium, slots: &[DecodedSlot], g: &mut Lcg) {
             let _ = medium.write_record(slot.record_id, which, &frame);
         }
         2 => {
-            if let Some(mut bytes) = medium.read_record(id, which) {
+            if let Some(mut bytes) = medium.read_record(id, which).expect("record") {
                 if !bytes.is_empty() {
                     let at = (g.next() as usize) % bytes.len();
                     bytes[at] ^= 1 << (g.next() % 8);
@@ -120,7 +120,7 @@ fn mutate(medium: &mut MemMedium, slots: &[DecodedSlot], g: &mut Lcg) {
             let _ = medium.destroy_record(id, which);
         }
         _ => {
-            let all = medium.key_slots();
+            let all = medium.key_slots().expect("ring");
             if !all.is_empty() {
                 let addr = all[(g.next() as usize) % all.len()].0;
                 let _ = medium.destroy_key_slot(addr);
@@ -154,6 +154,7 @@ fn boot_and_format_do_not_panic_on_mutated_media() {
         let slots: Vec<DecodedSlot> = store
             .medium()
             .key_slots()
+            .expect("ring")
             .iter()
             .filter_map(|(_, bytes)| decode_slot(bytes))
             .collect();

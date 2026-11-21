@@ -48,6 +48,7 @@ fn boot(medium: MemMedium, seed: u128) -> (Store<MemMedium>, cairn_store::BootRe
 fn valid_slots(medium: &MemMedium, record_id: u16) -> Vec<DecodedSlot> {
     medium
         .key_slots()
+        .expect("ring")
         .iter()
         .filter_map(|(_, bytes)| decode_slot(bytes))
         .filter(|slot| slot.record_id == record_id)
@@ -74,7 +75,7 @@ fn in_dump(medium: &MemMedium, key: &[u8; 32]) -> bool {
 fn opening_slot(medium: &MemMedium, record_id: u16, slot: &DecodedSlot) -> (RecordSlot, Vec<u8>) {
     let mut found = Vec::new();
     for which in [RecordSlot::A, RecordSlot::B] {
-        if let Some(bytes) = medium.read_record(record_id, which) {
+        if let Some(bytes) = medium.read_record(record_id, which).expect("record") {
             if let Some(opened) = open_record(&bytes, &slot.key) {
                 assert_eq!(opened.generation, slot.generation);
                 found.push((which, opened.plaintext.clone()));
@@ -134,7 +135,11 @@ fn the_slot_holding_the_loaded_generation_is_never_written() {
         for record_id in [0u16, 1] {
             let key = only_key(store.medium(), record_id);
             let (loaded_slot, _) = opening_slot(store.medium(), record_id, &key);
-            let loaded_bytes = store.medium().read_record(record_id, loaded_slot).unwrap();
+            let loaded_bytes = store
+                .medium()
+                .read_record(record_id, loaded_slot)
+                .expect("record")
+                .unwrap();
             if record_id == 0 {
                 let mut table = store.table().clone();
                 table.settings = vec![step];
@@ -151,7 +156,10 @@ fn the_slot_holding_the_loaded_generation_is_never_written() {
                     .unwrap();
             }
             assert_eq!(
-                store.medium().read_record(record_id, loaded_slot),
+                store
+                    .medium()
+                    .read_record(record_id, loaded_slot)
+                    .expect("record"),
                 Some(loaded_bytes),
                 "record {record_id} step {step}: the loaded slot was overwritten"
             );
@@ -164,10 +172,14 @@ fn the_slot_holding_the_loaded_generation_is_never_written() {
     // The same at a boot commit.
     let key = only_key(store.medium(), 1);
     let (loaded_slot, _) = opening_slot(store.medium(), 1, &key);
-    let loaded_bytes = store.medium().read_record(1, loaded_slot).unwrap();
+    let loaded_bytes = store
+        .medium()
+        .read_record(1, loaded_slot)
+        .expect("record")
+        .unwrap();
     let (store, _) = boot(store.into_medium(), 30);
     assert_eq!(
-        store.medium().read_record(1, loaded_slot),
+        store.medium().read_record(1, loaded_slot).expect("record"),
         Some(loaded_bytes)
     );
     let new_key = only_key(store.medium(), 1);
@@ -188,12 +200,19 @@ fn a_cold_change_never_writes_the_cold_slot_the_loaded_hot_record_names() {
         } else {
             RecordSlot::B
         };
-        let named_bytes = store.medium().read_record(2, named).unwrap();
+        let named_bytes = store
+            .medium()
+            .read_record(2, named)
+            .expect("record")
+            .unwrap();
         let old_generation = u64::from_be_bytes(envelope[2..10].try_into().unwrap());
         store
             .commit_session::<SeqEntropy>(0, &[step], Some(&[0xc0, step]), None)
             .unwrap();
-        assert_eq!(store.medium().read_record(2, named), Some(named_bytes));
+        assert_eq!(
+            store.medium().read_record(2, named).expect("record"),
+            Some(named_bytes)
+        );
         let key = only_key(store.medium(), 1);
         let (_, envelope) = opening_slot(store.medium(), 1, &key);
         let now = if envelope[1] == 0 {
@@ -205,7 +224,7 @@ fn a_cold_change_never_writes_the_cold_slot_the_loaded_hot_record_names() {
         // The counter increases by 1 on every write (mutation M13).
         let new_generation = u64::from_be_bytes(envelope[2..10].try_into().unwrap());
         assert_eq!(new_generation, old_generation + 1, "step {step}");
-        let stored = store.medium().read_record(2, now).unwrap();
+        let stored = store.medium().read_record(2, now).expect("record").unwrap();
         assert_eq!(&stored[3..11], &new_generation.to_be_bytes());
     }
 }
@@ -302,6 +321,7 @@ fn a_torn_key_slot_is_not_a_key() {
     let medium = store.into_medium().reboot();
     let torn = medium
         .key_slots()
+        .expect("ring")
         .into_iter()
         .filter(|(_, bytes)| decode_slot(bytes).is_none() && bytes.iter().any(|byte| *byte != 0))
         .count();
@@ -316,6 +336,7 @@ fn a_torn_key_slot_is_not_a_key() {
     assert!(store
         .medium()
         .key_slots()
+        .expect("ring")
         .iter()
         .all(|(_, bytes)| decode_slot(bytes).is_some() || bytes.iter().all(|byte| *byte == 0)));
 }
@@ -354,7 +375,7 @@ fn delete_destroys_the_session_key_after_the_global_commit() {
     let keys = valid_slots(store.medium(), 0);
     for id in [1u16, 2] {
         for which in [RecordSlot::A, RecordSlot::B] {
-            if let Some(bytes) = store.medium().read_record(id, which) {
+            if let Some(bytes) = store.medium().read_record(id, which).expect("record") {
                 assert!(keys
                     .iter()
                     .all(|key| open_record(&bytes, &key.key).is_none()));
@@ -364,7 +385,7 @@ fn delete_destroys_the_session_key_after_the_global_commit() {
     // The next boot removes the record slots too (boot step 3).
     let (store, report) = boot(store.into_medium(), 70);
     assert_eq!(report.destroyed_unlisted, vec![1, 2]);
-    assert_eq!(store.medium().record_ids(), vec![0]);
+    assert_eq!(store.medium().record_ids().expect("record ids"), vec![0]);
 }
 
 /// `m1-global-commit-always-reseeds` (mutation M12). The first version checks
@@ -643,6 +664,12 @@ fn all_sixty_four_sessions_fit_and_survive_a_boot() {
         store.load_session(63).unwrap(),
         (b"last".to_vec(), b"cold".to_vec())
     );
-    assert_eq!(store.medium().record_ids().len(), 1 + 2 * 64);
-    assert_eq!(store.medium().record_ids().last(), Some(&128));
+    assert_eq!(
+        store.medium().record_ids().expect("record ids").len(),
+        1 + 2 * 64
+    );
+    assert_eq!(
+        store.medium().record_ids().expect("record ids").last(),
+        Some(&128)
+    );
 }

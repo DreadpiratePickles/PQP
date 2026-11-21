@@ -63,6 +63,7 @@ fn two_sessions() -> (MemMedium, [u8; 32]) {
     let wk0 = store
         .medium()
         .key_slots()
+        .expect("ring")
         .iter()
         .filter_map(|(_, bytes)| decode_slot(bytes))
         .find(|slot| slot.record_id == 1)
@@ -76,6 +77,7 @@ fn two_sessions() -> (MemMedium, [u8; 32]) {
 fn session_0_material(medium: &MemMedium) -> (Vec<[u8; KEY_SLOT_LEN]>, Vec<Option<Vec<u8>>>) {
     let mut slots: Vec<[u8; KEY_SLOT_LEN]> = medium
         .key_slots()
+        .expect("ring")
         .iter()
         .filter(|(_, bytes)| {
             bytes.iter().any(|byte| *byte != 0)
@@ -87,7 +89,7 @@ fn session_0_material(medium: &MemMedium) -> (Vec<[u8; KEY_SLOT_LEN]>, Vec<Optio
     let mut records = Vec::new();
     for id in [1u16, 2] {
         for slot in [RecordSlot::A, RecordSlot::B] {
-            records.push(medium.read_record(id, slot));
+            records.push(medium.read_record(id, slot).expect("record"));
         }
     }
     (slots, records)
@@ -196,7 +198,7 @@ struct Refusing {
 }
 
 impl Medium for Refusing {
-    fn key_slots(&self) -> Vec<(SlotAddr, [u8; KEY_SLOT_LEN])> {
+    fn key_slots(&self) -> Result<Vec<(SlotAddr, [u8; KEY_SLOT_LEN])>, MediumError> {
         self.inner.key_slots()
     }
     fn write_key_slot(
@@ -220,10 +222,14 @@ impl Medium for Refusing {
         }
         self.inner.destroy_key_slot(at)
     }
-    fn record_ids(&self) -> Vec<u16> {
+    fn record_ids(&self) -> Result<Vec<u16>, MediumError> {
         self.inner.record_ids()
     }
-    fn read_record(&self, record_id: u16, slot: RecordSlot) -> Option<Vec<u8>> {
+    fn read_record(
+        &self,
+        record_id: u16,
+        slot: RecordSlot,
+    ) -> Result<Option<Vec<u8>>, MediumError> {
         self.inner.read_record(record_id, slot)
     }
     fn write_record(
@@ -353,6 +359,7 @@ fn a_recovered_first_format_leaves_exactly_one_key_slot() {
             let present: Vec<[u8; KEY_SLOT_LEN]> = store
                 .medium()
                 .key_slots()
+                .expect("ring")
                 .iter()
                 .filter(|(_, bytes)| bytes.iter().any(|byte| *byte != 0))
                 .map(|(_, bytes)| *bytes)
@@ -391,6 +398,7 @@ fn a_key_conflict_below_the_highest_generation_is_lost() {
     let mut medium = store.into_medium().reboot();
     let generations: Vec<u64> = medium
         .key_slots()
+        .expect("ring")
         .iter()
         .filter_map(|(_, bytes)| decode_slot(bytes))
         .filter(|slot| slot.record_id == 1)
@@ -478,6 +486,7 @@ fn no_later_global_commit_writes_lost_into_the_row() {
     let mut medium = store.into_medium().reboot();
     let generation = medium
         .key_slots()
+        .expect("ring")
         .iter()
         .filter_map(|(_, bytes)| decode_slot(bytes))
         .find(|slot| slot.record_id == 1)
@@ -504,6 +513,7 @@ fn no_later_global_commit_writes_lost_into_the_row() {
     let mut medium = store.into_medium().reboot();
     let at = medium
         .key_slots()
+        .expect("ring")
         .iter()
         .find(|(_, bytes)| *bytes == foreign)
         .map(|(addr, _)| *addr)
@@ -527,13 +537,14 @@ fn a_global_record_at_the_last_generation_is_lost_and_untouched() {
     let mut medium = fresh().into_medium().reboot();
     let global = medium
         .key_slots()
+        .expect("ring")
         .iter()
         .filter_map(|(_, bytes)| decode_slot(bytes))
         .find(|slot| slot.record_id == 0)
         .expect("global key");
     let opened = [RecordSlot::A, RecordSlot::B]
         .into_iter()
-        .filter_map(|slot| medium.read_record(0, slot))
+        .filter_map(|slot| medium.read_record(0, slot).expect("record"))
         .find_map(|bytes| open_record(&bytes, &global.key))
         .expect("global record");
     let key = SecretBytes::new([0x7a; 32]);
@@ -541,7 +552,11 @@ fn a_global_record_at_the_last_generation_is_lost_and_untouched() {
         .write_key_slot(&encode_slot(0, u64::MAX, &key), None)
         .unwrap();
     let frame = seal_record(0, u64::MAX, &key, &opened.plaintext).unwrap();
-    let slot = if medium.read_record(0, RecordSlot::A).is_some() {
+    let slot = if medium
+        .read_record(0, RecordSlot::A)
+        .expect("record")
+        .is_some()
+    {
         RecordSlot::B
     } else {
         RecordSlot::A
@@ -566,6 +581,7 @@ fn format_keeps_a_global_record_of_a_later_version() {
     let mut medium = fresh().into_medium().reboot();
     let global = medium
         .key_slots()
+        .expect("ring")
         .iter()
         .filter_map(|(_, bytes)| decode_slot(bytes))
         .find(|slot| slot.record_id == 0)
@@ -573,7 +589,11 @@ fn format_keeps_a_global_record_of_a_later_version() {
     let mut raw = [0u8; 32];
     raw.copy_from_slice(global.key.expose());
     let later = frame(0x02, 0, global.generation, &raw, b"a later layout");
-    let slot = if medium.read_record(0, RecordSlot::A).is_some() {
+    let slot = if medium
+        .read_record(0, RecordSlot::A)
+        .expect("record")
+        .is_some()
+    {
         RecordSlot::B
     } else {
         RecordSlot::A

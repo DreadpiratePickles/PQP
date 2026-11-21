@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use zeroize::Zeroize;
 
 use crate::keyring::KEY_SLOT_LEN;
-use crate::medium::{Medium, SlotAddr};
+use crate::medium::{Medium, MediumError, SlotAddr};
 
 /// A heap buffer holding record plaintext, wiped when dropped.
 pub(crate) struct SecretBuf(Vec<u8>);
@@ -48,8 +48,10 @@ impl Drop for SecretBuf {
 pub(crate) struct KeySlots(Vec<(SlotAddr, [u8; KEY_SLOT_LEN])>);
 
 impl KeySlots {
-    pub(crate) fn read<M: Medium>(medium: &M) -> Self {
-        Self(medium.key_slots())
+    /// # Errors
+    /// The medium's read error: there is then no list at all.
+    pub(crate) fn read<M: Medium>(medium: &M) -> Result<Self, MediumError> {
+        medium.key_slots().map(Self)
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -81,13 +83,13 @@ pub(crate) fn is_blank(bytes: &[u8; KEY_SLOT_LEN]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::medium::{MediumError, RecordSlot};
+    use crate::medium::RecordSlot;
 
     struct OneSlot;
 
     impl Medium for OneSlot {
-        fn key_slots(&self) -> Vec<(SlotAddr, [u8; KEY_SLOT_LEN])> {
-            alloc::vec![
+        fn key_slots(&self) -> Result<Vec<(SlotAddr, [u8; KEY_SLOT_LEN])>, MediumError> {
+            Ok(alloc::vec![
                 (
                     SlotAddr {
                         sector: 0,
@@ -102,7 +104,7 @@ mod tests {
                     },
                     [0x5a; KEY_SLOT_LEN]
                 ),
-            ]
+            ])
         }
         fn write_key_slot(
             &mut self,
@@ -114,11 +116,15 @@ mod tests {
         fn destroy_key_slot(&mut self, _at: SlotAddr) -> Result<(), MediumError> {
             Err(MediumError::Io)
         }
-        fn record_ids(&self) -> Vec<u16> {
-            Vec::new()
+        fn record_ids(&self) -> Result<Vec<u16>, MediumError> {
+            Ok(Vec::new())
         }
-        fn read_record(&self, _record_id: u16, _slot: RecordSlot) -> Option<Vec<u8>> {
-            None
+        fn read_record(
+            &self,
+            _record_id: u16,
+            _slot: RecordSlot,
+        ) -> Result<Option<Vec<u8>>, MediumError> {
+            Ok(None)
         }
         fn write_record(
             &mut self,
@@ -139,7 +145,7 @@ mod tests {
 
     #[test]
     fn key_ring_copy_is_all_zero_after_wipe() {
-        let mut slots = KeySlots::read(&OneSlot);
+        let mut slots = KeySlots::read(&OneSlot).expect("the test ring reads");
         assert_eq!(slots.len(), 2);
         assert!(slots.iter().all(|(_, bytes)| !is_blank(bytes)));
         // `Drop` calls exactly this.

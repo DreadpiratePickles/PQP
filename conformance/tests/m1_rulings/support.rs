@@ -15,17 +15,19 @@ pub use crate::common::*;
 
 /// Every programmed key location (`Medium::key_slots`).
 pub fn ring<M: Medium>(medium: &M) -> Vec<(SlotAddr, [u8; KEY_SLOT_LEN])> {
-    medium.key_slots()
+    medium.key_slots().expect("the test reads the ring")
 }
 
 /// One record slot (`Medium::read_record`).
 pub fn read_slot<M: Medium>(medium: &M, record_id: u16, slot: RecordSlot) -> Option<Vec<u8>> {
-    medium.read_record(record_id, slot)
+    medium
+        .read_record(record_id, slot)
+        .expect("the test reads a record slot")
 }
 
 /// Record ids with a programmed record slot (`Medium::record_ids`).
 pub fn record_list<M: Medium>(medium: &M) -> Vec<u16> {
-    medium.record_ids()
+    medium.record_ids().expect("the test lists record ids")
 }
 
 // ---------------------------------------------------------------- a medium with faults
@@ -118,7 +120,7 @@ impl Probe {
 }
 
 impl Medium for Probe {
-    fn key_slots(&self) -> Vec<(SlotAddr, [u8; KEY_SLOT_LEN])> {
+    fn key_slots(&self) -> Result<Vec<(SlotAddr, [u8; KEY_SLOT_LEN])>, MediumError> {
         self.inner.key_slots()
     }
 
@@ -169,12 +171,18 @@ impl Medium for Probe {
         }
     }
 
-    fn record_ids(&self) -> Vec<u16> {
+    fn record_ids(&self) -> Result<Vec<u16>, MediumError> {
         self.inner.record_ids()
     }
 
-    fn read_record(&self, record_id: u16, slot: RecordSlot) -> Option<Vec<u8>> {
-        let mut bytes = self.inner.read_record(record_id, slot)?;
+    fn read_record(
+        &self,
+        record_id: u16,
+        slot: RecordSlot,
+    ) -> Result<Option<Vec<u8>>, MediumError> {
+        let Some(mut bytes) = self.inner.read_record(record_id, slot)? else {
+            return Ok(None);
+        };
         if self.corrupt_reads.contains(&record_id) {
             if let Some(byte) = bytes.last_mut() {
                 *byte ^= 0x10;
@@ -184,7 +192,7 @@ impl Medium for Probe {
                 bytes[middle] ^= 0x01;
             }
         }
-        Some(bytes)
+        Ok(Some(bytes))
     }
 
     fn write_record(
