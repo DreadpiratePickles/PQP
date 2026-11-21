@@ -213,8 +213,8 @@ ends the boot. A failure of the global record's own boot commit fails the boot
 (`BootCommit`) and nothing after it runs (R7-22 i).
 
 The global record failing to load is `StoreError::Lost` (S-01, R7-19 iii,
-R7-22 iii), `Parse` (S-02) or `Unavailable` (another version), and boot
-writes nothing.
+R7-22 iii), `Parse` (S-02), `Unavailable` (another version) or `Medium(Io)`
+(a read error, R7-22 ii), and boot writes nothing.
 
 ## Format
 
@@ -222,8 +222,11 @@ writes nothing.
 nothing written) a medium whose global record loads. It formats only a medium
 that holds no session (R7-21): the global record does not load, no record slot
 of the global record opens as another `version`, and every record slot of every
-hot and cold record id reads as erased or destroyed. That is a blank medium or
-a first format that a power loss interrupted. `format` then destroys every key
+hot and cold record id reads as erased or destroyed. Every read of that check
+must succeed: the ring, the listing of record ids, and both slots of the global
+record and of every hot and cold record id. A failed read refuses with
+`Medium(Io)` and destroys nothing. That is a blank medium or a first format
+that a power loss interrupted. `format` then destroys every key
 slot and then every record slot, and writes the new global record; afterwards
 exactly one key slot is on the medium. An erased medium costs no extra
 mutation. A power loss inside the wipe is finished by calling `format` again.
@@ -242,17 +245,30 @@ generation to load.
 `format_keeping` and `boot_keeping` return it. Real flash outlives the call;
 the in-memory medium is the flash, so power-loss tests need the medium back.
 
-## Read errors (R7-22 ii): not yet built
+## Read errors (R7-22 ii)
 
-`Medium::key_slots` and `Medium::read_record` cannot report a failed read: a
-read that fails can only be shown as "erased" (`None`) or as wrong bytes. R7-22
-(ii) needs a read error to stop the record or the node for that boot and to
-destroy nothing; R7-21's wipe condition "every read succeeded" depends on it.
-The trait change that adds it is waiting for the conformance oracle to be
-revised together with it, and the three conformance units for it
-(`m1_read_error_is_not_s01`, `m1_key_ring_read_error_stops_node_destroys_nothing`,
-`m1_unreadable_slot_is_not_invalid`) are ignored until then. A medium that
-cannot read a record slot must therefore not report it as erased.
+`Medium::key_slots`, `Medium::record_ids` and `Medium::read_record` return
+`Result`; a failed read is `Err(MediumError::Io)`
+(`stages/02_build/loop/m1_rulings/API.md`). A failed read is never reported as
+erased: it is never `Ok(None)`, and no slot or id is left out of a list
+because a read failed. A read error is not a lost record (S-01) and not an
+invalid slot, and nothing is destroyed because of it.
+
+- In one session's hot or cold record at boot: that session is out of service
+  for this boot (`BootReport::unavailable_sessions`; `load_session` and
+  `commit_session` return `Medium(Io)`), and the other sessions load. The
+  session's records are read before its boot commit, so nothing of it is
+  written. Boot step 3 destroys nothing in a boot that saw a read error.
+- In the key ring or the global record at boot: `boot` returns `Medium(Io)`,
+  and nothing is written or destroyed.
+- In boot step 3: the ring and the record ids are read before anything is
+  destroyed. A failed listing of record ids makes the step destroy nothing; a
+  failed read of the ring fails the boot with `Medium(Io)`.
+- In `format`: R7-21 needs every read to succeed (see Format).
+- After boot, a read error in `load_session`, `commit_session`, `create_session`
+  or `delete_session` is returned to the caller; R7-23 (b) applies as for any
+  other medium error. The P-15 cleanup counts a session as still listed when
+  it cannot read the ring or the global record, so it keeps the material.
 
 ## Secrets in RAM (M1-F7)
 
@@ -280,7 +296,11 @@ are not stable across a call that writes or destroys a key slot; a refusal
 changes no live data.
 
 `mem::MemMedium` is the in-memory medium for tests. `fail_at` loses power at a
-chosen mutation, plain or torn; `reboot` clears the fault and keeps the bytes.
+chosen mutation, plain or torn; `fail_reads` makes chosen reads fail with `Io`
+(`ReadFault::Record`, `KeySlot` or `RecordIds`; a `Record` fault also fails the
+listing of record ids); `reboot` clears both kinds of fault and keeps the
+bytes. A failed read counts no mutation and logs nothing; `dump` reads
+everything.
 Destroying a key slot programs it to zero. When the ring runs short of erased
 locations it reclaims a sector the way §8 case (b) says: each live slot is
 copied into an erased location of another sector, and only then is the sector
@@ -318,7 +338,8 @@ next boot; from `load_session` and `commit_session`, `BootCommit` means that
 session's boot commit failed. `Lost` is S-01, two keys for one generation
 (R7-19 iii) or an exhausted generation (R7-22 iii). `Unavailable` is a record
 of another `version` (R7-20), or `format` on a medium that holds sessions
-(R7-21); nothing was destroyed in either case. `Parse` is S-02, or an argument
+(R7-21); nothing was destroyed in either case. `Medium(Io)` is also a
+failed read (R7-22 ii), after which nothing was destroyed. `Parse` is S-02, or an argument
 that cannot be stored (a lost status on create, settings that do not fit, a
 table that changes the set of rows, an exhausted counter). `SessionExists` is a
 taken index or a fingerprint already in the table. `NoSuchSession` is an empty
@@ -330,17 +351,19 @@ Run alone with `cargo test -p cairn-store --features test-util`.
 
 | File | What it holds |
 |---|---|
-| `tests/store.rs`, `tests/power.rs`, `tests/decode_fuzz.rs` | The first tests of the milestone. Protected. |
+| `tests/store.rs`, `tests/power.rs`, `tests/decode_fuzz.rs` | The first tests of the milestone. Protected: no assertion is changed; their reads take `.expect(..)` for the fallible-read API, by the controller's authorisation. |
 | `tests/power_strong.rs` | The two property tests as plan Task 9 states them: expected values from the script, recovery to the last or the intended state only, a second power loss at every mutation of the recovery boot, the script continued after recovery, the R10 audit against the table after every operation, torn writes in the seal audit. |
 | `tests/units_strong.rs` | Stronger versions of the unit tests the review found vacuous. |
 | `tests/fix_m1.rs`, `tests/fix_m1_b.rs`, `tests/ring.rs`, `tests/secret_hygiene.rs` | One or more tests per review finding. The M1-F2, M1-F4, M1-F5 (wipe) and M1-F11 (exhausted generation) tests and one `units_strong.rs` test were rewritten to the rulings R7-19 iii, R7-20, R7-21 and R7-22 iii; each says what it replaces. |
 | `tests/rulings.rs` | Behaviour of the part 1 rulings that the conformance units do not reach. |
+| `tests/reads.rs` | Read errors in the cases the conformance units do not isolate: a failed listing in boot step 3, and read errors after boot. |
 | `tests/mutated_media.rs` | No panic from boot or format on randomly mutated media (the review's experiment `e7`, carried over). |
 
 The review's experiments assert that each defect is present, so they fail once
 it is fixed; they are kept as records in `stages/03_verify/output/experiments/`
 and are not built here. The conformance units of the rulings are
-`conformance/tests/m1_rulings.rs`.
+`conformance/tests/m1_rulings.rs` and, for read errors,
+`conformance/tests/m1_rulings_reads.rs`.
 
 ## Files over 400 lines
 
