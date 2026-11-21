@@ -1,0 +1,201 @@
+//! Tests for the findings of the M1 review (`stages/03_verify/output/m1_store_review.md`).
+//!
+//! Each test states the behaviour §8 asks for and fails while the finding is
+//! open. The reviewer's own experiments (`review_m1*.rs`) assert the opposite:
+//! that the defect is present.
+#![forbid(unsafe_code)]
+
+mod common;
+
+use cairn_primitives::{hkdf_expand_sha256, SecretBytes};
+use cairn_store::keyring::{decode_slot, encode_slot, DecodedSlot};
+use cairn_store::mem::MemMedium;
+use cairn_store::{Medium, MediumError, RecordSlot, SessionStatus, Store, StoreError};
+
+use common::{entropy, fp, SeqEntropy};
+
+const LABEL_NEXT: &[u8] = b"cairn/v1/store/next";
+
+fn fresh() -> Store<MemMedium> {
+    let mut rng = entropy(1);
+    Store::format_keeping(MemMedium::new(8, 32), &mut rng).expect("format")
+}
+
+fn boot(medium: MemMedium, seed: u128) -> (Store<MemMedium>, cairn_store::BootReport) {
+    let mut rng = entropy(seed);
+    match Store::boot_keeping(medium.reboot(), &mut rng) {
+        Ok(pair) => pair,
+        Err(kept) => panic!("boot failed: {:?}", kept.error),
+    }
+}
+
+fn valid_slots(medium: &MemMedium, record_id: u16) -> Vec<DecodedSlot> {
+    medium
+        .key_slots()
+        .iter()
+        .filter_map(|(_, bytes)| decode_slot(bytes))
+        .filter(|slot| slot.record_id == record_id)
+        .collect()
+}
+
+/// Key slots, valid or not, whose first two bytes claim `record_id` and that
+/// are not already destroyed (all zero).
+fn claiming_slots(medium: &MemMedium, record_id: u16) -> usize {
+    medium
+        .key_slots()
+        .iter()
+        .filter(|(_, bytes)| {
+            bytes.iter().any(|byte| *byte != 0)
+                && u16::from_be_bytes([bytes[0], bytes[1]]) == record_id
+        })
+        .count()
+}
+
+fn in_dump(medium: &MemMedium, key: &[u8; 32]) -> bool {
+    medium.dump().windows(32).any(|window| window == key)
+}
+
+fn expand_next(key: &SecretBytes<32>) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    hkdf_expand_sha256(key, LABEL_NEXT, &mut out).expect("expand");
+    out
+}
+
+// ---------------------------------------------------------------- M1-F1
+
+/// §8 boot step 3 and S-03: a key slot of a record the global record does not
+/// list is destroyed at boot even when no record slot of that record exists.
+/// One power loss, right after `create_session` programmed the new hot key.
+#[test]
+fn f1_boot_destroys_an_unlisted_key_slot_that_has_no_record() {
+    let mut rng = entropy(2);
+    let mut store = fresh();
+    let n = store.medium().mutations();
+    store.medium_mut().fail_at(n + 1, false);
+    assert_eq!(
+        store.create_session(0, fp(1), SessionStatus::Paired, b"h", b"c", &mut rng),
+        Err(StoreError::Medium(MediumError::PowerLoss))
+    );
+    let orphan = *valid_slots(store.medium(), 1)[0].key.expose();
+    let (store, report) = boot(store.into_medium(), 100);
+    assert!(store.table().entries[0].is_none());
+    assert_eq!(claiming_slots(store.medium(), 1), 0, "{report:?}");
+    assert!(!in_dump(store.medium(), &orphan));
+    assert_eq!(report.destroyed_unlisted, vec![1]);
+}
+
+/// §8 Session deletion: "A power loss in between is finished by boot step 3",
+/// for every pair of power-loss points (one in the delete, one in the boot
+/// that follows). After one further clean boot the deleted session's wrapping
+/// key is not in the dump (R10).
+#[test]
+fn f1_deleted_session_key_is_gone_after_any_two_power_losses() {
+    for first in 0..8u64 {
+        for second in 0..16u64 {
+            for torn in [false, true] {
+                let mut rng = entropy(3);
+                let mut store = fresh();
+                store
+                    .create_session(0, fp(1), SessionStatus::Paired, b"h", b"c", &mut rng)
+                    .unwrap();
+                for i in 0..5u8 {
+                    store
+                        .commit_session::<SeqEntropy>(0, &[i], Some(&[i]), None)
+                        .unwrap();
+                }
+                let key = *valid_slots(store.medium(), 1)[0].key.expose();
+                let n = store.medium().mutations();
+                store.medium_mut().fail_at(n + first, torn);
+                let deleted = store.delete_session(0, &mut rng);
+                let mut medium = store.into_medium().reboot();
+                let start = medium.mutations();
+                medium.fail_at(start + second, torn);
+                let mut brng = entropy(200);
+                let medium = match Store::boot_keeping(medium, &mut brng) {
+                    Ok((store, _)) => store.into_medium(),
+                    Err(kept) => {
+                        assert_eq!(kept.error, StoreError::Medium(MediumError::PowerLoss));
+                        kept.medium
+                    }
+                };
+                let (store, _) = boot(medium, 201);
+                let label = format!("delete fault +{first}, boot fault +{second}, torn {torn}");
+                if store.table().entries[0].is_some() {
+                    // The global commit of the delete never became durable.
+                    assert!(deleted.is_err(), "{label}");
+                    assert!(store.load_session(0).is_ok(), "{label}");
+                    continue;
+                }
+                assert!(!in_dump(store.medium(), &key), "{label}");
+                assert_eq!(claiming_slots(store.medium(), 1), 0, "{label}");
+                assert!(store.medium().read_record(1, RecordSlot::A).is_none());
+                assert!(store.medium().read_record(1, RecordSlot::B).is_none());
+                assert!(store.medium().read_record(2, RecordSlot::A).is_none());
+                assert!(store.medium().read_record(2, RecordSlot::B).is_none());
+            }
+        }
+    }
+}
+
+/// S-03: valid and invalid key slots for record ids the table does not list
+/// (a free session, a cold id, an id past the last session) are destroyed, and
+/// their record slots too, whichever of the two exists.
+#[test]
+fn f1_boot_step_3_covers_keys_without_records_and_records_without_keys() {
+    let mut rng = entropy(4);
+    let mut store = fresh();
+    store
+        .create_session(2, fp(1), SessionStatus::Paired, b"keep", b"c", &mut rng)
+        .unwrap();
+    let medium = store.medium_mut();
+    let planted = [
+        encode_slot(1, 9, &SecretBytes::new([0x61; 32])),
+        encode_slot(6, 0, &SecretBytes::new([0x62; 32])), // the cold id of session 2
+        encode_slot(129, 3, &SecretBytes::new([0x63; 32])),
+        encode_slot(65535, 3, &SecretBytes::new([0x64; 32])),
+    ];
+    for slot in &planted {
+        medium.write_key_slot(slot, None).unwrap();
+    }
+    let mut torn = encode_slot(3, 1, &SecretBytes::new([0x65; 32]));
+    torn[49] ^= 1;
+    medium.write_key_slot(&torn, None).unwrap();
+    medium.write_record(9, RecordSlot::B, b"leftover").unwrap();
+    let (store, report) = boot(store.into_medium(), 300);
+    for key in [[0x61u8; 32], [0x62; 32], [0x63; 32], [0x64; 32], [0x65; 32]] {
+        assert!(!in_dump(store.medium(), &key), "{key:02x?}");
+    }
+    assert_eq!(report.destroyed_unlisted, vec![1, 3, 6, 9, 129, 65535]);
+    assert_eq!(store.medium().record_ids(), vec![0, 5, 6]);
+    assert_eq!(store.load_session(2).unwrap().0, b"keep");
+    assert_eq!(valid_slots(store.medium(), 5).len(), 1);
+}
+
+/// Boot step 3 destroys the keys of an unlisted record before its record
+/// slots, so a power loss inside step 3 never leaves a key without the record
+/// slot that the next boot would find it by.
+#[test]
+fn f1_unlisted_keys_are_destroyed_before_unlisted_records() {
+    use cairn_store::mem::MemOp;
+    let mut rng = entropy(5);
+    let mut store = fresh();
+    store
+        .create_session(0, fp(1), SessionStatus::Paired, b"h", b"c", &mut rng)
+        .unwrap();
+    let n = store.medium().mutations();
+    store.medium_mut().fail_at(n + 3, false);
+    assert!(store.delete_session(0, &mut rng).is_err());
+    let medium = store.into_medium();
+    let mark = medium.op_log().len();
+    let (store, _) = boot(medium, 400);
+    let ops = &store.medium().op_log()[mark..];
+    let last_key = ops
+        .iter()
+        .rposition(|op| matches!(op, MemOp::DestroyKeySlot { .. }))
+        .expect("a key destroy");
+    let first_record = ops
+        .iter()
+        .position(|op| matches!(op, MemOp::DestroyRecord { .. }))
+        .expect("a record destroy");
+    assert!(last_key < first_record, "{last_key} {first_record}");
+}

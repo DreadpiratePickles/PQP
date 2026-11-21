@@ -10,7 +10,7 @@ use cairn_primitives::{CheckedEntropy, Entropy, SecretBytes};
 use zeroize::Zeroize;
 
 use crate::commit::{
-    advance, destroy_record_keys, write_initial, LoadedKey, LoadedSession, StepError,
+    advance, write_initial, LoadedKey, LoadedSession, StepError,
 };
 use crate::keyring::{copy_key, decode_slot};
 use crate::medium::{Medium, MediumError, RecordSlot, SessionStatus, SessionTable};
@@ -455,6 +455,10 @@ fn destroy_below<M: Medium>(
     Ok(())
 }
 
+/// Boot step 3 (§8, S-03). Every key slot whose record id the table does not
+/// list is destroyed, whether or not a record slot of that record survives:
+/// the ring is walked, not the record ids. Keys go before record slots, so a
+/// power loss inside this step leaves at most ciphertext without a key.
 fn destroy_unlisted<M: Medium>(
     medium: &mut M,
     table: &SessionTable,
@@ -464,6 +468,20 @@ fn destroy_unlisted<M: Medium>(
         listed[index] = entry.is_some();
     }
     let mut destroyed = Vec::new();
+    let slots = medium.key_slots();
+    for (addr, bytes) in slots {
+        if bytes.iter().all(|byte| *byte == 0) {
+            continue;
+        }
+        // A valid slot's record id is these two bytes; an invalid slot is
+        // attributed to the id it claims.
+        let id = u16::from_be_bytes([bytes[0], bytes[1]]);
+        if key_listed(id, &listed) {
+            continue;
+        }
+        medium.destroy_key_slot(addr).map_err(StoreError::Medium)?;
+        destroyed.push(id);
+    }
     let ids = medium.record_ids();
     for id in ids {
         if record_listed(id, &listed) {
@@ -475,7 +493,6 @@ fn destroy_unlisted<M: Medium>(
         medium
             .destroy_record(id, RecordSlot::B)
             .map_err(StoreError::Medium)?;
-        destroy_record_keys(medium, id)?;
         destroyed.push(id);
     }
     let slots = medium.key_slots();
@@ -490,6 +507,16 @@ fn destroy_unlisted<M: Medium>(
     destroyed.sort_unstable();
     destroyed.dedup();
     Ok(destroyed)
+}
+
+/// Only the global record and the hot record of a listed session have key
+/// slots (§8 "Frame: wrap key slot": global or hot only).
+fn key_listed(record_id: u16, sessions: &[bool; MAX_SESSIONS]) -> bool {
+    if record_id == GLOBAL_ID {
+        return true;
+    }
+    let index = usize::from((record_id - 1) / 2);
+    record_id % 2 == 1 && index < MAX_SESSIONS && sessions[index]
 }
 
 fn record_listed(record_id: u16, sessions: &[bool; MAX_SESSIONS]) -> bool {
