@@ -1,4 +1,20 @@
 #![no_std]
+// Cairn builds this crate with `frodo1344shake` only. That configuration has
+// no `unsafe`. The AES and OpenSSL features still contain `unsafe` and are
+// not enabled by Cairn (decision 2026-11-20, vendor/README.md).
+#![cfg_attr(
+    not(any(
+        feature = "openssl-aes",
+        feature = "openssl-shake",
+        feature = "efrodo640aes",
+        feature = "efrodo976aes",
+        feature = "efrodo1344aes",
+        feature = "frodo640aes",
+        feature = "frodo976aes",
+        feature = "frodo1344aes",
+    )),
+    forbid(unsafe_code)
+)]
 /*
     Copyright Michael Lodder. All Rights Reserved.
     SPDX-License-Identifier: Apache-2.0

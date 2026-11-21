@@ -1,8 +1,12 @@
 # cairn-primitives
 
-Fail-closed wrappers over maintained cryptographic libraries. This crate
-implements no primitive: every operation is a call into a vetted library, behind
+Fail-closed wrappers over pinned third-party cryptographic libraries. This crate
+implements no primitive: every operation is a call into a library, behind
 an interface where a failure returns a `PrimError` and delivers no output.
+None of the libraries has been audited for this project, one is a 0.0.x release
+(`libcrux-ml-kem` 0.0.11) and one is a vendored copy modified in this repository
+(`frodo-kem-rs` 0.9.2, see `vendor/README.md`). The tests here show that the
+wrappers call the libraries correctly; see "What this does not claim".
 `no_std` with `alloc`, no `unsafe`, no operating-system random source (all
 randomness enters through the `Entropy` trait, so it builds for
 `riscv32imac-unknown-none-elf`).
@@ -30,7 +34,7 @@ Lengths of the ML-KEM-1024 and X-Wing items come from the libraries' type-level
 constants and are asserted in `tests/kat.rs` against the quoted tables in FIPS 203
 and the X-Wing draft.
 
-The generic combiner of specification section 4 is not here; it is built in Phase 1.
+The generic combiner of specification section 4 is not here; it is `combine.rs` in `cairn-core`.
 
 ## Dependencies
 
@@ -52,7 +56,7 @@ Each is pinned exactly (`=`) because a primitive's version is a security decisio
 | `ml-dsa` 0.1.2 (features `zeroize`) | RustCrypto ML-DSA (FIPS 204), verification only. |
 | `sha3` 0.12.0 | RustCrypto SHA3-256 for `hash::sha3_256` and the Braid header hash; `libcrux-sha3` failed the advisory gate and has no streaming interface. |
 | `libcrux-ml-kem` 0.0.11 (features `mlkem768`, `incremental`) | The only maintained library with the incremental ML-KEM-768 interface the Braid needs (specification section 10.1; spike `spikes/incremental-mlkem/RESULT.md`). Pre-1.0, no MSRV, an `Error` type that cannot be named downstream; every call site maps its error to `PrimError`. `cargo deny` reports `RUSTSEC-2026-0173` (`proc-macro-error2` unmaintained, a build-time helper of its `hax-lib-macros`): ignored by ID in `deny.toml`, to be re-checked at every version change. |
-| `frodo-kem-rs` 0.9.2, vendored (optional, feature `pairing-frodo`) | FrodoKEM-1344-SHAKE with the five-file `no_std` + `alloc` patch, carried unmodified in `vendor/frodo-kem-rs-nostd` (see `vendor/README.md`); contains `unsafe`, never audited, one maintainer; not a workspace member, so the workspace lints, `rustfmt` and `clippy` do not apply to it. |
+| `frodo-kem-rs` 0.9.2, vendored (optional, feature `pairing-frodo`) | FrodoKEM-1344-SHAKE. The `no_std` patch plus the 2026-11-20 safe XOF rewrite live in `vendor/frodo-kem-rs-nostd` (see `vendor/README.md`). The configuration Cairn builds forbids `unsafe`. Never audited, one maintainer. Not a workspace member, so workspace lints, `rustfmt` and `clippy` do not apply to it. |
 | `serde_json`, `hex` (dev only) | Read the vector files in the tests. |
 
 `default-features = false` everywhere; `ml-kem` keeps `alloc` so its large keys
@@ -73,8 +77,8 @@ sit on the heap rather than the stack of a small device.
   against the X-Wing draft and ACVP, and `try_seal` against RFC 8452. `tests/phase1_negative.rs`: the secret-key error, stricter copies of two weak guards in
   the protected `kat.rs` and `common/mod.rs` (the iterated X25519 vectors must be compared; a vector's hash must be in its own File SHA-256 column, not only
   anywhere in its row, and in `protected.sha256`), and inputs that must be refused without a panic. `tests/phase1_frodo.rs`: the FrodoKEM wrapper.
-  `scripts/check_entropy_sites.py` (a line of `make verify`) fails unless there is exactly one non-test `impl ... Entropy for` (`CheckedEntropy`) and, once
-  `cairn-core` exists, exactly one non-test `CheckedEntropy::new` call, in `cairn-core/src/node.rs`.
+  `scripts/check_entropy_sites.py` (a line of `make verify`) fails unless there is exactly one non-test `impl ... Entropy for` (`CheckedEntropy`) and
+  exactly one non-test `CheckedEntropy::new` call, in `cairn-core/src/node.rs`.
 
 ## Entropy sites and the `rand` crate
 
@@ -121,4 +125,6 @@ Passing known-answer and negative tests shows the wrappers call the libraries
 correctly. It does not show the libraries are constant-time on the target, free of
 side channels, or audited; `x-wing` 0.1.1 and `ml-kem` 0.3.4 are young crates and
 nothing here has been audited. `CheckedEntropy` cannot tell a weak source from a
-good one. No radio, protocol or Cairn message format uses these yet.
+good one. `cairn-store` and `cairn-core` call these wrappers; that code
+failed review on 2026-11-21 (see the repository [README](../../README.md#status)).
+Nothing here has run on a radio or on the bare-metal target.

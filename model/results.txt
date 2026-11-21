@@ -1,27 +1,27 @@
 # Written by scripts/check_model.py run; one line per model file and query ID:
 # file, ID, ProVerif results in order, seconds for the file.
 # checker verdict: MATCH
-pairing_p1.pv P1 true,true 9.7 s
-pairing_p1.pv X_reach_pairing false,false 9.7 s
-pairing_p2a.pv P2a true,true 157.3 s
-pairing_p2a.pv X_reach_pairing false,false 157.3 s
-pairing_p2b.pv P2b true,true 76.6 s
-pairing_p2b.pv X_reach_pairing false,false 76.6 s
-pairing_p2c.pv P2c true 19.3 s
-pairing_p2c.pv X_reach_pairing false 19.3 s
-pairing_p2c.pv X_P2c_plain false,false 19.3 s
-pairing_p3_optical.pv P3 true,true 210.3 s
-pairing_p3_optical.pv X_reach_pairing false 210.3 s
-pairing_p3_sas.pv P3 true,true 179.9 s
-pairing_p3_sas.pv X_reach_pairing false 179.9 s
-pairing_p3_roles.pv P3 true,true 360.2 s
-pairing_p3_roles.pv X_reach_pairing false 360.2 s
+pairing_p1.pv P1 true,true 7.1 s
+pairing_p1.pv X_reach_pairing false,false 7.1 s
+pairing_p2a.pv P2a true,true 121.2 s
+pairing_p2a.pv X_reach_pairing false,false 121.2 s
+pairing_p2b.pv P2b true,true 58.6 s
+pairing_p2b.pv X_reach_pairing false,false 58.6 s
+pairing_p2c.pv P2c true 14.2 s
+pairing_p2c.pv X_reach_pairing false 14.2 s
+pairing_p2c.pv X_P2c_plain false,false 14.2 s
+pairing_p3_optical.pv P3 true,true 158.1 s
+pairing_p3_optical.pv X_reach_pairing false 158.1 s
+pairing_p3_sas.pv P3 true,true 135.1 s
+pairing_p3_sas.pv X_reach_pairing false 135.1 s
+pairing_p3_roles.pv P3 true,true 328.2 s
+pairing_p3_roles.pv X_reach_pairing false 328.2 s
 messages.pv M1 true 0.2 s
 messages.pv M2 true 0.2 s
 messages.pv X_M1_lazy false 0.2 s
 messages.pv X_reach_messages false,false 0.2 s
-healing.pv H1a true,true 0.6 s
-healing.pv H1b true,true 0.6 s
-healing.pv H2 false 0.6 s
-healing.pv H2b false 0.6 s
-healing.pv X_reach_healing false,false,false,false 0.6 s
+healing.pv H1a true,true 0.8 s
+healing.pv H1b true,true 0.8 s
+healing.pv H2 false 0.8 s
+healing.pv H2b false 0.8 s
+healing.pv X_reach_healing false,false,false,false 0.8 s

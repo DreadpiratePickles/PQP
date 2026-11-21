@@ -1,37 +1,194 @@
 # Cairn
 
-A plan, a frozen wire specification, a symbolic model and four small building-block crates for a quantum-safe messaging core for LoRa mesh networks, so that two people who paired in person can exchange messages whose content stays secret from someone recording traffic today.
+[![verify](https://github.com/DreadpiratePickles/PQP/actions/workflows/verify.yml/badge.svg)](https://github.com/DreadpiratePickles/PQP/actions/workflows/verify.yml)
+[![licence](https://img.shields.io/badge/license-Apache--2.0%20OR%20MIT-blue)](#licence)
 
-## What exists
+Cairn is a draft wire specification and a Rust `no_std` library for end-to-end encrypted messaging between two people who have met in person, designed for links that carry about 200 bytes at a time. It uses hybrid classical and post-quantum key establishment, and it is designed to carry the post-quantum re-keying that Signal published for the internet (the ML-KEM Braid) across a lossy LoRa mesh in authenticated, erasure-coded chunks, as opaque payloads inside an existing mesh. It is unaudited research code, written largely by AI agents under one person's direction. It has not run on a radio. It is published so that people can find what is wrong with it.
 
-- The wire specification `docs/spec/cairn-wire-v0.3.md`, frozen at revision 5 (section 8, the state store, is provisional), and the threat model in `stages/00_design/output/threat_model.md`.
-- A ProVerif model of pairing, the message layer and healing in `model/`; what its results do and do not show is bounded in `model/README.md`.
-- Four crates: `cairn-airtime` (Semtech airtime formula), `cairn-sim` (seeded lossy-channel simulator, host only), `cairn-chunk` (erasure-coded chunking) and `cairn-primitives` (fail-closed wrappers over vetted libraries, with known-answer tests). All but `cairn-sim` build for bare metal.
-- The specification lint, a hash manifest of frozen files, and the gate below.
-- Phase 0 is complete and has had a final whole-branch review (`stages/03_verify/output/phase0_final_review.md`); `docs/status.md` says where things stand.
+> **Status on 2026-11-21: research code. Do not use this to protect anything.**
+>
+> - **Exists, on `main`:** the wire specification (v0.3, revision 6), a threat model, a ProVerif model with stated bounds, an airtime calculator, a lossy-channel simulator, an erasure-coded chunker, and wrappers over third-party cryptographic libraries with known-answer tests.
+> - **Failed review today:** the five Phase 1 units that have code (state store, message chain, resync, classical ratchet, ML-KEM Braid). Each was reviewed on 2026-11-21 by a separate AI session, with mutation testing. Each verdict is FAIL. The code is on `main` as work in progress, so that it is kept and its history is visible; being on `main` says nothing about whether it works. The message-chain fixes have since been verified by another separate AI session (pass with fixes). The store fixes are on a branch, not yet verified. Resync, the ratchet and the Braid are to be rebuilt.
+> - **Not started:** pairing, the node, protocol test vectors, the simulated conversation suite, any radio or firmware work, any internet carrier.
+> - **Never done:** a run on a radio, a review by a human cryptographer, an audit.
 
-## What has not run
+## Status
 
-- No protocol code exists: no pairing, message layer, healing or state store. The crates are building blocks.
-- Nothing has been on a radio.
-- Nothing has been audited, by anyone.
-- The model's results are bounds on a symbolic model under perfect cryptography, not a proof of the system; see `model/README.md`.
-- "Cairn" is a working name.
+This table is the one statement of where the work stands. Other documents link here instead of repeating it. "Separate AI session" means an AI model session that did not write the work. No row has been reviewed by a human cryptographer.
 
-Do not rely on this for security. See `docs/roadmap.md` for the plan and `reports/Quantum safe LoRa messaging.md` for the design draft.
+| Part | Specified | In the ProVerif model | Code | Checked by | State |
+|---|---|---|---|---|---|
+| Wire specification v0.3, revision 6 ([docs/spec/](docs/spec/cairn-wire-v0.3.md)) | Yes | n/a | n/a | Separate AI sessions | On `main`. Frozen: its hash is pinned in [protected.sha256](protected.sha256). The owner is recorded as not yet having read or ratified revision 6 ([decisions.md](stages/00_design/output/decisions.md)). |
+| Threat model ([threat_model.md](stages/00_design/output/threat_model.md)) | Yes | n/a | n/a | Separate AI sessions | On `main`. |
+| Symbolic model ([model/](model/README.md)) | n/a | Pairing, messages, healing, the absorb queue | n/a | Separate AI sessions | On `main`. Results match the expected files under ProVerif 2.05. The results are bounded: see "What this model does not show" in [model/README.md](model/README.md). |
+| Airtime calculator ([cairn-airtime](crates/cairn-airtime/README.md)) | §12 | No | Yes | Separate AI session | On `main`. |
+| Channel simulator ([cairn-sim](crates/cairn-sim/README.md)) | n/a | No | Yes | Separate AI session | On `main`. Host only. |
+| Chunker ([cairn-chunk](crates/cairn-chunk/README.md)) | §11 | No | Yes | Separate AI session | On `main`. |
+| Primitive wrappers ([cairn-primitives](crates/cairn-primitives/README.md)) | §2 | Idealised | Yes | Separate AI session | On `main`. Known-answer tests pass. The libraries underneath are unaudited. |
+| State store ([cairn-store](crates/cairn-store/README.md)) | §8 | No | Yes | Separate AI session, 2026-11-21 | **FAIL**: 1 critical finding. [Verdict](stages/03_verify/output/m1_store_review.md). |
+| Message chain ([cairn-core](crates/cairn-core/README.md)) | §7.1 to §7.5 | Yes | Yes | Separate AI sessions, 2026-11-21 | First review **FAIL**: no critical finding, 7 important ([verdict](stages/03_verify/output/m2_message_chain_review.md)). Fixes verified as pass with fixes ([verdict](stages/03_verify/output/m2_fix_review.md)); the gaps that remain are listed in the crate README. |
+| Resync | §7.6 | No | Yes | Separate AI session, 2026-11-21 | **FAIL**: 6 critical findings. [Verdict](stages/03_verify/output/m3_resync_review.md). Being rebuilt test-first. |
+| Classical ratchet | §9 | Yes | Yes | Separate AI session, 2026-11-21 | **FAIL**: 3 critical findings. [Verdict](stages/03_verify/output/m4_ratchet_review.md). Being rebuilt test-first. |
+| ML-KEM Braid | §10 | Yes | Partly | Separate AI session, 2026-11-21 | **FAIL**: 5 critical findings. [Verdict](stages/03_verify/output/m5_braid_review.md). Being rebuilt test-first. |
+| Pairing: certificates and handshake | §5, §6 | Yes | No | n/a | Not started. |
+| Node, protocol test vectors, conversation suite | §16, [roadmap](docs/roadmap.md) | n/a | No | n/a | Not started. `make accept` exits 1 on purpose. |
+| Internet carrier | No | No | No | n/a | Not started. Research notes and a plan exist ([internet_carrier.md](research_notes/Adoption%20and%20internet%20reach/internet_carrier.md)). |
+| Contacts and groups, firmware, pairing app | Deferred (§15) | No | No | n/a | Not started. |
+| A run on a radio | n/a | n/a | n/a | n/a | Never done. |
+| Review by a human cryptographer; audit | n/a | n/a | n/a | n/a | Never done. |
 
-## Gate
+What the five reviews found to hold: the key derivations match the specification; the store's framing, associated data, key ratchet and commit order match §8; on the DATA send and receive paths the commit came before the frame or the body was released at every injected power-loss point.
 
-`make verify` runs formatting, clippy, the workspace tests, the FrodoKEM feature test, the bare-metal build of every crate but the simulator, the licence, advisory, ban and source check over all features, the Python tests (failing if there are none), the specification lint and the frozen-file hash check. `make model` runs ProVerif separately (about 17 minutes) and is not part of `make verify`.
+What they found wrong, in short: state that the specification says is stored was kept in RAM only, so reboot paths are wrong; pieces were built but not connected to the session; the tests did not constrain the code (between a quarter and three quarters of deliberate mutations passed); and the status documents claimed more than the code did. The record is [docs/sessions/2026-11-21-maintainer-takeover.md](docs/sessions/2026-11-21-maintainer-takeover.md).
 
-## Protected files
+Where the code is: everything in the table is on `main`, including the five Phase 1 units as first written and the message-chain fixes. The store fixes are on the branch `fix/m1-store` until they are verified. Work in progress reaches `main` through [pull requests](https://github.com/DreadpiratePickles/PQP/pulls) at checkpoints when the gate is green; the rulings that the fixes and rebuilds follow are in [revision7_rulings.md](stages/00_design/output/revision7_rulings.md).
 
-`protected.sha256` (in `shasum -a 256` format) lists the frozen specification, the threat model, `model/expected.json` and every test-vector data file under `crates/cairn-primitives/tests/vectors/`. `make verify` runs `scripts/check_protected.py`, which fails on a changed or missing listed file and on a vector data file that is not listed. Changing a listed file means changing `protected.sha256` in the same commit; a reviewer looks for exactly that pair. The manifest is a convention a worker could also edit, so it is a tripwire for a reviewer and not yet a lock; stronger protection (branch protection or file permissions) is a Phase 1 prerequisite (`docs/phase1-prerequisites.md`).
+Continuous integration: [verify.yml](.github/workflows/verify.yml) runs `make verify` and the secret scan on every pull request and on pushes to `main`. On 2026-11-21 it ran for the first time, on the nine open pull requests, and every run ended in failure for one cause: `make verify` passed, and the secret scan then failed because the workflow checked out a shallow copy, which made four recorded false positives appear under a commit id the ignore file cannot list. The checkout was corrected in pull request 10, where the gate then passed, and the nine older pull requests were closed as contained in it. The badge above shows the latest run on `main`.
 
-## Pushing
+## What makes the design different
 
-A push is `make push-check && git push ...`. The secret scan's own exit status decides: never pipe `make push-check` (or `gitleaks`) through another command, because a pipe hides the scan's status. A finding that was read and judged not to be a secret is listed by fingerprint, with the reason above it, in `.gitleaksignore`; the allowlist in `.gitleaks.toml` covers only the JSON test vectors directly in `crates/cairn-primitives/tests/vectors/`.
+These are properties of the specification. The table above says how much of each is built.
+
+- **A healing key that does not fit in a packet.** An ML-KEM-768 ciphertext is 1,088 bytes and a Meshtastic payload is at most 233. The specification splits each Braid object into erasure-coded chunks, carries every chunk inside an authenticated frame, and lets a classical ratchet step absorb a Braid key only after it is confirmed ([§10](docs/spec/cairn-wire-v0.3.md#10-ml-kem-braid), [§11](docs/spec/cairn-wire-v0.3.md#11-chunk-header), [§9](docs/spec/cairn-wire-v0.3.md#9-classical-ratchet)).
+- **Small message frames.** A message frame has 21 bytes of overhead: 1 type byte, a 4 byte tag and a 16 byte authentication tag. It carries no identity, counter or epoch in clear ([§7](docs/spec/cairn-wire-v0.3.md#7-messages)).
+- **Pairing in person, with no server.** The pairing root mixes an optical secret (a QR code scanned in person) with the suite's key exchanges. There is one fixed suite and nothing is negotiated on the air ([§6](docs/spec/cairn-wire-v0.3.md#6-pairing), [§2](docs/spec/cairn-wire-v0.3.md#2-suite-1-constants)).
+- **The carrier is untrusted.** Cairn does not route. A frame is designed to be carried as opaque bytes by Meshtastic, MeshCore or Reticulum, under a per-carrier profile of sizes and pacing ([§12](docs/spec/cairn-wire-v0.3.md#12-carrier-profiles)). None of those projects has endorsed or tested this.
+- **Stored state is meant to be erasable.** Session state is stored only as ciphertext under a wrapping key that moves forward on every write, and the old key is destroyed ([§8](docs/spec/cairn-wire-v0.3.md#8-state-store-and-erasure)). Whether flash really forgets a key is a hardware question that has not been tested.
+- **Every failure has a row.** A table lists each failure and what the receiver does, and the rule is that a failure rejects and delivers nothing ([§13](docs/spec/cairn-wire-v0.3.md#13-failure-table)).
+- **Checks that do not depend on trusting the author.** A lint over the specification, conformance tests that read every constant from the specification file, known-answer vectors with their source and hash, and a ProVerif model whose expected results include controls that must come out false.
+
+The threat model lists what must not be claimed. That includes side-channel resistance, anonymity, post-quantum authentication of anything other than in-person pairing, and healing against an attacker who injects frames during the healing epoch. Read [the threat model](stages/00_design/output/threat_model.md) before quoting this project.
+
+Cairn follows the text of Signal's ML-KEM Braid specification. It is not Signal's implementation, copies none of Signal's code (which is AGPL-3.0), and has none of Signal's review or deployment.
+
+## How this was built
+
+Most of the code, the specification, the model and the documentation, this page included, were written by AI agents under the direction of one person, the repository owner (Bobby, GitHub `DreadpiratePickles`). The agents were Anthropic's Claude models, run through Claude Code, and a Cursor agent for the Phase 1 pull-request stack. Commits made by the Claude sessions carry `Co-Authored-By` trailers naming the model. Commits by the Cursor agent carry its name as author.
+
+What "reviewed" has meant so far: every review in this repository was done by an AI model session separate from the session that wrote the work. That includes the "second design review", every "deep-tier review", every "independent" verdict, and the five reviews of 2026-11-21. The dated records under [stages/](stages/) and [docs/](docs/) use those words in that sense. No human cryptographer has reviewed the specification, the model or the code. There has been no audit.
+
+What the owner has and has not read: the record says he approved the Phase 0 pull request, that its merge is counted as his ratification of specification revision 5, and that he has not yet read or ratified revision 6, which is the text in the tree ([decisions.md](stages/00_design/output/decisions.md)). Several rulings were taken by an AI session on his behalf and are marked as his to reverse.
+
+What is mechanical, and so does not rest on anyone's judgment: the known-answer tests, the specification lint, the conformance tests, the ProVerif runs against expected results, `forbid(unsafe_code)` in every workspace crate, the licence and advisory check, and the hash list of protected files. They show what they test and nothing more. In particular they say nothing about timing or other side channels.
+
+Two things a reader should know before going further:
+
+- The vendored FrodoKEM crate was modified in this repository by an AI agent, including a rewrite of its SHAKE output path from `unsafe` pointer casts to safe Rust. The upstream author has not seen the change. See [vendor/README.md](vendor/README.md).
+- The Braid depends on `libcrux-ml-kem` 0.0.11, a pre-1.0 release, because it was the only maintained library found with the incremental ML-KEM-768 interface. See [crates/cairn-primitives/README.md](crates/cairn-primitives/README.md).
+
+The commit history was rewritten once, before publication, to replace a local account name and hostname that belonged to another person and to remove files unrelated to this project. The AI attribution was kept. The record is [docs/history-rewrite-2026-11-21.md](docs/history-rewrite-2026-11-21.md).
+
+The human review most wanted is a cryptographic design review of the specification and the model, before any more review of code. Four questions in particular:
+
+1. Does carrying the Braid in chunks, each inside its own authenticated frame, keep the properties the Braid text argues for ([§10](docs/spec/cairn-wire-v0.3.md#10-ml-kem-braid), [§11](docs/spec/cairn-wire-v0.3.md#11-chunk-header))?
+2. A holder of a full state copy can forge the one-byte absorb flag and leave the two absorb queues naming different keys, with no MAC failure and no halt (threat model, residual risk 4). Is stating that limit enough, or does the proposal have to name the Braid epoch?
+3. The resync rules of §7.6. One reviewer found a path in which the literal text permits a resync entry to be used twice.
+4. The short-authentication-string pairing mode rests on an argument in §6.3 that the model does not prove.
+
+How to send a review or a finding is in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Try it
+
+There is no demonstration of two parties exchanging a message yet. What runs today is the test suite, the gate and the model.
+
+With only [rustup](https://rustup.rs) installed, from a fresh clone:
+
+```sh
+cargo test --workspace --locked
+```
+
+`rust-toolchain.toml` pins Rust 1.99.1 and the `riscv32imac-unknown-none-elf` target, and rustup installs both on first use.
+
+The full gate needs more:
+
+| Tool | Needed for | Notes |
+|---|---|---|
+| Rust 1.99.1 with `rustfmt` and `clippy` | everything | Pinned by `rust-toolchain.toml`. |
+| `riscv32imac-unknown-none-elf` target | the bare-metal build in `make verify` | Compile only. Nothing has run on a RISC-V core. |
+| `python3.11` | the scripts in `make verify`, `make conformance` and `make model` | The commands call `python3.11` by that name. |
+| `cargo-deny` | the licence and advisory line of `make verify` | `cargo install cargo-deny --locked`. CI uses 0.21.0. |
+| `gitleaks` | `make push-check` | CI uses 8.30.1. |
+| ProVerif 2.05 | `make model`, `make model-phase1`, `make model-roles` | Installed through opam. Steps are in [model/README.md](model/README.md). |
+
+```sh
+make verify             # formatting, clippy, tests, bare-metal build, cargo deny, script checks, protected-file hashes
+make conformance-done   # the specification reader's tests and the conformance units marked done
+make push-check         # gitleaks over the history; run it before any push, never through a pipe
+make model              # ProVerif against model/expected.json; about 17 minutes
+make model-phase1       # the absorb-queue model; about 7 minutes
+```
+
+On 2026-11-21, on the branch that carries this page, every line of `make verify` exited 0 when run one at a time (with `cargo deny` in offline mode), and so did `cargo test --workspace --locked`, `make conformance-done` and `make push-check`. `make model-phase1` exited 0 the same day. `make model` exited 0 on 2026-11-21 as well. The continuous integration runs of the same day failed at the secret-scan step for the reason the Status section gives. A passing gate does not contradict the FAIL verdicts above: the reviews found defects that the existing tests do not catch.
+
+`make conformance` runs every milestone's conformance tests. They stay out of `make verify` on purpose, and only the store and message-chain milestones have any ([conformance/README.md](conformance/README.md)).
+
+## Repository map
+
+| Path | What it is |
+|---|---|
+| [docs/spec/](docs/spec/cairn-wire-v0.3.md) | The wire specification, v0.3 revision 6. Protected: a change is a new revision, not an edit. |
+| [stages/00_design/output/](stages/00_design/output/) | The threat model and the decisions log. |
+| [model/](model/README.md) | ProVerif models, their expected results, and what they do not show. |
+| [crates/](crates/) | `cairn-primitives`, `cairn-chunk`, `cairn-airtime`, `cairn-sim` (host only), `cairn-store`, `cairn-core`. Each has a README. All but `cairn-sim` are `no_std`. |
+| [conformance/](conformance/README.md) | Tests that read sizes, labels and failure rows from the specification file. |
+| [fuzz/](fuzz/) | libFuzzer targets for the frame and store decoders. Not part of the gate. |
+| [vendor/](vendor/README.md) | A patched copy of the `frodo-kem-rs` crate. |
+| [spikes/](spikes/) | Two feasibility experiments (incremental ML-KEM, FrodoKEM without the standard library) and their results. |
+| [docs/status.md](docs/status.md), [docs/roadmap.md](docs/roadmap.md), [docs/security-hardening.md](docs/security-hardening.md) | Detail behind the status table, the phase plan and requirements R1 to R12, and the hardening plan. |
+| [reports/](reports/), [research_notes/](research_notes/) | The original design draft and the research notes behind it and behind the adoption and internet plans. Dated; the specification supersedes the draft. |
+| [scripts/](scripts/) | The checks that `make verify` runs, and the loop runner described below. |
+
+**How the work is run.** The remaining top-level material is process, kept in the open as the audit trail of an AI-assisted project. [stages/](stages/) holds a six-stage method (design, scope, build, verify, release, wiki), each stage with a contract in its `CONTEXT.md` and its outputs beside it; the review verdicts are in [stages/03_verify/output/](stages/03_verify/output/). [docs/superpowers/plans/](docs/superpowers/plans/) holds the two task plans the agents worked from. `scripts/loop_runner.py`, `loop_git.py` and `loop_state.py` are a runner meant to drive an agent through one test-defined unit at a time and to decide by test result whether its work is kept; it has not yet been used on real work. [CLAUDE.md](CLAUDE.md) and [CONTEXT.md](CONTEXT.md) are the standing instructions the agents read.
+
+**Dated records.** The review verdicts, [decisions.md](stages/00_design/output/decisions.md), [docs/phase0-rulings.md](docs/phase0-rulings.md), [docs/phase1-prerequisites.md](docs/phase1-prerequisites.md), the plans, the session logs under [docs/sessions/](docs/sessions/) and the design draft are records of the day they were written and are not edited afterwards. Some say "reviewed", "independent" or "verifier" where this page says "separate AI session". Some describe a state the project has since left, and some quote commit ids from before the history rewrite. Where a record and this page disagree about the present, this page is meant to be right; please open an issue if it is not.
+
+## Design reference
+
+The picture shows the specification. The code does not run these stages end to end.
+
+```mermaid
+flowchart LR
+  subgraph pairing [1. Pair in person]
+    os[Optical secret]
+    cert[Device certificates]
+    kems[Suite 1 key exchanges]
+    os --> root[Shared root]
+    cert --> root
+    kems --> root
+  end
+  subgraph messages [2. Messages]
+    root --> chains[Chain keys]
+    chains --> frame[One frame, one key]
+  end
+  subgraph healing [3. Healing]
+    frame --> chunks[Braid objects, in chunks]
+    chunks --> pq[Confirmed post-quantum key]
+    pq --> step[Classical step absorbs the oldest confirmed key]
+    step --> chains
+  end
+```
+
+Suite 1 has identifier `0x01`. Sizes and the algorithms that were rejected are in [§2](docs/spec/cairn-wire-v0.3.md#2-suite-1-constants).
+
+| Primitive | Role in suite 1 |
+|---|---|
+| X25519 | The classical half of X-Wing, and the per-epoch classical ratchet. |
+| ML-KEM-768 | The post-quantum half of X-Wing, and the Braid's KEM. |
+| X-Wing | Device static keys and the ephemeral exchange at pairing. Used as its draft specifies. |
+| ML-KEM-1024 | An extra ephemeral KEM at pairing. |
+| FrodoKEM-1344-SHAKE | An extra ephemeral KEM at pairing, from a second lattice design. It authenticates neither device. Its ciphertext is 21,696 bytes. |
+| Ed25519 and ML-DSA-65 | Signatures on device certificates. The specification keeps identity secret keys on a phone; no phone software exists. |
+| AES-256-GCM-SIV | Encrypts each frame. |
+| SHA-256, HMAC-SHA-256, HKDF-SHA-256, SHA3-256 | Domain separation, MACs, the combiner, X-Wing and the Braid header hash. |
 
 ## Licence
 
-Apache-2.0 OR MIT, at your option. See `LICENSE-APACHE` and `LICENSE-MIT`.
+Apache-2.0 OR MIT, at your option. See [LICENSE-APACHE](LICENSE-APACHE) and [LICENSE-MIT](LICENSE-MIT). Contributions are accepted under the same terms.
+
+Dependencies in the build Cairn enables are MIT, Apache-2.0 or BSD-3-Clause, with the exceptions recorded in [deny.toml](deny.toml).
+
+"Cairn" is a working name. The repository is named `PQP`.
+
+## Reporting a vulnerability
+
+Report it privately through GitHub: the repository's **Security** tab, then **Report a vulnerability**. Details, scope and what to expect are in [SECURITY.md](SECURITY.md). A flaw in the specification or the model is as welcome as a flaw in the code.

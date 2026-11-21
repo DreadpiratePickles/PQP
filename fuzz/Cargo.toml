@@ -1,0 +1,31 @@
+# libFuzzer targets. Not a workspace member. `make verify` does not build this
+# package. See docs/security-hardening.md.
+[package]
+name = "cairn-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+cairn-core = { path = "../crates/cairn-core" }
+cairn-store = { path = "../crates/cairn-store" }
+cairn-primitives = { path = "../crates/cairn-primitives" }
+
+[[bin]]
+name = "frame_decode"
+path = "fuzz_targets/frame_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "store_decode"
+path = "fuzz_targets/store_decode.rs"
+test = false
+doc = false
+bench = false

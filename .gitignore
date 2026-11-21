@@ -3,3 +3,5 @@ target/
 .DS_Store
 stages/*/output/*/private/
 .env*
+.claude/
+__pycache__/

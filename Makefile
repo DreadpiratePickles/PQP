@@ -6,7 +6,8 @@
 # default; the pairing-frodo feature (vendored no_std + alloc FrodoKEM) has its own
 # bare-metal line. `cargo fmt --check` without --all formats the workspace members only:
 # `--all` would also reach the vendored third-party crate, which is excluded from the
-# workspace and must stay byte for byte as vendor/README.md says.
+# workspace. Do not reformat it. Its SHAKE path was rewritten to safe Rust on
+# 2026-11-20 (vendor/README.md); the AES and OpenSSL features were left as upstream.
 # `cargo deny --all-features` checks the optional dependency tree too.
 verify:
 	cargo fmt --check

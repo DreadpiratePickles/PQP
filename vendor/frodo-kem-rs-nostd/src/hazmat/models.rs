@@ -1242,16 +1242,12 @@ impl<P: Params> Expanded for FrodoShake<P> {
             seed_separated[0..2].copy_from_slice(&(i as u16).to_le_bytes());
             shake.update(&seed_separated);
             let a_temp = &mut a[ii..ii + P::N];
-            let bytes = unsafe {
-                core::slice::from_raw_parts_mut(a_temp.as_mut_ptr() as *mut u8, a_temp.len() * 2)
-            };
-            shake.finalize_xof_reset_into(bytes);
-            #[cfg(target_endian = "big")]
-            {
-                for i in a_temp {
-                    *i = i.swap_bytes();
-                }
+            let mut raw = vec![0u8; a_temp.len() * 2];
+            shake.finalize_xof_reset_into(&mut raw);
+            for (dst, chunk) in a_temp.iter_mut().zip(raw.chunks_exact(2)) {
+                *dst = u16::from_le_bytes([chunk[0], chunk[1]]);
             }
+            raw.zeroize();
         }
     }
 
@@ -1273,20 +1269,12 @@ impl<P: Params> Expanded for FrodoShake<P> {
         for i in 0..n {
             seed_separated[0..2].copy_from_slice(&(i as u16).to_le_bytes());
             shake.update(&seed_separated);
-            // SAFETY: `row` is a valid `&mut [u16]` of length `n`; reinterpreting
-            // it as `2 * n` bytes stays in bounds and u8 has no alignment
-            // requirement. The u16 values are rebuilt from the written bytes
-            // (little-endian) before use.
-            let bytes = unsafe {
-                core::slice::from_raw_parts_mut(row.as_mut_ptr() as *mut u8, row.len() * 2)
-            };
-            shake.finalize_xof_reset_into(bytes);
-            #[cfg(target_endian = "big")]
-            {
-                for i in row.iter_mut() {
-                    *i = i.swap_bytes();
-                }
+            let mut raw = vec![0u8; row.len() * 2];
+            shake.finalize_xof_reset_into(&mut raw);
+            for (dst, chunk) in row.iter_mut().zip(raw.chunks_exact(2)) {
+                *dst = u16::from_le_bytes([chunk[0], chunk[1]]);
             }
+            raw.zeroize();
             f(i, &row);
         }
     }

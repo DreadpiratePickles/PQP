@@ -182,6 +182,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cairn-core"
+version = "0.0.0"
+dependencies = [
+ "cairn-chunk",
+ "cairn-primitives",
+ "cairn-store",
+ "zeroize",
+]
+
+[[package]]
 name = "cairn-primitives"
 version = "0.0.0"
 dependencies = [
@@ -211,6 +221,14 @@ version = "0.0.0"
 dependencies = [
  "cairn-airtime",
  "rand_chacha",
+]
+
+[[package]]
+name = "cairn-store"
+version = "0.0.0"
+dependencies = [
+ "cairn-primitives",
+ "zeroize",
 ]
 
 [[package]]

@@ -1,0 +1,503 @@
+//! First boot and every later boot (§8 steps 1 to 3).
+//!
+//! Boot loads the highest generation that opens, commits it as one past the
+//! highest valid key (so a generation is never sealed twice), and only then
+//! destroys older and invalid key slots. Sessions that do not open are marked
+//! lost. Record ids the global record does not list are destroyed.
+
+use alloc::vec::Vec;
+use cairn_primitives::{CheckedEntropy, Entropy, SecretBytes};
+use zeroize::Zeroize;
+
+use crate::commit::{
+    advance, destroy_record_keys, write_initial, LoadedKey, LoadedSession, StepError,
+};
+use crate::keyring::{copy_key, decode_slot};
+use crate::medium::{Medium, MediumError, RecordSlot, SessionStatus, SessionTable};
+use crate::record::{self, cold_id, hot_id, GLOBAL_ID};
+use crate::{BootReport, SlotAddr, Store, StoreError, MAX_SESSIONS};
+
+/// A failed [`Store::format`] or [`Store::boot`] that still holds the medium.
+///
+/// The specified functions drop the medium on error. Real flash outlives the
+/// call; the in-memory medium does not, so power-loss tests use these.
+pub struct KeptMedium<M> {
+    pub error: StoreError,
+    pub medium: M,
+}
+
+impl<M> core::fmt::Debug for KeptMedium<M> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("KeptMedium")
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
+}
+
+struct Found {
+    /// Record slot the opened plaintext was read from.
+    slot: RecordSlot,
+    plaintext: Vec<u8>,
+    highest_generation: u64,
+    highest_addr: SlotAddr,
+    highest_key: SecretBytes<32>,
+}
+
+enum Scan {
+    Missing,
+    /// Two valid keys of one generation differ, or both record slots open to
+    /// different plaintexts. Treated as not loadable.
+    Conflict,
+    Open(Found),
+}
+
+impl<M: Medium> Store<M> {
+    /// First boot: an empty global record at generation 0.
+    ///
+    /// # Errors
+    /// [`StoreError::Parse`] if the medium already holds a key or a record;
+    /// [`StoreError::Entropy`] if the wrapping key cannot be drawn;
+    /// a medium error. The medium is dropped; see [`Store::format_keeping`].
+    pub fn format<E: Entropy>(medium: M, rng: &mut CheckedEntropy<E>) -> Result<Self, StoreError> {
+        match Self::format_keeping(medium, rng) {
+            Ok(store) => Ok(store),
+            Err(kept) => Err(kept.error),
+        }
+    }
+
+    /// [`Store::format`], returning the medium on failure.
+    ///
+    /// # Errors
+    /// Same as [`Store::format`].
+    pub fn format_keeping<E: Entropy>(
+        mut medium: M,
+        rng: &mut CheckedEntropy<E>,
+    ) -> Result<Self, KeptMedium<M>> {
+        if !medium.key_slots().is_empty() || !medium.record_ids().is_empty() {
+            return Err(KeptMedium {
+                error: StoreError::Parse,
+                medium,
+            });
+        }
+        let key = match crate::keyring::draw32(rng) {
+            Ok(key) => key,
+            Err(error) => return Err(KeptMedium { error, medium }),
+        };
+        let plain = match record::encode_table(&SessionTable::empty()) {
+            Ok(plain) => plain,
+            Err(error) => return Err(KeptMedium { error, medium }),
+        };
+        match write_initial(&mut medium, GLOBAL_ID, key, plain) {
+            Ok(global) => Ok(Self::from_loaded(
+                medium,
+                SessionTable::empty(),
+                global,
+                Self::no_sessions(),
+            )),
+            Err(step) => Err(KeptMedium {
+                error: step.error,
+                medium,
+            }),
+        }
+    }
+
+    /// Boot steps 1 to 3. Nothing is released to the caller until every listed
+    /// record has either been committed or marked lost.
+    ///
+    /// # Errors
+    /// [`StoreError::Lost`] (S-01) or [`StoreError::Parse`] (S-02) when the
+    /// global record itself cannot be used;
+    /// [`StoreError::Medium`] with [`MediumError::PowerLoss`] when power fails;
+    /// [`StoreError::BootCommit`] (S-04) when the boot commit fails for another
+    /// medium reason. The medium is dropped; see [`Store::boot_keeping`].
+    pub fn boot<E: Entropy>(
+        medium: M,
+        rng: &mut CheckedEntropy<E>,
+    ) -> Result<(Self, BootReport), StoreError> {
+        match Self::boot_keeping(medium, rng) {
+            Ok(pair) => Ok(pair),
+            Err(kept) => Err(kept.error),
+        }
+    }
+
+    /// [`Store::boot`], returning the medium on failure.
+    ///
+    /// # Errors
+    /// Same as [`Store::boot`].
+    pub fn boot_keeping<E: Entropy>(
+        mut medium: M,
+        rng: &mut CheckedEntropy<E>,
+    ) -> Result<(Self, BootReport), KeptMedium<M>> {
+        let found = match scan(&medium, GLOBAL_ID) {
+            Scan::Open(found) => found,
+            Scan::Missing | Scan::Conflict => {
+                return Err(KeptMedium {
+                    error: StoreError::Lost,
+                    medium,
+                });
+            }
+        };
+        let mut table = match record::decode_table(&found.plaintext) {
+            Ok(table) => table,
+            Err(error) => {
+                let mut plain = found.plaintext;
+                plain.zeroize();
+                return Err(KeptMedium { error, medium });
+            }
+        };
+        let from = LoadedKey {
+            generation: found.highest_generation,
+            record_slot: found.slot,
+            addr: found.highest_addr,
+            key: found.highest_key,
+        };
+        let global = match advance(&mut medium, GLOBAL_ID, &from, found.plaintext, Some(rng)) {
+            Ok(global) => global,
+            Err(step) => return Err(fail(medium, step)),
+        };
+        if let Err(error) = destroy_below(&mut medium, GLOBAL_ID, global.generation, global.addr) {
+            return Err(KeptMedium {
+                error: boot_error(error),
+                medium,
+            });
+        }
+
+        let mut sessions = Self::no_sessions();
+        let mut lost_sessions = Vec::new();
+        let mut changed = false;
+        for (index, (entry, session_slot)) in table
+            .entries
+            .iter_mut()
+            .zip(sessions.iter_mut())
+            .enumerate()
+        {
+            if entry.is_none() {
+                continue;
+            }
+            match load_session_record(&mut medium, index, rng) {
+                Ok(Some(session)) => *session_slot = Some(session),
+                Ok(None) => {
+                    let Ok(id) = u8::try_from(index) else {
+                        return Err(KeptMedium {
+                            error: StoreError::Parse,
+                            medium,
+                        });
+                    };
+                    lost_sessions.push(id);
+                    if !matches!(entry, Some((_, SessionStatus::Lost))) {
+                        let fingerprint = match entry {
+                            Some((fingerprint, _)) => *fingerprint,
+                            None => [0u8; 32],
+                        };
+                        *entry = Some((fingerprint, SessionStatus::Lost));
+                        changed = true;
+                    }
+                }
+                Err(step) => return Err(fail(medium, step)),
+            }
+        }
+        let global = if changed {
+            let plain = match record::encode_table(&table) {
+                Ok(plain) => plain,
+                Err(error) => return Err(KeptMedium { error, medium }),
+            };
+            match advance(&mut medium, GLOBAL_ID, &global, plain, Some(rng)) {
+                Ok(global) => {
+                    if let Err(error) =
+                        destroy_below(&mut medium, GLOBAL_ID, global.generation, global.addr)
+                    {
+                        return Err(KeptMedium {
+                            error: boot_error(error),
+                            medium,
+                        });
+                    }
+                    global
+                }
+                Err(step) => return Err(fail(medium, step)),
+            }
+        } else {
+            global
+        };
+
+        let destroyed_unlisted = match destroy_unlisted(&mut medium, &table) {
+            Ok(ids) => ids,
+            Err(error) => {
+                return Err(KeptMedium {
+                    error: boot_error(error),
+                    medium,
+                })
+            }
+        };
+        lost_sessions.sort_unstable();
+        Ok((
+            Self::from_loaded(medium, table, global, sessions),
+            BootReport {
+                lost_sessions,
+                destroyed_unlisted,
+            },
+        ))
+    }
+}
+
+fn fail<M>(medium: M, step: StepError) -> KeptMedium<M> {
+    KeptMedium {
+        error: boot_error(step.error),
+        medium,
+    }
+}
+
+fn boot_error(error: StoreError) -> StoreError {
+    match error {
+        StoreError::Medium(MediumError::PowerLoss) => error,
+        StoreError::Medium(_) => StoreError::BootCommit,
+        other => other,
+    }
+}
+
+/// `Ok(None)` marks the session lost. `Err` is a boot-commit failure.
+fn load_session_record<M: Medium, E: Entropy>(
+    medium: &mut M,
+    index: usize,
+    _rng: &mut CheckedEntropy<E>,
+) -> Result<Option<LoadedSession>, StepError> {
+    let found = match scan(medium, hot_id(index)) {
+        Scan::Open(found) => found,
+        Scan::Missing | Scan::Conflict => return Ok(None),
+    };
+    let parts = match record::decode_hot(&found.plaintext) {
+        Ok(parts) => parts,
+        Err(_) => {
+            let mut plain = found.plaintext;
+            plain.zeroize();
+            return Ok(None);
+        }
+    };
+    if !cold_opens(
+        medium,
+        index,
+        parts.cold_slot,
+        parts.cold_generation,
+        &parts.cold_key,
+    ) {
+        let mut plain = found.plaintext;
+        plain.zeroize();
+        return Ok(None);
+    }
+    let from = LoadedKey {
+        generation: found.highest_generation,
+        record_slot: found.slot,
+        addr: found.highest_addr,
+        key: found.highest_key,
+    };
+    // A boot commit is not a Braid-epoch reseed. The global record reseeds; a
+    // hot record uses the ordinary step from the highest key (§8).
+    let reseed: Option<&mut CheckedEntropy<E>> = None;
+    let hot = advance(medium, hot_id(index), &from, found.plaintext, reseed)?;
+    destroy_below(medium, hot_id(index), hot.generation, hot.addr)
+        .map_err(|error| StepError { error, wrote: true })?;
+    Ok(Some(LoadedSession {
+        hot,
+        cold_slot: parts.cold_slot,
+        cold_generation: parts.cold_generation,
+        cold_key: parts.cold_key,
+    }))
+}
+
+fn cold_opens<M: Medium>(
+    medium: &M,
+    index: usize,
+    slot: RecordSlot,
+    generation: u64,
+    key: &SecretBytes<32>,
+) -> bool {
+    let Some(bytes) = medium.read_record(cold_id(index), slot) else {
+        return false;
+    };
+    match record::open_record(&bytes, key) {
+        Some(opened) => opened.record_id == cold_id(index) && opened.generation == generation,
+        None => false,
+    }
+}
+
+fn scan<M: Medium>(medium: &M, record_id: u16) -> Scan {
+    let mut keys: Vec<(u64, SlotAddr, SecretBytes<32>)> = Vec::new();
+    for (addr, bytes) in medium.key_slots() {
+        let Some(decoded) = decode_slot(&bytes) else {
+            continue;
+        };
+        if decoded.record_id != record_id {
+            continue;
+        }
+        if let Some((_, _, existing)) = keys
+            .iter()
+            .find(|(generation, _, _)| *generation == decoded.generation)
+        {
+            if existing != &decoded.key {
+                return Scan::Conflict;
+            }
+            continue;
+        }
+        keys.push((decoded.generation, addr, decoded.key));
+    }
+    if keys.is_empty() {
+        return Scan::Missing;
+    }
+    keys.sort_by_key(|entry| core::cmp::Reverse(entry.0));
+    let highest_generation = keys[0].0;
+    let highest_addr = keys[0].1;
+    let highest_key = copy_key(&keys[0].2);
+    for (generation, _, key) in &keys {
+        match open_both(medium, record_id, *generation, key) {
+            OpenBoth::Conflict => return Scan::Conflict,
+            OpenBoth::None => continue,
+            OpenBoth::One { slot, plaintext } => {
+                return Scan::Open(Found {
+                    slot,
+                    plaintext,
+                    highest_generation,
+                    highest_addr,
+                    highest_key,
+                });
+            }
+        }
+    }
+    Scan::Missing
+}
+
+enum OpenBoth {
+    None,
+    Conflict,
+    One {
+        slot: RecordSlot,
+        plaintext: Vec<u8>,
+    },
+}
+
+fn open_both<M: Medium>(
+    medium: &M,
+    record_id: u16,
+    generation: u64,
+    key: &SecretBytes<32>,
+) -> OpenBoth {
+    let left = open_slot(medium, record_id, RecordSlot::A, generation, key);
+    let right = open_slot(medium, record_id, RecordSlot::B, generation, key);
+    match (left, right) {
+        (Some(mut left), Some(mut right)) if !same_bytes(&left, &right) => {
+            left.zeroize();
+            right.zeroize();
+            OpenBoth::Conflict
+        }
+        (Some(left), Some(mut right)) => {
+            right.zeroize();
+            OpenBoth::One {
+                slot: RecordSlot::A,
+                plaintext: left,
+            }
+        }
+        (Some(left), None) => OpenBoth::One {
+            slot: RecordSlot::A,
+            plaintext: left,
+        },
+        (None, Some(right)) => OpenBoth::One {
+            slot: RecordSlot::B,
+            plaintext: right,
+        },
+        (None, None) => OpenBoth::None,
+    }
+}
+
+fn open_slot<M: Medium>(
+    medium: &M,
+    record_id: u16,
+    slot: RecordSlot,
+    generation: u64,
+    key: &SecretBytes<32>,
+) -> Option<Vec<u8>> {
+    let bytes = medium.read_record(record_id, slot)?;
+    let opened = record::open_record(&bytes, key)?;
+    if opened.record_id == record_id && opened.generation == generation {
+        Some(opened.plaintext)
+    } else {
+        None
+    }
+}
+
+fn same_bytes(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (a, b) in left.iter().zip(right.iter()) {
+        diff |= a ^ b;
+    }
+    diff == 0
+}
+
+fn destroy_below<M: Medium>(
+    medium: &mut M,
+    record_id: u16,
+    new_generation: u64,
+    keep: SlotAddr,
+) -> Result<(), StoreError> {
+    let slots = medium.key_slots();
+    for (addr, bytes) in slots {
+        if addr == keep || bytes.iter().all(|byte| *byte == 0) {
+            continue;
+        }
+        let destroy = match decode_slot(&bytes) {
+            Some(slot) => slot.record_id == record_id && slot.generation < new_generation,
+            None => u16::from_be_bytes([bytes[0], bytes[1]]) == record_id,
+        };
+        if destroy {
+            medium.destroy_key_slot(addr).map_err(StoreError::Medium)?;
+        }
+    }
+    Ok(())
+}
+
+fn destroy_unlisted<M: Medium>(
+    medium: &mut M,
+    table: &SessionTable,
+) -> Result<Vec<u16>, StoreError> {
+    let mut listed = [false; MAX_SESSIONS];
+    for (index, entry) in table.entries.iter().enumerate() {
+        listed[index] = entry.is_some();
+    }
+    let mut destroyed = Vec::new();
+    let ids = medium.record_ids();
+    for id in ids {
+        if record_listed(id, &listed) {
+            continue;
+        }
+        medium
+            .destroy_record(id, RecordSlot::A)
+            .map_err(StoreError::Medium)?;
+        medium
+            .destroy_record(id, RecordSlot::B)
+            .map_err(StoreError::Medium)?;
+        destroy_record_keys(medium, id)?;
+        destroyed.push(id);
+    }
+    let slots = medium.key_slots();
+    for (addr, bytes) in slots {
+        if bytes.iter().all(|byte| *byte == 0) {
+            continue;
+        }
+        if decode_slot(&bytes).is_none() {
+            medium.destroy_key_slot(addr).map_err(StoreError::Medium)?;
+        }
+    }
+    destroyed.sort_unstable();
+    destroyed.dedup();
+    Ok(destroyed)
+}
+
+fn record_listed(record_id: u16, sessions: &[bool; MAX_SESSIONS]) -> bool {
+    if record_id == GLOBAL_ID {
+        return true;
+    }
+    let index = usize::from(record_id.saturating_sub(1) / 2);
+    index < MAX_SESSIONS
+        && sessions[index]
+        && (hot_id(index) == record_id || cold_id(index) == record_id)
+}

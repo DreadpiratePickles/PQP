@@ -130,8 +130,20 @@ version = "0.0.0"
 dependencies = [
  "cairn-airtime",
  "cairn-chunk",
+ "cairn-core",
  "cairn-primitives",
  "cairn-sim",
+ "cairn-store",
+]
+
+[[package]]
+name = "cairn-core"
+version = "0.0.0"
+dependencies = [
+ "cairn-chunk",
+ "cairn-primitives",
+ "cairn-store",
+ "zeroize",
 ]
 
 [[package]]
@@ -161,6 +173,14 @@ version = "0.0.0"
 dependencies = [
  "cairn-airtime",
  "rand_chacha",
+]
+
+[[package]]
+name = "cairn-store"
+version = "0.0.0"
+dependencies = [
+ "cairn-primitives",
+ "zeroize",
 ]
 
 [[package]]
