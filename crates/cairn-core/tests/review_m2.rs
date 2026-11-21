@@ -188,7 +188,11 @@ fn e3_send_cap_stops_user_frames_at_block_240() {
             }
         }
     }
-    assert_eq!(sent, 240 * 32, "frames sent with no acknowledgement from the peer");
+    assert_eq!(
+        sent,
+        240 * 32,
+        "frames sent with no acknowledgement from the peer"
+    );
     assert!(stopped.is_some());
 }
 
@@ -336,7 +340,10 @@ fn e12_fast_link_empty_frame_is_refused_by_the_writer_too() {
     let record = cairn_core::fast_link_record(b"");
     let split = cairn_core::split_fast_link(&[0, 0]);
     assert!(split.is_err());
-    assert!(record.is_err(), "writer accepts a record the reader refuses");
+    assert!(
+        record.is_err(),
+        "writer accepts a record the reader refuses"
+    );
 }
 
 // -------------------------------------------------------- power loss (R5)
@@ -391,8 +398,9 @@ fn e13b_recv_power_loss_delivers_at_most_once() {
         for k in 0..10u64 {
             for torn in [false, true] {
                 let (mut rng, mut si, mut i, mut sr, mut r) = pair();
-                let frames: Vec<Vec<u8>> =
-                    (0..41u8).map(|n| send(&mut i, &mut si, &[n]).unwrap()).collect();
+                let frames: Vec<Vec<u8>> = (0..41u8)
+                    .map(|n| send(&mut i, &mut si, &[n]).unwrap())
+                    .collect();
                 let n = sr.medium().mutations();
                 sr.medium_mut().fail_at(n + k, torn);
                 let mut delivered = 0;
@@ -410,7 +418,10 @@ fn e13b_recv_power_loss_delivers_at_most_once() {
                         delivered += 1;
                     }
                 }
-                assert!(delivered <= 1, "which {which} k {k} torn {torn}: {delivered}");
+                assert!(
+                    delivered <= 1,
+                    "which {which} k {k} torn {torn}: {delivered}"
+                );
             }
         }
     }
@@ -435,9 +446,20 @@ fn e4_corrupted_copy_keeps_the_entry_and_hashes_nothing() {
     short.truncate(20);
     assert_eq!(recv(&mut r, &mut sr, &short), Ok(None));
     assert_eq!(recv(&mut r, &mut sr, &[]), Ok(None));
-    assert_eq!(r.expands(), before, "an unauthenticated frame caused hashing");
-    assert_eq!(sr.medium().mutations(), mutations, "a rejected frame wrote to the store");
-    assert_eq!(recv(&mut r, &mut sr, &frame).unwrap(), Some(b"real".to_vec()));
+    assert_eq!(
+        r.expands(),
+        before,
+        "an unauthenticated frame caused hashing"
+    );
+    assert_eq!(
+        sr.medium().mutations(),
+        mutations,
+        "a rejected frame wrote to the store"
+    );
+    assert_eq!(
+        recv(&mut r, &mut sr, &frame).unwrap(),
+        Some(b"real".to_vec())
+    );
 }
 
 /// §7.1: a DATA body may be as long as the carrier's largest frame minus 21, and no longer.
@@ -485,7 +507,11 @@ fn e17_boot_resumes_at_the_leased_block() {
     let mut si = reboot(si, &mut rng);
     let mut i = Session::reload(&si, 0, MESHTASTIC).unwrap();
     let frame = send(&mut i, &mut si, b"b").unwrap();
-    assert_eq!(&frame[1..5], &spec_entry(1, 0)[44..48], "first frame after boot is entry (1,0)");
+    assert_eq!(
+        &frame[1..5],
+        &spec_entry(1, 0)[44..48],
+        "first frame after boot is entry (1,0)"
+    );
 }
 
 /// §7.2: the counter maximum is 2^24 - 1, block index j < 2^19 (M-10).
