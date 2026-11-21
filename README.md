@@ -43,7 +43,7 @@ What they found wrong, in short: state that the specification says is stored was
 
 Where the code is: Phase 0 and Phase 1 plan Tasks 1 to 8 are on `main`. The five Phase 1 units are a stack of [open pull requests](https://github.com/DreadpiratePickles/PQP/pulls) on the branches `cursor/phase1-store-a4a5`, `cursor/phase1-message-chain-a4a5`, `cursor/phase1-resync-a4a5`, `cursor/phase1-ratchet-a4a5` and `cursor/phase1-braid-a4a5`.
 
-Continuous integration: [verify.yml](.github/workflows/verify.yml) runs `make verify` and the secret scan on every pull request and on pushes to `main`. On 2026-11-21 it ran on the nine open pull requests and every run ended in failure. It has not run on `main`, which does not contain the workflow file yet, so the badge above has no passing run behind it.
+Continuous integration: [verify.yml](.github/workflows/verify.yml) runs `make verify` and the secret scan on every pull request and on pushes to `main`. On 2026-11-21 it ran for the first time, on the nine open pull requests, and every run ended in failure for one cause: `make verify` passed, and the secret scan then failed because the workflow checked out a shallow copy, which made four recorded false positives appear under a commit id the ignore file cannot list. The checkout is corrected on the working branch (pull request 10); the nine older branches keep the fault. The workflow has not run on `main`, which does not contain the workflow file yet, so the badge above has no passing run behind it.
 
 ## What makes the design different
 
@@ -118,7 +118,7 @@ make model              # ProVerif against model/expected.json; about 17 minutes
 make model-phase1       # the absorb-queue model; about 7 minutes
 ```
 
-On 2026-11-21, on the branch that carries this page, every line of `make verify` exited 0 when run one at a time (with `cargo deny` in offline mode), and so did `cargo test --workspace --locked`, `make conformance-done` and `make push-check`. `make model-phase1` exited 0 the same day. The last recorded full `make model` run matched its expected file on 2026-11-20. The continuous integration runs of the same day failed, as the Status section says; the reason has not been established. A passing gate does not contradict the FAIL verdicts above: the reviews found defects that the existing tests do not catch.
+On 2026-11-21, on the branch that carries this page, every line of `make verify` exited 0 when run one at a time (with `cargo deny` in offline mode), and so did `cargo test --workspace --locked`, `make conformance-done` and `make push-check`. `make model-phase1` exited 0 the same day. `make model` exited 0 on 2026-11-21 as well. The continuous integration runs of the same day failed at the secret-scan step for the reason the Status section gives. A passing gate does not contradict the FAIL verdicts above: the reviews found defects that the existing tests do not catch.
 
 `make conformance` runs every milestone's conformance tests. They stay out of `make verify` on purpose, and only the store and message-chain milestones have any ([conformance/README.md](conformance/README.md)).
 

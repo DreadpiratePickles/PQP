@@ -61,7 +61,7 @@ Not started: pairing (certificates and the handshake), the node, test vectors, t
 
 ## Continuous integration
 
-`.github/workflows/verify.yml` runs `make verify` and `make push-check` on every pull request and on pushes to `main`. On 2026-11-21, after the repository became public, it ran on the nine open pull requests and every run ended in failure. The cause is not recorded here yet. The workflow file is not on `main`, so no run has been made there.
+`.github/workflows/verify.yml` runs `make verify` and `make push-check` on every pull request and on pushes to `main`. On 2026-11-21, after the repository became public, it ran on the nine open pull requests and every run ended in failure. The cause: `make verify` passed, and `make push-check` then failed because the checkout was shallow, so the four recorded false positives appeared under a commit id that `.gitleaksignore` cannot list. The working branch (pull request 10) checks out the full history. The workflow file is not on `main`, so no run has been made there.
 
 Run locally on 2026-11-21 on the working branch: every line of `make verify` exit 0 (run one at a time, `cargo deny` in offline mode), `make conformance-done` exit 0, `make push-check` exit 0, `make model-phase1` exit 0 with every query matching its expected value.
 
