@@ -337,3 +337,124 @@ fn f11_a_failed_global_boot_commit_fails_the_boot() {
         assert_eq!(store.load_session(0).unwrap().0, b"a1", "{fault:?}");
     }
 }
+
+// ---------------------------------------------------------------- M1-F13
+
+/// P-15, the clean case: the global commit of a create is refused before it
+/// writes. The new session's key and all its record slots are destroyed at
+/// once, the store is not poisoned, and the session does not exist after a
+/// reboot either.
+#[test]
+fn f13_a_refused_create_leaves_nothing_and_does_not_poison() {
+    let mut rng = entropy(8);
+    let mut store = Store::format_keeping(MemMedium::new(2, 1), &mut rng).unwrap();
+    assert_eq!(
+        store.create_session(0, fp(1), SessionStatus::Pending, b"h", b"c", &mut rng),
+        Err(StoreError::Medium(MediumError::NoErasedLocation))
+    );
+    assert_eq!(store.poisoned(), None);
+    assert!(store.table().entries[0].is_none());
+    assert_eq!(store.medium().record_ids(), vec![0]);
+    assert!(valid_slots(store.medium(), 1).is_empty());
+    let (store, report) = boot_mem(store.into_medium());
+    assert!(store.table().entries[0].is_none());
+    assert!(report.destroyed_unlisted.is_empty(), "{report:?}");
+}
+
+fn boot_mem(medium: MemMedium) -> (Store<MemMedium>, cairn_store::BootReport) {
+    // A two-slot ring cannot take a boot commit while a stale slot is in the
+    // other sector; these tests only need the ring that create left.
+    boot(medium.reboot(), 90)
+}
+
+/// P-15, the other case: the medium fails on the last step of the create's
+/// global commit, after the record that lists the session is durable. The
+/// caller is told the create failed and the store is poisoned: every later
+/// mutating call returns the same error and writes nothing. The documented
+/// rule is that the caller reboots and takes the table as the truth. There
+/// the session is listed and loads, and deleting it leaves no key.
+#[test]
+fn f13_after_a_poisoning_create_the_caller_reboots_and_reconciles() {
+    let mut rng = entropy(2);
+    let mut store = two_sessions();
+    store.medium_mut().fault = Some(Fault::KeyDestroy(0));
+    let failed = store.create_session(5, fp(5), SessionStatus::Pending, b"h5", b"c5", &mut rng);
+    assert_eq!(failed, Err(StoreError::Medium(MediumError::Io)));
+    assert_eq!(store.poisoned(), Some(StoreError::Medium(MediumError::Io)));
+    assert!(store.table().entries[5].is_none());
+
+    let before = store.medium().inner.mutations();
+    let table = store.table().clone();
+    let io = Err(StoreError::Medium(MediumError::Io));
+    assert_eq!(store.commit_session::<SeqEntropy>(0, b"x", None, None), io);
+    assert_eq!(
+        store.commit_session(1, b"x", Some(b"y"), Some(&mut rng)),
+        io
+    );
+    assert_eq!(
+        store.create_session(6, fp(6), SessionStatus::Pending, b"h", b"c", &mut rng),
+        io
+    );
+    assert_eq!(store.delete_session(0, &mut rng), io);
+    assert_eq!(store.commit_table(&table, &mut rng), io);
+    assert_eq!(store.medium().inner.mutations(), before);
+
+    let (mut store, report) = boot(store.into_medium(), 100);
+    assert_eq!(store.poisoned(), None);
+    assert!(report.lost_sessions.is_empty());
+    assert_eq!(
+        store.table().entries[5],
+        Some((fp(5), SessionStatus::Pending))
+    );
+    assert_eq!(
+        store.load_session(5).unwrap(),
+        (b"h5".to_vec(), b"c5".to_vec())
+    );
+    // Pairing failed (P-15), so the caller removes the session it finds.
+    let key = *valid_slots(store.medium(), 11)[0].key.expose();
+    store.delete_session(5, &mut rng).unwrap();
+    assert!(store
+        .medium()
+        .inner
+        .dump()
+        .windows(32)
+        .all(|window| window != key));
+    let (store, _) = boot(store.into_medium(), 101);
+    assert!(store.table().entries[5].is_none());
+    assert_eq!(store.medium().inner.record_ids(), vec![0, 1, 2, 3, 4]);
+}
+
+/// P-15 when the medium fails before the global record lists the session:
+/// whatever was written of the new session is destroyed at once, records
+/// included, even though the store is poisoned.
+#[test]
+fn f13_a_create_that_fails_before_it_is_listed_destroys_its_parts() {
+    // Key writes of a create: the hot key, then the global key. Record
+    // writes: cold, hot, global.
+    for fault in [
+        Fault::RecordWrite(0),
+        Fault::RecordWrite(1),
+        Fault::KeyWrite(1),
+        Fault::RecordWrite(2),
+    ] {
+        let mut rng = entropy(3);
+        let mut store = two_sessions();
+        store.medium_mut().fault = Some(fault);
+        assert_eq!(
+            store.create_session(5, fp(5), SessionStatus::Pending, b"h5", b"c5", &mut rng),
+            Err(StoreError::Medium(MediumError::Io)),
+            "{fault:?}"
+        );
+        assert!(store.poisoned().is_some(), "{fault:?}");
+        assert!(valid_slots(store.medium(), 11).is_empty(), "{fault:?}");
+        assert_eq!(
+            store.medium().inner.record_ids(),
+            vec![0, 1, 2, 3, 4],
+            "{fault:?}"
+        );
+        let (store, report) = boot(store.into_medium(), 110);
+        assert!(store.table().entries[5].is_none(), "{fault:?}");
+        assert!(report.destroyed_unlisted.is_empty(), "{fault:?} {report:?}");
+        assert_eq!(store.load_session(0).unwrap().0, b"a1", "{fault:?}");
+    }
+}

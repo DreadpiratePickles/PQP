@@ -110,6 +110,24 @@ impl<M: Medium> Store<M> {
         &self.table
     }
 
+    /// `Some` once a call has failed after the medium may have changed (a
+    /// power loss, an `Io` error, or any error after the first program of a
+    /// commit). From then on every mutating call returns that error and writes
+    /// nothing, because a retry would seal the same generation again.
+    ///
+    /// The failed call's outcome is then not known from its error alone. A
+    /// commit, create or delete that failed this way may or may not be durable
+    /// (M1-F13: a create can fail on its last step after the global record
+    /// already lists the session). The caller must reboot, call
+    /// [`Store::boot`], and take [`Store::table`] and [`Store::load_session`]
+    /// of the new store as the truth: for P-15, delete a session it finds
+    /// there and did not confirm. `None` after a failed call means the call
+    /// was refused and nothing of it remains.
+    #[must_use]
+    pub fn poisoned(&self) -> Option<StoreError> {
+        self.poison
+    }
+
     /// The medium, including after a poisoned commit. Reads do not clear a fault.
     #[must_use]
     pub fn medium(&self) -> &M {
