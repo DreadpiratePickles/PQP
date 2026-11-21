@@ -45,8 +45,9 @@ struct Found {
 
 enum Scan {
     Missing,
-    /// Two valid keys of one generation differ, or both record slots open to
-    /// different plaintexts. Treated as not loadable.
+    /// Both record slots of one generation open to different plaintexts, or two
+    /// different keys of one generation each open a record, or the highest
+    /// generation has several keys and the record that opens is older. Not loadable.
     Conflict,
     Open(Found),
 }
@@ -320,6 +321,9 @@ fn cold_opens<M: Medium>(
 }
 
 fn scan<M: Medium>(medium: &M, record_id: u16) -> Scan {
+    // Every valid slot of the record is a candidate (§8 boot step 1). Two slots
+    // of one generation with the same key are one candidate; with different
+    // keys they are two, and the one whose record opens is the key.
     let mut keys: Vec<(u64, SlotAddr, SecretBytes<32>)> = Vec::new();
     for (addr, bytes) in medium.key_slots() {
         let Some(decoded) = decode_slot(&bytes) else {
@@ -328,13 +332,10 @@ fn scan<M: Medium>(medium: &M, record_id: u16) -> Scan {
         if decoded.record_id != record_id {
             continue;
         }
-        if let Some((_, _, existing)) = keys
+        if keys
             .iter()
-            .find(|(generation, _, _)| *generation == decoded.generation)
+            .any(|(generation, _, key)| *generation == decoded.generation && key == &decoded.key)
         {
-            if existing != &decoded.key {
-                return Scan::Conflict;
-            }
             continue;
         }
         keys.push((decoded.generation, addr, decoded.key));
@@ -344,24 +345,62 @@ fn scan<M: Medium>(medium: &M, record_id: u16) -> Scan {
     }
     keys.sort_by_key(|entry| core::cmp::Reverse(entry.0));
     let highest_generation = keys[0].0;
-    let highest_addr = keys[0].1;
-    let highest_key = copy_key(&keys[0].2);
-    for (generation, _, key) in &keys {
+    let at_highest = keys
+        .iter()
+        .filter(|entry| entry.0 == highest_generation)
+        .count();
+    // (candidate index, record slot, plaintext) of the generation that loads.
+    let mut loaded: Option<(usize, RecordSlot, Vec<u8>)> = None;
+    for (position, (generation, _, key)) in keys.iter().enumerate() {
+        if let Some((winner, _, _)) = &loaded {
+            if keys[*winner].0 != *generation {
+                break;
+            }
+        }
         match open_both(medium, record_id, *generation, key) {
-            OpenBoth::Conflict => return Scan::Conflict,
-            OpenBoth::None => continue,
-            OpenBoth::One { slot, plaintext } => {
-                return Scan::Open(Found {
-                    slot,
-                    plaintext,
-                    highest_generation,
-                    highest_addr,
-                    highest_key,
-                });
+            OpenBoth::None => {}
+            OpenBoth::One {
+                slot,
+                mut plaintext,
+            } => {
+                if let Some((_, _, mut earlier)) = loaded.take() {
+                    // Two different keys of one generation each open a record.
+                    earlier.zeroize();
+                    plaintext.zeroize();
+                    return Scan::Conflict;
+                }
+                loaded = Some((position, slot, plaintext));
+            }
+            OpenBoth::Conflict => {
+                if let Some((_, _, mut earlier)) = loaded.take() {
+                    earlier.zeroize();
+                }
+                return Scan::Conflict;
             }
         }
     }
-    Scan::Missing
+    let Some((winner, slot, mut plaintext)) = loaded else {
+        return Scan::Missing;
+    };
+    // wk_H, from which the boot commit derives wk_(H+1). With one key at H it
+    // is that key. With several it is the one that opened the record; if the
+    // record that opened is older than H, nothing says which key at H belongs
+    // to this record's ratchet, and the record is not loadable.
+    let highest = if at_highest == 1 {
+        0
+    } else if keys[winner].0 == highest_generation {
+        winner
+    } else {
+        plaintext.zeroize();
+        return Scan::Conflict;
+    };
+    Scan::Open(Found {
+        slot,
+        plaintext,
+        highest_generation,
+        highest_addr: keys[highest].1,
+        highest_key: copy_key(&keys[highest].2),
+    })
 }
 
 enum OpenBoth {
