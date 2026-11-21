@@ -333,6 +333,15 @@ impl<M: Medium> Store<M> {
         }
         let key = keyring::draw32(rng)?;
         let cold_key = keyring::derive_cold(&key)?;
+        // wk_0 is fresh (§8 key ratchet). A key slot or record slot left under
+        // these record ids belongs to an earlier session at this index: it is
+        // destroyed first, so no boot can take it for this session's key.
+        if let Err(error) = erase_session_material(&mut self.medium, index) {
+            return Err(self.poison_from(StepError {
+                error,
+                wrote: false,
+            }));
+        }
         let addr = match program_key(&mut self.medium, hot_id(index), 0, &key, None) {
             Ok(addr) => addr,
             Err(step) => return Err(self.fail_create(index, step)),
@@ -618,26 +627,26 @@ fn destroy_addr<M: Medium>(medium: &mut M, addr: SlotAddr) -> Result<(), StepErr
     }
 }
 
-/// Destroy every key slot that claims `record_id`, then both of its record slots
-/// and both of the paired cold record when `record_id` is a hot id. Used for
-/// P-15 cleanup. A blank (all-zero) slot is already destroyed and is skipped.
+/// Destroy every key slot that claims the session's hot or cold record id,
+/// then the record slots of both that are still programmed. Keys go first, so
+/// a power loss in between leaves ciphertext without a key. Used before a
+/// create, for P-15 cleanup and for a lost session. A blank (all-zero) key
+/// slot is already destroyed and is skipped; an absent record slot is skipped.
 pub(crate) fn erase_session_material<M: Medium>(
     medium: &mut M,
     index: usize,
 ) -> Result<(), StoreError> {
     destroy_record_keys(medium, hot_id(index))?;
-    medium
-        .destroy_record(hot_id(index), RecordSlot::A)
-        .map_err(StoreError::Medium)?;
-    medium
-        .destroy_record(hot_id(index), RecordSlot::B)
-        .map_err(StoreError::Medium)?;
-    medium
-        .destroy_record(cold_id(index), RecordSlot::A)
-        .map_err(StoreError::Medium)?;
-    medium
-        .destroy_record(cold_id(index), RecordSlot::B)
-        .map_err(StoreError::Medium)?;
+    destroy_record_keys(medium, cold_id(index))?;
+    for id in [hot_id(index), cold_id(index)] {
+        for slot in [RecordSlot::A, RecordSlot::B] {
+            if medium.read_record(id, slot).is_some() {
+                medium
+                    .destroy_record(id, slot)
+                    .map_err(StoreError::Medium)?;
+            }
+        }
+    }
     Ok(())
 }
 

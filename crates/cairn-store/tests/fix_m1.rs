@@ -199,3 +199,100 @@ fn f1_unlisted_keys_are_destroyed_before_unlisted_records() {
         .expect("a record destroy");
     assert!(last_key < first_record, "{last_key} {first_record}");
 }
+
+// ---------------------------------------------------------------- M1-F3, M1-F2
+
+/// §8 key ratchet: `wk_0` is 32 fresh bytes drawn when the record is created.
+/// A key slot left under the new session's record id (by an earlier session at
+/// that index, or planted) is destroyed before generation 0 is programmed, so
+/// the next boot cannot root the new session's ratchet on it.
+#[test]
+fn f3_create_clears_stale_keys_and_records_of_its_record_ids() {
+    let mut rng = entropy(6);
+    let mut store = fresh();
+    let stale = SecretBytes::new([0x5e; 32]);
+    let medium = store.medium_mut();
+    medium
+        .write_key_slot(&encode_slot(1, 5, &stale), None)
+        .unwrap();
+    medium.write_record(1, RecordSlot::B, b"old-hot").unwrap();
+    medium.write_record(2, RecordSlot::B, b"old-cold").unwrap();
+    store
+        .create_session(0, fp(9), SessionStatus::Paired, b"new-h", b"new-c", &mut rng)
+        .unwrap();
+    assert!(!in_dump(store.medium(), stale.expose()));
+    assert!(store.medium().read_record(1, RecordSlot::B).is_none());
+    assert!(store.medium().read_record(2, RecordSlot::B).is_none());
+    let wk0 = SecretBytes::new(*valid_slots(store.medium(), 1)[0].key.expose());
+    store
+        .commit_session::<SeqEntropy>(0, b"new-1", None, None)
+        .unwrap();
+    store
+        .commit_session::<SeqEntropy>(0, b"new-2", None, None)
+        .unwrap();
+    let (store, report) = boot(store.into_medium(), 500);
+    assert!(report.lost_sessions.is_empty(), "{report:?}");
+    assert_eq!(store.load_session(0).unwrap().0, b"new-2");
+    let now = valid_slots(store.medium(), 1);
+    assert_eq!(now.len(), 1);
+    // Generations 0, 1 and 2 by the session, 3 by the boot commit: the chain
+    // starts at this session's own wk_0 and nowhere else.
+    assert_eq!(now[0].generation, 3);
+    let wk1 = SecretBytes::new(expand_next(&wk0));
+    let wk2 = SecretBytes::new(expand_next(&wk1));
+    assert_eq!(now[0].key.expose(), &expand_next(&wk2));
+    assert_ne!(now[0].key.expose(), &expand_next(&stale));
+}
+
+/// §8 boot step 1: load the highest generation whose record opens under its
+/// own valid slot. A second valid slot of the same generation with another key
+/// does not make the session lost; the slot that opens the record is the key.
+#[test]
+fn f2_a_foreign_key_of_the_same_generation_does_not_lose_the_session() {
+    let mut rng = entropy(7);
+    let mut store = fresh();
+    store
+        .create_session(0, fp(1), SessionStatus::Paired, b"h", b"c", &mut rng)
+        .unwrap();
+    let own = SecretBytes::new(*valid_slots(store.medium(), 1)[0].key.expose());
+    let foreign = SecretBytes::new([0x4f; 32]);
+    store
+        .medium_mut()
+        .write_key_slot(&encode_slot(1, 0, &foreign), None)
+        .unwrap();
+    let (store, report) = boot(store.into_medium(), 600);
+    assert!(report.lost_sessions.is_empty(), "{report:?}");
+    assert_eq!(
+        store.load_session(0).unwrap(),
+        (b"h".to_vec(), b"c".to_vec())
+    );
+    let now = valid_slots(store.medium(), 1);
+    assert_eq!(now.len(), 1);
+    assert_eq!(now[0].generation, 1);
+    assert_eq!(now[0].key.expose(), &expand_next(&own));
+    assert!(!in_dump(store.medium(), foreign.expose()));
+    assert!(!in_dump(store.medium(), own.expose()));
+}
+
+/// The reviewer's E1 sequence end to end: a create interrupted after its key
+/// slot, a boot, a second create at the same index, a boot. The session loads.
+#[test]
+fn f2_recreate_after_an_interrupted_create_survives_the_next_boot() {
+    let mut rng = entropy(2);
+    let mut store = fresh();
+    let n = store.medium().mutations();
+    store.medium_mut().fail_at(n + 1, false);
+    assert!(store
+        .create_session(0, fp(1), SessionStatus::Paired, b"h", b"c", &mut rng)
+        .is_err());
+    let (mut store, _) = boot(store.into_medium(), 100);
+    store
+        .create_session(0, fp(1), SessionStatus::Paired, b"h", b"c", &mut rng)
+        .unwrap();
+    let (store, report) = boot(store.into_medium(), 101);
+    assert!(report.lost_sessions.is_empty(), "{report:?}");
+    assert_eq!(
+        store.load_session(0).unwrap(),
+        (b"h".to_vec(), b"c".to_vec())
+    );
+}
