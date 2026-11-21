@@ -379,3 +379,10 @@ Decided by the controlling session under the owner's delegation of open choices 
 - R7-11 costs 33 bytes of message capacity on every carrier to keep the §9.2 table unchanged; reversible without a wire change.
 
 **How to reverse.** Per ruling, as its "Reversal" line says. To reverse the adoption as a whole, delete this section and return the affected milestone to its specification question.
+
+## 2026-11-21: Rulings R7-38 and R7-39 (store), by the controller, not reviewed
+
+The review of the store's conformance tests (`stages/03_verify/output/m1_rulings_oracle_review.md`) found two places where an adopted ruling meets the frozen specification. Both are settled here so that the tests and the store agree; neither has had an independent review yet, and the owner may reverse either.
+
+- **R7-38.** At boot, a session whose boot commit fails is stopped for this boot only and reported as unavailable; the store continues for the other sessions. Specification line 1071 (S-04) says "for that session", and the frozen specification outranks ruling R7-23 (b). After boot, in normal operation, R7-23 (b) holds as written: a commit that fails after writing has begun makes the store unusable until reboot. Cost if wrong: a medium that failed one write keeps being used for other records during that boot. Reversal: stop the whole store on any failed write at boot, which makes one bad sector a node-wide outage until the next boot.
+- **R7-39.** The cleanup the specification requires after a failed create (line 685, P-15) is allowed after the failed write: it consists of destroys only and writes nothing under a generation key, so the reason for R7-23 (b) (no second write under one generation key) does not apply. If the cleanup itself fails, the store is stopped until reboot. Reversal: skip the cleanup and leave it to the next boot's step 3.
