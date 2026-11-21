@@ -11,8 +11,9 @@ of them (requirement R6). `no_std` with `alloc`, no `unsafe`.
 object emits at most 255 chunks. The payload length is not in the header: the
 receiver takes it from the first chunk and rejects a later chunk of another
 length as `InconsistentHeader`. The last data chunk is zero-padded and
-`object_len` truncates the rebuilt object. Chunks are not authenticated here;
-Phase 1 wraps each one in an encrypted frame.
+`object_len` truncates the rebuilt object. Chunks are not authenticated here.
+The specification (§11) carries each one inside an encrypted frame; that path through
+the `cairn-core` session is not built yet.
 
 Limits: payload 32 to 249 bytes per chunk, `k <= 64`, object at most 16,384
 bytes. The reassembler enforces the same payload range on receive (`BadHeader`).
