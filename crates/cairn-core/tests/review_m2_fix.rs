@@ -1,3 +1,6 @@
+// Lint attributes only: this file is the verifier's test file, kept as written
+// (stages/03_verify/output/experiments/m2_fix_review_tests.rs). No assertion is changed.
+#![allow(clippy::needless_range_loop, clippy::manual_is_multiple_of)]
 //! Independent verifier's tests for the M2 fix round (branch
 //! `fix/m2-message-chain`, tip 858d37a). Not committed. Each test asserts what
 //! the specification requires; a failing test is a finding in
