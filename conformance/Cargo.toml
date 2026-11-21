@@ -18,3 +18,7 @@ cairn-primitives = { path = "../crates/cairn-primitives" }
 cairn-sim = { path = "../crates/cairn-sim" }
 cairn-store = { path = "../crates/cairn-store" }
 cairn-core = { path = "../crates/cairn-core" }
+
+[dev-dependencies]
+# The M1 tests use the in-memory medium, `cairn_store::mem` (feature `test-util`).
+cairn-store = { path = "../crates/cairn-store", features = ["test-util"] }

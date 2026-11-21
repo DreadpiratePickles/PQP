@@ -11,13 +11,10 @@ workspace = true
 [features]
 # `test-util` compiles `cairn_store::mem`: the in-memory medium and its
 # operation log, which keeps every byte that was programmed, wrapping keys
-# included. It is a test instrument and must not be in a firmware image.
-#
-# It is on by default only because the packages that use it in their tests
-# (`cairn-core`, `conformance`, `fuzz`) depend on this crate without naming a
-# feature, and their manifests were outside the change that added it (M1-F12).
-# A production build depends on this crate with `default-features = false`.
-default = ["test-util"]
+# included. It is a test instrument and must not be in a firmware image, so it
+# is off by default (M1-F12). The packages whose tests use it name it on a
+# dev-dependency (`cairn-core`, `conformance`).
+default = []
 test-util = []
 
 [dependencies]
