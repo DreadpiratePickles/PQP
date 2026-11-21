@@ -3,7 +3,16 @@
 Conformance tests for the frozen wire specification (`docs/spec/cairn-wire-v0.3.md`).
 This package is outside the repository's cargo workspace, because a milestone's
 tests fail until that milestone is built and must not break `cargo test --workspace`.
-It has its own `Cargo.lock`, and path dependencies on the four workspace crates.
+It has its own `Cargo.lock`, and path dependencies on the six workspace crates.
+
+Today there are tests for two milestones only: `tests/m1.rs` (state store) and
+`tests/m2.rs` (message chain). Resync, the ratchet and the Braid have none yet.
+Both existing files were written by the same session as the code they test, and
+the 2026-11-21 reviews found that they constrain it weakly: 14 of 25 deliberate
+mutations of the store pass `m1`, and four `m1` tests pass under a mutation of
+the property they are named for (`stages/03_verify/output/m1_store_review.md`,
+`m2_message_chain_review.md`). A passing run here is therefore weak evidence
+until those tests are replaced.
 
 ## Constants come from the specification
 
