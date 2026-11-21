@@ -8,10 +8,9 @@
       "spec": "R7-22 (ii); §8 Boot step 1",
       "spec_line": 678,
       "deps": [],
-      "status": "blocked",
+      "status": "pending",
       "iterations": 0,
-      "kept_commit": null,
-      "blocked_reason": "needs API: Medium::key_slots, record_ids and read_record returning Result, and MemMedium::fail_reads (stages/02_build/loop/m1_rulings/API.md); the test target m1_rulings_reads is compiled out until the store implements it"
+      "kept_commit": null
     },
     {
       "id": "m1-key-ring-read-error-stops-node-destroys-nothing",
@@ -19,10 +18,9 @@
       "spec": "R7-22 (ii); §8 Boot step 2",
       "spec_line": 679,
       "deps": [],
-      "status": "blocked",
+      "status": "pending",
       "iterations": 0,
-      "kept_commit": null,
-      "blocked_reason": "needs API: Medium::key_slots, record_ids and read_record returning Result, and MemMedium::fail_reads (stages/02_build/loop/m1_rulings/API.md); the test target m1_rulings_reads is compiled out until the store implements it"
+      "kept_commit": null
     },
     {
       "id": "m1-unreadable-slot-is-not-invalid",
@@ -30,10 +28,9 @@
       "spec": "R7-22 (ii); §8 Frame: wrap key slot, check",
       "spec_line": 650,
       "deps": [],
-      "status": "blocked",
+      "status": "pending",
       "iterations": 0,
-      "kept_commit": null,
-      "blocked_reason": "needs API: Medium::key_slots, record_ids and read_record returning Result, and MemMedium::fail_reads (stages/02_build/loop/m1_rulings/API.md); the test target m1_rulings_reads is compiled out until the store implements it"
+      "kept_commit": null
     },
     {
       "id": "m1-read-error-blocks-format-recovery",
@@ -41,10 +38,9 @@
       "spec": "R7-21 (every read succeeded) with R7-22 (ii)",
       "spec_line": 678,
       "deps": [],
-      "status": "blocked",
+      "status": "pending",
       "iterations": 0,
-      "kept_commit": null,
-      "blocked_reason": "needs API: Medium::key_slots, record_ids and read_record returning Result, and MemMedium::fail_reads (stages/02_build/loop/m1_rulings/API.md); the test target m1_rulings_reads is compiled out until the store implements it"
+      "kept_commit": null
     }
   ]
 }

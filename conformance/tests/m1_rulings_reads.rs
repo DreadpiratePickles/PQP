@@ -2,7 +2,6 @@
 // FALLIBLE-READS SWITCH. The next line compiles this whole target out. Delete
 // it in the same change that makes the store's `Medium` reads return
 // `Result` (stages/02_build/loop/m1_rulings/API.md).
-#![cfg(any())]
 // ---------------------------------------------------------------------------
 #![forbid(unsafe_code)]
 //! Conformance units of R7-22 (ii) and of R7-21's "every read succeeded":
