@@ -280,6 +280,12 @@ impl Session {
         if proposal && body.len() + FRAME_OVERHEAD + 33 > self.profile.max_frame {
             return Err(CoreError::BodyTooLong);
         }
+        // §7.3 step 1, M-10: the counter limit and the send cap of §7.6 are
+        // checked before anything changes, in RAM or in the store.
+        let (block, _, enters) = self.send.next_position()?;
+        if enters && !self.control.may_enter(block, false) {
+            return Err(CoreError::Capped);
+        }
         let mut plain_rk: Option<([u8; 32], bool)> = None;
         if self.ratchet.is_some() {
             let mut ratchet = self.ratchet.take().unwrap();
