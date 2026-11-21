@@ -4,15 +4,19 @@
 //! chains themselves do not touch the store.
 
 use alloc::vec::Vec;
+use cairn_primitives::hash::sha256;
 use cairn_primitives::{hkdf_expand_sha256, CheckedEntropy, Entropy, SecretBytes};
 use cairn_store::{Medium, SessionStatus, Store};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::audit::{Audit, AuditEvent};
-use crate::chain::{RecvChain, SendChain, MAX_BLOCK};
+use crate::chain::{counter_at, RecvChain, SendChain, MAX_BLOCK};
 use crate::codec::{self, decode_hot};
 use crate::error::{CoreError, FailureId};
-use crate::frame::{open_frame, seal_frame, source_fits, Entry, Plain, FRAME_OVERHEAD};
+use crate::frame::{
+    open_counted, seal_frame, seal_with, source_fits, Entry, FrameType, Plain, FRAME_OVERHEAD,
+    MAX_CANDIDATES,
+};
 use crate::labels::{
     LABEL_CHAIN_I2R, LABEL_CHAIN_R2I, LABEL_RATCHET_ROOT, LABEL_RESYNC_I2R, LABEL_RESYNC_R2I,
 };
@@ -22,6 +26,8 @@ use crate::resync::{self, ReplyLimiter, ResyncRule, ResyncSend, ResyncWindow};
 use crate::skipped::Skipped;
 use crate::{Dir, Fingerprint, Role};
 
+mod receive;
+
 pub struct SessionSeed {
     pub role: Role,
     pub s0: SecretBytes<32>,
@@ -30,7 +36,18 @@ pub struct SessionSeed {
     pub fp_r: Fingerprint,
 }
 
+/// The per-contact counters §13 calls "count": shown in diagnostics, kept in
+/// RAM only, and never part of a decision.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Diagnostics {
+    /// M-04: frames whose tag matched a held entry and which no candidate opened.
+    pub aead_failures: u32,
+    /// M-06: authentic frames whose plaintext was invalid for their type.
+    pub invalid_plaintexts: u32,
+}
+
 pub struct Session {
+    diagnostics: Diagnostics,
     role: Role,
     profile: Profile,
     index: u8,
@@ -67,17 +84,18 @@ impl Session {
             Role::I => (
                 keys.ck_i2r,
                 keys.ck_r2i,
-                SecretBytes::new(*keys.rsk_i2r.expose()),
-                SecretBytes::new(*keys.rsk_r2i.expose()),
+                copy_secret(&keys.rsk_i2r),
+                copy_secret(&keys.rsk_r2i),
             ),
             Role::R => (
                 keys.ck_r2i,
                 keys.ck_i2r,
-                SecretBytes::new(*keys.rsk_r2i.expose()),
-                SecretBytes::new(*keys.rsk_i2r.expose()),
+                copy_secret(&keys.rsk_r2i),
+                copy_secret(&keys.rsk_i2r),
             ),
         };
         let session = Self {
+            diagnostics: Diagnostics::default(),
             role: seed.role,
             profile,
             index,
@@ -106,7 +124,7 @@ impl Session {
             &keys.rk,
             &keys.rsk_i2r,
             &keys.rsk_r2i,
-        );
+        )?;
         store
             .create_session(index, peer, SessionStatus::Paired, &hot, &cold, rng)
             .map_err(CoreError::Store)?;
@@ -118,7 +136,9 @@ impl Session {
         index: u8,
         profile: Profile,
     ) -> Result<Self, CoreError> {
+        // Both plaintexts hold keys: they are wiped when this function returns.
         let (hot, cold) = store.load_session(index).map_err(CoreError::Store)?;
+        let (hot, cold) = (Zeroizing::new(hot), Zeroizing::new(cold));
         let cold = codec::decode_cold(&cold)?;
         let mut parts = decode_hot(&hot)?;
         while parts.send.position().1 < parts.send.send_lease() {
@@ -129,19 +149,14 @@ impl Session {
             Role::R => cold.fp_i,
         };
         let (send_rsk, recv_rsk) = match cold.role {
-            Role::I => (
-                SecretBytes::new(*cold.rsk_i2r.expose()),
-                SecretBytes::new(*cold.rsk_r2i.expose()),
-            ),
-            Role::R => (
-                SecretBytes::new(*cold.rsk_r2i.expose()),
-                SecretBytes::new(*cold.rsk_i2r.expose()),
-            ),
+            Role::I => (cold.rsk_i2r, cold.rsk_r2i),
+            Role::R => (cold.rsk_r2i, cold.rsk_i2r),
         };
         let mut control = ResyncSend::new();
         control.mark_boot();
         let receive_block = parts.recv.current_block();
         Ok(Self {
+            diagnostics: Diagnostics::default(),
             role: cold.role,
             profile,
             index,
@@ -177,7 +192,7 @@ impl Session {
         x0_public: [u8; 32],
         x0_secret: Option<SecretBytes<32>>,
     ) -> Result<Self, CoreError> {
-        let s0 = SecretBytes::new(*seed.s0.expose());
+        let s0 = copy_secret(&seed.s0);
         let role = seed.role;
         let fp_i = seed.fp_i;
         let fp_r = seed.fp_r;
@@ -192,6 +207,11 @@ impl Session {
     /// Monotonic time for the reply limiter only. A repeated, earlier or wrapped value grants no extra reply.
     pub fn tick(&mut self, monotonic_ms: u64) {
         self.now_ms = monotonic_ms;
+    }
+
+    /// The M-04 and M-06 counts of this contact since the session was loaded.
+    pub fn diagnostics(&self) -> Diagnostics {
+        self.diagnostics
     }
 
     pub fn set_status(&mut self, status: SessionStatus) {
@@ -280,6 +300,12 @@ impl Session {
         if proposal && body.len() + FRAME_OVERHEAD + 33 > self.profile.max_frame {
             return Err(CoreError::BodyTooLong);
         }
+        // §7.3 step 1, M-10: the counter limit and the send cap of §7.6 are
+        // checked before anything changes, in RAM or in the store.
+        let (block, _, enters) = self.send.next_position()?;
+        if enters && !self.control.may_enter(block, false) {
+            return Err(CoreError::Capped);
+        }
         let mut plain_rk: Option<([u8; 32], bool)> = None;
         if self.ratchet.is_some() {
             let mut ratchet = self.ratchet.take().unwrap();
@@ -287,114 +313,53 @@ impl Session {
             self.ratchet = Some(ratchet);
             self.apply_ratchet(effects, &mut plain_rk)?;
         }
-        if !self.send.entered() {
-            let lease = self.send.position().1.saturating_add(1);
-            self.commit::<M, E>(store, Some(lease), FailureId::M08)?;
+        // §7.3 step 2: the lease of the block about to be entered is in the
+        // store before the block is derived, for every block and not only the first.
+        let dir = self.dir();
+        let epoch = self.send.position().0;
+        let (block, index, enters) = self.send.next_position()?;
+        if enters {
+            self.commit::<M, E>(store, Some(block.saturating_add(1)), FailureId::M08)?;
         }
-        let (epoch, block, index) = self.send.position();
-        let (entry, entered) = self.send.next_entry()?;
-        if entered {
-            audit.event(AuditEvent::BlockEntered {
+        // §7.3 steps 3 and 4: the entry seals the frame where it lies, is
+        // erased there, and the commit comes before the frame is handed back.
+        let (frame, entry_digest) = {
+            let (entry, entered) = self.send.front()?;
+            if entered {
+                audit.event(AuditEvent::BlockEntered {
+                    session: self.peer,
+                    dir,
+                    epoch,
+                    block,
+                });
+            }
+            let frame = match plain_rk {
+                Some((ratchet_pk, absorb)) => {
+                    // DATA_RK plaintext: ratchet_pk, absorb, body (§7.1).
+                    let mut plaintext = Zeroizing::new(Vec::with_capacity(33 + body.len()));
+                    plaintext.extend_from_slice(&ratchet_pk);
+                    plaintext.push(u8::from(absorb));
+                    plaintext.extend_from_slice(body);
+                    seal_with(entry, FrameType::DataRk, &plaintext)?
+                }
+                None => seal_with(entry, FrameType::Data, body)?,
+            };
+            (frame, audit.wants_digests().then(|| entry.digest()))
+        };
+        self.send.erase_front();
+        if let Some(entry_digest) = entry_digest {
+            audit.event(AuditEvent::Sealed {
                 session: self.peer,
-                dir: self.dir(),
+                dir,
                 epoch,
-                block,
+                counter: counter_at(block, index),
+                resync: false,
+                entry_digest,
+                frame_digest: sha256(&[&frame]),
             });
         }
-        let counter = block.saturating_mul(32) + u32::from(index);
-        let plain = if let Some((pk, absorb)) = plain_rk {
-            Plain::DataRk {
-                ratchet_pk: pk,
-                absorb,
-                body: body.to_vec(),
-            }
-        } else {
-            Plain::Data {
-                body: body.to_vec(),
-            }
-        };
-        let frame = seal_frame(entry, &plain)?;
         self.commit::<M, E>(store, None, FailureId::M08)?;
-        let _ = counter;
         Ok(frame)
-    }
-
-    pub fn recv<M: Medium, E: Entropy>(
-        &mut self,
-        store: &mut Store<M>,
-        frame: &[u8],
-        audit: &mut dyn Audit,
-        _reseed: Option<&mut CheckedEntropy<E>>,
-    ) -> Result<Option<Vec<u8>>, CoreError> {
-        if frame.len() > self.profile.max_frame || frame.len() < FRAME_OVERHEAD {
-            return Ok(None);
-        }
-        audit.event(AuditEvent::TagLookup);
-        if frame[0] == 0x05 {
-            return self.recv_resync::<M, E>(store, frame, audit);
-        }
-        let mut tag = [0u8; 4];
-        tag.copy_from_slice(&frame[1..5]);
-        let mut tried_next = false;
-        let (index, ty, bytes, refs) = loop {
-            let mut refs = Vec::new();
-            for (held, reference) in self.recv.tags() {
-                if held == tag {
-                    refs.push(reference);
-                }
-            }
-            let opened = {
-                let mut borrowed = Vec::new();
-                for reference in &refs {
-                    if let Some(entry) = self.recv.peek(*reference) {
-                        borrowed.push(entry);
-                    }
-                }
-                for _ in borrowed.iter().take(4) {
-                    audit.event(AuditEvent::AeadTrial);
-                }
-                open_frame(&borrowed, frame)
-            };
-            match opened {
-                Ok(opened) => break (opened.0, opened.1, opened.2, refs),
-                Err(FailureId::M03) if !tried_next && self.next_recv.is_some() => {
-                    let mut next = self.next_recv.take().unwrap();
-                    core::mem::swap(&mut self.recv, &mut next);
-                    self.next_recv = Some(next);
-                    tried_next = true;
-                }
-                Err(FailureId::M01 | FailureId::M02 | FailureId::M03 | FailureId::M04) => {
-                    return Ok(None)
-                }
-                Err(other) => return Err(CoreError::Reject(other)),
-            }
-        };
-        let reference = refs[index];
-        if let Err(id) = source_fits(false, ty) {
-            let _ = self.recv.take(reference, &mut self.skipped);
-            self.commit::<M, E>(store, None, FailureId::M09)?;
-            return Err(CoreError::Reject(id));
-        }
-        let plain = match Plain::parse(ty, &bytes) {
-            Ok(plain) => plain,
-            Err(FailureId::M06) => {
-                let _ = self.recv.take(reference, &mut self.skipped);
-                self.commit::<M, E>(store, None, FailureId::M09)?;
-                return Ok(None);
-            }
-            Err(other) => return Err(CoreError::Reject(other)),
-        };
-        let _ = self.recv.take(reference, &mut self.skipped)?;
-        self.window.drop_kept();
-        self.limiter.reset();
-        self.heard_this_block = true;
-        let opened_epoch = self.recv.epoch();
-        self.note_message::<E>(opened_epoch, &plain)?;
-        self.commit::<M, E>(store, None, FailureId::M09)?;
-        match plain {
-            Plain::Data { body } | Plain::DataRk { body, .. } => Ok(Some(body)),
-            _ => Ok(None),
-        }
     }
 
     fn proposal_due(&self) -> bool {
@@ -500,36 +465,45 @@ impl Session {
         Ok(())
     }
 
+    /// `budget` is how many of the four AEAD trials of §7.4 step 4 are left
+    /// after the message entries that matched the tag.
     fn recv_resync<M: Medium, E: Entropy>(
         &mut self,
         store: &mut Store<M>,
         frame: &[u8],
         audit: &mut dyn Audit,
+        budget: usize,
     ) -> Result<Option<Vec<u8>>, CoreError> {
         let mut tag = [0u8; 4];
         tag.copy_from_slice(&frame[1..5]);
         let mut blocks = Vec::new();
         for (held, block) in self.window.tags() {
-            if held == tag && blocks.len() < 4 {
+            if held == tag && blocks.len() < budget {
                 blocks.push(block);
             }
         }
         if blocks.is_empty() {
+            if budget < MAX_CANDIDATES {
+                // Message entries were tried and none opened: M-04.
+                self.count_aead_failure();
+            }
             return Ok(None);
-        }
-        for _ in &blocks {
-            audit.event(AuditEvent::AeadTrial);
         }
         let entries: Vec<Entry> = blocks
             .iter()
             .map(|block| self.window.entry(*block))
             .collect();
         let borrowed: Vec<&Entry> = entries.iter().collect();
-        let (index, ty, bytes) = match open_frame(&borrowed, frame) {
+        let opened = open_counted(&borrowed, frame, &mut || {
+            audit.event(AuditEvent::AeadTrial);
+        });
+        let (index, ty, bytes) = match opened {
             Ok(opened) => opened,
-            Err(FailureId::M01 | FailureId::M02 | FailureId::M03 | FailureId::M04) => {
-                return Ok(None)
+            Err(FailureId::M04) => {
+                self.count_aead_failure();
+                return Ok(None);
             }
+            Err(FailureId::M01 | FailureId::M02 | FailureId::M03) => return Ok(None),
             Err(other) => return Err(CoreError::Reject(other)),
         };
         if let Err(id) = source_fits(entries[index].is_resync(), ty) {
@@ -537,7 +511,10 @@ impl Session {
         }
         let plain = match Plain::parse(ty, &bytes) {
             Ok(plain) => plain,
-            Err(FailureId::M06) => return Ok(None),
+            Err(FailureId::M06) => {
+                self.count_invalid_plaintext();
+                return Ok(None);
+            }
             Err(other) => return Err(CoreError::Reject(other)),
         };
         let crate::frame::Plain::Resync(fields) = plain else {
@@ -602,6 +579,14 @@ struct EpochKeys {
     ck_r2i: SecretBytes<32>,
     rsk_i2r: SecretBytes<32>,
     rsk_r2i: SecretBytes<32>,
+}
+
+/// A second copy of a secret, made without leaving the bytes in a temporary.
+fn copy_secret(secret: &SecretBytes<32>) -> SecretBytes<32> {
+    let mut bytes = *secret.expose();
+    let copy = SecretBytes::new(bytes);
+    bytes.zeroize();
+    copy
 }
 
 fn expand_label(secret: &SecretBytes<32>, label: &str) -> Result<SecretBytes<32>, CoreError> {
