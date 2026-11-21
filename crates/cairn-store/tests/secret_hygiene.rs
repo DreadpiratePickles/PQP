@@ -58,6 +58,36 @@ assert_not_impl!(
     core::fmt::Debug
 );
 
+// M1-F12: the log entry of the in-memory medium holds programmed key slots.
+assert_not_impl!(mem_op_is_not_clone, cairn_store::mem::MemOp, Clone);
+assert_not_impl!(mem_op_is_not_copy, cairn_store::mem::MemOp, Copy);
+
+/// `MemOp` can be printed (a failing test shows which step it was) but its
+/// `Debug` output never contains the bytes that were programmed.
+#[test]
+fn a_mem_op_prints_no_programmed_byte() {
+    use cairn_store::mem::{MemMedium, MemOp};
+    use cairn_store::{Medium, RecordSlot};
+    let mut medium = MemMedium::new(2, 2);
+    let slot = [0xa7u8; cairn_store::KEY_SLOT_LEN];
+    let addr = medium.write_key_slot(&slot, None).expect("slot");
+    medium
+        .write_record(4, RecordSlot::A, &[0xa7u8; 40])
+        .expect("record");
+    medium.destroy_key_slot(addr).expect("destroy");
+    medium.destroy_record(4, RecordSlot::A).expect("destroy");
+    assert_eq!(medium.op_log().len(), 4);
+    for op in medium.op_log() {
+        let printed = format!("{op:?}");
+        // 0xa7 is 167: neither spelling of the byte appears.
+        assert!(!printed.contains("167"), "{printed}");
+        assert!(!printed.to_lowercase().contains("a7"), "{printed}");
+        if let MemOp::WriteKeySlot { .. } | MemOp::WriteRecord { .. } = op {
+            assert!(printed.contains("redacted"), "{printed}");
+        }
+    }
+}
+
 /// `OpenedRecord` wipes its plaintext in `Drop`. A type with a `Drop`
 /// implementation cannot be destructured by move, so this stays a borrow.
 #[test]

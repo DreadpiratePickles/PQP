@@ -8,6 +8,18 @@ description = "Encrypted session state store with a one-way wrapping-key ratchet
 [lints]
 workspace = true
 
+[features]
+# `test-util` compiles `cairn_store::mem`: the in-memory medium and its
+# operation log, which keeps every byte that was programmed, wrapping keys
+# included. It is a test instrument and must not be in a firmware image.
+#
+# It is on by default only because the packages that use it in their tests
+# (`cairn-core`, `conformance`, `fuzz`) depend on this crate without naming a
+# feature, and their manifests were outside the change that added it (M1-F12).
+# A production build depends on this crate with `default-features = false`.
+default = ["test-util"]
+test-util = []
+
 [dependencies]
 cairn-primitives = { path = "../cairn-primitives", version = "=0.0.0" }
 zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }

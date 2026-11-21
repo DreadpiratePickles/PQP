@@ -32,7 +32,9 @@ use crate::medium::{Medium, MediumError, RecordSlot, SlotAddr};
 /// halfway through the program. The log is a test instrument: it keeps the
 /// bytes that were programmed, including wrapping keys, so a test can see that
 /// a generation was sealed only once. A device medium must not keep such a log.
-#[derive(Clone, PartialEq, Eq, Debug)]
+///
+/// Not `Clone` and not `Copy`: an entry is a copy of a key, wiped when the
+/// medium is dropped. `Debug` prints which step it was and never the bytes.
 pub enum MemOp {
     WriteKeySlot {
         addr: SlotAddr,
@@ -62,6 +64,52 @@ pub enum MemOp {
         sector: u16,
         complete: bool,
     },
+}
+
+impl core::fmt::Debug for MemOp {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            MemOp::WriteKeySlot { addr, complete, .. } => f
+                .debug_struct("WriteKeySlot")
+                .field("addr", addr)
+                .field("bytes", &"redacted")
+                .field("complete", complete)
+                .finish(),
+            MemOp::DestroyKeySlot { addr, complete } => f
+                .debug_struct("DestroyKeySlot")
+                .field("addr", addr)
+                .field("complete", complete)
+                .finish(),
+            MemOp::WriteRecord {
+                record_id,
+                slot,
+                bytes,
+                complete,
+            } => f
+                .debug_struct("WriteRecord")
+                .field("record_id", record_id)
+                .field("slot", slot)
+                .field("bytes", &"redacted")
+                .field("len", &bytes.len())
+                .field("complete", complete)
+                .finish(),
+            MemOp::DestroyRecord {
+                record_id,
+                slot,
+                complete,
+            } => f
+                .debug_struct("DestroyRecord")
+                .field("record_id", record_id)
+                .field("slot", slot)
+                .field("complete", complete)
+                .finish(),
+            MemOp::EraseSector { sector, complete } => f
+                .debug_struct("EraseSector")
+                .field("sector", sector)
+                .field("complete", complete)
+                .finish(),
+        }
+    }
 }
 
 impl MemOp {

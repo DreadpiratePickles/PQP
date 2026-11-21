@@ -1,7 +1,7 @@
 //! Storage medium and the store's public data types.
 //!
 //! A medium is raw flash: key slots in erase sectors, and two record slots per
-//! record. The trait is the whole device. [`crate::mem::MemMedium`] is the
+//! record. The trait is the whole device. `mem::MemMedium` (feature `test-util`) is the
 //! in-memory one used by tests; a device medium is a later crate.
 
 use alloc::vec::Vec;
@@ -34,6 +34,7 @@ impl RecordSlot {
         }
     }
 
+    #[cfg(feature = "test-util")]
     pub(crate) fn index(self) -> usize {
         match self {
             RecordSlot::A => 0,
@@ -46,7 +47,7 @@ impl RecordSlot {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MediumError {
     /// Power failed during this call. A later call fails the same way until
-    /// the device is powered again ([`crate::mem::MemMedium::reboot`]).
+    /// the device is powered again (`mem::MemMedium::reboot` in tests).
     PowerLoss,
     /// No erased key location in a sector the caller allowed.
     NoErasedLocation,
