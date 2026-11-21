@@ -284,8 +284,16 @@ fn f10_impossible_hot_records_are_refused() {
     refused("entered flag 0 with entries held", &|b| {
         b[at::SEND_ENTERED] = 0
     });
-    refused("index and entry count do not add up", &|b| {
+    refused("index and entry count add up to 33", &|b| {
         b[at::SEND_INDEX] = 9
+    });
+    // M2R-5: the sum must be exactly 32, not at most 32.
+    refused("index and entry count add up to 31", &|b| {
+        b[at::SEND_INDEX] = 7
+    });
+    refused("one entry fewer than the index implies", &|b| {
+        b[at::SEND_COUNT] = 23;
+        b.drain(at::SEND_COUNT + 1..at::SEND_COUNT + 49);
     });
     refused("entered block 2^19", &|b| {
         b[at::SEND_BLOCK..at::SEND_BLOCK + 4].copy_from_slice(&BLOCK_LIMIT.to_be_bytes());

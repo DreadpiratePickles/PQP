@@ -82,7 +82,10 @@ fn f1_skipped_key_receive_survives_power_loss_without_a_second_delivery() {
 
 /// §13 M-01 to M-03 "State change: None", §7.4 step order: a frame that is too
 /// long, too short or of an unknown type causes no lookup; an unknown tag
-/// causes one lookup and no trial; none of them writes, hashes or counts.
+/// causes one lookup and no trial; none of them writes or counts, and none
+/// derives a chain block. For a RESYNC-type frame this test sees the lookup,
+/// the trials and the store only: `Session::expands` does not count what the
+/// resync window derives (see the ignored test below).
 #[test]
 fn f2_f8_rejects_before_authentication_change_nothing() {
     let (_rng, mut si, mut i, mut sr, mut r) = pair();
@@ -110,7 +113,7 @@ fn f2_f8_rejects_before_authentication_change_nothing() {
             "type {ty:#x}"
         );
     }
-    // A tag nobody holds, for a message type and for RESYNC (M-03).
+    // A tag nobody holds, for every known type (M-03).
     for ty in [0x01u8, 0x02, 0x03, 0x04, 0x05] {
         let mut frame = vec![0xeeu8; 30];
         frame[0] = ty;
@@ -125,12 +128,40 @@ fn f2_f8_rejects_before_authentication_change_nothing() {
         writes,
         "a reject wrote to the store"
     );
-    assert_eq!(r.expands(), hashes, "a reject hashed");
+    assert_eq!(r.expands(), hashes, "a reject derived a chain block");
     assert_eq!(hot(&sr), record);
     assert_eq!(r.diagnostics(), Diagnostics::default());
     assert_eq!(
         recv_counted(&mut r, &mut sr, &genuine),
         (Ok(Some(b"real".to_vec())), 1, 1)
+    );
+}
+
+/// §7.5 Jump cap ("at most 4 AEAD trials and no hashing"), §7.6 ("Tags are
+/// kept in RAM"): an unauthenticated RESYNC-type frame costs no hashing. The
+/// resync window derives its whole tag list on every such frame today (first
+/// resync review, M3-F10), and `Session::expands` does not count that, so the
+/// requirement is stated here by time: 200 RESYNC-type frames with an unknown
+/// tag may cost at most 20 times what 200 DATA-type ones cost.
+#[test]
+#[ignore = "M3-F10: resync rebuild"]
+fn an_unauthenticated_resync_type_frame_costs_no_hashing() {
+    let (_rng, _si, _i, mut sr, mut r) = pair();
+    let mut cost = |ty: u8| {
+        let mut frame = vec![0xeeu8; 30];
+        frame[0] = ty;
+        let start = std::time::Instant::now();
+        for n in 0..200u32 {
+            frame[5..9].copy_from_slice(&n.to_be_bytes());
+            assert_eq!(recv(&mut r, &mut sr, &frame), Ok(None));
+        }
+        start.elapsed()
+    };
+    let data = cost(0x01);
+    let resync = cost(0x05);
+    assert!(
+        resync < data * 20,
+        "200 unknown DATA frames {data:?}; 200 unknown RESYNC-type frames {resync:?}"
     );
 }
 
