@@ -7,7 +7,7 @@ any step leaves one loadable generation and no earlier key. Hot and cold
 plaintexts are opaque bytes: this crate does not interpret chains, ratchets or
 Braid state.
 
-**State on 2026-11-21: not merged to `main`, and failed review.** A separate AI
+**State on 2026-11-21: failed review; the fixes are on the branch `fix/m1-store` and are not in this copy.** A separate AI
 session reviewed this crate with mutation testing
 (`stages/03_verify/output/m1_store_review.md`). One finding is critical: boot
 destroys the key slots of a record the global record does not list only if one

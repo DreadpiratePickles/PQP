@@ -8,7 +8,7 @@ Cairn is a draft wire specification and a Rust `no_std` library for end-to-end e
 > **Status on 2026-11-21: research code. Do not use this to protect anything.**
 >
 > - **Exists, on `main`:** the wire specification (v0.3, revision 6), a threat model, a ProVerif model with stated bounds, an airtime calculator, a lossy-channel simulator, an erasure-coded chunker, and wrappers over third-party cryptographic libraries with known-answer tests.
-> - **Failed review today:** the five Phase 1 units that have code (state store, message chain, resync, classical ratchet, ML-KEM Braid). Each was reviewed on 2026-11-21 by a separate AI session, with mutation testing. Each verdict is FAIL. None of this code is merged to `main`. Fixes are in progress.
+> - **Failed review today:** the five Phase 1 units that have code (state store, message chain, resync, classical ratchet, ML-KEM Braid). Each was reviewed on 2026-11-21 by a separate AI session, with mutation testing. Each verdict is FAIL. The code is on `main` as work in progress, so that it is kept and its history is visible; being on `main` says nothing about whether it works. The message-chain fixes have since been verified by another separate AI session (pass with fixes). The store fixes are on a branch, not yet verified. Resync, the ratchet and the Braid are to be rebuilt.
 > - **Not started:** pairing, the node, protocol test vectors, the simulated conversation suite, any radio or firmware work, any internet carrier.
 > - **Never done:** a run on a radio, a review by a human cryptographer, an audit.
 
@@ -25,11 +25,11 @@ This table is the one statement of where the work stands. Other documents link h
 | Channel simulator ([cairn-sim](crates/cairn-sim/README.md)) | n/a | No | Yes | Separate AI session | On `main`. Host only. |
 | Chunker ([cairn-chunk](crates/cairn-chunk/README.md)) | §11 | No | Yes | Separate AI session | On `main`. |
 | Primitive wrappers ([cairn-primitives](crates/cairn-primitives/README.md)) | §2 | Idealised | Yes | Separate AI session | On `main`. Known-answer tests pass. The libraries underneath are unaudited. |
-| State store ([cairn-store](crates/cairn-store/README.md)) | §8 | No | Yes, unmerged | Separate AI session, 2026-11-21 | **FAIL**: 1 critical finding. [Verdict](stages/03_verify/output/m1_store_review.md). |
-| Message chain ([cairn-core](crates/cairn-core/README.md)) | §7.1 to §7.5 | Yes | Yes, unmerged | Separate AI session, 2026-11-21 | **FAIL**: no critical finding, 7 important. [Verdict](stages/03_verify/output/m2_message_chain_review.md). |
-| Resync | §7.6 | No | Yes, unmerged | Separate AI session, 2026-11-21 | **FAIL**: 6 critical findings. [Verdict](stages/03_verify/output/m3_resync_review.md). Being rebuilt test-first. |
-| Classical ratchet | §9 | Yes | Yes, unmerged | Separate AI session, 2026-11-21 | **FAIL**: 3 critical findings. [Verdict](stages/03_verify/output/m4_ratchet_review.md). Being rebuilt test-first. |
-| ML-KEM Braid | §10 | Yes | Partly, unmerged | Separate AI session, 2026-11-21 | **FAIL**: 5 critical findings. [Verdict](stages/03_verify/output/m5_braid_review.md). Being rebuilt test-first. |
+| State store ([cairn-store](crates/cairn-store/README.md)) | §8 | No | Yes | Separate AI session, 2026-11-21 | **FAIL**: 1 critical finding. [Verdict](stages/03_verify/output/m1_store_review.md). |
+| Message chain ([cairn-core](crates/cairn-core/README.md)) | §7.1 to §7.5 | Yes | Yes | Separate AI sessions, 2026-11-21 | First review **FAIL**: no critical finding, 7 important ([verdict](stages/03_verify/output/m2_message_chain_review.md)). Fixes verified as pass with fixes ([verdict](stages/03_verify/output/m2_fix_review.md)); the gaps that remain are listed in the crate README. |
+| Resync | §7.6 | No | Yes | Separate AI session, 2026-11-21 | **FAIL**: 6 critical findings. [Verdict](stages/03_verify/output/m3_resync_review.md). Being rebuilt test-first. |
+| Classical ratchet | §9 | Yes | Yes | Separate AI session, 2026-11-21 | **FAIL**: 3 critical findings. [Verdict](stages/03_verify/output/m4_ratchet_review.md). Being rebuilt test-first. |
+| ML-KEM Braid | §10 | Yes | Partly | Separate AI session, 2026-11-21 | **FAIL**: 5 critical findings. [Verdict](stages/03_verify/output/m5_braid_review.md). Being rebuilt test-first. |
 | Pairing: certificates and handshake | §5, §6 | Yes | No | n/a | Not started. |
 | Node, protocol test vectors, conversation suite | §16, [roadmap](docs/roadmap.md) | n/a | No | n/a | Not started. `make accept` exits 1 on purpose. |
 | Internet carrier | No | No | No | n/a | Not started. Research notes and a plan exist ([internet_carrier.md](research_notes/Adoption%20and%20internet%20reach/internet_carrier.md)). |
@@ -41,9 +41,9 @@ What the five reviews found to hold: the key derivations match the specification
 
 What they found wrong, in short: state that the specification says is stored was kept in RAM only, so reboot paths are wrong; pieces were built but not connected to the session; the tests did not constrain the code (between a quarter and three quarters of deliberate mutations passed); and the status documents claimed more than the code did. The record is [docs/sessions/2026-11-21-maintainer-takeover.md](docs/sessions/2026-11-21-maintainer-takeover.md).
 
-Where the code is: Phase 0 and Phase 1 plan Tasks 1 to 8 are on `main`. The five Phase 1 units are a stack of [open pull requests](https://github.com/DreadpiratePickles/PQP/pulls) on the branches `cursor/phase1-store-a4a5`, `cursor/phase1-message-chain-a4a5`, `cursor/phase1-resync-a4a5`, `cursor/phase1-ratchet-a4a5` and `cursor/phase1-braid-a4a5`.
+Where the code is: everything in the table is on `main`, including the five Phase 1 units as first written and the message-chain fixes. The store fixes are on the branch `fix/m1-store` until they are verified. Work in progress reaches `main` through [pull requests](https://github.com/DreadpiratePickles/PQP/pulls) at checkpoints when the gate is green; the rulings that the fixes and rebuilds follow are in [revision7_rulings.md](stages/00_design/output/revision7_rulings.md).
 
-Continuous integration: [verify.yml](.github/workflows/verify.yml) runs `make verify` and the secret scan on every pull request and on pushes to `main`. On 2026-11-21 it ran for the first time, on the nine open pull requests, and every run ended in failure for one cause: `make verify` passed, and the secret scan then failed because the workflow checked out a shallow copy, which made four recorded false positives appear under a commit id the ignore file cannot list. The checkout is corrected on the working branch (pull request 10); the nine older branches keep the fault. The workflow has not run on `main`, which does not contain the workflow file yet, so the badge above has no passing run behind it.
+Continuous integration: [verify.yml](.github/workflows/verify.yml) runs `make verify` and the secret scan on every pull request and on pushes to `main`. On 2026-11-21 it ran for the first time, on the nine open pull requests, and every run ended in failure for one cause: `make verify` passed, and the secret scan then failed because the workflow checked out a shallow copy, which made four recorded false positives appear under a commit id the ignore file cannot list. The checkout was corrected in pull request 10, where the gate then passed, and the nine older pull requests were closed as contained in it. The badge above shows the latest run on `main`.
 
 ## What makes the design different
 

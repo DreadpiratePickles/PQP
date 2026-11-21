@@ -125,6 +125,6 @@ Passing known-answer and negative tests shows the wrappers call the libraries
 correctly. It does not show the libraries are constant-time on the target, free of
 side channels, or audited; `x-wing` 0.1.1 and `ml-kem` 0.3.4 are young crates and
 nothing here has been audited. `CheckedEntropy` cannot tell a weak source from a
-good one. `cairn-store` and `cairn-core` call these wrappers; that code is unmerged
-and failed review on 2026-11-21 (see the repository [README](../../README.md#status)).
+good one. `cairn-store` and `cairn-core` call these wrappers; that code
+failed review on 2026-11-21 (see the repository [README](../../README.md#status)).
 Nothing here has run on a radio or on the bare-metal target.
