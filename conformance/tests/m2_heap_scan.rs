@@ -264,14 +264,15 @@ fn m2_no_message_key_in_a_freed_heap_block() {
 
     // M2R-4. A block advance: accepting entry (1,0) moves the 30 unused
     // entries of block 0 into the skipped window, which grows from nothing
-    // through several sizes on the way. Entry (0,5) is one of them and stays
-    // held, so no block given back may hold its key.
-    let (_, sizes) = freed_blocks_holding(&key(0, 5), || {
+    // through several sizes on the way. Entry (0,31) enters the window first
+    // and stays held, so it is in every block the window gives up while it
+    // grows, and none of those blocks may still hold its key.
+    let (_, sizes) = freed_blocks_holding(&key(0, 31), || {
         r.recv::<_, SeqEntropy>(&mut sr, &later[30], &mut NoAudit, None)
             .unwrap()
             .expect("entry (1,0) is delivered")
     });
-    assert_eq!(sizes, NONE, "the block advance freed skipped key (0,5)");
+    assert_eq!(sizes, NONE, "the block advance freed skipped key (0,31)");
     // Using one skipped key and then another: the first is erased where it
     // lies, the second stays held while the window closes the gap.
     let (_, sizes) = freed_blocks_holding(&key(0, 9), || {
@@ -291,8 +292,8 @@ fn m2_no_message_key_in_a_freed_heap_block() {
     // growing it again; then the session is dropped.
     drop(r);
     let (r, sizes) =
-        freed_blocks_holding(&key(0, 5), || Session::reload(&sr, 0, MESHTASTIC).unwrap());
-    assert_eq!(sizes, NONE, "reload freed skipped key (0,5)");
+        freed_blocks_holding(&key(0, 31), || Session::reload(&sr, 0, MESHTASTIC).unwrap());
+    assert_eq!(sizes, NONE, "reload freed skipped key (0,31)");
     let (_, sizes) = freed_blocks_holding(&key(0, 5), || drop(r));
     assert_eq!(sizes, NONE, "dropping the session freed key (0,5)");
 }
