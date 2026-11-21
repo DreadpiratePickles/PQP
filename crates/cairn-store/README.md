@@ -7,8 +7,9 @@ any step leaves one loadable generation and no earlier key. Hot and cold
 plaintexts are opaque bytes: this crate does not interpret chains, ratchets or
 Braid state.
 
-**State on 2026-11-21: not merged to `main`, and not yet reviewed again.** A
-separate AI session reviewed this crate with mutation testing
+**State on 2026-11-21: this copy holds the fixes, which are not merged to
+`main` and not yet reviewed again.** `main` holds the store as it was reviewed.
+A separate AI session reviewed that code with mutation testing
 (`stages/03_verify/output/m1_store_review.md`) and failed it: one critical
 finding (a deleted session's wrapping key could survive later boots after power
 losses) and six important ones. What held: record and slot framing, associated
@@ -17,9 +18,9 @@ wrapping key or generation was sealed twice in any run. The fixes for findings
 M1-F1 to M1-F14 and the rulings of part 1 of
 `stages/00_design/output/revision7_rulings.md` (R7-19 to R7-23, with the
 defaults of R7-20 and R7-21 that are built until the owner decides, and the
-controller's rulings R7-38 and R7-39) are applied. They have not been reviewed.
-The status table in the repository [README](../../README.md#status) is the
-current statement.
+controller's rulings R7-38 and R7-39) are applied here. They have not been
+reviewed. The status table in the repository [README](../../README.md#status)
+is the current statement.
 
 Everything here is tested on an in-memory medium only. Whether erased flash
 really gives up no old key is a hardware property that this crate cannot show.

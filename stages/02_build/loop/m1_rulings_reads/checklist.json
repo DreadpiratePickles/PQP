@@ -1,0 +1,50 @@
+{
+  "milestone": "m1_rulings_reads",
+  "baseline": "c060294090ed7c4683ef9ac20c850b48db66a8fc",
+  "units": [
+    {
+      "id": "m1-read-error-is-not-s01",
+      "test": "m1_read_error_is_not_s01",
+      "spec": "R7-22 (ii); §8 Boot step 1",
+      "spec_line": 678,
+      "deps": [],
+      "status": "blocked",
+      "iterations": 0,
+      "kept_commit": null,
+      "blocked_reason": "needs API: Medium::key_slots, record_ids and read_record returning Result, and MemMedium::fail_reads (stages/02_build/loop/m1_rulings/API.md); the test target m1_rulings_reads is compiled out until the store implements it"
+    },
+    {
+      "id": "m1-key-ring-read-error-stops-node-destroys-nothing",
+      "test": "m1_key_ring_read_error_stops_node_destroys_nothing",
+      "spec": "R7-22 (ii); §8 Boot step 2",
+      "spec_line": 679,
+      "deps": [],
+      "status": "blocked",
+      "iterations": 0,
+      "kept_commit": null,
+      "blocked_reason": "needs API: Medium::key_slots, record_ids and read_record returning Result, and MemMedium::fail_reads (stages/02_build/loop/m1_rulings/API.md); the test target m1_rulings_reads is compiled out until the store implements it"
+    },
+    {
+      "id": "m1-unreadable-slot-is-not-invalid",
+      "test": "m1_unreadable_slot_is_not_invalid",
+      "spec": "R7-22 (ii); §8 Frame: wrap key slot, check",
+      "spec_line": 650,
+      "deps": [],
+      "status": "blocked",
+      "iterations": 0,
+      "kept_commit": null,
+      "blocked_reason": "needs API: Medium::key_slots, record_ids and read_record returning Result, and MemMedium::fail_reads (stages/02_build/loop/m1_rulings/API.md); the test target m1_rulings_reads is compiled out until the store implements it"
+    },
+    {
+      "id": "m1-read-error-blocks-format-recovery",
+      "test": "m1_read_error_blocks_format_recovery",
+      "spec": "R7-21 (every read succeeded) with R7-22 (ii)",
+      "spec_line": 678,
+      "deps": [],
+      "status": "blocked",
+      "iterations": 0,
+      "kept_commit": null,
+      "blocked_reason": "needs API: Medium::key_slots, record_ids and read_record returning Result, and MemMedium::fail_reads (stages/02_build/loop/m1_rulings/API.md); the test target m1_rulings_reads is compiled out until the store implements it"
+    }
+  ]
+}

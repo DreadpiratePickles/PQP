@@ -22,7 +22,7 @@ Merged on 2026-11-18 (merge commit `258c39a`). Plan: `docs/superpowers/plans/202
 | Whole-branch check | `stages/03_verify/output/phase0_final_review.md`: ready to merge with fixes, no critical issue, eight important ones. A fix round followed. |
 | Exit check | `stages/03_verify/output/phase0_verdict.md`: PASS on 2026-11-17 on a fresh clone at commit `ab7abc8`. `make verify` exit 0, `make model` exit 0, three deliberate breakages each caught. |
 
-## Phase 1: Tasks 1 to 8 on `main`, Tasks 9 to 13 on open pull requests, the rest not started
+## Phase 1: Tasks 1 to 8 done, Tasks 9 to 13 failed review and are being fixed or rebuilt, the rest not started
 
 Plan: `docs/superpowers/plans/2026-11-18-cairn-phase1-protocol-core.md` (20 tasks). Tasks 1 to 8 were merged to `main` on 2026-11-18 (merge commit `8b1b7b0`).
 
@@ -39,7 +39,7 @@ Plan: `docs/superpowers/plans/2026-11-18-cairn-phase1-protocol-core.md` (20 task
 | 7 Model follow-up (absorb queue, two Braid epochs) | Complete: `model/healing_queue.pv`, `make model-phase1`. It matched its expected file on 2026-11-21. Two findings from its check were decided on 2026-11-20 under the owner's delegation: the threat model says a forged absorb flag is not detected, and the queue holds at most two keys, with a halt on a third. |
 | 8 Conformance package | Complete: `conformance/` with a reader that takes frame sizes, labels, failure IDs and state-table rows from the specification file. |
 
-### Tasks 9 to 13 (open pull requests, all failed review on 2026-11-21)
+### Tasks 9 to 13 (all failed review on 2026-11-21)
 
 These five units were written by a Cursor agent in single sessions, without the plan's milestone procedure: no tests written first by someone else, and no review at the time. On 2026-11-21 each was reviewed by a separate AI session with mutation testing. Every verdict is FAIL. Earlier versions of this page described these units as implemented, and one verdict found a line here unsupported by the code.
 
@@ -53,7 +53,7 @@ These five units were written by a Cursor agent in single sessions, without the 
 
 One finding is against the specification text and not only the code: one of the resync entry-reuse paths is permitted by the literal wording of §7.6 and needs a ruling.
 
-What happens next: the store and message-chain findings are being fixed, with the reviewers' experiments as the failing tests. Resync, the ratchet and the Braid are being rebuilt test-first under the plan's procedure. Each fix gets a fresh review that re-runs the mutations. Nothing in Tasks 9 to 13 is merged to `main`.
+What happens next: the store and message-chain findings are being fixed, with the reviewers' experiments as the failing tests. Resync, the ratchet and the Braid are being rebuilt test-first under the plan's procedure. Each fix gets a fresh review that re-runs the mutations. Tasks 9 to 13 are on `main` as work in progress since the first checkpoint merge (pull request 10); that is for safekeeping and visibility and is not a statement that they work. The message-chain fixes were verified as pass with fixes (`stages/03_verify/output/m2_fix_review.md`). The store fixes are on `fix/m1-store`, not yet verified. The rulings the fixes and rebuilds follow are `stages/00_design/output/revision7_rulings.md`.
 
 ### Tasks 14 to 20
 

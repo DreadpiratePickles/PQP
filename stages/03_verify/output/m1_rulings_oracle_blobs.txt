@@ -1,0 +1,9 @@
+337955573ff9957ac25b44834264c2363431d637  conformance/tests/m1_rulings.rs
+e7e70414b9ca778b326a3fb6fb127d8ff8656d48  conformance/tests/m1_rulings/needs_api.rs
+c450915b02706bfee4d862f690648074537bb685  conformance/tests/m1_rulings/r7_19.rs
+9d464e8d412e2afa8f1467e9a09c1c764ffccc89  conformance/tests/m1_rulings/r7_20.rs
+88d5499ba7448cbe83320bc1aa26b627d5b5fb52  conformance/tests/m1_rulings/r7_21.rs
+e7668b9cf0afff94600c2ba56767853b6b212c9c  conformance/tests/m1_rulings/r7_22.rs
+7b3ab98f09766c6b777cdb76f640ffa7b540b667  conformance/tests/m1_rulings/r7_23.rs
+5964b02bba335e85b3a3364355c1ba41951d151a  conformance/tests/m1_rulings/support.rs
+00c18df8ca05f4fc49aa5c0ded79f1464426e2c2  stages/02_build/loop/m1_rulings/checklist.json
