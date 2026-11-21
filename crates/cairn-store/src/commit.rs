@@ -417,12 +417,12 @@ impl<M: Medium> Store<M> {
         let cold_key = keyring::derive_cold(&key)?;
         // wk_0 is fresh (§8 key ratchet). A key slot or record slot left under
         // these record ids belongs to an earlier session at this index: it is
-        // destroyed first, so no boot can take it for this session's key.
+        // destroyed first, so no boot can take it for this session's key
+        // (R7-19 i). A failure of any one of those destroys fails the create
+        // before anything of the new session is written, and, as the medium
+        // may have changed, stops the store until the next boot.
         if let Err(error) = erase_session_material(&mut self.medium, index) {
-            return Err(self.poison_from(StepError {
-                error,
-                wrote: false,
-            }));
+            return Err(self.poison_from(StepError { error, wrote: true }));
         }
         if let Err(step) = program_key(&mut self.medium, hot_id(index), 0, &key, &[], None) {
             return Err(self.fail_create(index, step));
@@ -492,17 +492,16 @@ impl<M: Medium> Store<M> {
     fn fail_create(&mut self, index: usize, step: StepError) -> StoreError {
         // P-15 destroys a session the global record does not list. If a loadable
         // global record already lists it, the data has to stay: wiping it would
-        // make the next boot mark a committed session lost.
+        // make the next boot find a committed session lost. The cleanup is
+        // destroys only and writes nothing under a generation key, so it may
+        // follow a failed write (R7-39); if it fails in any way, the store is
+        // stopped until the next boot.
         let cleanup = if session_is_listed(&self.medium, index) {
             Ok(())
         } else {
             erase_session_material(&mut self.medium, index)
         };
-        let wrote = step.wrote
-            || matches!(
-                cleanup,
-                Err(StoreError::Medium(MediumError::PowerLoss | MediumError::Io))
-            );
+        let wrote = step.wrote || cleanup.is_err();
         self.poison_from(StepError {
             error: step.error,
             wrote,

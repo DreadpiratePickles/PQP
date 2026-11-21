@@ -1,16 +1,19 @@
 //! Store behaviour fixed by the rulings of part 1 of
 //! `stages/00_design/output/revision7_rulings.md` that the conformance units
 //! (`conformance/tests/m1_rulings/`) do not reach: a cold record of a later
-//! version, bytes that only look like a later version, and the invalid slots
-//! of a lost session.
+//! version, bytes that only look like a later version, the invalid slots of a
+//! lost session, destroy failures inside a create (R7-19 i, R7-39), and the key
+//! ring left by a recovered first format (R7-21).
 #![forbid(unsafe_code)]
 
 mod common;
 
 use cairn_primitives::{aead, hkdf_expand_sha256, SecretBytes};
 use cairn_store::keyring::{decode_slot, encode_slot};
-use cairn_store::mem::MemMedium;
-use cairn_store::{Medium, RecordSlot, SessionStatus, Store, StoreError, KEY_SLOT_LEN};
+use cairn_store::mem::{MemMedium, MemOp};
+use cairn_store::{
+    Medium, MediumError, RecordSlot, SessionStatus, SlotAddr, Store, StoreError, KEY_SLOT_LEN,
+};
 
 use common::{entropy, fp, SeqEntropy};
 
@@ -179,4 +182,278 @@ fn an_invalid_slot_of_a_lost_session_stays_until_the_session_is_deleted() {
     assert_eq!(report.destroyed_unlisted, vec![2]);
     assert!(!in_dump(store.medium()));
     assert_eq!(store.load_session(1).unwrap().0, b"h1-1");
+}
+
+/// `MemMedium` whose key destroy number `fail_destroy` (from 0, counted from
+/// when it is armed) and whose key writes for `refuse_key_for` are refused
+/// with `NoErasedLocation`: an error that is neither a power loss nor `Io`,
+/// and that changes nothing.
+struct Refusing {
+    inner: MemMedium,
+    fail_destroy: Option<u32>,
+    refuse_key_for: Option<u16>,
+}
+
+impl Medium for Refusing {
+    fn key_slots(&self) -> Vec<(SlotAddr, [u8; KEY_SLOT_LEN])> {
+        self.inner.key_slots()
+    }
+    fn write_key_slot(
+        &mut self,
+        bytes: &[u8; KEY_SLOT_LEN],
+        not_in_sector_of: Option<SlotAddr>,
+    ) -> Result<SlotAddr, MediumError> {
+        if self.refuse_key_for == Some(u16::from_be_bytes([bytes[0], bytes[1]])) {
+            return Err(MediumError::NoErasedLocation);
+        }
+        self.inner.write_key_slot(bytes, not_in_sector_of)
+    }
+    fn destroy_key_slot(&mut self, at: SlotAddr) -> Result<(), MediumError> {
+        match self.fail_destroy {
+            Some(0) => {
+                self.fail_destroy = None;
+                return Err(MediumError::NoErasedLocation);
+            }
+            Some(n) => self.fail_destroy = Some(n - 1),
+            None => {}
+        }
+        self.inner.destroy_key_slot(at)
+    }
+    fn record_ids(&self) -> Vec<u16> {
+        self.inner.record_ids()
+    }
+    fn read_record(&self, record_id: u16, slot: RecordSlot) -> Option<Vec<u8>> {
+        self.inner.read_record(record_id, slot)
+    }
+    fn write_record(
+        &mut self,
+        record_id: u16,
+        slot: RecordSlot,
+        bytes: &[u8],
+    ) -> Result<(), MediumError> {
+        self.inner.write_record(record_id, slot, bytes)
+    }
+    fn destroy_record(&mut self, record_id: u16, slot: RecordSlot) -> Result<(), MediumError> {
+        self.inner.destroy_record(record_id, slot)
+    }
+}
+
+fn refusing_store() -> Store<Refusing> {
+    let medium = Refusing {
+        inner: MemMedium::new(8, 32),
+        fail_destroy: None,
+        refuse_key_for: None,
+    };
+    match Store::format_keeping(medium, &mut entropy(40)) {
+        Ok(store) => store,
+        Err(kept) => panic!("format: {:?}", kept.error),
+    }
+}
+
+/// R7-19 (i): before generation 0 is written, creation destroys every slot
+/// left under the session's record ids; if any one of those destroys fails,
+/// the first or a later one, creation fails and nothing of the new session is
+/// written. The store is then stopped until the next boot.
+#[test]
+fn create_fails_when_any_stale_slot_cannot_be_destroyed() {
+    for failing in 0..3u32 {
+        let mut store = refusing_store();
+        for generation in [5u64, 6, 7] {
+            let stale = encode_slot(1, generation, &SecretBytes::new([generation as u8; 32]));
+            store
+                .medium_mut()
+                .inner
+                .write_key_slot(&stale, None)
+                .unwrap();
+        }
+        let mark = store.medium().inner.op_log().len();
+        store.medium_mut().fail_destroy = Some(failing);
+        let result = store.create_session(
+            0,
+            fp(1),
+            SessionStatus::Paired,
+            b"h",
+            b"c",
+            &mut entropy(41),
+        );
+        assert_eq!(
+            result,
+            Err(StoreError::Medium(MediumError::NoErasedLocation)),
+            "destroy {failing}"
+        );
+        assert!(store.poisoned().is_some(), "destroy {failing}");
+        let written = store.medium().inner.op_log()[mark..]
+            .iter()
+            .any(|op| matches!(op, MemOp::WriteKeySlot { .. } | MemOp::WriteRecord { .. }));
+        assert!(!written, "destroy {failing}: the new session was written");
+        assert!(store.table().entries[0].is_none());
+        let (store, _) = boot(store.into_medium().inner, 42);
+        assert!(store.table().entries[0].is_none(), "destroy {failing}");
+    }
+}
+
+/// R7-39: after a create fails, its cleanup destroys the unlisted parts it
+/// wrote (P-15). If that cleanup fails in any way, the store is stopped until
+/// the next boot, and boot step 3 finishes the cleanup.
+#[test]
+fn a_failed_p15_cleanup_stops_the_store_until_boot() {
+    let mut store = refusing_store();
+    // The global commit is refused: the hot key, the cold and the hot record
+    // are on the medium, unlisted. The cleanup's first destroy then fails.
+    store.medium_mut().refuse_key_for = Some(0);
+    store.medium_mut().fail_destroy = Some(0);
+    let result = store.create_session(
+        0,
+        fp(1),
+        SessionStatus::Paired,
+        b"h",
+        b"c",
+        &mut entropy(43),
+    );
+    assert_eq!(
+        result,
+        Err(StoreError::Medium(MediumError::NoErasedLocation))
+    );
+    assert!(
+        store.poisoned().is_some(),
+        "a failed cleanup left the store in use"
+    );
+    assert!(store
+        .create_session(
+            1,
+            fp(2),
+            SessionStatus::Paired,
+            b"h",
+            b"c",
+            &mut entropy(44)
+        )
+        .is_err());
+    let (store, report) = boot(store.into_medium().inner, 45);
+    assert!(store.table().entries[0].is_none());
+    assert_eq!(report.destroyed_unlisted, vec![1, 2]);
+}
+
+/// R7-21: recovering a first format that lost power at any mutation, plain or
+/// torn, leaves exactly one key slot on the medium (the new global record's),
+/// with every other location erased or destroyed.
+#[test]
+fn a_recovered_first_format_leaves_exactly_one_key_slot() {
+    let total = fresh().medium().mutations();
+    for torn in [false, true] {
+        for index in 0..total {
+            let mut medium = MemMedium::new(8, 32);
+            medium.fail_at(index, torn);
+            let kept = Store::format_keeping(medium, &mut entropy(46)).unwrap_err();
+            let medium = kept.medium.reboot();
+            let kept = Store::boot_keeping(medium, &mut entropy(47)).unwrap_err();
+            assert_eq!(kept.error, StoreError::Lost);
+            let store = Store::format_keeping(kept.medium, &mut entropy(48))
+                .unwrap_or_else(|kept| panic!("{index} {torn}: {:?}", kept.error));
+            let present: Vec<[u8; KEY_SLOT_LEN]> = store
+                .medium()
+                .key_slots()
+                .iter()
+                .filter(|(_, bytes)| bytes.iter().any(|byte| *byte != 0))
+                .map(|(_, bytes)| *bytes)
+                .collect();
+            assert_eq!(present.len(), 1, "fault {index} torn {torn}");
+            assert_eq!(decode_slot(&present[0]).map(|slot| slot.record_id), Some(0));
+        }
+    }
+}
+
+/// R7-19 (iii) holds at any generation: a second, different key for a
+/// generation below the highest also makes the record lost, and nothing of it
+/// is destroyed.
+#[test]
+fn a_key_conflict_below_the_highest_generation_is_lost() {
+    let mut store = fresh();
+    store
+        .create_session(
+            0,
+            fp(1),
+            SessionStatus::Paired,
+            b"v0",
+            b"c0",
+            &mut entropy(50),
+        )
+        .unwrap();
+    store
+        .commit_session::<SeqEntropy>(0, b"v1", None, None)
+        .unwrap();
+    let n = store.medium().mutations();
+    // Key and record of generation 2 land; the destroy of key 1 does not.
+    store.medium_mut().fail_at(n + 2, false);
+    assert!(store
+        .commit_session::<SeqEntropy>(0, b"v2", None, None)
+        .is_err());
+    let mut medium = store.into_medium().reboot();
+    let generations: Vec<u64> = medium
+        .key_slots()
+        .iter()
+        .filter_map(|(_, bytes)| decode_slot(bytes))
+        .filter(|slot| slot.record_id == 1)
+        .map(|slot| slot.generation)
+        .collect();
+    assert_eq!(
+        generations.len(),
+        2,
+        "fixture: generations 1 and 2 are valid"
+    );
+    let lower = *generations.iter().min().unwrap();
+    medium
+        .write_key_slot(&encode_slot(1, lower, &SecretBytes::new([0x2c; 32])), None)
+        .unwrap();
+    let before = session_0_material(&medium);
+    let (store, report) = boot(medium, 51);
+    assert_eq!(report.lost_sessions, vec![0]);
+    assert_eq!(store.load_session(0), Err(StoreError::Lost));
+    assert_eq!(session_0_material(store.medium()), before);
+}
+
+/// R7-22 (i): when the global record's boot commit fails, after it began to
+/// write, the boot ends there: no session is boot-committed and boot step 3
+/// does not run.
+#[test]
+fn a_failed_global_boot_commit_runs_nothing_further() {
+    let mut store = refusing_store();
+    store
+        .create_session(
+            0,
+            fp(1),
+            SessionStatus::Paired,
+            b"h",
+            b"c",
+            &mut entropy(52),
+        )
+        .unwrap();
+    let mut medium = store.into_medium();
+    medium.inner = medium.inner.reboot();
+    medium
+        .inner
+        .write_key_slot(&encode_slot(9, 1, &SecretBytes::new([0x5d; 32])), None)
+        .unwrap();
+    let mark = medium.inner.op_log().len();
+    // The first destroy of the boot is step 4 of the global record's commit.
+    medium.fail_destroy = Some(0);
+    let kept = match Store::boot_keeping(medium, &mut entropy(53)) {
+        Ok(_) => panic!("boot survived a failed global boot commit"),
+        Err(kept) => kept,
+    };
+    assert_eq!(kept.error, StoreError::BootCommit);
+    let after: Vec<&MemOp> = kept.medium.inner.op_log()[mark..].iter().collect();
+    let touches_other = after.iter().any(|op| match op {
+        MemOp::WriteKeySlot { bytes, .. } => u16::from_be_bytes([bytes[0], bytes[1]]) != 0,
+        MemOp::WriteRecord { record_id, .. } | MemOp::DestroyRecord { record_id, .. } => {
+            *record_id != 0
+        }
+        MemOp::DestroyKeySlot { .. } | MemOp::EraseSector { .. } => true,
+    });
+    assert!(
+        !touches_other,
+        "the boot went on after the global commit failed: {after:?}"
+    );
+    let (store, report) = boot(kept.medium.inner, 54);
+    assert_eq!(store.load_session(0).unwrap().0, b"h");
+    assert_eq!(report.destroyed_unlisted, vec![9]);
 }
