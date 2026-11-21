@@ -47,6 +47,13 @@ impl Skipped {
             .map(|item| (item.epoch, item.counter, &item.entry))
     }
 
+    /// True when the entry at this position is held.
+    pub fn contains(&self, epoch: u32, counter: u32) -> bool {
+        self.items
+            .iter()
+            .any(|item| item.epoch == epoch && item.counter == counter)
+    }
+
     /// Keep `entry`. Evicts first when the window is full.
     pub fn push(&mut self, epoch: u32, counter: u32, entry: Entry) {
         if self.items.len() >= SKIPPED_CAP {

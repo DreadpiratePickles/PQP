@@ -28,6 +28,14 @@ pub struct EntryRef {
     pub index: u8,
 }
 
+/// The message counter `n = 32 j + i` of §7.2. It cannot overflow for a
+/// block below 2^19; the arithmetic saturates all the same.
+fn counter_at(block: u32, index: u8) -> u32 {
+    block
+        .saturating_mul(u32::from(ENTRIES_PER_BLOCK))
+        .saturating_add(u32::from(index))
+}
+
 fn expand32(key: &SecretBytes<32>, info: &[u8]) -> Result<SecretBytes<32>, CoreError> {
     let mut out = [0u8; 32];
     hkdf_expand_sha256(key, info, &mut out).map_err(CoreError::Prim)?;
@@ -243,6 +251,10 @@ impl RecvChain {
     }
 
     /// Restore the stored half. RAM for `b+1` is derived again (§7.5).
+    ///
+    /// Refused as a record that does not parse (S-02): a block at or beyond
+    /// 2^19, more than 32 entries, an entry without its index, or indexes that
+    /// are not below 32 and strictly increasing.
     pub fn restored(
         epoch: u32,
         b: u32,
@@ -250,6 +262,13 @@ impl RecvChain {
         stored_index: Vec<u8>,
         bk_b1: SecretBytes<32>,
     ) -> Result<Self, CoreError> {
+        let ordered = stored_index.windows(2).all(|pair| pair[0] < pair[1]);
+        let in_block = stored_index
+            .last()
+            .is_none_or(|last| *last < ENTRIES_PER_BLOCK);
+        if b >= MAX_BLOCK || stored.len() != stored_index.len() || !ordered || !in_block {
+            return Err(CoreError::Reject(FailureId::S02));
+        }
         let mut chain = Self {
             epoch,
             b,
@@ -275,6 +294,13 @@ impl RecvChain {
     }
 
     fn fill_ram(&mut self) -> Result<(), CoreError> {
+        if self.b.saturating_add(1) >= MAX_BLOCK {
+            // No block lies beyond the last one (§7.2: `j < 2^19`), so there is
+            // no look-ahead to hold and `b` can never pass it.
+            self.ram = Vec::new();
+            self.ram_index = Vec::new();
+            return Ok(());
+        }
         self.expands += u64::from(ENTRIES_PER_BLOCK) + 1;
         let (entries, bk2) = derive_entries(&self.bk_b1, false)?;
         self.ram = entries;
@@ -315,10 +341,10 @@ impl RecvChain {
 
     /// The message counter `n = 32 j + i` (§7.2) of a held entry.
     pub(crate) fn counter_of(&self, reference: EntryRef) -> u32 {
-        self.b
-            .saturating_add(u32::from(reference.ahead))
-            .saturating_mul(u32::from(ENTRIES_PER_BLOCK))
-            .saturating_add(u32::from(reference.index))
+        counter_at(
+            self.b.saturating_add(u32::from(reference.ahead)),
+            reference.index,
+        )
     }
 
     pub fn tags(&self) -> Vec<([u8; 4], EntryRef)> {
@@ -377,8 +403,7 @@ impl RecvChain {
         let old_b = self.b;
         while let Some(index) = self.stored_index.pop() {
             if let Some(entry) = self.stored.pop() {
-                let counter = old_b.saturating_mul(u32::from(ENTRIES_PER_BLOCK)) + u32::from(index);
-                skipped.push(self.epoch, counter, entry);
+                skipped.push(self.epoch, counter_at(old_b, index), entry);
             }
         }
         self.stored = core::mem::take(&mut self.ram);
@@ -422,21 +447,13 @@ impl RecvChain {
         let block = self.b;
         while let Some(index) = self.stored_index.pop() {
             if let Some(entry) = self.stored.pop() {
-                skipped.push(
-                    self.epoch,
-                    block.saturating_mul(u32::from(ENTRIES_PER_BLOCK)) + u32::from(index),
-                    entry,
-                );
+                skipped.push(self.epoch, counter_at(block, index), entry);
             }
         }
         let ahead = block.saturating_add(1);
         while let Some(index) = self.ram_index.pop() {
             if let Some(entry) = self.ram.pop() {
-                skipped.push(
-                    self.epoch,
-                    ahead.saturating_mul(u32::from(ENTRIES_PER_BLOCK)) + u32::from(index),
-                    entry,
-                );
+                skipped.push(self.epoch, counter_at(ahead, index), entry);
             }
         }
     }

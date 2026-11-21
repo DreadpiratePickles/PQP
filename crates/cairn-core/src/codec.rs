@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use cairn_primitives::SecretBytes;
 use zeroize::Zeroize;
 
-use crate::chain::{RecvChain, SendChain, ENTRIES_PER_BLOCK};
+use crate::chain::{RecvChain, SendChain, ENTRIES_PER_BLOCK, MAX_BLOCK};
 use crate::error::{CoreError, FailureId};
 use crate::frame::Entry;
 use crate::skipped::{Skipped, SKIPPED_CAP};
@@ -46,6 +46,33 @@ impl<'a> In<'a> {
             .ok_or(CoreError::Reject(FailureId::S02))?;
         self.at = end;
         Ok(slice)
+    }
+
+    /// Every byte must have been read: trailing bytes are a parse failure (S-02).
+    fn end(&self) -> Result<(), CoreError> {
+        if self.at == self.bytes.len() {
+            Ok(())
+        } else {
+            Err(CoreError::Reject(FailureId::S02))
+        }
+    }
+
+    /// A boolean is 0 or 1 and nothing else.
+    fn flag(&mut self) -> Result<bool, CoreError> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(CoreError::Reject(FailureId::S02)),
+        }
+    }
+
+    /// A count that may not exceed `most`.
+    fn count(&mut self, most: usize) -> Result<usize, CoreError> {
+        let n = usize::from(self.u8()?);
+        if n > most {
+            return Err(CoreError::Reject(FailureId::S02));
+        }
+        Ok(n)
     }
 
     fn u8(&mut self) -> Result<u8, CoreError> {
@@ -108,7 +135,7 @@ pub fn decode_cold(bytes: &[u8]) -> Result<ColdParts, CoreError> {
         1 => Role::R,
         _ => return Err(CoreError::Reject(FailureId::S02)),
     };
-    Ok(ColdParts {
+    let parts = ColdParts {
         role,
         th: input.arr()?,
         fp_i: input.arr()?,
@@ -116,7 +143,9 @@ pub fn decode_cold(bytes: &[u8]) -> Result<ColdParts, CoreError> {
         rk: SecretBytes::new(input.arr()?),
         rsk_i2r: SecretBytes::new(input.arr()?),
         rsk_r2i: SecretBytes::new(input.arr()?),
-    })
+    };
+    input.end()?;
+    Ok(parts)
 }
 
 fn push_secret(out: &mut Vec<u8>, bytes: &[u8; 48]) {
@@ -178,14 +207,26 @@ pub fn decode_hot(bytes: &[u8]) -> Result<HotParts, CoreError> {
     if input.u8()? != HOT_VERSION {
         return Err(CoreError::Reject(FailureId::S02));
     }
+    let per_block = usize::from(ENTRIES_PER_BLOCK);
     let epoch = input.u32()?;
     let block = input.u32()?;
     let index = input.u8()?;
-    let entered = input.u8()? == 1;
+    let entered = input.flag()?;
     let lease = input.u32()?;
     let pending = SecretBytes::new(input.arr()?);
-    let n = input.u8()?;
-    let mut entries = Vec::new();
+    let n = input.count(per_block)?;
+    // A block that is not entered holds no entry and has used none. An entered
+    // block holds exactly the entries it has not used. `block == MAX_BLOCK` is
+    // a spent chain (§7.2), which sends nothing more.
+    let consistent = if entered {
+        block < MAX_BLOCK && usize::from(index) + n == per_block
+    } else {
+        block <= MAX_BLOCK && index == 0 && n == 0
+    };
+    if !consistent || lease > MAX_BLOCK {
+        return Err(CoreError::Reject(FailureId::S02));
+    }
+    let mut entries = Vec::with_capacity(n);
     for _ in 0..n {
         let mut wire = input.arr::<48>()?;
         entries.push(Entry::from_bytes(&wire, false));
@@ -195,9 +236,9 @@ pub fn decode_hot(bytes: &[u8]) -> Result<HotParts, CoreError> {
     let recv_epoch = input.u32()?;
     let b = input.u32()?;
     let bk = SecretBytes::new(input.arr()?);
-    let stored_n = input.u8()?;
-    let mut stored = Vec::new();
-    let mut stored_index = Vec::new();
+    let stored_n = input.count(per_block)?;
+    let mut stored = Vec::with_capacity(stored_n);
+    let mut stored_index = Vec::with_capacity(stored_n);
     for _ in 0..stored_n {
         stored_index.push(input.u8()?);
         let mut wire = input.arr::<48>()?;
@@ -205,15 +246,22 @@ pub fn decode_hot(bytes: &[u8]) -> Result<HotParts, CoreError> {
         wire.zeroize();
     }
     let recv = RecvChain::restored(recv_epoch, b, stored, stored_index, bk)?;
-    let skip_n = input.u8()?;
+    let skip_n = input.count(SKIPPED_CAP)?;
     let mut skipped = Skipped::new();
     for _ in 0..skip_n {
         let skip_epoch = input.u32()?;
         let counter = input.u32()?;
+        // The counter maximum is 2^24 - 1 (§7.2); one position is held once.
+        if counter >= MAX_BLOCK * u32::from(ENTRIES_PER_BLOCK)
+            || skipped.contains(skip_epoch, counter)
+        {
+            return Err(CoreError::Reject(FailureId::S02));
+        }
         let mut wire = input.arr::<48>()?;
         skipped.push(skip_epoch, counter, Entry::from_bytes(&wire, false));
         wire.zeroize();
     }
+    input.end()?;
     Ok(HotParts {
         send,
         recv,
