@@ -7,17 +7,19 @@ any step leaves one loadable generation and no earlier key. Hot and cold
 plaintexts are opaque bytes: this crate does not interpret chains, ratchets or
 Braid state.
 
-**State on 2026-11-21: not merged to `main`, and failed review.** A separate AI
-session reviewed this crate with mutation testing
-(`stages/03_verify/output/m1_store_review.md`). One finding is critical: boot
-destroys the key slots of a record the global record does not list only if one
-of that record's slots still exists, so a deleted session's wrapping key
-survived later boots after power losses. There are six important findings,
-including that the two power-loss property tests assert less than the plan
-specifies. What held: record and slot framing, associated data, the key ratchet,
-the commit order and the boot rule match §8, and no wrapping key or generation
-was sealed twice in any run. A fix is in progress. The status table in the
-repository [README](../../README.md#status) is the current statement.
+**State on 2026-11-21: not merged to `main`, and not yet reviewed again.** A
+separate AI session reviewed this crate with mutation testing
+(`stages/03_verify/output/m1_store_review.md`) and failed it: one critical
+finding (a deleted session's wrapping key could survive later boots after power
+losses) and six important ones. What held: record and slot framing, associated
+data, the key ratchet, the commit order and the boot rule match §8, and no
+wrapping key or generation was sealed twice in any run. The fixes for findings
+M1-F1 to M1-F14 and the rulings of part 1 of
+`stages/00_design/output/revision7_rulings.md` (R7-19 to R7-23, with the
+defaults of R7-20 and R7-21 that are built until the owner decides, and the
+controller's rulings R7-38 and R7-39) are applied. They have not been reviewed.
+The status table in the repository [README](../../README.md#status) is the
+current statement.
 
 Everything here is tested on an in-memory medium only. Whether erased flash
 really gives up no old key is a hardware property that this crate cannot show.
@@ -31,9 +33,7 @@ the record frame, commit order, boot rule and erasure rules are what Phase 1
 implements; the cost of rewriting a hot record on every frame is a Phase 3
 measurement.
 
-The behaviour below includes the fixes for the M1 review
-(`stages/03_verify/output/m1_store_review.md`, findings M1-F1 to M1-F14). Where
-a finding changed a documented choice, the finding is named.
+Where a review finding or a ruling changed a documented choice, it is named.
 
 ## What a commit does
 
@@ -74,7 +74,9 @@ three ring reads per commit, each wiped after use; Phase 3 measures it.
 
 A power loss, an `Io` error, or any error after the first program of a commit
 poisons the store: every later mutating call returns that error and writes
-nothing, because a retry would seal the same generation again.
+nothing, because a retry would seal the same generation again (R7-23 b). A
+create also poisons the store when a destroy of its pre-create clearing fails,
+and when the cleanup of a failed create fails in any way (R7-39).
 `Store::poisoned()` tells the two cases apart (M1-F13):
 
 - `None` after a failed call: the call was refused and nothing of it remains.
@@ -85,25 +87,41 @@ nothing, because a retry would seal the same generation again.
   session then exists after the reboot. For P-15 the caller deletes a session
   it finds there and did not confirm.
 
+At boot, a failed boot commit of one session stops only that session for this
+boot (S-04, R7-38); see Boot.
+
 ## Sessions
 
-Creating a session first destroys any key slot and record slot left under its
-two record ids (M1-F3: `wk_0` is fresh, and a slot left by an earlier session
-at that index must not become this session's key). It then programs generation
-0 of the hot key, the cold record and the hot record, and commits the global
-record that lists it. If that global commit fails and no loadable global record
-lists the session, the new key and all its record slots are destroyed at once
-(P-15). Boot step 3 is the backstop when power fails during the cleanup.
+A session is created only at an index the loaded global record does not list.
+Creating it first destroys every key slot and record slot left under its two
+record ids (R7-19 i, M1-F3: `wk_0` is fresh, and a slot left by an earlier
+session at that index must not become this session's key). If any of those
+destroys fails, the create fails before anything of the new session is written.
+It then programs generation 0 of the hot key, the cold record and the hot
+record, and commits the global record that lists it. If a step fails and no
+loadable global record lists the session, the new key and all its record slots
+are destroyed at once (P-15); this cleanup is destroys only, so it may follow a
+failed write (R7-39). Boot step 3 is the backstop when power fails during the
+cleanup.
 
-Deleting a session commits the global record without it, then destroys the
-session's wrapping keys. The record bytes, which no key opens any more, are
-removed on the next boot.
+Deleting a session commits the global record without it, then destroys every
+key slot that claims the session's hot id. The record bytes, which no key opens
+any more, are removed on the next boot. A session that is lost or unavailable
+at this boot is deleted the same way; a delete is the only call that destroys
+a lost session's material (R7-20). A replacing pairing removes the old session
+through it.
 
 `commit_table` changes the settings and the status of existing rows. It refuses
 (`Parse`, nothing written) a table that adds or removes a row, changes a row's
-fingerprint, or moves a row into or out of `Lost` (M1-F10). Rows are added only
-by `create_session` and removed only by `delete_session`; `Lost` is set only by
-boot. A lost row is cleared by deleting it.
+fingerprint, or moves a row into or out of `Lost` compared with `table()`
+(M1-F10). Rows are added only by `create_session` and removed only by
+`delete_session`.
+
+**Lost is shown, never stored (R7-20).** `table()` shows `Lost` for each row
+whose records did not load at this boot. The store keeps the stored table
+apart from that view: every global commit (boot, `commit_table`, create,
+delete) writes each row's own status, so `Lost` is never written to the global
+record. The next boot determines lost again from what loads.
 
 ## Plaintext encodings
 
@@ -119,9 +137,12 @@ settings length u16, settings bytes
 ```
 
 Status 0 is an empty row and its fingerprint must be 32 zero bytes. 1 pending,
-2 paired, 3 halted, 4 lost. The row index is the session index. The hot record
-id is `2s+1` and the cold id is `2s+2`; they are not stored again. Settings
-longer than 65535 bytes are rejected.
+2 paired, 3 halted, 4 lost. This store never puts 4 into a row. A row that
+already holds it (written by an earlier build) keeps it in later global
+commits, is shown as `Lost`, and is loaded at boot like any other row. The row
+index is the session index. The hot record id is `2s+1` and
+the cold id is `2s+2`; they are not stored again. Settings longer than 65535
+bytes are rejected.
 
 Hot record, version `0x01`, 46 bytes then the caller's hot bytes:
 
@@ -143,58 +164,74 @@ the generation and the key.
 Valid key slots are those whose check matches. For the global record and then
 each listed session:
 
-1. The highest generation whose record opens under its own valid slot is
-   loaded, searching every valid slot. Two valid slots of one generation with
-   different keys are two candidates, and the one that opens the record is the
-   key (M1-F2; before, any such pair made the record unloadable). A record is
-   unloadable when both of its record slots open to different plaintexts under
-   one key, when two keys of one generation each open a record, or when the
-   highest generation has several keys and the record that opens is older.
+1. Two valid slots of one generation with the same key are one slot (R7-19 ii).
+   Two valid slots of one generation with different keys, at any generation,
+   make the record lost (R7-19 iii, S-01), whichever of them opens a record. A
+   record slot that opens under one of the record's keys with a `version` byte
+   other than `0x01` makes the record unavailable (R7-20); bytes that do not
+   open are not such a record. Otherwise the highest generation whose record
+   opens under its own valid slot is loaded, searching every valid slot. A
+   record is also lost when both of its record slots open to different
+   plaintexts under one key, when nothing opens, when its contents do not parse
+   (S-02), and when its highest valid generation is `u64::MAX` (R7-22 iii).
 2. The loaded state is committed as one past the highest valid key, so a
    generation is never sealed twice. The new slot is outside the sector of the
    highest key, and, when the ring has a third sector, also outside the sector
-   of the generation that loaded (M1-F14). Only after that commit are the lower
-   slots of the record and its invalid slots destroyed.
+   of the generation that loaded (M1-F14, R7-23 c). Only after that commit are
+   the lower slots of the record and its invalid slots destroyed.
 
 Then, for the whole medium:
 
 3. Every key slot whose record id is neither the global record nor the hot
    record of a listed session is destroyed, valid or not, whether or not a
    record slot of that record still exists; then the record slots of unlisted
-   records; then every remaining invalid slot (M1-F1: before, an unlisted key
-   whose record slots were already gone was never visited). Keys go before
-   record slots, so a power loss inside this step leaves at most ciphertext
-   without a key.
+   records (M1-F1: before, an unlisted key whose record slots were already gone
+   was never visited). Keys go before record slots, so a power loss inside this
+   step leaves at most ciphertext without a key. Invalid slots that claim the
+   hot id of a listed session that did not load are that session's material
+   and stay (R7-20).
 
-**A lost session (M1-F4).** A session whose hot record does not open, whose hot
-plaintext is not the envelope above, whose cold record does not open, or whose
-ratchet has no next generation (a slot at generation `u64::MAX`), is marked
-`Lost` in the global record. After that commit every key slot and record slot
-of the session is destroyed. A row already `Lost` is never loaded again,
-whatever its slots hold, so a power loss during the purge cannot bring back an
-older generation. The other sessions continue. §13 S-01 and S-02 say "mark
-lost" and do not say what happens to the key material; destroying it is the
-conservative reading and needs the owner's ruling.
+**A lost session (M1-F4, R7-20 default).** A lost session is reported in
+`BootReport::lost_sessions` and shown as `Lost` by `table()`; `load_session`
+and `commit_session` return `Lost` and write nothing. Its row stays, and
+nothing of it is written or destroyed: not its row, not its keys, not its
+records. The next boot determines it again, so a session lost because of a bad
+read or a software fault loads again once that is gone. Boot loads only the
+highest generation that opens; when that generation's cold record or contents
+fail, the session is lost and does not come back at an older generation. The material goes only with
+`delete_session`. Whether the node should instead destroy it on its own waits
+for the owner (R7-20).
 
-**A session whose boot commit fails (M1-F11, S-04).** A medium error other than
-a power loss during one session's boot commit takes that session out of
-service and leaves the others in it. `BootReport::unavailable_sessions` lists
-it, `load_session` and `commit_session` return `BootCommit` for it, its row is
-not marked lost, and the next boot commits it. A power loss ends the boot. A
-failure of the global record's own boot commit fails the boot (`BootCommit`).
+**An unavailable session (M1-F11, S-04, R7-20, R7-38).** A medium error other
+than a power loss during one session's boot commit, or a record of another
+`version`, takes that session out of service for this boot and leaves the
+others in it. `BootReport::unavailable_sessions` lists it, `load_session` and
+`commit_session` return `BootCommit` (S-04) or `Unavailable` (another version)
+for it, nothing of it is destroyed, and the next boot tries again. A power loss
+ends the boot. A failure of the global record's own boot commit fails the boot
+(`BootCommit`) and nothing after it runs (R7-22 i).
 
-The global record failing to load is `StoreError::Lost` (S-01) or `Parse`
-(S-02) and nothing is returned.
+The global record failing to load is `StoreError::Lost` (S-01, R7-19 iii,
+R7-22 iii), `Parse` (S-02) or `Unavailable` (another version), and boot
+writes nothing.
 
 ## Format
 
 `format` writes generation 0 of an empty global record. It refuses (`Parse`,
-nothing written) a medium whose global record loads. Any other medium holds
-nothing a boot could load: a first boot, a format that lost power, or S-01 or
-S-02 of the global record. `format` wipes it first, every key slot and then
-every record slot (M1-F5; before, such a medium could neither boot nor be
-formatted). An erased medium costs no extra mutation. A power loss inside the
-wipe is finished by calling `format` again.
+nothing written) a medium whose global record loads. It formats only a medium
+that holds no session (R7-21): the global record does not load, no record slot
+of the global record opens as another `version`, and every record slot of every
+hot and cold record id reads as erased or destroyed. That is a blank medium or
+a first format that a power loss interrupted. `format` then destroys every key
+slot and then every record slot, and writes the new global record; afterwards
+exactly one key slot is on the medium. An erased medium costs no extra
+mutation. A power loss inside the wipe is finished by calling `format` again.
+
+On any other medium `format` refuses with `Unavailable` and changes nothing:
+an unloadable global record does not show that the sessions are gone, and
+rebuilding the table from the records could bring back a deleted session
+(R7-21). Such a node stays unusable and tries again at the next boot. Whether
+it should instead erase everything waits for the owner (R7-21).
 
 The one-loadable-generation rule holds once `format` has returned. A power loss
 while the first global record is not yet durable is S-01: there was never a
@@ -204,6 +241,18 @@ generation to load.
 `format_keeping` and `boot_keeping` return it. Real flash outlives the call;
 the in-memory medium is the flash, so power-loss tests need the medium back.
 
+## Read errors (R7-22 ii): not yet built
+
+`Medium::key_slots` and `Medium::read_record` cannot report a failed read: a
+read that fails can only be shown as "erased" (`None`) or as wrong bytes. R7-22
+(ii) needs a read error to stop the record or the node for that boot and to
+destroy nothing; R7-21's wipe condition "every read succeeded" depends on it.
+The trait change that adds it is waiting for the conformance oracle to be
+revised together with it, and the three conformance units for it
+(`m1_read_error_is_not_s01`, `m1_key_ring_read_error_stops_node_destroys_nothing`,
+`m1_unreadable_slot_is_not_invalid`) are ignored until then. A medium that
+cannot read a record slot must therefore not report it as erased.
+
 ## Secrets in RAM (M1-F7)
 
 Every copy of a wrapping key, a cold key or a record plaintext that the store
@@ -212,7 +261,8 @@ makes lives in a type that zeroizes on drop, from the moment it exists:
 it), `SecretBuf` (plaintexts being sealed or opened) and `OpenedRecord`. None
 of them is `Clone`, `Copy` or `Debug`. The boot scan reserves its key list
 once and orders it through an index, so no key is copied by a reallocation or
-a sort. A plaintext is wiped before the medium is touched.
+a sort. A plaintext is wiped before the medium is touched. The plaintext of a
+record opened only to see that it is of another version is wiped at once.
 
 Two limits. `load_session` returns the hot and cold plaintexts to the caller,
 who then owns the duty to wipe them. Under `forbid(unsafe_code)` no test can
@@ -250,11 +300,13 @@ and must not contain a retired wrapping key. A device medium must not keep a
 log.
 
 **Feature `test-util` (M1-F12).** `cairn_store::mem` is compiled only with the
-feature `test-util`. The feature is on by default, because `cairn-core`'s
-tests, the conformance package and the fuzz package use the module and depend
-on this crate without naming a feature. A firmware build must depend on this
-crate with `default-features = false`. Naming the feature in those three
-manifests and turning the default off is an open follow-up.
+feature `test-util`, which is off by default, so a default build, firmware
+included, does not contain it. `cairn-core` and the conformance package name
+the feature on a dev-dependency, because only their tests use the in-memory
+medium; the fuzz package does not use it. This crate's own tests need it:
+`cargo test -p cairn-store --features test-util`. Under
+`cargo test --workspace` the feature is turned on through `cairn-core`'s
+dev-dependency.
 
 ## Errors
 
@@ -262,7 +314,10 @@ manifests and turning the default off is an open follow-up.
 as itself so a test can reboot. Any other failure of the global record's boot
 commit is `BootCommit` (S-04) and the bytes already programmed are left for the
 next boot; from `load_session` and `commit_session`, `BootCommit` means that
-session's boot commit failed. `Lost` is S-01. `Parse` is S-02, or an argument
+session's boot commit failed. `Lost` is S-01, two keys for one generation
+(R7-19 iii) or an exhausted generation (R7-22 iii). `Unavailable` is a record
+of another `version` (R7-20), or `format` on a medium that holds sessions
+(R7-21); nothing was destroyed in either case. `Parse` is S-02, or an argument
 that cannot be stored (a lost status on create, settings that do not fit, a
 table that changes the set of rows, an exhausted counter). `SessionExists` is a
 taken index or a fingerprint already in the table. `NoSuchSession` is an empty
@@ -270,13 +325,21 @@ or out-of-range index.
 
 ## Tests
 
+Run alone with `cargo test -p cairn-store --features test-util`.
+
 | File | What it holds |
 |---|---|
 | `tests/store.rs`, `tests/power.rs`, `tests/decode_fuzz.rs` | The first tests of the milestone. Protected. |
 | `tests/power_strong.rs` | The two property tests as plan Task 9 states them: expected values from the script, recovery to the last or the intended state only, a second power loss at every mutation of the recovery boot, the script continued after recovery, the R10 audit against the table after every operation, torn writes in the seal audit. |
 | `tests/units_strong.rs` | Stronger versions of the unit tests the review found vacuous. |
-| `tests/fix_m1.rs`, `tests/fix_m1_b.rs`, `tests/ring.rs`, `tests/secret_hygiene.rs` | One or more tests per review finding. |
-| `tests/review_m1*.rs`, `tests/review/` | The reviewer's experiments, byte-identical. Each asserts that a defect is present, so an experiment fails once its finding is fixed. |
+| `tests/fix_m1.rs`, `tests/fix_m1_b.rs`, `tests/ring.rs`, `tests/secret_hygiene.rs` | One or more tests per review finding. The M1-F2, M1-F4, M1-F5 (wipe) and M1-F11 (exhausted generation) tests and one `units_strong.rs` test were rewritten to the rulings R7-19 iii, R7-20, R7-21 and R7-22 iii; each says what it replaces. |
+| `tests/rulings.rs` | Behaviour of the part 1 rulings that the conformance units do not reach. |
+| `tests/mutated_media.rs` | No panic from boot or format on randomly mutated media (the review's experiment `e7`, carried over). |
+
+The review's experiments assert that each defect is present, so they fail once
+it is fixed; they are kept as records in `stages/03_verify/output/experiments/`
+and are not built here. The conformance units of the rulings are
+`conformance/tests/m1_rulings.rs`.
 
 ## Files over 400 lines
 
