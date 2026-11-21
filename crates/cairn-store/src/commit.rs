@@ -27,6 +27,12 @@ pub(crate) struct LoadedSession {
     pub cold_slot: RecordSlot,
     pub cold_generation: u64,
     pub cold_key: SecretBytes<32>,
+    /// Highest cold generation ever programmed for this session as far as the
+    /// medium shows: at least `cold_generation`, and more when a commit wrote
+    /// a cold record and lost power before a hot record named it. The next
+    /// cold write takes the generation above it (§8: "a counter that
+    /// increases by 1 on every write").
+    pub cold_written: u64,
 }
 
 pub(crate) struct StepError {
@@ -241,12 +247,19 @@ impl<M: Medium> Store<M> {
         let mut cold_slot = session.cold_slot;
         let mut cold_generation = session.cold_generation;
         let mut cold_key = copy_key(&session.cold_key);
+        let mut cold_written = session.cold_written;
         // End the borrow of `session` before mutating the medium.
         let _ = session;
 
         let generation = match from.generation.checked_add(1) {
             Some(generation) => generation,
             None => return Err(StoreError::Parse),
+        };
+        // Both counters are known to fit before anything is drawn or written,
+        // so an exhausted counter is a refusal and not a half-made commit.
+        let next_cold_generation = match cold {
+            Some(_) => Some(cold_written.checked_add(1).ok_or(StoreError::Parse)?),
+            None => None,
         };
         // Draw only after the generation is known to fit, so a refusal does not consume entropy.
         let next = keyring::next_wrapping(&from.key, reseed)?;
@@ -263,21 +276,12 @@ impl<M: Medium> Store<M> {
         };
         let wrote = true;
 
-        if let Some(cold_plain) = cold {
+        if let (Some(cold_plain), Some(new_generation)) = (cold, next_cold_generation) {
             let new_key = match keyring::derive_cold(&next) {
                 Ok(key) => key,
                 Err(error) => return Err(self.poison_from(StepError { error, wrote })),
             };
             let new_slot = cold_slot.other();
-            let new_generation = match cold_generation.checked_add(1) {
-                Some(generation) => generation,
-                None => {
-                    return Err(self.poison_from(StepError {
-                        error: StoreError::Parse,
-                        wrote,
-                    }))
-                }
-            };
             let mut plain = SecretBuf::new(cold_plain.to_vec());
             if let Err(step) = program_record(
                 &mut self.medium,
@@ -294,6 +298,7 @@ impl<M: Medium> Store<M> {
             }
             cold_slot = new_slot;
             cold_generation = new_generation;
+            cold_written = new_generation;
             cold_key = new_key;
         }
 
@@ -332,6 +337,7 @@ impl<M: Medium> Store<M> {
             cold_slot,
             cold_generation,
             cold_key,
+            cold_written,
         });
         Ok(())
     }
@@ -440,6 +446,7 @@ impl<M: Medium> Store<M> {
                     cold_slot: RecordSlot::A,
                     cold_generation: 0,
                     cold_key,
+                    cold_written: 0,
                 });
                 Ok(())
             }

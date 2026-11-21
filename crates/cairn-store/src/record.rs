@@ -94,6 +94,19 @@ pub fn open_record(bytes: &[u8], key: &SecretBytes<32>) -> Option<OpenedRecord> 
     })
 }
 
+/// record_id and generation of a programmed frame, read without opening it.
+/// `None` if the bytes are shorter than the header or the version is wrong.
+/// Nothing here is authenticated.
+pub(crate) fn frame_header(bytes: &[u8]) -> Option<(u16, u64)> {
+    if bytes.len() < RECORD_HEADER_LEN || bytes[0] != RECORD_VERSION {
+        return None;
+    }
+    let record_id = u16::from_be_bytes([bytes[1], bytes[2]]);
+    let mut gen_bytes = [0u8; 8];
+    gen_bytes.copy_from_slice(&bytes[3..11]);
+    Some((record_id, u64::from_be_bytes(gen_bytes)))
+}
+
 fn aad(record_id: u16, generation: u64) -> Vec<u8> {
     let mut aad = Vec::with_capacity(LABEL_RECORD.len() + RECORD_HEADER_LEN);
     aad.extend_from_slice(LABEL_RECORD);

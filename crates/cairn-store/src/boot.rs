@@ -398,10 +398,12 @@ fn load_session_record<M: Medium, E: Entropy>(
         // The commit is durable but an older key may be too: not in service.
         return session_failure(StepError { error, wrote: true });
     }
+    let unnamed = unnamed_cold_generation(medium, index, parts.cold_slot);
     Ok(Loaded::Session(LoadedSession {
         hot,
         cold_slot: parts.cold_slot,
         cold_generation: parts.cold_generation,
+        cold_written: parts.cold_generation.max(unnamed.unwrap_or(0)),
         cold_key: parts.cold_key,
     }))
 }
@@ -412,6 +414,21 @@ fn session_failure(step: StepError) -> Result<Loaded, StepError> {
     } else {
         Ok(Loaded::Unavailable)
     }
+}
+
+/// Generation in the header of the cold slot the loaded hot record does not
+/// name, if a cold record frame was programmed there (whole or torn).
+///
+/// That slot holds the previous cold record, or one a commit wrote before it
+/// lost power. Either way its key is gone after this boot, so it cannot be
+/// opened; its header is read only so that the cold counter continues above
+/// it and no cold generation is written twice (M1-F9). The header is not
+/// authenticated: a wrong value can only raise the counter.
+fn unnamed_cold_generation<M: Medium>(medium: &M, index: usize, named: RecordSlot) -> Option<u64> {
+    let bytes = medium.read_record(cold_id(index), named.other())?;
+    record::frame_header(&bytes)
+        .filter(|(record_id, _)| *record_id == cold_id(index))
+        .map(|(_, generation)| generation)
 }
 
 fn cold_opens<M: Medium>(

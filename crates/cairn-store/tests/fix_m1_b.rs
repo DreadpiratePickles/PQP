@@ -532,3 +532,139 @@ fn f14_a_two_sector_ring_still_boots() {
     assert_eq!(new.sector, loaded.sector);
     assert_eq!(store.load_session(0).unwrap().0, b"h");
 }
+
+// ---------------------------------------------------------------- M1-F9
+
+/// Every program of a record slot in the log, torn or not, as
+/// (record id, generation, bytes). A torn cold write still carries its header.
+fn record_programs(medium: &MemMedium) -> Vec<(u16, u64, Vec<u8>)> {
+    use cairn_store::mem::MemOp;
+    medium
+        .op_log()
+        .iter()
+        .filter_map(|op| match op {
+            MemOp::WriteRecord {
+                record_id, bytes, ..
+            } if bytes.len() >= 11 => Some((
+                *record_id,
+                u64::from_be_bytes(bytes[3..11].try_into().expect("8 bytes")),
+                bytes.clone(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// No (record id, generation) was programmed with two different contents.
+/// A torn program is a prefix of the complete one it would have been, so a
+/// torn and a complete write of one generation agree on their common prefix.
+fn assert_no_generation_written_twice(medium: &MemMedium, label: &str) {
+    let programs = record_programs(medium);
+    for (position, (id, generation, bytes)) in programs.iter().enumerate() {
+        for (other_id, other_generation, other) in &programs[position + 1..] {
+            if (id, generation) != (other_id, other_generation) {
+                continue;
+            }
+            let common = bytes.len().min(other.len());
+            assert_eq!(
+                bytes[..common],
+                other[..common],
+                "{label}: record {id} generation {generation} programmed twice"
+            );
+        }
+    }
+}
+
+/// §8: a cold record's generation is "a counter that increases by 1 on every
+/// write". A cold record written by a commit that then lost power was never
+/// named by a hot record, but it was a write: the next cold write after the
+/// boot takes the generation above it, not the same one again.
+#[test]
+fn f9_cold_generation_is_never_written_twice_across_power_losses() {
+    for torn in [false, true] {
+        // Fault offsets inside a commit that changes the cold record: 1 is
+        // the cold record write, 2 the hot record write, 3 the key destroy.
+        for offset in 1..4u64 {
+            let mut rng = entropy(9);
+            let mut store = fresh();
+            store
+                .create_session(0, fp(1), SessionStatus::Paired, b"h", b"c0", &mut rng)
+                .unwrap();
+            let mut expected = (b"h".to_vec(), b"c0".to_vec());
+            for round in 0..4u8 {
+                let n = store.medium().mutations();
+                store.medium_mut().fail_at(n + offset, torn);
+                let hot = vec![b'h', round];
+                let cold = vec![b'c', round];
+                assert!(store
+                    .commit_session::<SeqEntropy>(0, &hot, Some(&cold), None)
+                    .is_err());
+                let label = format!("torn {torn} offset {offset} round {round}");
+                let (booted, report) = boot(store.into_medium().reboot(), 500);
+                assert!(report.lost_sessions.is_empty(), "{label}");
+                store = booted;
+                let loaded = store.load_session(0).unwrap();
+                // The hot record landed whole only when the fault came after it.
+                if offset == 3 {
+                    expected = (hot, cold);
+                }
+                assert_eq!(loaded, expected, "{label}");
+                assert_no_generation_written_twice(store.medium(), &label);
+                // A commit that completes, then one more cold change.
+                let done = vec![b'd', round];
+                store
+                    .commit_session::<SeqEntropy>(0, b"ok", Some(&done), None)
+                    .unwrap();
+                expected = (b"ok".to_vec(), done);
+                assert_eq!(store.load_session(0).unwrap(), expected, "{label}");
+                assert_no_generation_written_twice(store.medium(), &label);
+            }
+            // The cold counter still counts single steps where nothing failed.
+            let cold_generations: Vec<u64> = record_programs(store.medium())
+                .iter()
+                .filter(|(id, _, _)| *id == 2)
+                .map(|(_, generation, _)| *generation)
+                .collect();
+            let mut sorted = cold_generations.clone();
+            sorted.sort_unstable();
+            sorted.dedup();
+            assert_eq!(sorted.len(), cold_generations.len(), "torn {torn} {offset}");
+            assert_eq!(cold_generations, sorted, "cold generations only increase");
+        }
+    }
+}
+
+/// The header of the unnamed cold slot is not authenticated. A value that
+/// leaves no next generation makes a cold change a clean refusal: nothing is
+/// written, the store is not poisoned, and a commit without a cold change
+/// still works. No panic.
+#[test]
+fn f9_an_exhausted_cold_counter_is_a_refusal_not_a_poisoned_store() {
+    let mut rng = entropy(11);
+    let mut store = fresh();
+    store
+        .create_session(0, fp(1), SessionStatus::Paired, b"h", b"c0", &mut rng)
+        .unwrap();
+    let mut medium = store.into_medium();
+    let mut frame = vec![0x01u8];
+    frame.extend_from_slice(&2u16.to_be_bytes());
+    frame.extend_from_slice(&u64::MAX.to_be_bytes());
+    frame.extend_from_slice(&[0u8; 20]);
+    medium.write_record(2, RecordSlot::B, &frame).unwrap();
+    let (mut store, report) = boot(medium, 510);
+    assert!(report.lost_sessions.is_empty());
+    let before = store.medium().mutations();
+    assert_eq!(
+        store.commit_session::<SeqEntropy>(0, b"h1", Some(b"c1"), None),
+        Err(StoreError::Parse)
+    );
+    assert_eq!(store.medium().mutations(), before);
+    assert_eq!(store.poisoned(), None);
+    store
+        .commit_session::<SeqEntropy>(0, b"h2", None, None)
+        .unwrap();
+    assert_eq!(
+        store.load_session(0).unwrap(),
+        (b"h2".to_vec(), b"c0".to_vec())
+    );
+}
