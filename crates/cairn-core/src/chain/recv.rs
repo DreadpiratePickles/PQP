@@ -154,16 +154,18 @@ impl RecvChain {
         entries.get(at)
     }
 
-    /// Erase the entry `reference` names: it has opened a frame. An entry of
-    /// block `b+1` also sets `b := b+1`, and the unused entries of the old
-    /// block become skipped keys (§7.5). An entry that is not held is M-03 and
-    /// changes nothing.
-    pub fn take(&mut self, reference: EntryRef, skipped: &mut Skipped) -> Result<(), CoreError> {
+    /// Take the entry `reference` names out of the chain: it has opened a
+    /// frame. Its slot is wiped; the returned copy is wiped when dropped. An
+    /// entry of block `b+1` also sets `b := b+1`, and the unused entries of the
+    /// old block become skipped keys (§7.5). An entry that is not held is M-03
+    /// and changes nothing.
+    pub fn take(&mut self, reference: EntryRef, skipped: &mut Skipped) -> Result<Entry, CoreError> {
         match reference.ahead {
             0 => erase_slot(&mut self.stored, &mut self.stored_index, reference.index),
             1 => {
-                erase_slot(&mut self.ram, &mut self.ram_index, reference.index)?;
-                self.advance_block(skipped)
+                let entry = erase_slot(&mut self.ram, &mut self.ram_index, reference.index)?;
+                self.advance_block(skipped)?;
+                Ok(entry)
             }
             _ => Err(CoreError::Reject(FailureId::M03)),
         }
@@ -252,8 +254,12 @@ impl RecvChain {
     }
 }
 
-/// Wipe and remove the entry with index `index`. Not held: M-03, nothing changed.
-fn erase_slot(entries: &mut Vec<Entry>, indexes: &mut Vec<u8>, index: u8) -> Result<(), CoreError> {
+/// Copy out, wipe and remove the entry with index `index`. Not held: M-03, nothing changed.
+fn erase_slot(
+    entries: &mut Vec<Entry>,
+    indexes: &mut Vec<u8>,
+    index: u8,
+) -> Result<Entry, CoreError> {
     let at = indexes
         .iter()
         .position(|slot| *slot == index)
@@ -261,8 +267,8 @@ fn erase_slot(entries: &mut Vec<Entry>, indexes: &mut Vec<u8>, index: u8) -> Res
     let Some(entry) = entries.get_mut(at) else {
         return Err(CoreError::Reject(FailureId::M03));
     };
-    entry.wipe();
+    let taken = entry.move_out();
     remove_wiped(entries, at);
     indexes.remove(at);
-    Ok(())
+    Ok(taken)
 }

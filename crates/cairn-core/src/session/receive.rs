@@ -73,7 +73,7 @@ impl Session {
             }
         };
         let Some((held, entry_digest, bytes)) = opened else {
-            if ty == FrameType::Resync {
+            if ty == FrameType::Resync && tried < MAX_CANDIDATES {
                 // Resync entries come after message entries in table order and
                 // share the four trials.
                 return self.recv_resync::<M, E>(store, frame, audit, MAX_CANDIDATES - tried);
@@ -183,13 +183,13 @@ impl Session {
     /// the only place the two are exchanged, and it runs after an AEAD success.
     fn erase(&mut self, held: Held) -> Result<(), CoreError> {
         match held {
-            Held::Live(reference) => self.recv.take(reference, &mut self.skipped),
+            Held::Live(reference) => self.recv.take(reference, &mut self.skipped).map(drop),
             Held::Next(reference) => {
                 let Some(next) = self.next_recv.as_mut() else {
                     return Err(CoreError::Reject(FailureId::M03));
                 };
                 core::mem::swap(&mut self.recv, next);
-                self.recv.take(reference, &mut self.skipped)
+                self.recv.take(reference, &mut self.skipped).map(drop)
             }
             Held::Skipped { epoch, counter } => {
                 if self.skipped.take(epoch, counter) {

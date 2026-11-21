@@ -208,6 +208,7 @@ fn a_sent_entry_and_the_entered_block_key_leave_the_store() {
 /// §13 S-02: every impossible count, flag, position and length is refused.
 #[test]
 fn f10_impossible_hot_records_are_refused() {
+    let (_, _fresh_store, _, _, _) = pair();
     let (_rng, mut si, mut i, mut sr, mut r) = pair();
     let frames: Vec<Vec<u8>> = (0..40u8)
         .map(|n| send(&mut i, &mut si, &[n]).unwrap())
@@ -255,6 +256,14 @@ fn f10_impossible_hot_records_are_refused() {
     refused("stored index repeated", &|b| b[rows + 49] = 1);
     refused("stored indexes out of order", &|b| b[rows] = 9);
     refused("65 skipped entries", &|b| b[skipped] = 65);
+    // 65 well-formed rows: only the bound on the count refuses this one.
+    let rows: Vec<(u32, u32, [u8; 48])> = (0..65u32).map(|n| (0, n, [7u8; 48])).collect();
+    let fresh = hot(&_fresh_store);
+    assert_eq!(
+        decode_hot(&with_skipped(fresh.clone(), &rows[..64])).err(),
+        None
+    );
+    assert_eq!(decode_hot(&with_skipped(fresh, &rows)).err(), Some(S02));
     refused("skipped counter 2^24", &|b| {
         b[skipped + 5..skipped + 9].copy_from_slice(&(1u32 << 24).to_be_bytes());
     });
@@ -373,19 +382,17 @@ fn f10_restored_receive_chain_checks_its_parts() {
     assert_eq!(chain.tags().len(), 1);
     let mut skipped = Skipped::new();
     assert_eq!(
-        chain.take(EntryRef { ahead: 1, index: 0 }, &mut skipped),
-        Err(CoreError::Reject(FailureId::M03))
+        chain
+            .take(EntryRef { ahead: 1, index: 0 }, &mut skipped)
+            .err(),
+        Some(CoreError::Reject(FailureId::M03))
     );
-    assert_eq!(
-        chain.take(
-            EntryRef {
-                ahead: 0,
-                index: 31
-            },
-            &mut skipped
-        ),
-        Ok(())
-    );
+    let last = EntryRef {
+        ahead: 0,
+        index: 31,
+    };
+    assert!(chain.take(last, &mut skipped).is_ok());
+    assert!(chain.take(last, &mut skipped).is_err(), "taken once");
     assert_eq!(chain.current_block(), BLOCK_LIMIT - 1);
 }
 
