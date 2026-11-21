@@ -354,3 +354,28 @@ Read as: development tools that the gate or the model targets need may be instal
 Installed under it on 2026-11-21: `cargo-deny` (`cargo install cargo-deny --locked`), `opam` (Homebrew) and ProVerif 2.05 (`opam install proverif.2.05`, switch `cairn`). Versions as installed are in `docs/sessions/2026-11-21-maintainer-takeover.md`.
 
 How to reverse: say so; the tools are uninstalled with `cargo uninstall cargo-deny`, `opam switch remove cairn` and `brew uninstall opam`.
+
+## 2026-11-21: Rulings R7-01 to R7-37, adopted provisionally
+
+Decided by the controlling session under the owner's delegation of open choices (2026-11-20) and his instruction of 2026-11-21 to be proactive about the causes of the failed reviews. The owner has not read these rulings. He may reverse any of them; each ruling states how.
+
+**What they are.** Five reviews of the Phase 1 code (2026-11-21) found points where the frozen specification (v0.3, revision 6) is silent, ambiguous or, in three places, unsafe as written. The rulings settle each point so that the store fixes and the rebuilds of resync, the classical ratchet and the Braid have one text to be tested against. The file is `stages/00_design/output/revision7_rulings.md`, organised by rebuild, with the conformance units each ruling creates.
+
+**How they were made.** Draft 1 by one session; an independent review failed it as a set (one ruling rejected for a dead session, three sent to the owner, eight missing); draft 2 answered it; a scoped re-review passed it for all four rebuilds with amendments; the consolidated file is draft 2 plus those amendments. Records: `revision7_rulings_draft.md`, `revision7_rulings_draft2.md`, `stages/03_verify/output/revision7_rulings_review.md`, `revision7_rulings_rereview.md`. All of these sessions were AI model sessions.
+
+**What they do not change.** No frame byte, label or derivation, and nothing the symbolic model covers. The frozen specification file is not edited. A revision 7 would carry the wording; cutting that revision is the owner's decision.
+
+**What is weaker than it looks.**
+- The liveness of the capped-sender rules (R7-02 and the §7.6 group) rests on hand analysis and a scratch model (`stages/03_verify/output/experiments/resync_cap_model.py`), not a proof. The rulings require the conformance units `m3-cap-liveness-exhaustive-small`, `m3-cap-liveness-trace-replay` and `m3-cap-liveness-across-step` before the rules are relied on.
+- R7-37 (the core holds no queue of user messages; a send at the cap is refused and the caller keeps the message) is new in the consolidated file and has not been reviewed. It is to be reviewed before the node layer (plan Task 15) is built on it.
+- R7-01 seals the boot RESYNC when a session is loaded. The drafter notes that a node with many sessions then has up to one RESYNC per session to transmit at every boot, which matters on a duty-cycled carrier. Sealing is ruled; how the node paces their transmission is not, and is an open point for Task 15.
+
+**Owner decisions pending, with the default that is built meanwhile** (each question is written out in the rulings file):
+- R7-09, eviction order of skipped keys when the newcomer is the oldest. Default: the current behaviour, which the existing protected test pins. Both readings are safe.
+- R7-20, whether a session found lost has its keys destroyed. Default: it sends and accepts nothing, the finding is made again at every boot and is not written to the table, and its material is destroyed only by an explicit delete or a replacing pairing.
+- R7-21, an unloadable global record. Default: wipe and format automatically only for an interrupted first format; otherwise destroy nothing.
+- R7-34, a pairing that would replace a contact when 64 sessions are held. Default: refuse.
+- Whether a halted session's keys are erased (open question 3 of the rulings file). Default: they are kept.
+- R7-11 costs 33 bytes of message capacity on every carrier to keep the §9.2 table unchanged; reversible without a wire change.
+
+**How to reverse.** Per ruling, as its "Reversal" line says. To reverse the adoption as a whole, delete this section and return the affected milestone to its specification question.

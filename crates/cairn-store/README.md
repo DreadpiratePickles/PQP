@@ -2,9 +2,25 @@
 
 The state store of specification §8. Session state is stored only as ciphertext
 under wrapping keys that move forward on every commit. The previous wrapping key
-is destroyed after the new record is written, so a power loss at any step leaves
-one loadable generation and no earlier key. Hot and cold plaintexts are opaque
-bytes: this crate does not interpret chains, ratchets or Braid state.
+is destroyed after the new record is written. The aim is that a power loss at
+any step leaves one loadable generation and no earlier key. Hot and cold
+plaintexts are opaque bytes: this crate does not interpret chains, ratchets or
+Braid state.
+
+**State on 2026-11-21: not merged to `main`, and failed review.** A separate AI
+session reviewed this crate with mutation testing
+(`stages/03_verify/output/m1_store_review.md`). One finding is critical: boot
+destroys the key slots of a record the global record does not list only if one
+of that record's slots still exists, so a deleted session's wrapping key
+survived later boots after power losses. There are six important findings,
+including that the two power-loss property tests assert less than the plan
+specifies. What held: record and slot framing, associated data, the key ratchet,
+the commit order and the boot rule match §8, and no wrapping key or generation
+was sealed twice in any run. A fix is in progress. The status table in the
+repository [README](../../README.md#status) is the current statement.
+
+Everything here is tested on an in-memory medium only. Whether erased flash
+really gives up no old key is a hardware property that this crate cannot show.
 
 `no_std` with `alloc`, no `unsafe`. It builds for `riscv32imac-unknown-none-elf`.
 Randomness enters only through the `CheckedEntropy` the caller passes. Nothing

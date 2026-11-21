@@ -3,7 +3,7 @@ name = "cairn-primitives"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Fail-closed wrappers over vetted cryptographic libraries"
+description = "Fail-closed wrappers over pinned third-party cryptographic libraries (unaudited)"
 
 [lints]
 workspace = true

@@ -19,7 +19,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
+      # Full history: `make push-check` scans every commit, and the entries in
+      # .gitleaksignore name findings by the commit that introduced them. A
+      # shallow checkout shows the whole tree as one new commit, so the four
+      # recorded false positives were reported under an id the ignore file
+      # cannot know (first real run, 2026-11-21).
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install Python 3.11
         run: |
