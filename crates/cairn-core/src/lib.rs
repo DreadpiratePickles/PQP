@@ -16,6 +16,7 @@ pub mod chain;
 pub mod codec;
 pub mod combine;
 pub mod error;
+pub mod fastlink;
 pub mod frame;
 pub mod labels;
 pub mod node;
@@ -30,9 +31,9 @@ pub use braid::{kdf_ok, lossless_epoch, Authenticator};
 pub use chain::{EntryRef, RecvChain, SendChain};
 pub use combine::{combine, Component};
 pub use error::{CoreError, FailureId};
+pub use fastlink::{fast_link_record, next_fast_link, split_fast_link, FAST_LINK_BATCH};
 pub use frame::{
-    fast_link_record, next_fast_link, open_frame, seal_frame, source_fits, split_fast_link, Entry,
-    FrameType, Plain, ResyncFields, FAST_LINK_BATCH, MAX_CANDIDATES,
+    open_frame, seal_frame, source_fits, Entry, FrameType, Plain, ResyncFields, MAX_CANDIDATES,
 };
 pub use labels::{
     all as all_labels, LABEL_CHAIN_I2R, LABEL_CHAIN_NEXT, LABEL_CHAIN_R2I, LABEL_MSG,
