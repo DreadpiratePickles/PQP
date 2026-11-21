@@ -22,8 +22,11 @@ use crate::skipped::Skipped;
 pub const ENTRIES_PER_BLOCK: u8 = 32;
 /// Block index must stay below this (§7.2: `j < 2^19`).
 pub const MAX_BLOCK: u32 = 1 << 19;
-/// A RESYNC jump walks at most this many blocks (§7.6).
-pub const MAX_JUMP: u32 = 255;
+/// A RESYNC may move `b` this many blocks: the receiver window holds resync
+/// tags "for j from w to b + 256" (§7.6 Receiver window). The walk from the
+/// held `BK_(b+2)` is then at most 254 `Expand` calls, inside the "at most
+/// 255" of §7.6 On receipt.
+pub const MAX_JUMP: u32 = 256;
 
 /// Which held entry a tag named.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
