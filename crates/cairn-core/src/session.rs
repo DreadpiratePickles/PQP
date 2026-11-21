@@ -34,7 +34,18 @@ pub struct SessionSeed {
     pub fp_r: Fingerprint,
 }
 
+/// The per-contact counters §13 calls "count": shown in diagnostics, kept in
+/// RAM only, and never part of a decision.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Diagnostics {
+    /// M-04: frames whose tag matched a held entry and which no candidate opened.
+    pub aead_failures: u32,
+    /// M-06: authentic frames whose plaintext was invalid for their type.
+    pub invalid_plaintexts: u32,
+}
+
 pub struct Session {
+    diagnostics: Diagnostics,
     role: Role,
     profile: Profile,
     index: u8,
@@ -82,6 +93,7 @@ impl Session {
             ),
         };
         let session = Self {
+            diagnostics: Diagnostics::default(),
             role: seed.role,
             profile,
             index,
@@ -142,6 +154,7 @@ impl Session {
         control.mark_boot();
         let receive_block = parts.recv.current_block();
         Ok(Self {
+            diagnostics: Diagnostics::default(),
             role: cold.role,
             profile,
             index,
@@ -192,6 +205,11 @@ impl Session {
     /// Monotonic time for the reply limiter only. A repeated, earlier or wrapped value grants no extra reply.
     pub fn tick(&mut self, monotonic_ms: u64) {
         self.now_ms = monotonic_ms;
+    }
+
+    /// The M-04 and M-06 counts of this contact since the session was loaded.
+    pub fn diagnostics(&self) -> Diagnostics {
+        self.diagnostics
     }
 
     pub fn set_status(&mut self, status: SessionStatus) {

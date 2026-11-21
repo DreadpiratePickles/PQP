@@ -45,7 +45,7 @@ pub use resync::{
     block_to_announce, resync_entry, ReplyLimiter, ResyncAccept, ResyncRule, ResyncSend,
     ResyncWindow,
 };
-pub use session::{Session, SessionSeed};
+pub use session::{Diagnostics, Session, SessionSeed};
 pub use skipped::Skipped;
 
 /// Device fingerprint, 32 bytes (§5).
