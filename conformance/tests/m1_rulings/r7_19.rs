@@ -361,7 +361,7 @@ fn a_failed_destroy_fails_the_create() {
 
 // ------------------------------------------------------------ m1-new-session-ratchet-rooted-on-fresh-key
 
-fn only_32_byte_draw(log: &std::rc::Rc<std::cell::RefCell<Vec<Vec<u8>>>>) -> Vec<u8> {
+fn only_32_byte_draw(log: &DrawLog) -> Vec<u8> {
     let draws: Vec<Vec<u8>> = log
         .borrow()
         .iter()
@@ -414,15 +414,12 @@ pub fn m1_new_session_ratchet_rooted_on_fresh_key() {
         "wk_0 is not a value the RNG drew at creation"
     );
     assert_ne!(wk0, stale.key);
-    // The cold record of generation 0 is under Expand(wk_0, cold).
-    let cold_frame = store
-        .medium()
-        .read_record(cold(0), RecordSlot::A)
-        .expect("cold record");
-    assert_eq!(
-        frame_open(&cold_frame, &cold_key_of(&wk0)),
-        Some(new_cold())
-    );
+    // The cold record written with generation 0 is under Expand(wk_0, cold).
+    let cold_opens = records_of(store.medium(), cold(0))
+        .iter()
+        .flatten()
+        .any(|frame| frame_open(frame, &cold_key_of(&wk0)) == Some(new_cold()));
+    assert!(cold_opens, "no cold record opens under Expand(wk_0, cold)");
 
     let mut expected = wk0;
     for step in 1..=2u8 {
@@ -520,40 +517,49 @@ fn planted_duplicates() {
     );
 }
 
-/// The script of the reclaim run: create, then commits on a small ring.
-fn reclaim_script(medium: MemMedium, fault: Option<(u64, bool)>) -> (Option<u8>, MemMedium) {
+/// The script of the reclaim run on a small ring: sessions 0 and 1 created
+/// (round 0), then committed in turn for eight rounds. Returns where it
+/// stopped, `(round, session)`, if a fault stopped it.
+fn reclaim_script(medium: MemMedium, fault: Option<(u64, bool)>) -> (Option<(u8, u8)>, MemMedium) {
     let mut store = Store::format_keeping(medium, &mut rng(70)).expect("format");
     if let Some((index, torn)) = fault {
         let start = store.medium().mutations();
         store.medium_mut().fail_at(start + index, torn);
     }
-    if store
-        .create_session(
-            0,
-            fp(0),
+    for s in 0..2u8 {
+        let created = store.create_session(
+            s,
+            fp(s),
             SessionStatus::Paired,
-            &hot_bytes(0, 0),
-            &cold_bytes(0, 0),
-            &mut rng(71),
-        )
-        .is_err()
-    {
-        return (Some(0), store.into_medium());
+            &hot_bytes(s, 0),
+            &cold_bytes(s, 0),
+            &mut rng(71 + u128::from(s)),
+        );
+        if created.is_err() {
+            return (Some((0, s)), store.into_medium());
+        }
     }
-    for step in 1..=8u8 {
-        if store
-            .commit_session::<Seq>(0, &hot_bytes(0, step), None, None)
-            .is_err()
-        {
-            return (Some(step), store.into_medium());
+    for round in 1..=8u8 {
+        for s in 0..2u8 {
+            if store
+                .commit_session::<Seq>(s, &hot_bytes(s, round), None, None)
+                .is_err()
+            {
+                return (Some((round, s)), store.into_medium());
+            }
         }
     }
     (None, store.into_medium())
 }
 
+/// A ring where an interrupted reclaim (§8 case b: copy, then erase) leaves
+/// two valid copies of one slot, and the ring never runs out of room.
+fn small_ring() -> MemMedium {
+    MemMedium::new(3, 3)
+}
+
 fn duplicates_left_by_reclaim() {
-    let ring = || MemMedium::new(3, 2);
-    let (none, clean) = reclaim_script(ring(), None);
+    let (none, clean) = reclaim_script(small_ring(), None);
     assert!(none.is_none(), "the clean script runs");
     let reclaims = clean
         .op_log()
@@ -562,14 +568,15 @@ fn duplicates_left_by_reclaim() {
         .count();
     assert!(reclaims > 0, "fixture: the script reclaims sectors");
     let total = clean.mutations() - {
-        let store = Store::format_keeping(ring(), &mut rng(70)).expect("format");
+        let store = Store::format_keeping(small_ring(), &mut rng(70)).expect("format");
         store.medium().mutations()
     };
     let mut duplicates_seen = 0;
     for torn in [false, true] {
         for index in 0..total {
-            let (step, medium) = reclaim_script(ring(), Some((index, torn)));
-            let step = step.expect("the fault stops the script");
+            let what = format!("fault {index} torn {torn}");
+            let (stop, medium) = reclaim_script(small_ring(), Some((index, torn)));
+            let (round, failing) = stop.expect("the fault stops the script");
             let medium = medium.reboot();
             let slots = valid_slots(&medium);
             let has_duplicate = slots
@@ -577,23 +584,26 @@ fn duplicates_left_by_reclaim() {
                 .enumerate()
                 .any(|(i, (_, a))| slots.iter().skip(i + 1).any(|(_, b)| a == b));
             duplicates_seen += usize::from(has_duplicate);
-            let (store, report) =
-                Store::boot_keeping(medium, &mut rng(72)).unwrap_or_else(|kept| {
-                    panic!("boot after fault {index} torn {torn}: {:?}", kept.error)
-                });
-            assert!(
-                report.lost_sessions.is_empty(),
-                "fault {index} torn {torn}: {report:?}"
-            );
-            if step == 0 && store.table().entries[0].is_none() {
-                continue;
+            let (store, report) = Store::boot_keeping(medium, &mut rng(72))
+                .unwrap_or_else(|kept| panic!("{what}: boot: {:?}", kept.error));
+            assert!(report.lost_sessions.is_empty(), "{what}: {report:?}");
+            for s in 0..2u8 {
+                let done = if s < failing {
+                    round
+                } else {
+                    round.wrapping_sub(1)
+                };
+                if store.table().entries[usize::from(s)].is_none() {
+                    assert!(round == 0 && s >= failing, "{what}: session {s} vanished");
+                    continue;
+                }
+                let (hot_now, _) = store.load_session(s).expect("loads");
+                let intended = s == failing && hot_now == hot_bytes(s, round);
+                assert!(
+                    hot_now == hot_bytes(s, done) || intended,
+                    "{what}: session {s} is neither its last completed nor its intended state"
+                );
             }
-            let (hot_now, _) = store.load_session(0).expect("session 0 loads");
-            let last_done = step.saturating_sub(1);
-            assert!(
-                hot_now == hot_bytes(0, last_done) || hot_now == hot_bytes(0, step),
-                "fault {index} torn {torn}: neither the last completed nor the intended state"
-            );
         }
     }
     assert!(

@@ -49,10 +49,13 @@ pub fn rng(seed: u128) -> CheckedEntropy<Seq> {
 /// Entropy that keeps a copy of every draw, so a test knows what the RNG gave.
 pub struct Recording {
     inner: Seq,
-    pub log: Rc<RefCell<Vec<Vec<u8>>>>,
+    pub log: DrawLog,
 }
 
-pub fn recording(seed: u128) -> (CheckedEntropy<Recording>, Rc<RefCell<Vec<Vec<u8>>>>) {
+/// Every draw a [`Recording`] source made, in order.
+pub type DrawLog = Rc<RefCell<Vec<Vec<u8>>>>;
+
+pub fn recording(seed: u128) -> (CheckedEntropy<Recording>, DrawLog) {
     let log = Rc::new(RefCell::new(Vec::new()));
     let source = Recording {
         inner: Seq { next: seed << 32 },

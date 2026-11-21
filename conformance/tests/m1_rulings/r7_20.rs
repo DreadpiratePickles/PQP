@@ -34,13 +34,15 @@ fn two_sessions(seed: u128) -> MemMedium {
     store.into_medium().reboot()
 }
 
+/// Session 1 loads and commits (the same state again, so the next round
+/// expects the same bytes).
 fn assert_session_one_works(store: &mut Store<impl Medium>) {
     assert_eq!(
         store.load_session(1),
         Ok((hot_bytes(1, 1), cold_bytes(1, 0)))
     );
     store
-        .commit_session::<Seq>(1, &hot_bytes(1, 9), None, None)
+        .commit_session::<Seq>(1, &hot_bytes(1, 1), None, None)
         .expect("the other session still commits");
 }
 
@@ -48,7 +50,8 @@ fn assert_session_one_works(store: &mut Store<impl Medium>) {
 
 fn assert_inert(store: &mut Store<MemMedium>, s: u8) {
     assert_eq!(store.load_session(s), Err(StoreError::Lost));
-    let attempts: [(&[u8], Option<&[u8]>, bool); 3] = [
+    type Attempt<'a> = (&'a [u8], Option<&'a [u8]>, bool);
+    let attempts: [Attempt; 3] = [
         (b"send", None, false),
         (b"accept", Some(b"cold change"), false),
         (b"epoch", None, true),
@@ -94,7 +97,7 @@ pub fn m1_lost_session_is_inert() {
         .write_record(
             hot(2),
             slot,
-            &frame_seal(known_version(), hot(2), top.generation, &top.key, &[0x5a]),
+            &frame_seal(known_version(), hot(2), top.generation, &top.key, &[]),
         )
         .expect("unparseable contents");
 
@@ -123,22 +126,15 @@ pub fn m1_lost_row_stays_listed() {
             "the lost session's row is no longer listed"
         );
         let mut r = rng(114);
-        for (index, fingerprint) in [(0u8, fp(50)), (5u8, fp(0))] {
-            let before = snap(store.medium());
-            assert_eq!(
-                store.create_session(
-                    index,
-                    fingerprint,
-                    SessionStatus::Paired,
-                    b"h",
-                    b"c",
-                    &mut r
-                ),
-                Err(StoreError::SessionExists),
-                "the lost row's index or fingerprint was free again"
-            );
-            assert_eq!(snap(store.medium()), before);
-        }
+        // The index only: a session with this fingerprint at a free index is
+        // what a replacing pairing creates (R7-34), so that is not asserted.
+        let before = snap(store.medium());
+        assert_eq!(
+            store.create_session(0, fp(50), SessionStatus::Paired, b"h", b"c", &mut r),
+            Err(StoreError::SessionExists),
+            "the lost row's index was free again"
+        );
+        assert_eq!(snap(store.medium()), before);
         assert_session_one_works(&mut store);
         medium = store.into_medium().reboot();
     }
