@@ -15,12 +15,16 @@ use cairn_store::{BootReport, Medium, RecordSlot, SessionStatus, Store, StoreErr
 use crate::support::*;
 
 /// Every present record slot of `record_id` is overwritten with noise of the
-/// same length: the record is there and does not open.
+/// same length behind the version byte this build knows: the record is
+/// there, of a known version, and does not open (S-01, not the "unknown
+/// version" case of R7-20).
 fn spoil(medium: &mut MemMedium, record_id: u16, seed: u64) {
     for slot in [RecordSlot::A, RecordSlot::B] {
         if let Some(bytes) = read_slot(medium, record_id, slot) {
+            let mut spoiled = noise(seed, bytes.len());
+            spoiled[0] = known_version();
             medium
-                .write_record(record_id, slot, &noise(seed, bytes.len()))
+                .write_record(record_id, slot, &spoiled)
                 .expect("spoil");
         }
     }
