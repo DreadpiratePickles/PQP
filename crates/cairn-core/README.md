@@ -14,19 +14,30 @@ Chains and frames do no input or output. `Session::establish` derives the five k
 
 **Stored state, `codec.rs`.** The hot record (version byte 1) holds the sending chain, the stored half of the receive chain and the skipped window; the cold record (version byte 1) holds the role, `th`, both fingerprints, `RK_0` and both epoch-0 resync keys. Decoding refuses, as S-02: any other version, trailing bytes, a flag that is not 0 or 1, more than 32 entries in a block or 64 skipped entries, a sending position whose index and entry count disagree, a block or lease beyond 2^19, a receive block at or beyond 2^19, stored indexes that are not below 32 and increasing, and a skipped position that is beyond 2^24 - 1 or held twice. No resync or ratchet state is stored.
 
-**Key hygiene.** In the M2 modules (`chain.rs`, `chain/recv.rs`, `skipped.rs`, `frame.rs`, `codec.rs`, `combine.rs`, `session.rs`, `session/receive.rs`) no `pub` function returns key bytes; a key is reachable only as `SecretBytes` or inside an `Entry`, and `SendChain::holds_block_key` compares in constant time. A record is encoded into one buffer of its exact size that is wiped on drop, and the plaintexts loaded from the store are wiped after decoding. An entry is wiped where it lies when it is used, evicted or replaced, and vectors of entries are never shifted or reallocated with keys in them. The test `conformance/tests/m2_heap_scan.rs` checks this by searching every freed heap block for a key during establish, send, receive, reload and drop. It does not check the stack, and it does not check `cairn-store` or `cairn-primitives` beyond the blocks they free during those calls.
+**Key hygiene.** In the M2 modules (`chain.rs`, `chain/recv.rs`, `skipped.rs`, `frame.rs`, `codec.rs`, `combine.rs`, `session.rs`, `session/receive.rs`) no `pub` function returns key bytes; a key is reachable only as `SecretBytes` or inside an `Entry`, and `SendChain::holds_block_key` compares in constant time. A record is encoded into one buffer of its exact size that is wiped on drop, and the plaintexts loaded from the store are wiped after decoding. An entry is wiped where it lies when it is used, evicted or replaced, and vectors of entries are never shifted or reallocated with keys in them. The test `conformance/tests/m2_heap_scan.rs` checks this by searching every heap block, as it is given back, for a key during establish, send, receive, a block advance into the skipped window, use of a skipped key, reload and drop. It does not check the stack, and it does not check `cairn-store` or `cairn-primitives` beyond the blocks they free during those calls.
 
 **Diagnostics and audit.** `Session::diagnostics` returns the M-04 and M-06 counts of §13. They live in RAM and restart at zero on load. The `Audit` hook receives `TagLookup` once per frame that reaches the tag lookup, `AeadTrial` once per AEAD-Open that runs, `BlockEntered` with the block entered, `Sealed` for each message frame sealed and `Opened` for each message frame accepted. `NoAudit` receives neither `Sealed` nor `Opened`.
 
 **Fast link (§12), `fastlink.rs`.** `fast_link_record` writes `length u16 || frame` and refuses an empty frame. `next_fast_link` reads one record without allocating; `split_fast_link` returns at most 16 frames per call and the offset to continue from.
 
-## Known gaps in the M2 part
+## Known gaps
 
-- The other half of M-05 is missing: a frame of a type other than RESYNC is not looked up among the resync entries, so one that would open under a resync entry is dropped as M-03 and the resync entry is kept.
-- A capped send returns `Capped` and does nothing else: it queues nothing and does not start the capped RESYNC of §7.6 rule (e).
-- `Session::recv` does not promote a Pending session to Paired (§7.4 step 7).
-- `Sealed` and `Opened` are not emitted for RESYNC frames, and `RecordSealed` is never emitted.
-- A commit that fails leaves the session's RAM state ahead of the store (§13 M-08, M-09: "reload from store on next boot"); the session does not reload itself.
+Each is open on this branch. The ids are those of `stages/03_verify/output/m2_message_chain_review.md` (M2-), `m2_fix_review.md` (M2R-) and `m3_resync_review.md` (M3-).
+
+- **M2R-1 (blocks the resync rebuild).** The send cap needs `A`, the largest block the peer has acknowledged, and `A` is held in RAM only. After a reboot `A` is 0 again, so a sender that was past block 239 gets `Capped` from `Session::send` and `Reject(M10)` from `Session::take_resync`, and can send nothing until the peer sends a RESYNC of its own. The fix is to store the resync state in the hot record (§8). Test: `review_m2_fix.rs` `v09`, ignored.
+- **M2-F7, other half of M-05.** A frame of a type other than RESYNC is not looked up among the resync entries, so one that would open under a resync entry is dropped as M-03 and the resync entry is kept. Test: `review_m2_fix.rs` `v11`, ignored.
+- **M2R-2 / M3-F10.** A RESYNC-type frame with an unknown tag makes the resync window derive its whole tag list (up to 256 `Expand` calls), although §7.5 allows an unauthenticated frame no hashing. `Session::expands` does not count those derivations. Tests: `review_m2_fix.rs` `v10` and `m2_receive.rs` `an_unauthenticated_resync_type_frame_costs_no_hashing`, both ignored.
+- **M2-X1 / M3-F5.** `Session::take_resync` can seal two different plaintexts under one resync entry. Test: `review_m2.rs` `e14`, ignored.
+- **M2-F11.** Whether a 65th skipped entry that is itself the oldest should be the one evicted is waiting for the owner's ruling (R7-09). Today the window evicts among the 64 it holds. Test: `review_m2.rs` `e16`, ignored.
+- **M2-F3, rest.** A capped send returns `Capped` and does nothing else: it queues nothing and does not start the capped RESYNC of §7.6 rule (e). Nothing calls `ResyncSend::mark_capped`.
+- **M2-F9, rest.** `Sealed` and `Opened` are not emitted for RESYNC frames, and `RecordSealed` is never emitted: `cairn-store` has no audit hook.
+- **§7.4 step 7.** `Session::recv` does not promote a Pending session to Paired. A Pending session delivers bodies and refuses to send.
+- **M-08, M-09.** A commit that fails leaves the session's RAM state ahead of the store ("reload from store on next boot"); the session does not reload itself.
+- **M2-F5, rest.** Keys that move pass through the stack, and the stack is not wiped or checked.
+
+## Tests outside `make verify`
+
+`conformance/tests/m2_constants.rs` and `conformance/tests/m2_heap_scan.rs` are test files of the conformance package. They run with `cargo test --manifest-path conformance/Cargo.toml --locked` and are not run by `make verify`. `m2_heap_scan.rs` holds an `unsafe` global allocator; the conformance package is not a member of the `forbid(unsafe_code)` workspace.
 
 ## Dependencies
 
