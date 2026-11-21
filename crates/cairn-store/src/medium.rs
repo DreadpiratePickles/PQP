@@ -68,7 +68,9 @@ pub enum StoreError {
     Parse,
     /// The boot commit did not finish (S-04). Not a power loss: that is
     /// [`StoreError::Medium`] with [`MediumError::PowerLoss`], so a test can
-    /// reboot the medium.
+    /// reboot the medium. From `boot` it is the global record's commit and
+    /// there is no store. From `load_session` and `commit_session` it is that
+    /// session's commit: the session is out of service until the next boot.
     BootCommit,
     /// No session is stored at that index.
     NoSuchSession,
@@ -115,6 +117,11 @@ pub struct BootReport {
     pub lost_sessions: Vec<u8>,
     /// Record ids destroyed because the global record does not list them.
     pub destroyed_unlisted: Vec<u16>,
+    /// Sessions whose boot commit failed for a reason other than a power loss
+    /// (S-04). They are not lost: nothing is sent or accepted for them until a
+    /// later boot commits them. [`crate::Store::load_session`] and
+    /// [`crate::Store::commit_session`] return [`StoreError::BootCommit`].
+    pub unavailable_sessions: Vec<u8>,
 }
 
 /// Raw flash the store programs. Methods return the medium's own error and

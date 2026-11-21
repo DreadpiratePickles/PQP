@@ -101,6 +101,7 @@ impl<M: Medium> Store<M> {
                 SessionTable::empty(),
                 global,
                 Self::no_sessions(),
+                [false; MAX_SESSIONS],
             )),
             Err(step) => Err(KeptMedium {
                 error: step.error,
@@ -167,7 +168,9 @@ impl<M: Medium> Store<M> {
         }
 
         let mut sessions = Self::no_sessions();
+        let mut unavailable = [false; MAX_SESSIONS];
         let mut lost_sessions = Vec::new();
+        let mut unavailable_sessions = Vec::new();
         let mut changed = false;
         for (index, (entry, session_slot)) in table
             .entries
@@ -182,19 +185,26 @@ impl<M: Medium> Store<M> {
             // slots hold: an older generation that still opened would be a
             // rollback. Its material is destroyed below.
             let outcome = if matches!(entry, Some((_, SessionStatus::Lost))) {
-                Ok(None)
+                Ok(Loaded::Lost)
             } else {
                 load_session_record(&mut medium, index, rng)
             };
+            let Ok(id) = u8::try_from(index) else {
+                return Err(KeptMedium {
+                    error: StoreError::Parse,
+                    medium,
+                });
+            };
             match outcome {
-                Ok(Some(session)) => *session_slot = Some(session),
-                Ok(None) => {
-                    let Ok(id) = u8::try_from(index) else {
-                        return Err(KeptMedium {
-                            error: StoreError::Parse,
-                            medium,
-                        });
-                    };
+                Ok(Loaded::Session(session)) => *session_slot = Some(session),
+                Ok(Loaded::Unavailable) => {
+                    // S-04 for this session only. Whatever its commit left on
+                    // the medium is what a power loss would have left; the
+                    // next boot finishes it.
+                    unavailable[index] = true;
+                    unavailable_sessions.push(id);
+                }
+                Ok(Loaded::Lost) => {
                     lost_sessions.push(id);
                     if !matches!(entry, Some((_, SessionStatus::Lost))) {
                         let fingerprint = match entry {
@@ -254,10 +264,11 @@ impl<M: Medium> Store<M> {
         };
         lost_sessions.sort_unstable();
         Ok((
-            Self::from_loaded(medium, table, global, sessions),
+            Self::from_loaded(medium, table, global, sessions, unavailable),
             BootReport {
                 lost_sessions,
                 destroyed_unlisted,
+                unavailable_sessions,
             },
         ))
     }
@@ -312,20 +323,38 @@ fn boot_error(error: StoreError) -> StoreError {
     }
 }
 
-/// `Ok(None)` marks the session lost. `Err` is a boot-commit failure.
+/// What boot found for one listed session.
+enum Loaded {
+    /// Loaded and committed as generation H+1.
+    Session(LoadedSession),
+    /// No loadable generation (S-01), contents that do not parse (S-02), or a
+    /// ratchet with no next generation. The row is marked lost.
+    Lost,
+    /// The boot commit failed for a reason other than a power loss (S-04).
+    Unavailable,
+}
+
+/// Boot steps 1 and 2 for one session. `Err` is a power loss: the device is
+/// off and the boot is over. Any other failure concerns this session only.
 fn load_session_record<M: Medium, E: Entropy>(
     medium: &mut M,
     index: usize,
     _rng: &mut CheckedEntropy<E>,
-) -> Result<Option<LoadedSession>, StepError> {
+) -> Result<Loaded, StepError> {
     let found = match scan(medium, hot_id(index)) {
         Scan::Open(found) => found,
-        Scan::Missing | Scan::Conflict => return Ok(None),
+        Scan::Missing | Scan::Conflict => return Ok(Loaded::Lost),
     };
+    // A slot at the last generation leaves no H+1: the boot commit can never
+    // be made, at this boot or a later one, so nothing can be sent or accepted
+    // for this session again. That is a lost session, not a retry.
+    if found.highest_generation == u64::MAX {
+        return Ok(Loaded::Lost);
+    }
     // Every copy opened here (the envelope, the hot bytes inside it, the cold
     // plaintext) is in a wiping container, so each return path wipes them.
     let Ok(parts) = record::decode_hot(found.plaintext.as_slice()) else {
-        return Ok(None);
+        return Ok(Loaded::Lost);
     };
     if !cold_opens(
         medium,
@@ -334,7 +363,7 @@ fn load_session_record<M: Medium, E: Entropy>(
         parts.cold_generation,
         &parts.cold_key,
     ) {
-        return Ok(None);
+        return Ok(Loaded::Lost);
     }
     let from = LoadedKey {
         generation: found.highest_generation,
@@ -345,15 +374,28 @@ fn load_session_record<M: Medium, E: Entropy>(
     // A boot commit is not a Braid-epoch reseed. The global record reseeds; a
     // hot record uses the ordinary step from the highest key (§8).
     let reseed: Option<&mut CheckedEntropy<E>> = None;
-    let hot = advance(medium, hot_id(index), &from, found.plaintext, reseed)?;
-    destroy_below(medium, hot_id(index), hot.generation, hot.addr)
-        .map_err(|error| StepError { error, wrote: true })?;
-    Ok(Some(LoadedSession {
+    let hot = match advance(medium, hot_id(index), &from, found.plaintext, reseed) {
+        Ok(hot) => hot,
+        Err(step) => return session_failure(step),
+    };
+    if let Err(error) = destroy_below(medium, hot_id(index), hot.generation, hot.addr) {
+        // The commit is durable but an older key may be too: not in service.
+        return session_failure(StepError { error, wrote: true });
+    }
+    Ok(Loaded::Session(LoadedSession {
         hot,
         cold_slot: parts.cold_slot,
         cold_generation: parts.cold_generation,
         cold_key: parts.cold_key,
     }))
+}
+
+fn session_failure(step: StepError) -> Result<Loaded, StepError> {
+    if matches!(step.error, StoreError::Medium(MediumError::PowerLoss)) {
+        Err(step)
+    } else {
+        Ok(Loaded::Unavailable)
+    }
 }
 
 fn cold_opens<M: Medium>(

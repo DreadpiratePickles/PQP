@@ -4,11 +4,15 @@
 
 mod common;
 
-use cairn_store::keyring::{decode_slot, DecodedSlot};
+use cairn_primitives::SecretBytes;
+use cairn_store::keyring::{decode_slot, encode_slot, DecodedSlot};
 use cairn_store::mem::MemMedium;
-use cairn_store::{Medium, RecordSlot, SessionStatus, SessionTable, Store, StoreError};
+use cairn_store::{
+    Medium, MediumError, RecordSlot, SessionStatus, SessionTable, SlotAddr, Store, StoreError,
+    KEY_SLOT_LEN,
+};
 
-use common::{entropy, fp};
+use common::{entropy, fp, SeqEntropy};
 
 fn fresh() -> Store<MemMedium> {
     let mut rng = entropy(1);
@@ -129,4 +133,207 @@ fn f10_commit_table_cannot_revive_a_lost_row() {
         Ok(())
     );
     assert_eq!(store.load_session(0).unwrap().0, b"again");
+}
+
+// ---------------------------------------------------------------- M1-F11
+
+/// Which medium call fails with `Io`, once. The count is of calls of that
+/// kind from the moment it is armed, 0 being the next one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Fault {
+    KeyWrite(u32),
+    RecordWrite(u32),
+    KeyDestroy(u32),
+}
+
+/// `MemMedium` with one injected `Io` error. Nothing is written by the call
+/// that fails.
+struct Flaky {
+    inner: MemMedium,
+    fault: Option<Fault>,
+}
+
+impl Flaky {
+    fn hit(&mut self, kind: fn(u32) -> Fault) -> bool {
+        let Some(fault) = self.fault else {
+            return false;
+        };
+        let remaining = match fault {
+            Fault::KeyWrite(n) | Fault::RecordWrite(n) | Fault::KeyDestroy(n) => n,
+        };
+        if core::mem::discriminant(&fault) != core::mem::discriminant(&kind(0)) {
+            return false;
+        }
+        if remaining == 0 {
+            self.fault = None;
+            return true;
+        }
+        self.fault = Some(kind(remaining - 1));
+        false
+    }
+}
+
+impl Medium for Flaky {
+    fn key_slots(&self) -> Vec<(SlotAddr, [u8; KEY_SLOT_LEN])> {
+        self.inner.key_slots()
+    }
+    fn write_key_slot(
+        &mut self,
+        bytes: &[u8; KEY_SLOT_LEN],
+        not_in_sector_of: Option<SlotAddr>,
+    ) -> Result<SlotAddr, MediumError> {
+        if self.hit(Fault::KeyWrite) {
+            return Err(MediumError::Io);
+        }
+        self.inner.write_key_slot(bytes, not_in_sector_of)
+    }
+    fn destroy_key_slot(&mut self, at: SlotAddr) -> Result<(), MediumError> {
+        if self.hit(Fault::KeyDestroy) {
+            return Err(MediumError::Io);
+        }
+        self.inner.destroy_key_slot(at)
+    }
+    fn record_ids(&self) -> Vec<u16> {
+        self.inner.record_ids()
+    }
+    fn read_record(&self, record_id: u16, slot: RecordSlot) -> Option<Vec<u8>> {
+        self.inner.read_record(record_id, slot)
+    }
+    fn write_record(
+        &mut self,
+        record_id: u16,
+        slot: RecordSlot,
+        bytes: &[u8],
+    ) -> Result<(), MediumError> {
+        if self.hit(Fault::RecordWrite) {
+            return Err(MediumError::Io);
+        }
+        self.inner.write_record(record_id, slot, bytes)
+    }
+    fn destroy_record(&mut self, record_id: u16, slot: RecordSlot) -> Result<(), MediumError> {
+        self.inner.destroy_record(record_id, slot)
+    }
+}
+
+fn two_sessions() -> Store<Flaky> {
+    let mut rng = entropy(7);
+    let medium = Flaky {
+        inner: MemMedium::new(8, 32),
+        fault: None,
+    };
+    let mut store = match Store::format_keeping(medium, &mut rng) {
+        Ok(store) => store,
+        Err(kept) => panic!("format: {:?}", kept.error),
+    };
+    store
+        .create_session(0, fp(1), SessionStatus::Paired, b"a", b"ca", &mut rng)
+        .unwrap();
+    store
+        .create_session(1, fp(2), SessionStatus::Paired, b"b", b"cb", &mut rng)
+        .unwrap();
+    store
+        .commit_session::<SeqEntropy>(0, b"a1", None, None)
+        .unwrap();
+    store
+}
+
+/// S-04: "Send and accept nothing for that session; show error; retry at next
+/// boot". A boot commit of one session that fails for a reason other than a
+/// power loss stops that session only. It is reported, it is not marked lost,
+/// the others load, and the next boot loads it.
+#[test]
+fn f11_a_failed_session_boot_commit_stops_only_that_session() {
+    // The global boot commit is the first key write, record write and key
+    // destroy. Session 0's are the second of each.
+    for fault in [
+        Fault::KeyWrite(1),
+        Fault::RecordWrite(1),
+        Fault::KeyDestroy(1),
+    ] {
+        let mut medium = two_sessions().into_medium();
+        medium.fault = Some(fault);
+        let (mut store, report) = boot(medium, 400);
+        assert_eq!(report.unavailable_sessions, vec![0], "{fault:?}");
+        assert!(report.lost_sessions.is_empty(), "{fault:?}");
+        assert_eq!(
+            store.table().entries[0],
+            Some((fp(1), SessionStatus::Paired)),
+            "{fault:?}"
+        );
+        assert_eq!(
+            store.load_session(0),
+            Err(StoreError::BootCommit),
+            "{fault:?}"
+        );
+        let before = store.medium().inner.mutations();
+        assert_eq!(
+            store.commit_session::<SeqEntropy>(0, b"no", None, None),
+            Err(StoreError::BootCommit),
+            "{fault:?}"
+        );
+        assert_eq!(store.medium().inner.mutations(), before, "{fault:?}");
+        // The other session is in service.
+        assert_eq!(store.load_session(1).unwrap().0, b"b", "{fault:?}");
+        store
+            .commit_session::<SeqEntropy>(1, b"b1", None, None)
+            .unwrap();
+
+        // Retry at the next boot: the session is back with its last state,
+        // one loadable generation, and no older key.
+        let (store, report) = boot(store.into_medium(), 401);
+        assert!(report.unavailable_sessions.is_empty(), "{fault:?}");
+        assert!(report.lost_sessions.is_empty(), "{fault:?}");
+        assert_eq!(
+            store.load_session(0).unwrap(),
+            (b"a1".to_vec(), b"ca".to_vec()),
+            "{fault:?}"
+        );
+        assert_eq!(store.load_session(1).unwrap().0, b"b1", "{fault:?}");
+        assert_eq!(valid_slots(store.medium(), 1).len(), 1, "{fault:?}");
+    }
+}
+
+/// A valid-looking slot at generation `u64::MAX` leaves the record no next
+/// generation: the boot commit can never be made. That session is lost and
+/// purged; the node boots and the other session is in service.
+#[test]
+fn f11_an_exhausted_generation_loses_that_session_not_the_node() {
+    let mut store = two_sessions();
+    let planted = encode_slot(1, u64::MAX, &SecretBytes::new([0x77; 32]));
+    store.medium_mut().write_key_slot(&planted, None).unwrap();
+    let mut medium = store.into_medium();
+    for round in 0..2u128 {
+        let (store, report) = boot(medium, 410 + round);
+        assert_eq!(report.lost_sessions, vec![0]);
+        assert!(report.unavailable_sessions.is_empty());
+        assert_eq!(store.load_session(0), Err(StoreError::Lost));
+        assert_eq!(store.load_session(1).unwrap().0, b"b");
+        assert!(valid_slots(store.medium(), 1).is_empty());
+        assert!(store
+            .medium()
+            .inner
+            .dump()
+            .windows(32)
+            .all(|window| window != [0x77; 32]));
+        medium = store.into_medium();
+    }
+}
+
+/// A failure of the global record's boot commit is still a failed boot (S-04).
+#[test]
+fn f11_a_failed_global_boot_commit_fails_the_boot() {
+    for fault in [
+        Fault::KeyWrite(0),
+        Fault::RecordWrite(0),
+        Fault::KeyDestroy(0),
+    ] {
+        let mut medium = two_sessions().into_medium();
+        medium.fault = Some(fault);
+        let mut rng = entropy(420);
+        let kept = Store::boot_keeping(medium, &mut rng).expect_err("global commit failed");
+        assert_eq!(kept.error, StoreError::BootCommit, "{fault:?}");
+        let (store, report) = boot(kept.medium, 421);
+        assert!(report.lost_sessions.is_empty(), "{fault:?}");
+        assert_eq!(store.load_session(0).unwrap().0, b"a1", "{fault:?}");
+    }
 }

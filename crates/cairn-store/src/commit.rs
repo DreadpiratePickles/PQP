@@ -41,6 +41,8 @@ pub struct Store<M: Medium> {
     table: SessionTable,
     global: LoadedKey,
     sessions: [Option<LoadedSession>; MAX_SESSIONS],
+    /// Sessions whose boot commit failed (S-04): out of service until a boot.
+    unavailable: [bool; MAX_SESSIONS],
     poison: Option<StoreError>,
 }
 
@@ -67,12 +69,14 @@ impl<M: Medium> Store<M> {
         table: SessionTable,
         global: LoadedKey,
         sessions: [Option<LoadedSession>; MAX_SESSIONS],
+        unavailable: [bool; MAX_SESSIONS],
     ) -> Self {
         Self {
             medium,
             table,
             global,
             sessions,
+            unavailable,
             poison: None,
         }
     }
@@ -180,6 +184,7 @@ impl<M: Medium> Store<M> {
     /// # Errors
     /// [`StoreError::NoSuchSession`] if `s` is out of range or empty;
     /// [`StoreError::Lost`] if the row is lost;
+    /// [`StoreError::BootCommit`] if this session's boot commit failed (S-04);
     /// a medium error, which poisons the store when the medium may have changed.
     pub fn commit_session<E: Entropy>(
         &mut self,
@@ -195,6 +200,9 @@ impl<M: Medium> Store<M> {
         }
         if matches!(self.table.entries[index], Some((_, SessionStatus::Lost))) {
             return Err(StoreError::Lost);
+        }
+        if self.unavailable[index] {
+            return Err(StoreError::BootCommit);
         }
         let Some(session) = self.sessions[index].as_ref() else {
             return Err(StoreError::Lost);
@@ -388,6 +396,7 @@ impl<M: Medium> Store<M> {
             Ok(global) => {
                 self.global = global;
                 self.table = table;
+                self.unavailable[index] = false;
                 self.sessions[index] = Some(LoadedSession {
                     hot: LoadedKey {
                         generation: 0,
@@ -444,6 +453,7 @@ impl<M: Medium> Store<M> {
         table.entries[index] = None;
         self.commit_global(&table, rng)?;
         self.sessions[index] = None;
+        self.unavailable[index] = false;
         match destroy_record_keys(&mut self.medium, hot_id(index)) {
             Ok(()) => Ok(()),
             Err(error) => {
@@ -456,7 +466,8 @@ impl<M: Medium> Store<M> {
     /// Decrypt the hot and cold plaintexts of the last commit of session `s`.
     ///
     /// # Errors
-    /// [`StoreError::NoSuchSession`], [`StoreError::Lost`] or [`StoreError::Parse`].
+    /// [`StoreError::NoSuchSession`], [`StoreError::Lost`], [`StoreError::Parse`],
+    /// or [`StoreError::BootCommit`] if this session's boot commit failed (S-04).
     /// A failure returns no plaintext, and every opened copy is wiped on every
     /// path: the hot frame holds the cold key. The two buffers returned on
     /// success are the caller's to wipe.
@@ -467,6 +478,9 @@ impl<M: Medium> Store<M> {
         }
         if matches!(self.table.entries[index], Some((_, SessionStatus::Lost))) {
             return Err(StoreError::Lost);
+        }
+        if self.unavailable[index] {
+            return Err(StoreError::BootCommit);
         }
         let Some(session) = self.sessions[index].as_ref() else {
             return Err(StoreError::Lost);
