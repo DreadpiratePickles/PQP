@@ -15,10 +15,12 @@ use crate::record::{self, cold_id, hot_id, GLOBAL_ID};
 use crate::wipe::{is_blank, KeySlots, SecretBuf};
 use crate::{StoreError, MAX_SESSIONS};
 
+/// The key a record is loaded under. The slot's address is not kept: a medium
+/// that reclaims a sector moves the live slots in it (§8 "Destroying a key
+/// slot", case b), so a slot is found by what it holds each time it is needed.
 pub(crate) struct LoadedKey {
     pub generation: u64,
     pub record_slot: RecordSlot,
-    pub addr: SlotAddr,
     pub key: SecretBytes<32>,
 }
 
@@ -241,7 +243,6 @@ impl<M: Medium> Store<M> {
         let from = LoadedKey {
             generation: session.hot.generation,
             record_slot: session.hot.record_slot,
-            addr: session.hot.addr,
             key: copy_key(&session.hot.key),
         };
         let mut cold_slot = session.cold_slot;
@@ -261,19 +262,22 @@ impl<M: Medium> Store<M> {
             Some(_) => Some(cold_written.checked_add(1).ok_or(StoreError::Parse)?),
             None => None,
         };
+        let superseded = match locate(&self.medium, hot_id(index), &from) {
+            Ok(superseded) => superseded,
+            Err(step) => return Err(self.poison_from(step)),
+        };
         // Draw only after the generation is known to fit, so a refusal does not consume entropy.
         let next = keyring::next_wrapping(&from.key, reseed)?;
-        let addr = match program_key(
+        if let Err(step) = program_key(
             &mut self.medium,
             hot_id(index),
             generation,
             &next,
-            Some(from.addr),
+            &superseded,
             None,
         ) {
-            Ok(addr) => addr,
-            Err(step) => return Err(self.poison_from(step)),
-        };
+            return Err(self.poison_from(step));
+        }
         let wrote = true;
 
         if let (Some(cold_plain), Some(new_generation)) = (cold, next_cold_generation) {
@@ -321,17 +325,13 @@ impl<M: Medium> Store<M> {
             }));
         }
 
-        if let Err(step) = destroy_addr(&mut self.medium, from.addr) {
-            return Err(self.poison_from(StepError {
-                error: step.error,
-                wrote: true,
-            }));
+        if let Err(step) = destroy_generation(&mut self.medium, hot_id(index), from.generation) {
+            return Err(self.poison_from(step));
         }
         self.sessions[index] = Some(LoadedSession {
             hot: LoadedKey {
                 generation,
                 record_slot: write_slot,
-                addr,
                 key: next,
             },
             cold_slot,
@@ -389,10 +389,9 @@ impl<M: Medium> Store<M> {
                 wrote: false,
             }));
         }
-        let addr = match program_key(&mut self.medium, hot_id(index), 0, &key, None, None) {
-            Ok(addr) => addr,
-            Err(step) => return Err(self.fail_create(index, step)),
-        };
+        if let Err(step) = program_key(&mut self.medium, hot_id(index), 0, &key, &[], None) {
+            return Err(self.fail_create(index, step));
+        }
         let mut cold_plain = SecretBuf::new(cold.to_vec());
         if let Err(step) = program_record(
             &mut self.medium,
@@ -440,7 +439,6 @@ impl<M: Medium> Store<M> {
                     hot: LoadedKey {
                         generation: 0,
                         record_slot: RecordSlot::A,
-                        addr,
                         key,
                     },
                     cold_slot: RecordSlot::A,
@@ -602,12 +600,13 @@ pub(crate) fn advance<M: Medium, E: Entropy>(
         error,
         wrote: false,
     })?;
-    let addr = program_key(
+    let superseded = locate(medium, record_id, from)?;
+    program_key(
         medium,
         record_id,
         generation,
         &next,
-        Some(from.addr),
+        &superseded,
         loaded_elsewhere,
     )?;
     if let Err(step) = program_record(
@@ -623,11 +622,10 @@ pub(crate) fn advance<M: Medium, E: Entropy>(
             wrote: true,
         });
     }
-    destroy_addr(medium, from.addr)?;
+    destroy_generation(medium, record_id, from.generation)?;
     Ok(LoadedKey {
         generation,
         record_slot: from.record_slot.other(),
-        addr,
         key: next,
     })
 }
@@ -640,7 +638,7 @@ pub(crate) fn write_initial<M: Medium>(
     key: SecretBytes<32>,
     mut plaintext: SecretBuf,
 ) -> Result<LoadedKey, StepError> {
-    let addr = program_key(medium, record_id, 0, &key, None, None)?;
+    program_key(medium, record_id, 0, &key, &[], None)?;
     if let Err(step) = program_record(medium, record_id, RecordSlot::A, 0, &key, &mut plaintext) {
         return Err(StepError {
             error: step.error,
@@ -650,24 +648,68 @@ pub(crate) fn write_initial<M: Medium>(
     Ok(LoadedKey {
         generation: 0,
         record_slot: RecordSlot::A,
-        addr,
         key,
     })
 }
 
+/// Where the valid slot of `loaded` is now. More than one address means the
+/// medium was interrupted while it moved the slot (both copies are the same
+/// key). None means the key the store is loaded under is no longer on the
+/// medium: nothing may be committed on top of that, so it is an `Io` failure.
+fn locate<M: Medium>(
+    medium: &M,
+    record_id: u16,
+    loaded: &LoadedKey,
+) -> Result<Vec<SlotAddr>, StepError> {
+    let slots = KeySlots::read(medium);
+    let found: Vec<SlotAddr> = slots
+        .iter()
+        .filter_map(|(addr, bytes)| {
+            decode_slot(bytes)
+                .filter(|slot| {
+                    slot.record_id == record_id
+                        && slot.generation == loaded.generation
+                        && slot.key == loaded.key
+                })
+                .map(|_| addr)
+        })
+        .collect();
+    if found.is_empty() {
+        return Err(StepError {
+            error: StoreError::Medium(MediumError::Io),
+            wrote: false,
+        });
+    }
+    Ok(found)
+}
+
+/// Step 1 of a commit: program the slot of the new generation outside the
+/// erase sector of the slot it supersedes (§8). `superseded` is empty for
+/// generation 0. When the superseded key has two copies in two sectors, the
+/// new slot keeps out of the sector of one of them, whichever the ring allows:
+/// a refusal for want of room writes nothing, so the other is then tried.
 fn program_key<M: Medium>(
     medium: &mut M,
     record_id: u16,
     generation: u64,
     key: &SecretBytes<32>,
-    not_in: Option<SlotAddr>,
+    superseded: &[SlotAddr],
     prefer_not_in: Option<SlotAddr>,
-) -> Result<SlotAddr, StepError> {
+) -> Result<(), StepError> {
     let mut image = keyring::encode_slot(record_id, generation, key);
-    let result = medium.write_key_slot_avoiding(&image, not_in, prefer_not_in);
+    let mut result = Err(MediumError::NoErasedLocation);
+    if superseded.is_empty() {
+        result = medium.write_key_slot_avoiding(&image, None, prefer_not_in);
+    }
+    for addr in superseded {
+        result = medium.write_key_slot_avoiding(&image, Some(*addr), prefer_not_in);
+        if !matches!(result, Err(MediumError::NoErasedLocation)) {
+            break;
+        }
+    }
     image.zeroize();
     match result {
-        Ok(addr) => Ok(addr),
+        Ok(_) => Ok(()),
         Err(error) => Err(StepError {
             wrote: matches!(error, MediumError::PowerLoss | MediumError::Io),
             error: StoreError::Medium(error),
@@ -705,13 +747,48 @@ fn program_record<M: Medium>(
     }
 }
 
-fn destroy_addr<M: Medium>(medium: &mut M, addr: SlotAddr) -> Result<(), StepError> {
-    match medium.destroy_key_slot(addr) {
-        Ok(()) => Ok(()),
-        Err(error) => Err(StepError {
-            error: StoreError::Medium(error),
-            wrote: true,
-        }),
+/// Step 4 of a commit: destroy the key slot (r, g), every copy of it.
+fn destroy_generation<M: Medium>(
+    medium: &mut M,
+    record_id: u16,
+    generation: u64,
+) -> Result<(), StepError> {
+    destroy_slots(medium, |bytes| {
+        decode_slot(bytes)
+            .is_some_and(|slot| slot.record_id == record_id && slot.generation == generation)
+    })
+    .map_err(|error| StepError { error, wrote: true })
+}
+
+/// Destroy every key slot for which `doomed` is true, one at a time.
+///
+/// The ring is read again after each destroy and no address is carried from
+/// one read to the next: a medium that destroys by erasing a sector moves the
+/// other slots of that sector (§8 case b). The last read, which finds nothing
+/// left, is also the check that the medium really destroyed what it reported:
+/// a slot that is still there after as many destroys as the ring had slots is
+/// an `Io` failure (R10).
+pub(crate) fn destroy_slots<M: Medium>(
+    medium: &mut M,
+    doomed: impl Fn(&[u8; KEY_SLOT_LEN]) -> bool,
+) -> Result<(), StoreError> {
+    let mut budget: Option<usize> = None;
+    loop {
+        let slots = KeySlots::read(medium);
+        let Some(addr) = slots
+            .iter()
+            .find(|(_, bytes)| !is_blank(bytes) && doomed(bytes))
+            .map(|(addr, _)| addr)
+        else {
+            return Ok(());
+        };
+        let left = budget.get_or_insert(slots.len());
+        if *left == 0 {
+            return Err(StoreError::Medium(MediumError::Io));
+        }
+        *left -= 1;
+        drop(slots);
+        medium.destroy_key_slot(addr).map_err(StoreError::Medium)?;
     }
 }
 
@@ -742,13 +819,7 @@ pub(crate) fn destroy_record_keys<M: Medium>(
     medium: &mut M,
     record_id: u16,
 ) -> Result<(), StoreError> {
-    let slots = KeySlots::read(medium);
-    for (addr, bytes) in slots.iter() {
-        if claims_record(bytes, record_id) {
-            medium.destroy_key_slot(addr).map_err(StoreError::Medium)?;
-        }
-    }
-    Ok(())
+    destroy_slots(medium, |bytes| claims_record(bytes, record_id))
 }
 
 /// True when any generation of the global record that actually opens lists `index`.
@@ -781,8 +852,8 @@ fn session_is_listed<M: Medium>(medium: &M, index: usize) -> bool {
     false
 }
 
-fn claims_record(bytes: &[u8; KEY_SLOT_LEN], record_id: u16) -> bool {
-    // A valid slot's record id is its first two bytes; an invalid slot is
-    // attributed to the id it claims.
+/// A valid slot's record id is its first two bytes; an invalid slot is
+/// attributed to the id it claims.
+pub(crate) fn claims_record(bytes: &[u8; KEY_SLOT_LEN], record_id: u16) -> bool {
     !is_blank(bytes) && u16::from_be_bytes([bytes[0], bytes[1]]) == record_id
 }

@@ -126,6 +126,30 @@ pub struct BootReport {
 
 /// Raw flash the store programs. Methods return the medium's own error and
 /// never panic. `write_record` erases that record slot before programming it.
+///
+/// What the store relies on, and what a device medium must provide:
+///
+/// - **No call is atomic.** A power loss inside a call may leave a key slot or
+///   a record slot partly programmed or partly destroyed. The store detects
+///   both (the slot check, the AEAD tag) and never depends on the old content
+///   of the location being written.
+/// - **A live key slot is never erased while it is the only copy.** A medium
+///   that reclaims a sector that still holds programmed, undestroyed slots
+///   copies each of them into an erased location of another sector first and
+///   erases the sector only after that (§8 "Destroying a key slot", case b).
+///   Erasing a sector and programming its live slots back in place is not
+///   allowed: a power loss between the two loses the key.
+/// - **Addresses are not stable across a call that writes or destroys a key
+///   slot.** Such a call may move other slots. The store keeps no `SlotAddr`
+///   between calls: it reads the ring again and finds a slot by its contents.
+/// - **`destroy_key_slot` destroys.** After it returns `Ok`, the bytes that
+///   were at that address are not recoverable from a dump of the device
+///   (R10). The store reads the ring again after each destroy and destroys
+///   every slot that matches, so a second copy left by an interrupted reclaim
+///   goes too; a slot that is still there after as many destroys as the ring
+///   has slots is an `Io` failure.
+/// - **A refusal changes no live data.** `NoErasedLocation` means the new slot
+///   was not written and every slot that was readable still is.
 pub trait Medium {
     /// Every programmed key location, valid or not. Erased locations are omitted.
     ///

@@ -9,13 +9,14 @@ use alloc::vec::Vec;
 use cairn_primitives::{CheckedEntropy, Entropy, SecretBytes};
 
 use crate::commit::{
-    advance, erase_session_material, write_initial, LoadedKey, LoadedSession, StepError,
+    advance, claims_record, destroy_slots, erase_session_material, write_initial, LoadedKey,
+    LoadedSession, StepError,
 };
 use crate::keyring::{copy_key, decode_slot};
 use crate::medium::{Medium, MediumError, RecordSlot, SessionStatus, SessionTable};
 use crate::record::{self, cold_id, hot_id, GLOBAL_ID};
 use crate::wipe::{is_blank, KeySlots, SecretBuf};
-use crate::{BootReport, SlotAddr, Store, StoreError, MAX_SESSIONS};
+use crate::{BootReport, SlotAddr, Store, StoreError, KEY_SLOT_LEN, MAX_SESSIONS};
 
 /// A failed [`Store::format`] or [`Store::boot`] that still holds the medium.
 ///
@@ -39,7 +40,6 @@ struct Found {
     slot: RecordSlot,
     plaintext: SecretBuf,
     highest_generation: u64,
-    highest_addr: SlotAddr,
     highest_key: SecretBytes<32>,
     /// Slot of the generation that opened, when that is not the highest one.
     loaded_elsewhere: Option<SlotAddr>,
@@ -155,7 +155,6 @@ impl<M: Medium> Store<M> {
         let from = LoadedKey {
             generation: found.highest_generation,
             record_slot: found.slot,
-            addr: found.highest_addr,
             key: found.highest_key,
         };
         let global = match advance(
@@ -169,7 +168,7 @@ impl<M: Medium> Store<M> {
             Ok(global) => global,
             Err(step) => return Err(fail(medium, step)),
         };
-        if let Err(error) = destroy_below(&mut medium, GLOBAL_ID, global.generation, global.addr) {
+        if let Err(error) = destroy_below(&mut medium, GLOBAL_ID, global.generation) {
             return Err(KeptMedium {
                 error: boot_error(error),
                 medium,
@@ -234,9 +233,7 @@ impl<M: Medium> Store<M> {
             };
             match advance(&mut medium, GLOBAL_ID, &global, plain, Some(rng), None) {
                 Ok(global) => {
-                    if let Err(error) =
-                        destroy_below(&mut medium, GLOBAL_ID, global.generation, global.addr)
-                    {
+                    if let Err(error) = destroy_below(&mut medium, GLOBAL_ID, global.generation) {
                         return Err(KeptMedium {
                             error: boot_error(error),
                             medium,
@@ -298,13 +295,7 @@ fn global_loads<M: Medium>(medium: &M) -> bool {
 /// Destroy every key slot, then every record slot. Keys go first: a power loss
 /// in between leaves ciphertext without a key, and `format` runs this again.
 fn wipe<M: Medium>(medium: &mut M) -> Result<(), StoreError> {
-    let slots = KeySlots::read(medium);
-    for (addr, bytes) in slots.iter() {
-        if is_blank(bytes) {
-            continue;
-        }
-        medium.destroy_key_slot(addr).map_err(StoreError::Medium)?;
-    }
+    destroy_slots(medium, |_| true)?;
     for id in medium.record_ids() {
         for slot in [RecordSlot::A, RecordSlot::B] {
             if medium.read_record(id, slot).is_some() {
@@ -377,7 +368,6 @@ fn load_session_record<M: Medium, E: Entropy>(
     let from = LoadedKey {
         generation: found.highest_generation,
         record_slot: found.slot,
-        addr: found.highest_addr,
         key: found.highest_key,
     };
     // A boot commit is not a Braid-epoch reseed. The global record reseeds; a
@@ -394,7 +384,7 @@ fn load_session_record<M: Medium, E: Entropy>(
         Ok(hot) => hot,
         Err(step) => return session_failure(step),
     };
-    if let Err(error) = destroy_below(medium, hot_id(index), hot.generation, hot.addr) {
+    if let Err(error) = destroy_below(medium, hot_id(index), hot.generation) {
         // The commit is durable but an older key may be too: not in service.
         return session_failure(StepError { error, wrote: true });
     }
@@ -520,7 +510,6 @@ fn scan<M: Medium>(medium: &M, record_id: u16) -> Scan {
         slot,
         plaintext,
         highest_generation,
-        highest_addr: keys[highest].1,
         highest_key: copy_key(&keys[highest].2),
         loaded_elsewhere: (winner != highest).then_some(keys[winner].1),
     })
@@ -586,26 +575,18 @@ fn same_bytes(left: &[u8], right: &[u8]) -> bool {
     diff == 0
 }
 
+/// After a boot commit to `new_generation` (§8 boot step 2): destroy every
+/// valid slot of the record below it, and every invalid slot that claims the
+/// record. The slot of `new_generation` itself is not below it and stays.
 fn destroy_below<M: Medium>(
     medium: &mut M,
     record_id: u16,
     new_generation: u64,
-    keep: SlotAddr,
 ) -> Result<(), StoreError> {
-    let slots = KeySlots::read(medium);
-    for (addr, bytes) in slots.iter() {
-        if addr == keep || is_blank(bytes) {
-            continue;
-        }
-        let destroy = match decode_slot(bytes) {
-            Some(slot) => slot.record_id == record_id && slot.generation < new_generation,
-            None => u16::from_be_bytes([bytes[0], bytes[1]]) == record_id,
-        };
-        if destroy {
-            medium.destroy_key_slot(addr).map_err(StoreError::Medium)?;
-        }
-    }
-    Ok(())
+    destroy_slots(medium, |bytes| match decode_slot(bytes) {
+        Some(slot) => slot.record_id == record_id && slot.generation < new_generation,
+        None => claims_record(bytes, record_id),
+    })
 }
 
 /// Boot step 3 (§8, S-03). Every key slot whose record id the table does not
@@ -620,21 +601,18 @@ fn destroy_unlisted<M: Medium>(
     for (index, entry) in table.entries.iter().enumerate() {
         listed[index] = entry.is_some();
     }
-    let mut destroyed = Vec::new();
-    let slots = KeySlots::read(medium);
-    for (addr, bytes) in slots.iter() {
-        if is_blank(bytes) {
-            continue;
-        }
-        // A valid slot's record id is these two bytes; an invalid slot is
-        // attributed to the id it claims.
-        let id = u16::from_be_bytes([bytes[0], bytes[1]]);
-        if key_listed(id, &listed) {
-            continue;
-        }
-        medium.destroy_key_slot(addr).map_err(StoreError::Medium)?;
-        destroyed.push(id);
-    }
+    // A valid slot's record id is its first two bytes; an invalid slot is
+    // attributed to the id it claims.
+    let claimed = |bytes: &[u8; KEY_SLOT_LEN]| u16::from_be_bytes([bytes[0], bytes[1]]);
+    let mut destroyed: Vec<u16> = {
+        let slots = KeySlots::read(medium);
+        slots
+            .iter()
+            .filter(|(_, bytes)| !is_blank(bytes) && !key_listed(claimed(bytes), &listed))
+            .map(|(_, bytes)| claimed(bytes))
+            .collect()
+    };
+    destroy_slots(medium, |bytes| !key_listed(claimed(bytes), &listed))?;
     let ids = medium.record_ids();
     for id in ids {
         if record_listed(id, &listed) {
@@ -648,15 +626,7 @@ fn destroy_unlisted<M: Medium>(
             .map_err(StoreError::Medium)?;
         destroyed.push(id);
     }
-    let slots = KeySlots::read(medium);
-    for (addr, bytes) in slots.iter() {
-        if is_blank(bytes) {
-            continue;
-        }
-        if decode_slot(bytes).is_none() {
-            medium.destroy_key_slot(addr).map_err(StoreError::Medium)?;
-        }
-    }
+    destroy_slots(medium, |bytes| decode_slot(bytes).is_none())?;
     destroyed.sort_unstable();
     destroyed.dedup();
     Ok(destroyed)

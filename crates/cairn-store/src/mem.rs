@@ -3,7 +3,23 @@
 //! `fail_at` makes one mutation, and every later one, return [`MediumError::PowerLoss`].
 //! With `torn` set, that mutation programs the first half of the bytes and then
 //! loses power. [`MemMedium::reboot`] clears the fault and keeps the bytes.
-//! Destroyed key slots are programmed to zero, which is not an erased location.
+//!
+//! Destroying a key slot programs it to zero (§8 "Destroying a key slot",
+//! case a). A zero slot is not an erased location, so a ring that has run out
+//! of erased locations reclaims a sector, as flash does:
+//!
+//! - a sector whose slots are all destroyed or erased is erased;
+//! - otherwise, for a sector that still holds live slots, each live slot is
+//!   first programmed into an erased location of another sector and only then
+//!   is the sector erased (§8 case b). A live key is never erased while its
+//!   only copy is in that sector.
+//!
+//! Every program and every sector erase of a reclaim is one counted mutation
+//! and one [`MemOp`] in the log, so `fail_at` can land on each of them. A
+//! reclaim changes the address of the slots it moves. It runs inside
+//! `write_key_slot`, and starts while one sector's worth of erased locations
+//! is still left: a ring that waits until it is full can end with a live slot
+//! in every sector and nowhere to copy one to.
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -38,6 +54,14 @@ pub enum MemOp {
         slot: RecordSlot,
         complete: bool,
     },
+    /// One erase of a whole sector of the key ring. When `complete` is false
+    /// power failed during the erase: the first half of the sector's slots are
+    /// erased and the rest are left partly erased, which is neither their old
+    /// content nor an erased location.
+    EraseSector {
+        sector: u16,
+        complete: bool,
+    },
 }
 
 impl MemOp {
@@ -45,7 +69,9 @@ impl MemOp {
         match self {
             MemOp::WriteKeySlot { bytes, .. } => bytes.zeroize(),
             MemOp::WriteRecord { bytes, .. } => bytes.zeroize(),
-            MemOp::DestroyKeySlot { .. } | MemOp::DestroyRecord { .. } => {}
+            MemOp::DestroyKeySlot { .. }
+            | MemOp::DestroyRecord { .. }
+            | MemOp::EraseSector { .. } => {}
         }
     }
 }
@@ -63,6 +89,17 @@ impl Cell {
 
     fn is_erased(&self) -> bool {
         self.bytes.iter().all(|byte| *byte == 0xff)
+    }
+
+    /// Destroyed: programmed to zero.
+    fn is_blank(&self) -> bool {
+        self.bytes.iter().all(|byte| *byte == 0)
+    }
+
+    /// Programmed and not destroyed. The medium does not check a slot, so a
+    /// torn slot counts: it is the store's to destroy.
+    fn is_live(&self) -> bool {
+        !self.is_erased() && !self.is_blank()
     }
 }
 
@@ -197,82 +234,226 @@ impl MemMedium {
         None
     }
 
-    /// Erase an allowed sector that holds no live key, and return one of its slots.
-    fn reclaim(&mut self, forbidden: Option<u16>, avoid: Option<u16>) -> Option<SlotAddr> {
-        let candidate = self
-            .sectors
-            .iter()
-            .enumerate()
-            .find_map(|(sector_index, sector)| {
-                let sector_u16 = u16::try_from(sector_index).ok()?;
-                if forbidden == Some(sector_u16)
-                    || avoid == Some(sector_u16)
-                    || sector.slots.is_empty()
-                {
-                    return None;
-                }
-                let live = sector
-                    .slots
-                    .iter()
-                    .any(|slot| !slot.is_erased() && slot.bytes != [0u8; KEY_SLOT_LEN]);
-                if live {
-                    None
-                } else {
-                    Some(sector_u16)
-                }
-            })?;
-        let sector = self.sectors.get_mut(usize::from(candidate))?;
-        for slot in &mut sector.slots {
-            *slot = Cell::erased();
-        }
-        Some(SlotAddr {
-            sector: candidate,
-            index: 0,
+    /// A sector outside `forbidden` and `avoid` with nothing live in it and
+    /// at least one destroyed slot: erasing it loses nothing.
+    fn spent_sector(&self, forbidden: Option<u16>, avoid: Option<u16>) -> Option<u16> {
+        self.sectors.iter().enumerate().find_map(|(index, sector)| {
+            let id = u16::try_from(index).ok()?;
+            if forbidden == Some(id) || avoid == Some(id) {
+                return None;
+            }
+            let spent =
+                sector.slots.iter().any(Cell::is_blank) && !sector.slots.iter().any(Cell::is_live);
+            spent.then_some(id)
         })
     }
 
-    /// Erase an allowed sector that still holds a live key, then program that
-    /// key back into the same slot. Destroyed slots in the sector become erased.
-    fn revive_dead_slots(&mut self, forbidden: Option<u16>) -> Option<SlotAddr> {
-        let sector_index = self
-            .sectors
-            .iter()
-            .enumerate()
-            .find_map(|(index, sector)| {
-                let id = u16::try_from(index).ok()?;
-                if forbidden == Some(id) {
-                    return None;
-                }
-                let dead = sector
-                    .slots
-                    .iter()
-                    .any(|slot| slot.bytes == [0u8; KEY_SLOT_LEN]);
-                let live = sector
-                    .slots
-                    .iter()
-                    .any(|slot| !slot.is_erased() && slot.bytes != [0u8; KEY_SLOT_LEN]);
-                (dead && live).then_some(id)
-            })?;
-        let sector = self.sectors.get_mut(usize::from(sector_index))?;
-        let mut saved: Vec<(usize, [u8; KEY_SLOT_LEN])> = sector
+    /// True when a sector other than `sector` holds the same bytes: an earlier
+    /// reclaim of `sector` copied this slot out and lost power before its erase.
+    fn has_copy_elsewhere(&self, sector: u16, bytes: &[u8; KEY_SLOT_LEN]) -> bool {
+        self.sectors.iter().enumerate().any(|(index, other)| {
+            u16::try_from(index).ok() != Some(sector)
+                && other.slots.iter().any(|slot| slot.bytes == *bytes)
+        })
+    }
+
+    /// Indices of the live slots of `sector` whose only copy is in it.
+    fn slots_to_move(&self, sector: u16) -> Vec<usize> {
+        let Some(found) = self.sectors.get(usize::from(sector)) else {
+            return Vec::new();
+        };
+        found
             .slots
             .iter()
             .enumerate()
-            .filter(|(_, slot)| !slot.is_erased() && slot.bytes != [0u8; KEY_SLOT_LEN])
-            .map(|(index, slot)| (index, slot.bytes))
-            .collect();
-        for slot in &mut sector.slots {
-            *slot = Cell::erased();
+            .filter(|(_, slot)| slot.is_live() && !self.has_copy_elsewhere(sector, &slot.bytes))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    fn erased_outside(&self, sector: u16) -> usize {
+        self.sectors
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| u16::try_from(*index).ok() != Some(sector))
+            .map(|(_, other)| other.slots.iter().filter(|slot| slot.is_erased()).count())
+            .sum()
+    }
+
+    /// A sector outside `excluded` that still holds live slots, whose erase
+    /// would free a location, and whose live slots all fit into erased
+    /// locations of other sectors (§8 case b).
+    fn crowded_sector(&self, excluded: [Option<u16>; 2]) -> Option<u16> {
+        self.sectors.iter().enumerate().find_map(|(index, sector)| {
+            let id = u16::try_from(index).ok()?;
+            if excluded.contains(&Some(id)) {
+                return None;
+            }
+            let to_move = self.slots_to_move(id).len();
+            let live = sector.slots.iter().filter(|slot| slot.is_live()).count();
+            let frees = sector.slots.iter().any(Cell::is_blank) || to_move < live;
+            (frees && to_move <= self.erased_outside(id)).then_some(id)
+        })
+    }
+
+    /// Program one key slot. One counted mutation, one log entry.
+    fn program_slot(
+        &mut self,
+        addr: SlotAddr,
+        bytes: &[u8; KEY_SLOT_LEN],
+    ) -> Result<SlotAddr, MediumError> {
+        let torn = self.gate()?;
+        if !torn {
+            self.count();
         }
-        for (index, bytes) in &saved {
-            if let Some(slot) = sector.slots.get_mut(*index) {
-                slot.bytes = *bytes;
+        let stored = if torn {
+            let mut partial = [0xff; KEY_SLOT_LEN];
+            let half = KEY_SLOT_LEN / 2;
+            partial[..half].copy_from_slice(&bytes[..half]);
+            partial
+        } else {
+            *bytes
+        };
+        self.cell_mut(addr)?.bytes = stored;
+        self.log.push(MemOp::WriteKeySlot {
+            addr,
+            bytes: stored,
+            complete: !torn,
+        });
+        if torn {
+            Err(MediumError::PowerLoss)
+        } else {
+            Ok(addr)
+        }
+    }
+
+    /// Erase one sector. One counted mutation, one log entry. A torn erase
+    /// erases the first half of the slots and leaves the others partly erased.
+    fn erase_sector(&mut self, sector: u16) -> Result<(), MediumError> {
+        let torn = self.gate()?;
+        if !torn {
+            self.count();
+        }
+        let found = self
+            .sectors
+            .get_mut(usize::from(sector))
+            .ok_or(MediumError::Io)?;
+        let whole = if torn {
+            found.slots.len() / 2
+        } else {
+            found.slots.len()
+        };
+        for (index, slot) in found.slots.iter_mut().enumerate() {
+            if index < whole {
+                slot.bytes.zeroize();
+                *slot = Cell::erased();
+            } else {
+                // An erase moves bits towards one; half done, some have moved.
+                for byte in &mut slot.bytes {
+                    *byte |= 0xf0;
+                }
             }
         }
-        for (_, bytes) in &mut saved {
-            bytes.zeroize();
+        self.log.push(MemOp::EraseSector {
+            sector,
+            complete: !torn,
+        });
+        if torn {
+            Err(MediumError::PowerLoss)
+        } else {
+            Ok(())
         }
-        self.find_erased(forbidden, None)
+    }
+
+    /// §8 case b: copy every live slot of `sector` that has no copy elsewhere
+    /// into an erased location of another sector. The sector is erased by the
+    /// caller afterwards, never before.
+    fn move_live_slots_out(&mut self, sector: u16) -> Result<(), MediumError> {
+        for index in self.slots_to_move(sector) {
+            let mut bytes = self
+                .sectors
+                .get(usize::from(sector))
+                .and_then(|found| found.slots.get(index))
+                .map(|slot| slot.bytes)
+                .ok_or(MediumError::Io)?;
+            let target = self.find_erased(Some(sector), None);
+            let moved = match target {
+                Some(addr) => self.program_slot(addr, &bytes).map(|_| ()),
+                None => Err(MediumError::NoErasedLocation),
+            };
+            bytes.zeroize();
+            moved?;
+        }
+        Ok(())
+    }
+
+    /// An erased location for a new slot, reclaiming a sector when the ring
+    /// has none. `Ok(None)` when there is no room: nothing was changed.
+    fn make_room(
+        &mut self,
+        forbidden: Option<u16>,
+        avoid: Option<u16>,
+    ) -> Result<Option<SlotAddr>, MediumError> {
+        // The wish is granted when an erased location, or a sector with no
+        // live slot to erase, satisfies it. Otherwise only the rule holds.
+        if avoid.is_some() {
+            if let Some(addr) = self.find_erased(forbidden, avoid) {
+                return Ok(Some(addr));
+            }
+            if let Some(sector) = self.spent_sector(forbidden, avoid) {
+                self.erase_sector(sector)?;
+                return Ok(self.find_erased(forbidden, avoid));
+            }
+        }
+        if let Some(addr) = self.find_erased(forbidden, None) {
+            return Ok(Some(addr));
+        }
+        if let Some(sector) = self.spent_sector(forbidden, None) {
+            self.erase_sector(sector)?;
+            return Ok(self.find_erased(forbidden, None));
+        }
+        if let Some(sector) = self.crowded_sector([forbidden, None]) {
+            self.move_live_slots_out(sector)?;
+            self.erase_sector(sector)?;
+            return Ok(self.find_erased(forbidden, None));
+        }
+        Ok(None)
+    }
+
+    fn erased_total(&self) -> usize {
+        self.sectors
+            .iter()
+            .map(|sector| sector.slots.iter().filter(|slot| slot.is_erased()).count())
+            .sum()
+    }
+
+    /// Reclaim before the ring runs dry. A ring that waits until it has no
+    /// erased location can end with a live slot in every sector and nowhere to
+    /// copy one to, which no later step can undo. So while one sector's worth
+    /// of erased locations or fewer is left, sectors that can be reclaimed
+    /// are: first those with nothing live, then those whose live slots fit
+    /// elsewhere (§8 case b). The sectors in `pinned` hold the slots the
+    /// caller named and are not emptied, so those slots stay where the caller
+    /// saw them. Each pass erases a sector that had a destroyed or duplicated
+    /// slot, so the loop ends.
+    fn keep_reserve(&mut self, pinned: [Option<u16>; 2]) -> Result<(), MediumError> {
+        let reserve = self
+            .sectors
+            .iter()
+            .map(|sector| sector.slots.len())
+            .max()
+            .unwrap_or(0);
+        while self.erased_total() <= reserve {
+            if let Some(sector) = self.spent_sector(None, None) {
+                self.erase_sector(sector)?;
+            } else if let Some(sector) = self.crowded_sector(pinned) {
+                self.move_live_slots_out(sector)?;
+                self.erase_sector(sector)?;
+            } else {
+                break;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -331,55 +512,16 @@ impl Medium for MemMedium {
         not_in_sector_of: Option<SlotAddr>,
         prefer_not_in_sector_of: Option<SlotAddr>,
     ) -> Result<SlotAddr, MediumError> {
-        let torn = self.gate()?;
+        if self.dead {
+            return Err(MediumError::PowerLoss);
+        }
         let forbidden = not_in_sector_of.map(|addr| addr.sector);
         let avoid = prefer_not_in_sector_of.map(|addr| addr.sector);
-        // The wish is granted when an erased location, or a sector with no
-        // live key to erase, satisfies it. Otherwise only the rule holds.
-        let granted = if avoid.is_some() {
-            match self.find_erased(forbidden, avoid) {
-                Some(addr) => Some(addr),
-                None => self.reclaim(forbidden, avoid),
-            }
-        } else {
-            None
-        };
-        let addr = if let Some(addr) = granted {
-            addr
-        } else if let Some(addr) = self.find_erased(forbidden, None) {
-            addr
-        } else if let Some(addr) = self.reclaim(forbidden, None) {
-            addr
-        } else {
-            // A sector may hold a live key beside destroyed slots. Erase it and
-            // program the live keys back at the same addresses, which turns the
-            // destroyed slots into erased ones without moving a key the store
-            // still names.
-            self.revive_dead_slots(forbidden)
-                .ok_or(MediumError::NoErasedLocation)?
-        };
-        if !torn {
-            self.count();
-        }
-        let stored = if torn {
-            let mut partial = [0xff; KEY_SLOT_LEN];
-            let half = KEY_SLOT_LEN / 2;
-            partial[..half].copy_from_slice(&bytes[..half]);
-            partial
-        } else {
-            *bytes
-        };
-        self.cell_mut(addr)?.bytes = stored;
-        self.log.push(MemOp::WriteKeySlot {
-            addr,
-            bytes: stored,
-            complete: !torn,
-        });
-        if torn {
-            Err(MediumError::PowerLoss)
-        } else {
-            Ok(addr)
-        }
+        self.keep_reserve([forbidden, avoid])?;
+        let addr = self
+            .make_room(forbidden, avoid)?
+            .ok_or(MediumError::NoErasedLocation)?;
+        self.program_slot(addr, bytes)
     }
 
     fn destroy_key_slot(&mut self, at: SlotAddr) -> Result<(), MediumError> {
