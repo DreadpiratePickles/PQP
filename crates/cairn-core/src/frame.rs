@@ -13,6 +13,8 @@ use crate::error::{CoreError, FailureId};
 pub const FRAME_OVERHEAD: usize = 21;
 const TYPE_LEN: usize = 1;
 const TAG_LEN: usize = 4;
+/// AEAD trials per frame (§7.4 step 4: "at most 4 candidates in table order").
+pub const MAX_CANDIDATES: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FrameType {
@@ -137,6 +139,14 @@ pub enum Plain {
 }
 
 impl Plain {
+    /// The user's body, taken out of a DATA or DATA_RK plaintext.
+    pub(crate) fn take_body(&mut self) -> Option<Vec<u8>> {
+        match self {
+            Plain::Data { body } | Plain::DataRk { body, .. } => Some(core::mem::take(body)),
+            _ => None,
+        }
+    }
+
     pub fn frame_type(&self) -> FrameType {
         match self {
             Plain::Data { .. } => FrameType::Data,
@@ -253,10 +263,11 @@ pub fn seal_frame(entry: Entry, plain: &Plain) -> Result<Vec<u8>, CoreError> {
     Ok(frame)
 }
 
-/// Open `frame` with at most the first four candidates. A failure keeps every entry.
-pub fn open_frame(
+/// `open_frame`, calling `on_trial` once for each AEAD-Open that is run.
+pub(crate) fn open_counted(
     candidates: &[&Entry],
     frame: &[u8],
+    on_trial: &mut dyn FnMut(),
 ) -> Result<(usize, FrameType, Vec<u8>), FailureId> {
     if frame.len() < FRAME_OVERHEAD {
         return Err(FailureId::M01);
@@ -267,13 +278,15 @@ pub fn open_frame(
     let aad = &frame[..TYPE_LEN + TAG_LEN];
     let mut tried = 0usize;
     for (index, entry) in candidates.iter().enumerate() {
+        // Tags travel in clear (§7.1), so this comparison need not be constant-time.
         if entry.tag != tag {
             continue;
         }
-        if tried == 4 {
+        if tried == MAX_CANDIDATES {
             break;
         }
         tried += 1;
+        on_trial();
         if let Ok(plain) = aead::open(&entry.key, &entry.nonce, aad, &frame[TYPE_LEN + TAG_LEN..]) {
             return Ok((index, ty, plain));
         }
@@ -283,6 +296,14 @@ pub fn open_frame(
     } else {
         Err(FailureId::M04)
     }
+}
+
+/// Open `frame` with at most the first four candidates. A failure keeps every entry.
+pub fn open_frame(
+    candidates: &[&Entry],
+    frame: &[u8],
+) -> Result<(usize, FrameType, Vec<u8>), FailureId> {
+    open_counted(candidates, frame, &mut || {})
 }
 
 /// `length u16 || frame` (§12).

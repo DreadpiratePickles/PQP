@@ -12,7 +12,7 @@ use crate::audit::{Audit, AuditEvent};
 use crate::chain::{RecvChain, SendChain, MAX_BLOCK};
 use crate::codec::{self, decode_hot};
 use crate::error::{CoreError, FailureId};
-use crate::frame::{open_frame, seal_frame, source_fits, Entry, Plain, FRAME_OVERHEAD};
+use crate::frame::{open_counted, seal_frame, source_fits, Entry, Plain, FRAME_OVERHEAD};
 use crate::labels::{
     LABEL_CHAIN_I2R, LABEL_CHAIN_R2I, LABEL_RATCHET_ROOT, LABEL_RESYNC_I2R, LABEL_RESYNC_R2I,
 };
@@ -21,6 +21,8 @@ use crate::ratchet::{AbsorbQueue, Ratchet, RatchetEffect, RatchetEvent, RatchetS
 use crate::resync::{self, ReplyLimiter, ResyncRule, ResyncSend, ResyncWindow};
 use crate::skipped::Skipped;
 use crate::{Dir, Fingerprint, Role};
+
+mod receive;
 
 pub struct SessionSeed {
     pub role: Role,
@@ -327,84 +329,6 @@ impl Session {
         Ok(frame)
     }
 
-    pub fn recv<M: Medium, E: Entropy>(
-        &mut self,
-        store: &mut Store<M>,
-        frame: &[u8],
-        audit: &mut dyn Audit,
-        _reseed: Option<&mut CheckedEntropy<E>>,
-    ) -> Result<Option<Vec<u8>>, CoreError> {
-        if frame.len() > self.profile.max_frame || frame.len() < FRAME_OVERHEAD {
-            return Ok(None);
-        }
-        audit.event(AuditEvent::TagLookup);
-        if frame[0] == 0x05 {
-            return self.recv_resync::<M, E>(store, frame, audit);
-        }
-        let mut tag = [0u8; 4];
-        tag.copy_from_slice(&frame[1..5]);
-        let mut tried_next = false;
-        let (index, ty, bytes, refs) = loop {
-            let mut refs = Vec::new();
-            for (held, reference) in self.recv.tags() {
-                if held == tag {
-                    refs.push(reference);
-                }
-            }
-            let opened = {
-                let mut borrowed = Vec::new();
-                for reference in &refs {
-                    if let Some(entry) = self.recv.peek(*reference) {
-                        borrowed.push(entry);
-                    }
-                }
-                for _ in borrowed.iter().take(4) {
-                    audit.event(AuditEvent::AeadTrial);
-                }
-                open_frame(&borrowed, frame)
-            };
-            match opened {
-                Ok(opened) => break (opened.0, opened.1, opened.2, refs),
-                Err(FailureId::M03) if !tried_next && self.next_recv.is_some() => {
-                    let mut next = self.next_recv.take().unwrap();
-                    core::mem::swap(&mut self.recv, &mut next);
-                    self.next_recv = Some(next);
-                    tried_next = true;
-                }
-                Err(FailureId::M01 | FailureId::M02 | FailureId::M03 | FailureId::M04) => {
-                    return Ok(None)
-                }
-                Err(other) => return Err(CoreError::Reject(other)),
-            }
-        };
-        let reference = refs[index];
-        if let Err(id) = source_fits(false, ty) {
-            let _ = self.recv.take(reference, &mut self.skipped);
-            self.commit::<M, E>(store, None, FailureId::M09)?;
-            return Err(CoreError::Reject(id));
-        }
-        let plain = match Plain::parse(ty, &bytes) {
-            Ok(plain) => plain,
-            Err(FailureId::M06) => {
-                let _ = self.recv.take(reference, &mut self.skipped);
-                self.commit::<M, E>(store, None, FailureId::M09)?;
-                return Ok(None);
-            }
-            Err(other) => return Err(CoreError::Reject(other)),
-        };
-        let _ = self.recv.take(reference, &mut self.skipped)?;
-        self.window.drop_kept();
-        self.limiter.reset();
-        self.heard_this_block = true;
-        let opened_epoch = self.recv.epoch();
-        self.note_message::<E>(opened_epoch, &plain)?;
-        self.commit::<M, E>(store, None, FailureId::M09)?;
-        match plain {
-            Plain::Data { body } | Plain::DataRk { body, .. } => Ok(Some(body)),
-            _ => Ok(None),
-        }
-    }
-
     fn proposal_due(&self) -> bool {
         let Some(ratchet) = &self.ratchet else {
             return false;
@@ -508,32 +432,35 @@ impl Session {
         Ok(())
     }
 
+    /// `budget` is how many of the four AEAD trials of §7.4 step 4 are left
+    /// after the message entries that matched the tag.
     fn recv_resync<M: Medium, E: Entropy>(
         &mut self,
         store: &mut Store<M>,
         frame: &[u8],
         audit: &mut dyn Audit,
+        budget: usize,
     ) -> Result<Option<Vec<u8>>, CoreError> {
         let mut tag = [0u8; 4];
         tag.copy_from_slice(&frame[1..5]);
         let mut blocks = Vec::new();
         for (held, block) in self.window.tags() {
-            if held == tag && blocks.len() < 4 {
+            if held == tag && blocks.len() < budget {
                 blocks.push(block);
             }
         }
         if blocks.is_empty() {
             return Ok(None);
         }
-        for _ in &blocks {
-            audit.event(AuditEvent::AeadTrial);
-        }
         let entries: Vec<Entry> = blocks
             .iter()
             .map(|block| self.window.entry(*block))
             .collect();
         let borrowed: Vec<&Entry> = entries.iter().collect();
-        let (index, ty, bytes) = match open_frame(&borrowed, frame) {
+        let opened = open_counted(&borrowed, frame, &mut || {
+            audit.event(AuditEvent::AeadTrial);
+        });
+        let (index, ty, bytes) = match opened {
             Ok(opened) => opened,
             Err(FailureId::M01 | FailureId::M02 | FailureId::M03 | FailureId::M04) => {
                 return Ok(None)

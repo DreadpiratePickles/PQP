@@ -295,27 +295,36 @@ impl RecvChain {
         self.expands
     }
 
+    /// Every held entry in table order: block `b`, then the look-ahead block.
+    pub(crate) fn held(&self) -> impl Iterator<Item = (EntryRef, &Entry)> {
+        let stored = self.stored_index.iter().zip(self.stored.iter());
+        let ram = self.ram_index.iter().zip(self.ram.iter());
+        stored
+            .map(|(slot, entry)| (0u8, slot, entry))
+            .chain(ram.map(|(slot, entry)| (1u8, slot, entry)))
+            .map(|(ahead, slot, entry)| {
+                (
+                    EntryRef {
+                        ahead,
+                        index: *slot,
+                    },
+                    entry,
+                )
+            })
+    }
+
+    /// The message counter `n = 32 j + i` (§7.2) of a held entry.
+    pub(crate) fn counter_of(&self, reference: EntryRef) -> u32 {
+        self.b
+            .saturating_add(u32::from(reference.ahead))
+            .saturating_mul(u32::from(ENTRIES_PER_BLOCK))
+            .saturating_add(u32::from(reference.index))
+    }
+
     pub fn tags(&self) -> Vec<([u8; 4], EntryRef)> {
-        let mut out = Vec::new();
-        for (slot, entry) in self.stored_index.iter().zip(self.stored.iter()) {
-            out.push((
-                entry.tag(),
-                EntryRef {
-                    ahead: 0,
-                    index: *slot,
-                },
-            ));
-        }
-        for (slot, entry) in self.ram_index.iter().zip(self.ram.iter()) {
-            out.push((
-                entry.tag(),
-                EntryRef {
-                    ahead: 1,
-                    index: *slot,
-                },
-            ));
-        }
-        out
+        self.held()
+            .map(|(reference, entry)| (entry.tag(), reference))
+            .collect()
     }
 
     pub fn peek(&self, reference: EntryRef) -> Option<&Entry> {

@@ -40,6 +40,13 @@ impl Skipped {
             .collect()
     }
 
+    /// Every held entry with its epoch and counter, oldest insertion first.
+    pub(crate) fn held(&self) -> impl Iterator<Item = (u32, u32, &Entry)> {
+        self.items
+            .iter()
+            .map(|item| (item.epoch, item.counter, &item.entry))
+    }
+
     /// Keep `entry`. Evicts first when the window is full.
     pub fn push(&mut self, epoch: u32, counter: u32, entry: Entry) {
         if self.items.len() >= SKIPPED_CAP {
