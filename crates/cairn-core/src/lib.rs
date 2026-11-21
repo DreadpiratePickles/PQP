@@ -31,8 +31,8 @@ pub use chain::{EntryRef, RecvChain, SendChain};
 pub use combine::{combine, Component};
 pub use error::{CoreError, FailureId};
 pub use frame::{
-    fast_link_record, open_frame, seal_frame, source_fits, split_fast_link, Entry, FrameType,
-    Plain, ResyncFields,
+    fast_link_record, next_fast_link, open_frame, seal_frame, source_fits, split_fast_link, Entry,
+    FrameType, Plain, ResyncFields, FAST_LINK_BATCH, MAX_CANDIDATES,
 };
 pub use labels::{
     all as all_labels, LABEL_CHAIN_I2R, LABEL_CHAIN_NEXT, LABEL_CHAIN_R2I, LABEL_MSG,
