@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cairn_store::mem::{MemMedium, MemOp};
-use cairn_store::{Medium, SessionStatus, SlotAddr, Store, StoreError};
+use cairn_store::{SessionStatus, SlotAddr, Store, StoreError};
 
 use crate::support::*;
 
@@ -60,15 +60,17 @@ fn check_cold(medium: &MemMedium, named: &[u8], what: &str) {
             "{what}: a cold record opens under no cold key"
         );
     }
+    // Line 662: no key and nonce pair repeats, and the nonce is fixed, so one
+    // cold key seals one frame (two different frames under one key fail, even
+    // with equal plaintexts at two generations).
     for key in &cold_keys {
-        let distinct: BTreeSet<&Vec<u8>> = opened
+        let distinct: BTreeSet<&Vec<u8>> = frames
             .iter()
-            .filter(|(k, _, _)| k[..] == key[..])
-            .map(|(_, _, plain)| plain)
+            .filter(|frame| frame_open(frame, key).is_some())
             .collect();
         assert!(
             distinct.len() <= 1,
-            "{what}: one cold key encrypted {} different cold records",
+            "{what}: one cold key sealed {} different cold frames",
             distinct.len()
         );
     }
@@ -241,6 +243,26 @@ pub fn m1_failed_commit_stops_store_until_boot() {
                     "{what}: the failed commit reported success"
                 );
                 assert!(store.medium().failed.is_some(), "{what}: fault not hit");
+                // What the failing operation itself did after its failed call.
+                let after = &store.medium().log()[(start + nth + 1) as usize..];
+                match op {
+                    Op::Create => {
+                        // R7-39: the P-15 cleanup, destroys of the new
+                        // session's ids only, is the one thing allowed.
+                        let ok = |call: &Call| {
+                            matches!(call, Call::DestroyKey(id) if *id == hot(2))
+                                || matches!(call, Call::DestroyRecord(id) if *id == hot(2) || *id == cold(2))
+                        };
+                        assert!(
+                            after.iter().all(ok),
+                            "{what}: the failed create went on with {after:?}"
+                        );
+                    }
+                    _ => assert!(
+                        after.is_empty(),
+                        "{what}: the failed operation went on with {after:?}"
+                    ),
+                }
                 assert_everything_refused(&mut store, &what);
 
                 let done = nth > durable || (nth == durable && after_write);
@@ -258,6 +280,12 @@ pub fn m1_failed_commit_stops_store_until_boot() {
                     Op::Create => {
                         assert_eq!(store.table().entries[2].is_some(), done, "{what}");
                         if done {
+                            // R7-23 (b): "the session reappears as Pending".
+                            assert_eq!(
+                                store.table().entries[2].map(|(_, status)| status),
+                                Some(SessionStatus::Pending),
+                                "{what}"
+                            );
                             assert_eq!(
                                 store.load_session(2),
                                 Ok((hot_bytes(2, 0), cold_bytes(2, 0))),
@@ -268,16 +296,8 @@ pub fn m1_failed_commit_stops_store_until_boot() {
                                 present_images(&store.medium().inner, hot(2)).is_empty(),
                                 "{what}"
                             );
-                            assert_eq!(
-                                records_of(&store.medium().inner, hot(2)),
-                                [None, None],
-                                "{what}"
-                            );
-                            assert_eq!(
-                                records_of(&store.medium().inner, cold(2)),
-                                [None, None],
-                                "{what}"
-                            );
+                            assert!(has_no_record(&store.medium().inner, hot(2)), "{what}");
+                            assert!(has_no_record(&store.medium().inner, cold(2)), "{what}");
                         }
                     }
                     Op::Delete => {
@@ -307,6 +327,150 @@ pub fn m1_failed_commit_stops_store_until_boot() {
             }
         }
     }
+}
+
+// ------------------------------------------------------------ m1-failed-create-cleanup-is-destroys-only
+
+/// Call indices, relative to the start of a create of session 2, at which a
+/// failure leaves a creation whose writes had begun and whose listing is not
+/// durable: from the first program of the session up to the global record
+/// write (excluded when the medium performed it).
+fn failed_create_points() -> Vec<(u64, bool)> {
+    let (durable, calls) = durable_call(Op::Create);
+    let first_write = calls
+        .iter()
+        .position(|call| call.is_write() && (call.id() == hot(2) || call.id() == cold(2)))
+        .expect("the create writes the session") as u64;
+    let mut points = Vec::new();
+    for after_write in [false, true] {
+        for nth in first_write..calls.len() as u64 {
+            let done = nth > durable || (nth == durable && after_write);
+            if !done {
+                points.push((nth, after_write));
+            }
+        }
+    }
+    points
+}
+
+/// After the failed create, and after the cleanup: nothing of session 2 on
+/// the medium, and none of its wrapping keys in the flash image.
+fn assert_session_two_gone(medium: &MemMedium, what: &str) {
+    assert!(
+        present_images(medium, hot(2)).is_empty(),
+        "{what}: a key slot of the failed create is left"
+    );
+    assert!(
+        has_no_record(medium, hot(2)),
+        "{what}: a hot record is left"
+    );
+    assert!(
+        has_no_record(medium, cold(2)),
+        "{what}: a cold record is left"
+    );
+    let dump = medium.dump();
+    for slot in written_keys(medium) {
+        if slot.record_id == hot(2) {
+            assert!(
+                !contains(&dump, &slot.key),
+                "{what}: a wrapping key of the failed create is in the flash image"
+            );
+        }
+    }
+}
+
+fn assert_recovers_without_session_two(store: Store<Probe>, what: &str) {
+    let (mut store, report) = boot(store.into_medium().reboot(), 322);
+    assert!(report.lost_sessions.is_empty(), "{what}: {report:?}");
+    assert!(store.table().entries[2].is_none(), "{what}");
+    assert_session_two_gone(&store.medium().inner, what);
+    for s in 0..2u8 {
+        assert_eq!(
+            store.load_session(s),
+            Ok((hot_bytes(s, 1), cold_bytes(s, 0))),
+            "{what}"
+        );
+    }
+    run(&mut store, Op::Create).unwrap_or_else(|e| panic!("{what}: create again: {e:?}"));
+}
+
+pub fn m1_failed_create_cleanup_is_destroys_only() {
+    // R7-39 with line 685 (P-15): a create that fails after its writes began,
+    // while the listing is not durable, destroys the new session's key slots
+    // and record slots at once, and does nothing else: destroys only, of
+    // that session's ids. The store is then stopped until the next boot.
+    let points = failed_create_points();
+    assert!(!points.is_empty());
+    for (nth, after_write) in points {
+        let what = format!("Io at create call {nth} after_write {after_write}");
+        let mut store = stop_fixture();
+        let start = store.medium().calls();
+        store.medium_mut().io_at(start + nth, after_write);
+        assert!(run(&mut store, Op::Create).is_err(), "{what}");
+        assert!(store.medium().failed.is_some(), "{what}: fault not hit");
+        let after = &store.medium().log()[(start + nth + 1) as usize..];
+        let destroys_only = after.iter().all(|call| {
+            matches!(call, Call::DestroyKey(id) if *id == hot(2))
+                || matches!(call, Call::DestroyRecord(id) if *id == hot(2) || *id == cold(2))
+        });
+        assert!(destroys_only, "{what}: the cleanup did {after:?}");
+        assert!(
+            store.table().entries[2].is_none(),
+            "{what}: the failed create is listed"
+        );
+        assert_session_two_gone(&store.medium().inner, &what);
+        assert_everything_refused(&mut store, &what);
+        assert_recovers_without_session_two(store, &what);
+    }
+}
+
+// ------------------------------------------------------------ m1-failed-create-cleanup-failure-stops-store
+
+pub fn m1_failed_create_cleanup_failure_stops_store() {
+    // R7-39: if the cleanup itself fails, the store is stopped until reboot;
+    // the boot then finishes the cleanup (boot step 3, the backstop).
+    let mut cases = 0;
+    for (nth, after_write) in failed_create_points() {
+        let cleanup: Vec<Call> = {
+            let mut store = stop_fixture();
+            let start = store.medium().calls();
+            store.medium_mut().io_at(start + nth, after_write);
+            assert!(run(&mut store, Op::Create).is_err());
+            store.medium().log()[(start + nth + 1) as usize..].to_vec()
+        };
+        for (c, call) in cleanup.iter().enumerate() {
+            for second_after in [false, true] {
+                cases += 1;
+                let what = format!(
+                    "Io at create call {nth} after_write {after_write}, then at cleanup call {c} \
+                     ({call:?}) after_write {second_after}"
+                );
+                let mut store = stop_fixture();
+                let start = store.medium().calls();
+                store.medium_mut().io_at(start + nth, after_write);
+                store
+                    .medium_mut()
+                    .io_at(start + nth + 1 + c as u64, second_after);
+                assert!(run(&mut store, Op::Create).is_err(), "{what}");
+                assert_eq!(
+                    store.medium().failed_at.len(),
+                    2,
+                    "{what}: the second fault was not hit"
+                );
+                let writes: Vec<&Call> = store.medium().log()[(start + nth + 1) as usize..]
+                    .iter()
+                    .filter(|call| call.is_write())
+                    .collect();
+                assert!(
+                    writes.is_empty(),
+                    "{what}: wrote after the failure: {writes:?}"
+                );
+                assert_everything_refused(&mut store, &what);
+                assert_recovers_without_session_two(store, &what);
+            }
+        }
+    }
+    assert!(cases > 0, "fixture: no failed create had a cleanup to fail");
 }
 
 // ------------------------------------------------------------ m1-no-second-write-under-one-generation-key
@@ -536,8 +700,7 @@ fn interrupted_commit(
 }
 
 fn programmed_in(medium: &MemMedium, sector: u16) -> usize {
-    medium
-        .key_slots()
+    ring(medium)
         .iter()
         .filter(|(addr, _)| addr.sector == sector)
         .count()
@@ -549,6 +712,46 @@ fn boot_slot(medium: &MemMedium, record_id: u16, h: &Slot, what: &str) -> SlotAd
     assert_eq!(slots.len(), 1, "{what}: {slots:?}");
     assert_eq!(slots[0].1.generation, h.generation + 1, "{what}");
     slots[0].0
+}
+
+/// Boot a medium on which a commit of `record_id` and possibly a boot commit
+/// were interrupted. Let H be the highest valid slot and G the slot whose
+/// record opens (the generation that loads). When G is below H, the new slot
+/// is at H + 1, outside H's sector, and outside G's sector when a third
+/// sector with room exists. The session or table loads either way.
+fn check_boot_placement(medium: MemMedium, record_id: u16, sectors: u16, what: &str) {
+    let slots = valid_slots_of(&medium, record_id);
+    let (h_addr, h) = slots.last().cloned().expect("a valid slot");
+    let opens = |slot: &Slot| {
+        records_of(&medium, record_id)
+            .iter()
+            .flatten()
+            .any(|bytes| {
+                frame_header(bytes).is_some_and(|(_, _, g)| g == slot.generation)
+                    && frame_open(bytes, &slot.key).is_some()
+            })
+    };
+    let loaded = slots.iter().rev().find(|(_, slot)| opens(slot)).cloned();
+    let (g_addr, g) = loaded.unwrap_or_else(|| panic!("{what}: no generation opens"));
+    let third = (0..sectors)
+        .any(|s| s != g_addr.sector && s != h_addr.sector && programmed_in(&medium, s) < 16);
+    let (store, report) = boot(medium, 354);
+    assert!(report.lost_sessions.is_empty(), "{what}: {report:?}");
+    assert_state(&store, record_id, what);
+    if g.generation == h.generation {
+        return;
+    }
+    let at = boot_slot(store.medium(), record_id, &h, what);
+    assert_ne!(
+        at.sector, h_addr.sector,
+        "{what}: new slot in slot H's sector"
+    );
+    if third {
+        assert_ne!(
+            at.sector, g_addr.sector,
+            "{what}: new slot in the loaded generation's sector although a third sector has room"
+        );
+    }
 }
 
 // ------------------------------------------------------------ m1-boot-slot-prefers-third-sector
@@ -585,6 +788,7 @@ pub fn m1_boot_slot_prefers_third_sector() {
                         s != g_addr.sector && s != h_addr.sector && programmed_in(&medium, s) < 16
                     });
                     assert!(third, "{what}: fixture: a third sector with room");
+                    let start = medium.mutations();
                     let (store, report) = boot(medium, 353);
                     assert!(report.lost_sessions.is_empty(), "{what}");
                     let at = boot_slot(store.medium(), record_id, &h, &what);
@@ -596,6 +800,23 @@ pub fn m1_boot_slot_prefers_third_sector() {
                         at.sector, g_addr.sector,
                         "{what}: new slot in the loaded generation's sector although a third sector has room"
                     );
+                    let recovery = store.medium().mutations() - start;
+
+                    // A second power loss at every mutation of that boot,
+                    // then the next boot places its slot by the same rule.
+                    for second_torn in [false, true] {
+                        for second in 0..recovery {
+                            let what = format!("{what}, boot fault {second} torn {second_torn}");
+                            let (store, _) = interrupted_commit(ring, record_id, Some((nth, torn)));
+                            let mut medium = store.into_medium().reboot();
+                            let start = medium.mutations();
+                            medium.fail_at(start + second, second_torn);
+                            let kept = Store::boot_keeping(medium, &mut rng(353))
+                                .map(|_| ())
+                                .expect_err(&what);
+                            check_boot_placement(kept.medium.reboot(), record_id, sectors, &what);
+                        }
+                    }
                 }
             }
             assert!(
@@ -618,6 +839,11 @@ fn assert_state(store: &Store<MemMedium>, record_id: u16, what: &str) {
             store.load_session(0),
             Ok((hot_bytes(0, 2), cold_bytes(0, 0))),
             "{what}"
+        );
+        let settings = &store.table().settings;
+        assert!(
+            settings.is_empty() || settings == SETTINGS,
+            "{what}: settings are neither the last completed nor the intended ones"
         );
     } else {
         let loaded = store.load_session(0).expect("loads");

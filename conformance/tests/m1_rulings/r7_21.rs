@@ -34,9 +34,10 @@ fn keys_in_log(medium: &MemMedium) -> Vec<[u8; 32]> {
         .collect()
 }
 
-/// The state of a first boot: an empty table, one valid key slot (the
-/// global record's), no record but the global one, none of `old_keys` in the
-/// flash image, and a store that works.
+/// The state of a first boot: an empty table, one present key slot (the
+/// global record's, valid), no record but the global one, none of `old_keys`
+/// and no fragment of a torn key program in the flash image, and a store
+/// that works.
 fn assert_fresh(store: Store<MemMedium>, old_keys: &[[u8; 32]], what: &str) {
     assert!(
         store.table().entries.iter().all(Option::is_none),
@@ -45,12 +46,29 @@ fn assert_fresh(store: Store<MemMedium>, old_keys: &[[u8; 32]], what: &str) {
     let valid = valid_slots(store.medium());
     assert_eq!(valid.len(), 1, "{what}: valid slots {valid:?}");
     assert_eq!(valid[0].1.record_id, GLOBAL, "{what}");
-    assert_eq!(store.medium().record_ids(), vec![GLOBAL], "{what}");
+    let present = present_slots(store.medium());
+    assert_eq!(
+        present.len(),
+        1,
+        "{what}: a key slot other than the new global one survived ({} present)",
+        present.len()
+    );
+    assert_eq!(record_list(store.medium()), vec![GLOBAL], "{what}");
     let dump = store.medium().dump();
     for key in old_keys {
         assert!(
             !contains(&dump, key),
             "{what}: a key of the interrupted format survived"
+        );
+    }
+    let new_key = valid[0].1.key;
+    for part in torn_key_parts(store.medium()) {
+        if contains(&new_key, &part) {
+            continue;
+        }
+        assert!(
+            !contains(&dump, &part),
+            "{what}: the programmed part of a torn key slot survived"
         );
     }
     let mut store = store;
@@ -153,7 +171,7 @@ pub fn m1_global_s01_with_session_keys_destroys_nothing() {
     // No record of the global id.
     let mut medium = sessions_medium(30);
     for slot in [RecordSlot::A, RecordSlot::B] {
-        if medium.read_record(GLOBAL, slot).is_some() {
+        if read_slot(&medium, GLOBAL, slot).is_some() {
             medium.destroy_record(GLOBAL, slot).expect("damage");
         }
     }
@@ -171,8 +189,7 @@ pub fn m1_global_s01_with_session_keys_destroys_nothing() {
     let mut medium = sessions_medium(32);
     let top = top_slot(&medium, GLOBAL);
     for slot in [RecordSlot::A, RecordSlot::B] {
-        let opens = medium
-            .read_record(GLOBAL, slot)
+        let opens = read_slot(&medium, GLOBAL, slot)
             .is_some_and(|bytes| frame_open(&bytes, &top.key).is_some());
         if opens {
             let frame = frame_seal(known_version(), GLOBAL, top.generation, &top.key, &[7]);
@@ -204,6 +221,63 @@ pub fn m1_global_s01_with_session_keys_destroys_nothing() {
         store.load_session(1),
         Ok((hot_bytes(1, 1), cold_bytes(1, 0)))
     );
+}
+
+// ------------------------------------------------------------ m1-global-s01-blank-session-records-with-key-slots-wipes
+
+/// Start-up of a medium with no loadable global record and every hot and
+/// cold record slot blank: R7-21's condition holds whatever key slots exist,
+/// valid or not, so the result is a first boot.
+fn assert_wiped(medium: MemMedium, what: &str) {
+    let mut old: Vec<[u8; 32]> = valid_slots(&medium)
+        .into_iter()
+        .map(|(_, slot)| slot.key)
+        .collect();
+    old.extend(keys_in_log(&medium));
+    assert!(!old.is_empty(), "{what}: fixture: valid key slots");
+    let store = match start_up(medium, 40) {
+        Started::Booted(store, _) | Started::Formatted(store) => store,
+        Started::Failed(kept) => panic!("{what}: start-up failed with {:?}", kept.error),
+    };
+    assert_fresh(store, &old, what);
+}
+
+pub fn m1_global_s01_blank_session_records_with_key_slots_wipes() {
+    // A blank medium on which only a valid hot key slot is programmed.
+    let mut medium = format_ring();
+    medium
+        .write_key_slot(&slot_image(hot(0), 0, &noise32(41)), None)
+        .expect("plant");
+    assert!(record_list(&medium).is_empty());
+    assert_wiped(medium, "a lone hot key slot");
+
+    // A format interrupted after its key slot, plus valid hot key slots of
+    // the first and last session and an invalid one.
+    let last = u8::try_from(contact_limit() - 1).expect("u8");
+    let mut medium = interrupted_format(1, false);
+    for (n, s) in [0u8, last].into_iter().enumerate() {
+        medium
+            .write_key_slot(&slot_image(hot(s), 3, &noise32(42 + n as u64)), None)
+            .expect("plant");
+    }
+    medium
+        .write_key_slot(&invalid_image(hot(5), 44), None)
+        .expect("plant");
+    assert_wiped(medium, "an interrupted format and session key slots");
+
+    // A node whose every record slot, the global record's included, was
+    // destroyed, while every session's key slots are still valid.
+    let mut medium = sessions_medium(45);
+    for id in record_list(&medium) {
+        for slot in [RecordSlot::A, RecordSlot::B] {
+            if read_slot(&medium, id, slot).is_some() {
+                medium.destroy_record(id, slot).expect("destroy");
+            }
+        }
+    }
+    assert!(record_list(&medium).is_empty());
+    assert!(!valid_slots_of(&medium, hot(0)).is_empty());
+    assert_wiped(medium, "every record slot destroyed, key slots valid");
 }
 
 // ------------------------------------------------------------ m1-unreadable-noise-does-not-wipe
