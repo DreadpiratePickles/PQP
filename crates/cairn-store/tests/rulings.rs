@@ -457,3 +457,63 @@ fn a_failed_global_boot_commit_runs_nothing_further() {
     assert_eq!(store.load_session(0).unwrap().0, b"h");
     assert_eq!(report.destroyed_unlisted, vec![9]);
 }
+
+/// R7-20: no global commit made while a session is lost writes `Lost` into
+/// its row: not a create or a delete of another session, not `commit_table`.
+/// Once the cause is gone, the next boot loads the session with its own status.
+#[test]
+fn no_later_global_commit_writes_lost_into_the_row() {
+    let mut store = fresh();
+    store
+        .create_session(
+            0,
+            fp(1),
+            SessionStatus::Halted,
+            b"h",
+            b"c",
+            &mut entropy(60),
+        )
+        .unwrap();
+    let mut medium = store.into_medium().reboot();
+    let generation = medium
+        .key_slots()
+        .iter()
+        .filter_map(|(_, bytes)| decode_slot(bytes))
+        .find(|slot| slot.record_id == 1)
+        .map(|slot| slot.generation)
+        .expect("hot key");
+    let foreign = encode_slot(1, generation, &SecretBytes::new([0x6e; 32]));
+    medium.write_key_slot(&foreign, None).unwrap();
+    let (mut store, report) = boot(medium, 61);
+    assert_eq!(report.lost_sessions, vec![0]);
+    store
+        .create_session(
+            1,
+            fp(2),
+            SessionStatus::Paired,
+            b"h1",
+            b"c1",
+            &mut entropy(62),
+        )
+        .unwrap();
+    store.delete_session(1, &mut entropy(64)).unwrap();
+    let mut table = store.table().clone();
+    table.settings = b"s".to_vec();
+    store.commit_table(&table, &mut entropy(65)).unwrap();
+    let mut medium = store.into_medium().reboot();
+    let at = medium
+        .key_slots()
+        .iter()
+        .find(|(_, bytes)| *bytes == foreign)
+        .map(|(addr, _)| *addr)
+        .expect("the foreign slot is kept");
+    medium.destroy_key_slot(at).unwrap();
+    let (store, report) = boot(medium, 63);
+    assert!(report.lost_sessions.is_empty());
+    assert_eq!(
+        store.table().entries[0],
+        Some((fp(1), SessionStatus::Halted))
+    );
+    assert_eq!(store.table().settings, b"s".to_vec());
+    assert_eq!(store.load_session(0).unwrap().0, b"h");
+}
