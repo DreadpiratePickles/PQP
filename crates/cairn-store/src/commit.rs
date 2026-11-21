@@ -124,19 +124,39 @@ impl<M: Medium> Store<M> {
         self.medium
     }
 
-    /// Replace the global record. Every global commit reseeds when `rng` accepts
-    /// the draw, and uses the ordinary ratchet when it does not (§8).
+    /// Replace the settings and the status of existing rows. Every global
+    /// commit reseeds when `rng` accepts the draw, and uses the ordinary
+    /// ratchet when it does not (§8).
+    ///
+    /// The set of rows is not the caller's to change here: a row is added only
+    /// by [`Store::create_session`], which writes its records first, and
+    /// removed only by [`Store::delete_session`], which destroys its keys
+    /// (§8 Session creation and Session deletion). `Lost` is set only by boot
+    /// and is never cleared.
     ///
     /// # Errors
-    /// [`StoreError::SessionExists`] if two rows share a fingerprint;
-    /// [`StoreError::Parse`] if settings do not fit in a `u16` length;
-    /// a medium error, which poisons the store when the medium may have changed.
+    /// [`StoreError::Parse`] if `table` adds or removes a row, changes a row's
+    /// fingerprint, or moves a row into or out of [`SessionStatus::Lost`], or
+    /// if settings do not fit in a `u16` length. Nothing is written.
+    /// A medium error, which poisons the store when the medium may have changed.
     pub fn commit_table<E: Entropy>(
         &mut self,
         table: &SessionTable,
         rng: &mut CheckedEntropy<E>,
     ) -> Result<(), StoreError> {
         self.guard()?;
+        if !same_rows(&self.table, table) {
+            return Err(StoreError::Parse);
+        }
+        self.commit_global(table, rng)
+    }
+
+    /// Commit `table` as the next generation of the global record.
+    fn commit_global<E: Entropy>(
+        &mut self,
+        table: &SessionTable,
+        rng: &mut CheckedEntropy<E>,
+    ) -> Result<(), StoreError> {
         let plain = SecretBuf::new(record::encode_table(table)?);
         match advance(&mut self.medium, GLOBAL_ID, &self.global, plain, Some(rng)) {
             Ok(global) => {
@@ -422,7 +442,7 @@ impl<M: Medium> Store<M> {
         }
         let mut table = self.table.clone();
         table.entries[index] = None;
-        self.commit_table(&table, rng)?;
+        self.commit_global(&table, rng)?;
         self.sessions[index] = None;
         match destroy_record_keys(&mut self.medium, hot_id(index)) {
             Ok(()) => Ok(()),
@@ -477,6 +497,23 @@ impl<M: Medium> Store<M> {
         }
         Ok((parts.hot.release(), core::mem::take(&mut cold.plaintext)))
     }
+}
+
+/// True when `new` has the rows of `old`: the same indices occupied, each by
+/// the same fingerprint, and `Lost` exactly where it was.
+fn same_rows(old: &SessionTable, new: &SessionTable) -> bool {
+    old.entries
+        .iter()
+        .zip(new.entries.iter())
+        .all(|pair| match pair {
+            (None, None) => true,
+            (Some((was, old_status)), Some((is, new_status))) => {
+                was == is
+                    && matches!(old_status, SessionStatus::Lost)
+                        == matches!(new_status, SessionStatus::Lost)
+            }
+            _ => false,
+        })
 }
 
 pub(crate) fn session_index(session: u8) -> Result<usize, StoreError> {
