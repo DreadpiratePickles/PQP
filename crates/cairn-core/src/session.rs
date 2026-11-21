@@ -287,11 +287,13 @@ impl Session {
             self.ratchet = Some(ratchet);
             self.apply_ratchet(effects, &mut plain_rk)?;
         }
-        if !self.send.entered() {
-            let lease = self.send.position().1.saturating_add(1);
-            self.commit::<M, E>(store, Some(lease), FailureId::M08)?;
+        // §7.3 step 2: the lease of the block about to be entered is in the
+        // store before the block is derived, for every block and not only the first.
+        let epoch = self.send.position().0;
+        let (block, index, enters) = self.send.next_position()?;
+        if enters {
+            self.commit::<M, E>(store, Some(block.saturating_add(1)), FailureId::M08)?;
         }
-        let (epoch, block, index) = self.send.position();
         let (entry, entered) = self.send.next_entry()?;
         if entered {
             audit.event(AuditEvent::BlockEntered {

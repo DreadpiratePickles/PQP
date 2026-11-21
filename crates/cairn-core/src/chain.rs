@@ -143,50 +143,72 @@ impl SendChain {
         self.pending_bk.expose()
     }
 
+    /// Where the next entry lies: `(block, index, enters)`. `enters` is true
+    /// when taking it enters `block`, so `send_lease = block + 1` must be stored
+    /// first (§7.3 step 2). Changes nothing. At the counter limit of §7.2
+    /// (block index `j < 2^19`) it is M-10.
+    pub fn next_position(&self) -> Result<(u32, u8, bool), CoreError> {
+        let (block, index, enters) = if !self.entered {
+            (self.block, 0, true)
+        } else if self.entries.is_empty() {
+            (self.block.saturating_add(1), 0, true)
+        } else {
+            (self.block, self.index, false)
+        };
+        if block >= MAX_BLOCK {
+            return Err(CoreError::Reject(FailureId::M10));
+        }
+        Ok((block, index, enters))
+    }
+
+    /// Enter the block the next entry lies in, if it is not entered yet: derive
+    /// its 32 entries and the next block key, and erase its own key (§7.2).
+    /// `true` when this call entered a block. A failure changes nothing.
+    pub(crate) fn enter(&mut self) -> Result<bool, CoreError> {
+        let (block, _, enters) = self.next_position()?;
+        if !enters {
+            return Ok(false);
+        }
+        // `pending_bk` is the key of `block` in both cases: a block that was
+        // never entered, or the one after a block whose entries are all used.
+        let (entries, next) = derive_entries(&self.pending_bk, false)?;
+        self.expands += u64::from(ENTRIES_PER_BLOCK) + 1;
+        self.pending_bk = next;
+        self.entries = entries;
+        self.block = block;
+        self.entered = true;
+        self.index = 0;
+        self.send_lease = block.saturating_add(1);
+        Ok(true)
+    }
+
     /// Next entry. `true` means this call entered a new block, so the lease
     /// `block + 1` must already be stored (§7.3 step 2).
     pub fn next_entry(&mut self) -> Result<(Entry, bool), CoreError> {
-        if self.block >= MAX_BLOCK {
-            return Err(CoreError::Reject(FailureId::M10));
-        }
-        if !self.entered {
-            self.expands += u64::from(ENTRIES_PER_BLOCK) + 1;
-            let (entries, next) = derive_entries(&self.pending_bk, false)?;
-            self.pending_bk = next;
-            self.entries = entries;
-            self.entered = true;
-            self.send_lease = self.block.saturating_add(1);
-            self.index = 0;
-        }
+        let entered_now = self.enter()?;
         if self.entries.is_empty() {
-            self.block = self.block.saturating_add(1);
-            self.entered = false;
-            self.index = 0;
-            return self.next_entry();
+            return Err(CoreError::Reject(FailureId::M10));
         }
         let entry = self.entries.remove(0);
         self.index = self.index.saturating_add(1);
-        let entered_now = self.index == 1;
         Ok((entry, entered_now))
     }
 
     /// Drop the rest of the current block and aim at the next one (§7.5 lease, §7.6).
+    /// A chain that has passed its last block (§7.2) is M-10 and stays as it is.
     pub fn skip_to_next_block(&mut self) -> Result<(), CoreError> {
-        self.entries.clear();
-        if self.entered {
-            self.block = self.block.saturating_add(1);
-            self.entered = false;
-            self.index = 0;
-        } else {
-            self.expands += 1;
-            let next = expand32(&self.pending_bk, LABEL_CHAIN_NEXT.as_bytes())?;
-            self.pending_bk = next;
-            self.block = self.block.saturating_add(1);
-            self.index = 0;
-        }
         if self.block >= MAX_BLOCK {
             return Err(CoreError::Reject(FailureId::M10));
         }
+        self.entries.clear();
+        if !self.entered {
+            self.expands += 1;
+            let next = expand32(&self.pending_bk, LABEL_CHAIN_NEXT.as_bytes())?;
+            self.pending_bk = next;
+        }
+        self.block = self.block.saturating_add(1);
+        self.entered = false;
+        self.index = 0;
         Ok(())
     }
 }
