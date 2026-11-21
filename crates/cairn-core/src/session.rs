@@ -14,6 +14,7 @@ use crate::codec::{self, decode_hot};
 use crate::error::{CoreError, FailureId};
 use crate::frame::{
     open_counted, seal_frame, seal_with, source_fits, Entry, FrameType, Plain, FRAME_OVERHEAD,
+    MAX_CANDIDATES,
 };
 use crate::labels::{
     LABEL_CHAIN_I2R, LABEL_CHAIN_R2I, LABEL_RATCHET_ROOT, LABEL_RESYNC_I2R, LABEL_RESYNC_R2I,
@@ -470,6 +471,10 @@ impl Session {
             }
         }
         if blocks.is_empty() {
+            if budget < MAX_CANDIDATES {
+                // Message entries were tried and none opened: M-04.
+                self.count_aead_failure();
+            }
             return Ok(None);
         }
         let entries: Vec<Entry> = blocks
@@ -482,9 +487,11 @@ impl Session {
         });
         let (index, ty, bytes) = match opened {
             Ok(opened) => opened,
-            Err(FailureId::M01 | FailureId::M02 | FailureId::M03 | FailureId::M04) => {
-                return Ok(None)
+            Err(FailureId::M04) => {
+                self.count_aead_failure();
+                return Ok(None);
             }
+            Err(FailureId::M01 | FailureId::M02 | FailureId::M03) => return Ok(None),
             Err(other) => return Err(CoreError::Reject(other)),
         };
         if let Err(id) = source_fits(entries[index].is_resync(), ty) {
@@ -492,7 +499,10 @@ impl Session {
         }
         let plain = match Plain::parse(ty, &bytes) {
             Ok(plain) => plain,
-            Err(FailureId::M06) => return Ok(None),
+            Err(FailureId::M06) => {
+                self.count_invalid_plaintext();
+                return Ok(None);
+            }
             Err(other) => return Err(CoreError::Reject(other)),
         };
         let crate::frame::Plain::Resync(fields) = plain else {

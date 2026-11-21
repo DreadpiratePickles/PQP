@@ -73,7 +73,11 @@ impl Session {
                 // share the four trials.
                 return self.recv_resync::<M, E>(store, frame, audit, MAX_CANDIDATES - tried);
             }
-            // M-03 (no candidate) or M-04 (none opened): entries kept, nothing changed.
+            // M-03 (no candidate) or M-04 (none opened): entries kept, nothing
+            // stored changes. M-04 is counted for diagnostics (§13 "count").
+            if tried > 0 {
+                self.count_aead_failure();
+            }
             return Ok(None);
         };
         // Step 5 (M-05): a RESYNC type under a message entry. The frame was
@@ -87,6 +91,7 @@ impl Session {
         let mut plain = match Plain::parse(ty, &bytes) {
             Ok(plain) => plain,
             Err(FailureId::M06) => {
+                self.count_invalid_plaintext();
                 self.erase(held)?;
                 self.commit::<M, E>(store, None, FailureId::M09)?;
                 return Ok(None);
@@ -102,6 +107,14 @@ impl Session {
         self.note_message::<E>(epoch, &plain)?;
         self.commit::<M, E>(store, None, FailureId::M09)?;
         Ok(plain.take_body())
+    }
+
+    pub(super) fn count_aead_failure(&mut self) {
+        self.diagnostics.aead_failures = self.diagnostics.aead_failures.saturating_add(1);
+    }
+
+    pub(super) fn count_invalid_plaintext(&mut self) {
+        self.diagnostics.invalid_plaintexts = self.diagnostics.invalid_plaintexts.saturating_add(1);
     }
 
     /// Held message entries whose tag is `tag`, in table order (current chain:
