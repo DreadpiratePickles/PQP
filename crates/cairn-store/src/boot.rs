@@ -56,7 +56,7 @@ impl<M: Medium> Store<M> {
     /// First boot: an empty global record at generation 0.
     ///
     /// # Errors
-    /// [`StoreError::Parse`] if the medium already holds a key or a record;
+    /// [`StoreError::Parse`] if the medium boots (its global record loads);
     /// [`StoreError::Entropy`] if the wrapping key cannot be drawn;
     /// a medium error. The medium is dropped; see [`Store::format_keeping`].
     pub fn format<E: Entropy>(medium: M, rng: &mut CheckedEntropy<E>) -> Result<Self, StoreError> {
@@ -74,11 +74,18 @@ impl<M: Medium> Store<M> {
         mut medium: M,
         rng: &mut CheckedEntropy<E>,
     ) -> Result<Self, KeptMedium<M>> {
-        if !medium.key_slots().is_empty() || !medium.record_ids().is_empty() {
+        // A medium that boots is never formatted. Anything else (a first boot,
+        // a format that lost power, S-01 or S-02 of the global record) holds
+        // nothing a boot could load, so it is wiped: every key slot, then
+        // every record slot. An erased medium needs no wipe and no mutation.
+        if global_loads(&medium) {
             return Err(KeptMedium {
                 error: StoreError::Parse,
                 medium,
             });
+        }
+        if let Err(error) = wipe(&mut medium) {
+            return Err(KeptMedium { error, medium });
         }
         let key = match crate::keyring::draw32(rng) {
             Ok(key) => key,
@@ -258,6 +265,41 @@ impl<M: Medium> Store<M> {
             },
         ))
     }
+}
+
+/// True when [`Store::boot`] would get past the global record: a generation
+/// opens, it is a session table, and the ratchet has a next generation.
+fn global_loads<M: Medium>(medium: &M) -> bool {
+    match scan(medium, GLOBAL_ID) {
+        Scan::Open(mut found) => {
+            let parses = record::decode_table(&found.plaintext).is_ok();
+            found.plaintext.zeroize();
+            parses && found.highest_generation != u64::MAX
+        }
+        Scan::Missing | Scan::Conflict => false,
+    }
+}
+
+/// Destroy every key slot, then every record slot. Keys go first: a power loss
+/// in between leaves ciphertext without a key, and `format` runs this again.
+fn wipe<M: Medium>(medium: &mut M) -> Result<(), StoreError> {
+    let slots = medium.key_slots();
+    for (addr, bytes) in slots {
+        if bytes.iter().all(|byte| *byte == 0) {
+            continue;
+        }
+        medium.destroy_key_slot(addr).map_err(StoreError::Medium)?;
+    }
+    for id in medium.record_ids() {
+        for slot in [RecordSlot::A, RecordSlot::B] {
+            if medium.read_record(id, slot).is_some() {
+                medium
+                    .destroy_record(id, slot)
+                    .map_err(StoreError::Medium)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn fail<M>(medium: M, step: StepError) -> KeptMedium<M> {

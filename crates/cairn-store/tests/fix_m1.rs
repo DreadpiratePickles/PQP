@@ -298,6 +298,138 @@ fn f4_power_loss_while_marking_lost_never_resurrects_the_session() {
     }
 }
 
+// ---------------------------------------------------------------- M1-F5
+
+fn format(medium: MemMedium, seed: u128) -> Result<Store<MemMedium>, (StoreError, MemMedium)> {
+    let mut rng = entropy(seed);
+    Store::format_keeping(medium.reboot(), &mut rng).map_err(|kept| (kept.error, kept.medium))
+}
+
+fn boot_error(medium: MemMedium, seed: u128) -> (StoreError, MemMedium) {
+    let mut rng = entropy(seed);
+    match Store::boot_keeping(medium.reboot(), &mut rng) {
+        Ok(_) => panic!("boot succeeded"),
+        Err(kept) => (kept.error, kept.medium),
+    }
+}
+
+fn assert_usable(mut store: Store<MemMedium>, label: &str) {
+    let mut rng = entropy(77);
+    assert!(store.table().entries.iter().all(Option::is_none), "{label}");
+    store
+        .create_session(0, fp(1), SessionStatus::Paired, b"h", b"c", &mut rng)
+        .unwrap_or_else(|error| panic!("{label}: create {error:?}"));
+    let (store, report) = boot(store.into_medium(), 78);
+    assert!(report.lost_sessions.is_empty(), "{label}");
+    assert!(report.destroyed_unlisted.is_empty(), "{label} {report:?}");
+    assert_eq!(store.load_session(0).unwrap().0, b"h", "{label}");
+}
+
+/// A power loss at any point of `format` leaves a medium that `boot` refuses
+/// as S-01 and that `format` accepts again. Before the fix it could do neither.
+#[test]
+fn f5_format_recovers_from_a_power_loss_during_format() {
+    for index in 0..2u64 {
+        for torn in [false, true] {
+            let mut medium = MemMedium::new(8, 32);
+            medium.fail_at(index, torn);
+            let mut rng = entropy(4);
+            let kept = Store::format_keeping(medium, &mut rng).unwrap_err();
+            assert_eq!(kept.error, StoreError::Medium(MediumError::PowerLoss));
+            let (error, medium) = boot_error(kept.medium, 5);
+            assert_eq!(error, StoreError::Lost);
+            let store = format(medium, 6)
+                .unwrap_or_else(|(error, _)| panic!("format {index} {torn}: {error:?}"));
+            assert_usable(store, &format!("fault {index} torn {torn}"));
+        }
+    }
+}
+
+/// S-01 or S-02 of the global record: nothing can be loaded, and the sessions'
+/// wrapping keys are still in the ring. `format` destroys every key slot, then
+/// every record slot, and starts again. A power loss anywhere in that wipe is
+/// finished by calling `format` again.
+#[test]
+fn f5_format_wipes_a_medium_whose_global_record_cannot_be_loaded() {
+    let build = |parse_failure: bool| {
+        let mut rng = entropy(8);
+        let mut store = fresh();
+        store
+            .create_session(3, fp(1), SessionStatus::Paired, b"h", b"c", &mut rng)
+            .unwrap();
+        store
+            .commit_session::<SeqEntropy>(3, b"h2", Some(b"c2"), None)
+            .unwrap();
+        let session_key = *valid_slots(store.medium(), 7)[0].key.expose();
+        let global = valid_slots(store.medium(), 0).remove(0);
+        let mut medium = store.into_medium();
+        for slot in [RecordSlot::A, RecordSlot::B] {
+            if parse_failure {
+                let frame =
+                    cairn_store::record::seal_record(0, global.generation, &global.key, b"x")
+                        .unwrap();
+                medium.write_record(0, slot, &frame).unwrap();
+            } else {
+                medium.destroy_record(0, slot).unwrap();
+            }
+        }
+        (medium, session_key)
+    };
+    for parse_failure in [false, true] {
+        let expected = if parse_failure {
+            StoreError::Parse
+        } else {
+            StoreError::Lost
+        };
+        let (medium, session_key) = build(parse_failure);
+        let (error, medium) = boot_error(medium, 9);
+        assert_eq!(error, expected);
+        let before = medium.mutations();
+        let store = format(medium, 10).unwrap_or_else(|(error, _)| panic!("{error:?}"));
+        let total = store.medium().mutations() - before;
+        assert!(!in_dump(store.medium(), &session_key));
+        assert_eq!(store.medium().record_ids(), vec![0]);
+        assert_eq!(valid_slots(store.medium(), 7).len(), 0);
+        assert_usable(store, "clean wipe");
+
+        for offset in 0..total {
+            for torn in [false, true] {
+                let (mut medium, session_key) = build(parse_failure);
+                let start = medium.mutations();
+                medium.fail_at(start + offset, torn);
+                let mut rng = entropy(10);
+                let kept = Store::format_keeping(medium, &mut rng).unwrap_err();
+                assert_eq!(kept.error, StoreError::Medium(MediumError::PowerLoss));
+                let label = format!("parse {parse_failure} offset {offset} torn {torn}");
+                let store = format(kept.medium, 11)
+                    .unwrap_or_else(|(error, _)| panic!("{label}: {error:?}"));
+                assert!(!in_dump(store.medium(), &session_key), "{label}");
+                assert_eq!(store.medium().record_ids(), vec![0], "{label}");
+                assert_usable(store, &label);
+            }
+        }
+    }
+}
+
+/// `format` still refuses a medium that boots, and changes nothing on it.
+#[test]
+fn f5_format_refuses_a_medium_that_boots_and_writes_nothing() {
+    let mut rng = entropy(12);
+    let mut store = fresh();
+    store
+        .create_session(0, fp(1), SessionStatus::Paired, b"h", b"c", &mut rng)
+        .unwrap();
+    let medium = store.into_medium();
+    let dump = medium.dump();
+    let mutations = medium.mutations();
+    let (error, medium) = format(medium, 13).err().expect("refused");
+    assert_eq!(error, StoreError::Parse);
+    assert_eq!(medium.dump(), dump);
+    assert_eq!(medium.mutations(), mutations);
+    let (store, _) = boot(medium, 14);
+    assert_eq!(store.load_session(0).unwrap().0, b"h");
+}
+
 // ---------------------------------------------------------------- M1-F3, M1-F2
 
 /// §8 key ratchet: `wk_0` is 32 fresh bytes drawn when the record is created.
