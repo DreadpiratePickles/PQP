@@ -344,3 +344,13 @@ The owner said to go ahead with the suggestions in the strategy report of 2026-1
 4. **The Phase 3 mesh is still undecided.** MeshCore (MIT, smaller payload) and Meshtastic (larger network) both remain open. No board target is chosen. How to reverse: name one, in this file, before firmware work starts.
 
 The report's security order is adopted with these defaults. No internet mailbox or QUIC transport ships before its specification section and its ProVerif queries exist. No remote pairing ships without its own trust label. Nothing is called secure before an external audit.
+
+## 2026-11-21: Installs on the second build machine, standing permission
+
+Decided by the owner, in chat with the controlling session on 2026-11-21. Asked whether `cargo-deny` and ProVerif may be installed on the second Mac, he answered: "install whatever you need you have my permission, dont ask just do it from now".
+
+Read as: development tools that the gate or the model targets need may be installed on the build machine without asking again; each install is recorded in the session log (`docs/sessions/`). It replaces the per-install approval in `CLAUDE.md` for tooling only. It does not touch the other gates: merging to `main`, making the repository public, publishing, releases, spending and any security claim remain his. A new crate in the dependency tree is still a dependency decision under the plan's dependency gate, not an "install".
+
+Installed under it on 2026-11-21: `cargo-deny` (`cargo install cargo-deny --locked`), `opam` (Homebrew) and ProVerif 2.05 (`opam install proverif.2.05`, switch `cairn`). Versions as installed are in `docs/sessions/2026-11-21-maintainer-takeover.md`.
+
+How to reverse: say so; the tools are uninstalled with `cargo uninstall cargo-deny`, `opam switch remove cairn` and `brew uninstall opam`.
