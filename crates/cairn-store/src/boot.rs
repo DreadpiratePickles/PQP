@@ -10,7 +10,7 @@ use cairn_primitives::{CheckedEntropy, Entropy, SecretBytes};
 use zeroize::Zeroize;
 
 use crate::commit::{
-    advance, write_initial, LoadedKey, LoadedSession, StepError,
+    advance, erase_session_material, write_initial, LoadedKey, LoadedSession, StepError,
 };
 use crate::keyring::{copy_key, decode_slot};
 use crate::medium::{Medium, MediumError, RecordSlot, SessionStatus, SessionTable};
@@ -175,7 +175,15 @@ impl<M: Medium> Store<M> {
             if entry.is_none() {
                 continue;
             }
-            match load_session_record(&mut medium, index, rng) {
+            // A row already marked lost is never loaded again, whatever its
+            // slots hold: an older generation that still opened would be a
+            // rollback. Its material is destroyed below.
+            let outcome = if matches!(entry, Some((_, SessionStatus::Lost))) {
+                Ok(None)
+            } else {
+                load_session_record(&mut medium, index, rng)
+            };
+            match outcome {
                 Ok(Some(session)) => *session_slot = Some(session),
                 Ok(None) => {
                     let Ok(id) = u8::try_from(index) else {
@@ -219,6 +227,18 @@ impl<M: Medium> Store<M> {
         } else {
             global
         };
+
+        // A lost session keeps no key and no record (R10; §8 "no older key
+        // survives a boot"). The Lost status is durable first, so a power loss
+        // in here cannot let a later boot load what is left.
+        for session in &lost_sessions {
+            if let Err(error) = erase_session_material(&mut medium, usize::from(*session)) {
+                return Err(KeptMedium {
+                    error: boot_error(error),
+                    medium,
+                });
+            }
+        }
 
         let destroyed_unlisted = match destroy_unlisted(&mut medium, &table) {
             Ok(ids) => ids,

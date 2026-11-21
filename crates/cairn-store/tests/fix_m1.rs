@@ -200,6 +200,104 @@ fn f1_unlisted_keys_are_destroyed_before_unlisted_records() {
     assert!(last_key < first_record, "{last_key} {first_record}");
 }
 
+// ---------------------------------------------------------------- M1-F4
+
+/// A session with two valid hot keys (a commit lost power on its record
+/// write) whose cold record is then damaged. Returns the store before boot
+/// and the two hot keys.
+fn about_to_be_lost() -> (MemMedium, Vec<[u8; 32]>) {
+    let mut rng = entropy(5);
+    let mut store = fresh();
+    store
+        .create_session(
+            0,
+            fp(1),
+            SessionStatus::Paired,
+            b"secret-hot",
+            b"c",
+            &mut rng,
+        )
+        .unwrap();
+    store
+        .create_session(1, fp(2), SessionStatus::Paired, b"other", b"oc", &mut rng)
+        .unwrap();
+    store
+        .commit_session::<SeqEntropy>(0, b"secret-hot-1", None, None)
+        .unwrap();
+    let n = store.medium().mutations();
+    store.medium_mut().fail_at(n + 1, false);
+    assert!(store
+        .commit_session::<SeqEntropy>(0, b"secret-hot-2", None, None)
+        .is_err());
+    let mut medium = store.into_medium().reboot();
+    medium.write_record(2, RecordSlot::A, b"garbage").unwrap();
+    let keys: Vec<[u8; 32]> = valid_slots(&medium, 1)
+        .iter()
+        .map(|slot| *slot.key.expose())
+        .collect();
+    assert_eq!(keys.len(), 2);
+    (medium, keys)
+}
+
+fn assert_session_0_is_purged(store: &Store<MemMedium>, keys: &[[u8; 32]], label: &str) {
+    assert_eq!(
+        store.table().entries[0],
+        Some((fp(1), SessionStatus::Lost)),
+        "{label}"
+    );
+    assert_eq!(store.load_session(0), Err(StoreError::Lost), "{label}");
+    assert_eq!(claiming_slots(store.medium(), 1), 0, "{label}");
+    for key in keys {
+        assert!(!in_dump(store.medium(), key), "{label}");
+    }
+    for id in [1u16, 2] {
+        for slot in [RecordSlot::A, RecordSlot::B] {
+            assert!(store.medium().read_record(id, slot).is_none(), "{label}");
+        }
+    }
+    assert_eq!(store.load_session(1).unwrap().0, b"other", "{label}");
+}
+
+/// §8 boot step 2 and the r2 decision "no older key survives a boot" (R10):
+/// a session marked lost keeps no key slot and no record slot. The user is
+/// told to re-pair, so nothing of the session is worth keeping.
+#[test]
+fn f4_a_lost_session_keeps_no_key_and_no_record() {
+    let (medium, keys) = about_to_be_lost();
+    let (store, report) = boot(medium, 300);
+    assert_eq!(report.lost_sessions, vec![0]);
+    assert_session_0_is_purged(&store, &keys, "first boot");
+    let (store, report) = boot(store.into_medium(), 301);
+    assert_eq!(report.lost_sessions, vec![0]);
+    assert!(report.destroyed_unlisted.is_empty(), "{report:?}");
+    assert_session_0_is_purged(&store, &keys, "second boot");
+}
+
+/// The purge is finished by a later boot wherever power fails in it, and a
+/// session once found lost never loads again at an older generation: the Lost
+/// status is durable before the first of its keys is destroyed.
+#[test]
+fn f4_power_loss_while_marking_lost_never_resurrects_the_session() {
+    let (clean, _) = about_to_be_lost();
+    let before = clean.mutations();
+    let (store, _) = boot(clean, 300);
+    let total = store.medium().mutations() - before;
+    assert!(total > 6);
+    for offset in 0..total {
+        for torn in [false, true] {
+            let (mut medium, keys) = about_to_be_lost();
+            let start = medium.mutations();
+            medium.fail_at(start + offset, torn);
+            let mut rng = entropy(300);
+            let kept = Store::boot_keeping(medium, &mut rng).expect_err("armed");
+            assert_eq!(kept.error, StoreError::Medium(MediumError::PowerLoss));
+            let (store, report) = boot(kept.medium, 302);
+            assert_eq!(report.lost_sessions, vec![0], "offset {offset} torn {torn}");
+            assert_session_0_is_purged(&store, &keys, &format!("offset {offset} torn {torn}"));
+        }
+    }
+}
+
 // ---------------------------------------------------------------- M1-F3, M1-F2
 
 /// §8 key ratchet: `wk_0` is 32 fresh bytes drawn when the record is created.
