@@ -121,6 +121,11 @@ pub struct BootReport {
 /// never panic. `write_record` erases that record slot before programming it.
 pub trait Medium {
     /// Every programmed key location, valid or not. Erased locations are omitted.
+    ///
+    /// The result holds every wrapping key on the device. The store wipes the
+    /// `Vec` it receives as soon as it has used it. An implementation must
+    /// allocate the `Vec` once at its final size (a growing `Vec` leaves
+    /// unwiped copies behind) and must keep no other copy.
     fn key_slots(&self) -> Vec<(SlotAddr, [u8; KEY_SLOT_LEN])>;
 
     /// Program `bytes` into an erased location. When `not_in_sector_of` is

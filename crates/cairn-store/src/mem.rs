@@ -50,7 +50,6 @@ impl MemOp {
     }
 }
 
-#[derive(Clone)]
 struct Cell {
     bytes: [u8; KEY_SLOT_LEN],
 }
@@ -293,7 +292,10 @@ impl Drop for MemMedium {
 
 impl Medium for MemMedium {
     fn key_slots(&self) -> Vec<(SlotAddr, [u8; KEY_SLOT_LEN])> {
-        let mut out = Vec::new();
+        // One allocation of the final size: a growing `Vec` would leave
+        // unwiped copies of the ring behind at every reallocation.
+        let total = self.sectors.iter().map(|sector| sector.slots.len()).sum();
+        let mut out = Vec::with_capacity(total);
         for (sector_index, sector) in self.sectors.iter().enumerate() {
             for (index, slot) in sector.slots.iter().enumerate() {
                 if slot.is_erased() {

@@ -422,7 +422,9 @@ fn f5_format_refuses_a_medium_that_boots_and_writes_nothing() {
     let medium = store.into_medium();
     let dump = medium.dump();
     let mutations = medium.mutations();
-    let (error, medium) = format(medium, 13).err().expect("refused");
+    let Err((error, medium)) = format(medium, 13) else {
+        panic!("format accepted a medium that boots");
+    };
     assert_eq!(error, StoreError::Parse);
     assert_eq!(medium.dump(), dump);
     assert_eq!(medium.mutations(), mutations);
@@ -448,7 +450,14 @@ fn f3_create_clears_stale_keys_and_records_of_its_record_ids() {
     medium.write_record(1, RecordSlot::B, b"old-hot").unwrap();
     medium.write_record(2, RecordSlot::B, b"old-cold").unwrap();
     store
-        .create_session(0, fp(9), SessionStatus::Paired, b"new-h", b"new-c", &mut rng)
+        .create_session(
+            0,
+            fp(9),
+            SessionStatus::Paired,
+            b"new-h",
+            b"new-c",
+            &mut rng,
+        )
         .unwrap();
     assert!(!in_dump(store.medium(), stale.expose()));
     assert!(store.medium().read_record(1, RecordSlot::B).is_none());

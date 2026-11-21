@@ -12,6 +12,7 @@ use zeroize::Zeroize;
 use crate::keyring::{self, copy_key, decode_slot, KEY_SLOT_LEN};
 use crate::medium::{Medium, MediumError, RecordSlot, SessionStatus, SessionTable, SlotAddr};
 use crate::record::{self, cold_id, hot_id, GLOBAL_ID};
+use crate::wipe::{is_blank, KeySlots, SecretBuf};
 use crate::{StoreError, MAX_SESSIONS};
 
 pub(crate) struct LoadedKey {
@@ -31,20 +32,6 @@ pub(crate) struct LoadedSession {
 pub(crate) struct StepError {
     pub error: StoreError,
     pub wrote: bool,
-}
-
-struct SecretBuf(Vec<u8>);
-
-impl Drop for SecretBuf {
-    fn drop(&mut self) {
-        self.0.zeroize();
-    }
-}
-
-impl SecretBuf {
-    fn new(bytes: Vec<u8>) -> Self {
-        Self(bytes)
-    }
 }
 
 /// The store. Hot and cold bytes are not cached: [`Store::load_session`] reads
@@ -150,7 +137,7 @@ impl<M: Medium> Store<M> {
         rng: &mut CheckedEntropy<E>,
     ) -> Result<(), StoreError> {
         self.guard()?;
-        let plain = record::encode_table(table)?;
+        let plain = SecretBuf::new(record::encode_table(table)?);
         match advance(&mut self.medium, GLOBAL_ID, &self.global, plain, Some(rng)) {
             Ok(global) => {
                 self.global = global;
@@ -244,7 +231,7 @@ impl<M: Medium> Store<M> {
                 new_slot,
                 new_generation,
                 &new_key,
-                &mut plain.0,
+                &mut plain,
             ) {
                 return Err(self.poison_from(StepError {
                     error: step.error,
@@ -257,7 +244,7 @@ impl<M: Medium> Store<M> {
         }
 
         let mut envelope = match record::encode_hot(cold_slot, cold_generation, &cold_key, hot) {
-            Ok(bytes) => SecretBuf::new(bytes),
+            Ok(envelope) => envelope,
             Err(error) => return Err(self.poison_from(StepError { error, wrote })),
         };
         let write_slot = from.record_slot.other();
@@ -267,7 +254,7 @@ impl<M: Medium> Store<M> {
             write_slot,
             generation,
             &next,
-            &mut envelope.0,
+            &mut envelope,
         ) {
             return Err(self.poison_from(StepError {
                 error: step.error,
@@ -353,12 +340,12 @@ impl<M: Medium> Store<M> {
             RecordSlot::A,
             0,
             &cold_key,
-            &mut cold_plain.0,
+            &mut cold_plain,
         ) {
             return Err(self.fail_create(index, step));
         }
         let mut envelope = match record::encode_hot(RecordSlot::A, 0, &cold_key, hot) {
-            Ok(bytes) => SecretBuf::new(bytes),
+            Ok(envelope) => envelope,
             Err(error) => return Err(self.fail_create(index, StepError { error, wrote: true })),
         };
         if let Err(step) = program_record(
@@ -367,14 +354,14 @@ impl<M: Medium> Store<M> {
             RecordSlot::A,
             0,
             &key,
-            &mut envelope.0,
+            &mut envelope,
         ) {
             return Err(self.fail_create(index, step));
         }
         let mut table = self.table.clone();
         table.entries[index] = Some((fingerprint, status));
         let plain = match record::encode_table(&table) {
-            Ok(plain) => plain,
+            Ok(plain) => SecretBuf::new(plain),
             Err(error) => return Err(self.fail_create(index, StepError { error, wrote: true })),
         };
         match advance(&mut self.medium, GLOBAL_ID, &self.global, plain, Some(rng)) {
@@ -450,8 +437,9 @@ impl<M: Medium> Store<M> {
     ///
     /// # Errors
     /// [`StoreError::NoSuchSession`], [`StoreError::Lost`] or [`StoreError::Parse`].
-    /// A failure returns no plaintext. The opened hot frame is wiped, because it
-    /// holds the cold key.
+    /// A failure returns no plaintext, and every opened copy is wiped on every
+    /// path: the hot frame holds the cold key. The two buffers returned on
+    /// success are the caller's to wipe.
     pub fn load_session(&self, s: u8) -> Result<(Vec<u8>, Vec<u8>), StoreError> {
         let index = session_index(s)?;
         if self.table.entries[index].is_none() {
@@ -471,8 +459,7 @@ impl<M: Medium> Store<M> {
         if opened.record_id != hot_id(index) || opened.generation != session.hot.generation {
             return Err(StoreError::Lost);
         }
-        let plain = SecretBuf::new(opened.plaintext);
-        let parts = record::decode_hot(&plain.0)?;
+        let parts = record::decode_hot(&opened.plaintext)?;
         if parts.cold_slot != session.cold_slot
             || parts.cold_generation != session.cold_generation
             || parts.cold_key != session.cold_key
@@ -483,11 +470,12 @@ impl<M: Medium> Store<M> {
             .medium
             .read_record(cold_id(index), session.cold_slot)
             .ok_or(StoreError::Lost)?;
-        let cold = record::open_record(&cold_bytes, &session.cold_key).ok_or(StoreError::Lost)?;
+        let mut cold =
+            record::open_record(&cold_bytes, &session.cold_key).ok_or(StoreError::Lost)?;
         if cold.record_id != cold_id(index) || cold.generation != session.cold_generation {
             return Err(StoreError::Lost);
         }
-        Ok((parts.hot, cold.plaintext))
+        Ok((parts.hot.release(), core::mem::take(&mut cold.plaintext)))
     }
 }
 
@@ -501,15 +489,14 @@ pub(crate) fn session_index(session: u8) -> Result<usize, StoreError> {
 }
 
 /// Commit `plaintext` as generation H+1 derived from `from`, into the record
-/// slot that does not hold the loaded generation. `plaintext` is wiped.
+/// slot that does not hold the loaded generation. `plain` is wiped.
 pub(crate) fn advance<M: Medium, E: Entropy>(
     medium: &mut M,
     record_id: u16,
     from: &LoadedKey,
-    plaintext: Vec<u8>,
+    mut plain: SecretBuf,
     reseed: Option<&mut CheckedEntropy<E>>,
 ) -> Result<LoadedKey, StepError> {
-    let mut plain = SecretBuf::new(plaintext);
     let generation = from.generation.checked_add(1).ok_or(StepError {
         error: StoreError::Parse,
         wrote: false,
@@ -525,7 +512,7 @@ pub(crate) fn advance<M: Medium, E: Entropy>(
         from.record_slot.other(),
         generation,
         &next,
-        &mut plain.0,
+        &mut plain,
     ) {
         return Err(StepError {
             error: step.error,
@@ -547,15 +534,9 @@ pub(crate) fn write_initial<M: Medium>(
     medium: &mut M,
     record_id: u16,
     key: SecretBytes<32>,
-    mut plaintext: Vec<u8>,
+    mut plaintext: SecretBuf,
 ) -> Result<LoadedKey, StepError> {
-    let addr = match program_key(medium, record_id, 0, &key, None) {
-        Ok(addr) => addr,
-        Err(step) => {
-            plaintext.zeroize();
-            return Err(step);
-        }
-    };
+    let addr = program_key(medium, record_id, 0, &key, None)?;
     if let Err(step) = program_record(medium, record_id, RecordSlot::A, 0, &key, &mut plaintext) {
         return Err(StepError {
             error: step.error,
@@ -595,19 +576,21 @@ fn program_record<M: Medium>(
     slot: RecordSlot,
     generation: u64,
     key: &SecretBytes<32>,
-    plaintext: &mut Vec<u8>,
+    plaintext: &mut SecretBuf,
 ) -> Result<(), StepError> {
-    let sealed = match record::seal_record(record_id, generation, key, plaintext) {
+    let sealed = record::seal_record(record_id, generation, key, plaintext.as_slice());
+    // Sealed or not, the plaintext is not needed again: wipe it before the
+    // medium is touched.
+    plaintext.wipe();
+    let sealed = match sealed {
         Ok(sealed) => sealed,
         Err(error) => {
-            plaintext.zeroize();
             return Err(StepError {
                 error,
                 wrote: false,
             });
         }
     };
-    plaintext.zeroize();
     match medium.write_record(record_id, slot, &sealed) {
         Ok(()) => Ok(()),
         Err(error) => Err(StepError {
@@ -654,21 +637,20 @@ pub(crate) fn destroy_record_keys<M: Medium>(
     medium: &mut M,
     record_id: u16,
 ) -> Result<(), StoreError> {
-    let addrs: Vec<SlotAddr> = medium
-        .key_slots()
-        .into_iter()
-        .filter_map(|(addr, bytes)| claims_record(&bytes, record_id).then_some(addr))
-        .collect();
-    for addr in addrs {
-        medium.destroy_key_slot(addr).map_err(StoreError::Medium)?;
+    let slots = KeySlots::read(medium);
+    for (addr, bytes) in slots.iter() {
+        if claims_record(bytes, record_id) {
+            medium.destroy_key_slot(addr).map_err(StoreError::Medium)?;
+        }
     }
     Ok(())
 }
 
 /// True when any generation of the global record that actually opens lists `index`.
 fn session_is_listed<M: Medium>(medium: &M, index: usize) -> bool {
-    for (_, bytes) in medium.key_slots() {
-        let Some(slot) = decode_slot(&bytes) else {
+    let slots = KeySlots::read(medium);
+    for (_, bytes) in slots.iter() {
+        let Some(slot) = decode_slot(bytes) else {
             continue;
         };
         if slot.record_id != GLOBAL_ID {
@@ -695,11 +677,7 @@ fn session_is_listed<M: Medium>(medium: &M, index: usize) -> bool {
 }
 
 fn claims_record(bytes: &[u8; KEY_SLOT_LEN], record_id: u16) -> bool {
-    if bytes.iter().all(|byte| *byte == 0) {
-        return false;
-    }
-    if decode_slot(bytes).is_some_and(|slot| slot.record_id == record_id) {
-        return true;
-    }
-    u16::from_be_bytes([bytes[0], bytes[1]]) == record_id
+    // A valid slot's record id is its first two bytes; an invalid slot is
+    // attributed to the id it claims.
+    !is_blank(bytes) && u16::from_be_bytes([bytes[0], bytes[1]]) == record_id
 }

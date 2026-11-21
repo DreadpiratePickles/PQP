@@ -19,6 +19,7 @@ pub mod keyring;
 pub mod medium;
 pub mod mem;
 pub mod record;
+mod wipe;
 
 pub use boot::KeptMedium;
 pub use commit::Store;

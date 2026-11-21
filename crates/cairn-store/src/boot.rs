@@ -7,7 +7,6 @@
 
 use alloc::vec::Vec;
 use cairn_primitives::{CheckedEntropy, Entropy, SecretBytes};
-use zeroize::Zeroize;
 
 use crate::commit::{
     advance, erase_session_material, write_initial, LoadedKey, LoadedSession, StepError,
@@ -15,6 +14,7 @@ use crate::commit::{
 use crate::keyring::{copy_key, decode_slot};
 use crate::medium::{Medium, MediumError, RecordSlot, SessionStatus, SessionTable};
 use crate::record::{self, cold_id, hot_id, GLOBAL_ID};
+use crate::wipe::{is_blank, KeySlots, SecretBuf};
 use crate::{BootReport, SlotAddr, Store, StoreError, MAX_SESSIONS};
 
 /// A failed [`Store::format`] or [`Store::boot`] that still holds the medium.
@@ -37,7 +37,7 @@ impl<M> core::fmt::Debug for KeptMedium<M> {
 struct Found {
     /// Record slot the opened plaintext was read from.
     slot: RecordSlot,
-    plaintext: Vec<u8>,
+    plaintext: SecretBuf,
     highest_generation: u64,
     highest_addr: SlotAddr,
     highest_key: SecretBytes<32>,
@@ -92,7 +92,7 @@ impl<M: Medium> Store<M> {
             Err(error) => return Err(KeptMedium { error, medium }),
         };
         let plain = match record::encode_table(&SessionTable::empty()) {
-            Ok(plain) => plain,
+            Ok(plain) => SecretBuf::new(plain),
             Err(error) => return Err(KeptMedium { error, medium }),
         };
         match write_initial(&mut medium, GLOBAL_ID, key, plain) {
@@ -145,13 +145,9 @@ impl<M: Medium> Store<M> {
                 });
             }
         };
-        let mut table = match record::decode_table(&found.plaintext) {
+        let mut table = match record::decode_table(found.plaintext.as_slice()) {
             Ok(table) => table,
-            Err(error) => {
-                let mut plain = found.plaintext;
-                plain.zeroize();
-                return Err(KeptMedium { error, medium });
-            }
+            Err(error) => return Err(KeptMedium { error, medium }),
         };
         let from = LoadedKey {
             generation: found.highest_generation,
@@ -214,7 +210,7 @@ impl<M: Medium> Store<M> {
         }
         let global = if changed {
             let plain = match record::encode_table(&table) {
-                Ok(plain) => plain,
+                Ok(plain) => SecretBuf::new(plain),
                 Err(error) => return Err(KeptMedium { error, medium }),
             };
             match advance(&mut medium, GLOBAL_ID, &global, plain, Some(rng)) {
@@ -271,10 +267,9 @@ impl<M: Medium> Store<M> {
 /// opens, it is a session table, and the ratchet has a next generation.
 fn global_loads<M: Medium>(medium: &M) -> bool {
     match scan(medium, GLOBAL_ID) {
-        Scan::Open(mut found) => {
-            let parses = record::decode_table(&found.plaintext).is_ok();
-            found.plaintext.zeroize();
-            parses && found.highest_generation != u64::MAX
+        Scan::Open(found) => {
+            record::decode_table(found.plaintext.as_slice()).is_ok()
+                && found.highest_generation != u64::MAX
         }
         Scan::Missing | Scan::Conflict => false,
     }
@@ -283,9 +278,9 @@ fn global_loads<M: Medium>(medium: &M) -> bool {
 /// Destroy every key slot, then every record slot. Keys go first: a power loss
 /// in between leaves ciphertext without a key, and `format` runs this again.
 fn wipe<M: Medium>(medium: &mut M) -> Result<(), StoreError> {
-    let slots = medium.key_slots();
-    for (addr, bytes) in slots {
-        if bytes.iter().all(|byte| *byte == 0) {
+    let slots = KeySlots::read(medium);
+    for (addr, bytes) in slots.iter() {
+        if is_blank(bytes) {
             continue;
         }
         medium.destroy_key_slot(addr).map_err(StoreError::Medium)?;
@@ -327,13 +322,10 @@ fn load_session_record<M: Medium, E: Entropy>(
         Scan::Open(found) => found,
         Scan::Missing | Scan::Conflict => return Ok(None),
     };
-    let parts = match record::decode_hot(&found.plaintext) {
-        Ok(parts) => parts,
-        Err(_) => {
-            let mut plain = found.plaintext;
-            plain.zeroize();
-            return Ok(None);
-        }
+    // Every copy opened here (the envelope, the hot bytes inside it, the cold
+    // plaintext) is in a wiping container, so each return path wipes them.
+    let Ok(parts) = record::decode_hot(found.plaintext.as_slice()) else {
+        return Ok(None);
     };
     if !cold_opens(
         medium,
@@ -342,8 +334,6 @@ fn load_session_record<M: Medium, E: Entropy>(
         parts.cold_generation,
         &parts.cold_key,
     ) {
-        let mut plain = found.plaintext;
-        plain.zeroize();
         return Ok(None);
     }
     let from = LoadedKey {
@@ -386,9 +376,13 @@ fn scan<M: Medium>(medium: &M, record_id: u16) -> Scan {
     // Every valid slot of the record is a candidate (§8 boot step 1). Two slots
     // of one generation with the same key are one candidate; with different
     // keys they are two, and the one whose record opens is the key.
-    let mut keys: Vec<(u64, SlotAddr, SecretBytes<32>)> = Vec::new();
-    for (addr, bytes) in medium.key_slots() {
-        let Some(decoded) = decode_slot(&bytes) else {
+    //
+    // The capacity is reserved once and the candidates are ordered through an
+    // index, so no key is copied by a reallocation or by a sort.
+    let slots = KeySlots::read(medium);
+    let mut keys: Vec<(u64, SlotAddr, SecretBytes<32>)> = Vec::with_capacity(slots.len());
+    for (addr, bytes) in slots.iter() {
+        let Some(decoded) = decode_slot(bytes) else {
             continue;
         };
         if decoded.record_id != record_id {
@@ -405,15 +399,17 @@ fn scan<M: Medium>(medium: &M, record_id: u16) -> Scan {
     if keys.is_empty() {
         return Scan::Missing;
     }
-    keys.sort_by_key(|entry| core::cmp::Reverse(entry.0));
-    let highest_generation = keys[0].0;
+    let mut order: Vec<usize> = (0..keys.len()).collect();
+    order.sort_by_key(|position| core::cmp::Reverse(keys[*position].0));
+    let highest_generation = keys[order[0]].0;
     let at_highest = keys
         .iter()
         .filter(|entry| entry.0 == highest_generation)
         .count();
     // (candidate index, record slot, plaintext) of the generation that loads.
-    let mut loaded: Option<(usize, RecordSlot, Vec<u8>)> = None;
-    for (position, (generation, _, key)) in keys.iter().enumerate() {
+    let mut loaded: Option<(usize, RecordSlot, SecretBuf)> = None;
+    for position in &order {
+        let (generation, _, key) = &keys[*position];
         if let Some((winner, _, _)) = &loaded {
             if keys[*winner].0 != *generation {
                 break;
@@ -421,27 +417,17 @@ fn scan<M: Medium>(medium: &M, record_id: u16) -> Scan {
         }
         match open_both(medium, record_id, *generation, key) {
             OpenBoth::None => {}
-            OpenBoth::One {
-                slot,
-                mut plaintext,
-            } => {
-                if let Some((_, _, mut earlier)) = loaded.take() {
+            OpenBoth::One { slot, plaintext } => {
+                if loaded.is_some() {
                     // Two different keys of one generation each open a record.
-                    earlier.zeroize();
-                    plaintext.zeroize();
                     return Scan::Conflict;
                 }
-                loaded = Some((position, slot, plaintext));
+                loaded = Some((*position, slot, plaintext));
             }
-            OpenBoth::Conflict => {
-                if let Some((_, _, mut earlier)) = loaded.take() {
-                    earlier.zeroize();
-                }
-                return Scan::Conflict;
-            }
+            OpenBoth::Conflict => return Scan::Conflict,
         }
     }
-    let Some((winner, slot, mut plaintext)) = loaded else {
+    let Some((winner, slot, plaintext)) = loaded else {
         return Scan::Missing;
     };
     // wk_H, from which the boot commit derives wk_(H+1). With one key at H it
@@ -449,11 +435,10 @@ fn scan<M: Medium>(medium: &M, record_id: u16) -> Scan {
     // record that opened is older than H, nothing says which key at H belongs
     // to this record's ratchet, and the record is not loadable.
     let highest = if at_highest == 1 {
-        0
+        order[0]
     } else if keys[winner].0 == highest_generation {
         winner
     } else {
-        plaintext.zeroize();
         return Scan::Conflict;
     };
     Scan::Open(Found {
@@ -470,7 +455,7 @@ enum OpenBoth {
     Conflict,
     One {
         slot: RecordSlot,
-        plaintext: Vec<u8>,
+        plaintext: SecretBuf,
     },
 }
 
@@ -483,19 +468,10 @@ fn open_both<M: Medium>(
     let left = open_slot(medium, record_id, RecordSlot::A, generation, key);
     let right = open_slot(medium, record_id, RecordSlot::B, generation, key);
     match (left, right) {
-        (Some(mut left), Some(mut right)) if !same_bytes(&left, &right) => {
-            left.zeroize();
-            right.zeroize();
+        (Some(left), Some(right)) if !same_bytes(left.as_slice(), right.as_slice()) => {
             OpenBoth::Conflict
         }
-        (Some(left), Some(mut right)) => {
-            right.zeroize();
-            OpenBoth::One {
-                slot: RecordSlot::A,
-                plaintext: left,
-            }
-        }
-        (Some(left), None) => OpenBoth::One {
+        (Some(left), Some(_)) | (Some(left), None) => OpenBoth::One {
             slot: RecordSlot::A,
             plaintext: left,
         },
@@ -513,11 +489,11 @@ fn open_slot<M: Medium>(
     slot: RecordSlot,
     generation: u64,
     key: &SecretBytes<32>,
-) -> Option<Vec<u8>> {
+) -> Option<SecretBuf> {
     let bytes = medium.read_record(record_id, slot)?;
-    let opened = record::open_record(&bytes, key)?;
+    let mut opened = record::open_record(&bytes, key)?;
     if opened.record_id == record_id && opened.generation == generation {
-        Some(opened.plaintext)
+        Some(SecretBuf::new(core::mem::take(&mut opened.plaintext)))
     } else {
         None
     }
@@ -540,12 +516,12 @@ fn destroy_below<M: Medium>(
     new_generation: u64,
     keep: SlotAddr,
 ) -> Result<(), StoreError> {
-    let slots = medium.key_slots();
-    for (addr, bytes) in slots {
-        if addr == keep || bytes.iter().all(|byte| *byte == 0) {
+    let slots = KeySlots::read(medium);
+    for (addr, bytes) in slots.iter() {
+        if addr == keep || is_blank(bytes) {
             continue;
         }
-        let destroy = match decode_slot(&bytes) {
+        let destroy = match decode_slot(bytes) {
             Some(slot) => slot.record_id == record_id && slot.generation < new_generation,
             None => u16::from_be_bytes([bytes[0], bytes[1]]) == record_id,
         };
@@ -569,9 +545,9 @@ fn destroy_unlisted<M: Medium>(
         listed[index] = entry.is_some();
     }
     let mut destroyed = Vec::new();
-    let slots = medium.key_slots();
-    for (addr, bytes) in slots {
-        if bytes.iter().all(|byte| *byte == 0) {
+    let slots = KeySlots::read(medium);
+    for (addr, bytes) in slots.iter() {
+        if is_blank(bytes) {
             continue;
         }
         // A valid slot's record id is these two bytes; an invalid slot is
@@ -596,12 +572,12 @@ fn destroy_unlisted<M: Medium>(
             .map_err(StoreError::Medium)?;
         destroyed.push(id);
     }
-    let slots = medium.key_slots();
-    for (addr, bytes) in slots {
-        if bytes.iter().all(|byte| *byte == 0) {
+    let slots = KeySlots::read(medium);
+    for (addr, bytes) in slots.iter() {
+        if is_blank(bytes) {
             continue;
         }
-        if decode_slot(&bytes).is_none() {
+        if decode_slot(bytes).is_none() {
             medium.destroy_key_slot(addr).map_err(StoreError::Medium)?;
         }
     }
