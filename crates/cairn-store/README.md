@@ -75,10 +75,12 @@ three ring reads per commit, each wiped after use; Phase 3 measures it.
 
 A power loss, an `Io` error, or any error after the first program of a commit
 poisons the store: every later mutating call returns that error and writes
-nothing, because a retry would seal the same generation again (R7-23 b). A
-create also poisons the store when a destroy of its pre-create clearing fails,
-and when the cleanup of a failed create fails in any way (R7-39).
-`Store::poisoned()` tells the two cases apart (M1-F13):
+nothing, because a retry would seal the same generation again (R7-23 b). Every
+failed create that has made a call on the medium poisons the store, whatever
+step failed and whether or not its cleanup succeeded (R7-40); the cleanup of
+R7-39 still runs first. Only a create refused from its arguments, the in-RAM
+table or the entropy source, before any call on the medium, leaves the store
+usable. `Store::poisoned()` tells the two cases apart (M1-F13):
 
 - `None` after a failed call: the call was refused and nothing of it remains.
 - `Some(error)`: the outcome of the failed call is not known from its error.
@@ -102,8 +104,9 @@ It then programs generation 0 of the hot key, the cold record and the hot
 record, and commits the global record that lists it. If a step fails and no
 loadable global record lists the session, the new key and all its record slots
 are destroyed at once (P-15); this cleanup is destroys only, so it may follow a
-failed write (R7-39). Boot step 3 is the backstop when power fails during the
-cleanup.
+failed write (R7-39). The store is then poisoned until reboot, even when the
+cleanup succeeded (R7-40). Boot step 3 is the backstop when power fails during
+the cleanup.
 
 Deleting a session commits the global record without it, then destroys every
 key slot that claims the session's hot id. The record bytes, which no key opens
@@ -361,7 +364,8 @@ Run alone with `cargo test -p cairn-store --features test-util --locked`.
 
 | File | What it holds |
 |---|---|
-| `tests/store.rs`, `tests/power.rs`, `tests/decode_fuzz.rs` | The first tests of the milestone. Protected: no assertion is changed; their reads take `.expect(..)` for the fallible-read API, by the controller's authorisation. |
+| `tests/store.rs`, `tests/power.rs`, `tests/decode_fuzz.rs` | The first tests of the milestone. Protected: no assertion is changed; their reads take `.expect(..)` for the fallible-read API, by the controller's authorisation. One assertion of `store.rs` (`create_cleans_up_when_the_global_commit_cannot_allocate`) and one of `fix_m1_b.rs` (`f13_a_refused_create_leaves_nothing_and_poisons`) were inverted to R7-40 by the controller's authorisation in `decisions.md`. |
+| `tests/create_poisons.rs` | R7-40: one create failed at every position in turn (an `Io` error on each medium call, a `NoErasedLocation` refusal on each key write, a clean or torn power loss on each mutation, a ring with no room) poisons the store, every later write or create returns that error and writes nothing, and after a reboot the earlier sessions load and the new one is absent; an argument or entropy refusal poisons nothing. |
 | `tests/power_strong.rs` | The two property tests as plan Task 9 states them: expected values from the script, recovery to the last or the intended state only, a second power loss at every mutation of the recovery boot, the script continued after recovery, the R10 audit against the table after every operation, torn writes in the seal audit. |
 | `tests/units_strong.rs` | Stronger versions of the unit tests the review found vacuous. |
 | `tests/fix_m1.rs`, `tests/fix_m1_b.rs`, `tests/ring.rs`, `tests/secret_hygiene.rs` | One or more tests per review finding. The M1-F2, M1-F4, M1-F5 (wipe) and M1-F11 (exhausted generation) tests and one `units_strong.rs` test were rewritten to the rulings R7-19 iii, R7-20, R7-21 and R7-22 iii; each says what it replaces. |
