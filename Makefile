@@ -3,8 +3,8 @@
 # Gate for every task. Every cargo line uses --locked, so a stale Cargo.lock
 # fails instead of being rewritten. The bare-metal line builds the whole
 # workspace except the host-only simulator, so a new crate is covered by
-# default; the pairing-frodo feature (vendored no_std + alloc FrodoKEM) has its own
-# bare-metal line. `cargo fmt --check` without --all formats the workspace members only:
+# default; the pairing-frodo feature (vendored no_std + alloc FrodoKEM) and cairn-core's
+# pairing feature, which enables it, have their own test, clippy and bare-metal lines. `cargo fmt --check` without --all formats the workspace members only:
 # `--all` would also reach the vendored third-party crate, which is excluded from the
 # workspace. Do not reformat it. Its SHAKE path was rewritten to safe Rust on
 # 2026-11-20 (vendor/README.md); the AES and OpenSSL features were left as upstream.
@@ -15,11 +15,14 @@ verify:
 	cargo clippy --workspace --all-targets --locked -- -D warnings
 	cargo test --workspace --locked
 	cargo test -p cairn-primitives --features pairing-frodo --locked
+	cargo test -p cairn-core --features pairing --locked
 	cargo test --manifest-path conformance/Cargo.toml --locked --test spec_reader
 	cargo build --workspace --exclude cairn-sim --target riscv32imac-unknown-none-elf --locked
 	cargo build -p cairn-primitives --features pairing-frodo --target riscv32imac-unknown-none-elf --locked
+	cargo build -p cairn-core --features pairing --target riscv32imac-unknown-none-elf --locked
 	cargo deny --locked --all-features check licenses advisories bans sources
 	cargo clippy -p cairn-primitives --all-targets --features pairing-frodo --locked -- -D warnings
+	cargo clippy -p cairn-core --all-targets --features pairing --locked -- -D warnings
 	python3.11 scripts/check_baremetal_graph.py
 	python3.11 scripts/check_entropy_sites.py
 	python3.11 scripts/r7_budget.py docs/spec/cairn-wire-v0.3.md
