@@ -75,6 +75,20 @@ pub struct Session {
     resync_sent: Option<(u32, u32)>,
 }
 
+/// How a new session's records enter the store.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(not(feature = "pairing"), allow(dead_code))]
+pub(crate) enum CreateAs {
+    /// No row lists the peer ([`cairn_store::Store::create_session`]).
+    Fresh,
+    /// R, replacing: a Pending row beside the old one, which stays until
+    /// promotion ([`cairn_store::Store::create_pending_beside`]).
+    Beside,
+    /// I, replacing at Done: the old row at this index goes in the same
+    /// global commit ([`cairn_store::Store::create_replacing`]).
+    Replacing(u8),
+}
+
 impl Session {
     pub fn establish<M: Medium, E: Entropy>(
         store: &mut Store<M>,
@@ -106,6 +120,23 @@ impl Session {
         profile: Profile,
         rng: &mut CheckedEntropy<E>,
         status: SessionStatus,
+    ) -> Result<Self, CoreError> {
+        let how = CreateAs::Fresh;
+        Self::establish_as(store, index, peer, seed, profile, rng, status, how)
+    }
+
+    /// [`Session::establish_with_status`], with the store call a replacing
+    /// pairing needs (§6.4 "Re-keying in person").
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn establish_as<M: Medium, E: Entropy>(
+        store: &mut Store<M>,
+        index: u8,
+        peer: Fingerprint,
+        seed: SessionSeed,
+        profile: Profile,
+        rng: &mut CheckedEntropy<E>,
+        status: SessionStatus,
+        how: CreateAs,
     ) -> Result<Self, CoreError> {
         if !matches!(status, SessionStatus::Pending | SessionStatus::Paired) {
             return Err(CoreError::Store(cairn_store::StoreError::Parse));
@@ -157,9 +188,17 @@ impl Session {
             &keys.rsk_i2r,
             &keys.rsk_r2i,
         )?;
-        store
-            .create_session(index, peer, status, &hot, &cold, rng)
-            .map_err(CoreError::Store)?;
+        match how {
+            CreateAs::Fresh => store.create_session(index, peer, status, &hot, &cold, rng),
+            CreateAs::Beside if status == SessionStatus::Pending => {
+                store.create_pending_beside(index, peer, &hot, &cold, rng)
+            }
+            CreateAs::Beside => Err(cairn_store::StoreError::Parse),
+            CreateAs::Replacing(old) => {
+                store.create_replacing(index, old, peer, status, &hot, &cold, rng)
+            }
+        }
+        .map_err(CoreError::Store)?;
         Ok(session)
     }
 

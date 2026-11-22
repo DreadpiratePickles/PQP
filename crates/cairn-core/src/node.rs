@@ -7,8 +7,9 @@
 //! committed by the call that produced it (§7.3 step 4, §7.4 step 7); a
 //! failure outputs nothing that depends on it.
 //!
-//! What this node does not do yet: the pairing link and the controller
-//! (`PairingLink`, `Controller`), chunks and Braid (`slot`,
+//! With the feature `pairing` the node also runs the controller link and the
+//! pairing link (`wiring.rs`: §5 provisioning, §6.1, §6.2, §6.4, §12 after
+//! Done). What it does not do yet: chunks and Braid (`slot`,
 //! `request_healing`), and a message queue, which Phase 1 does not have
 //! (Q-1, R7-37): a `send` to a capped session returns [`CoreError::Capped`]
 //! and the node keeps no copy of the body.
@@ -24,8 +25,11 @@ use crate::audit::{Audit, AuditEvent, NoAudit};
 use crate::error::{CoreError, FailureId};
 use crate::frame::{FrameType, FRAME_OVERHEAD, MAX_CANDIDATES};
 use crate::profile::Profile;
-use crate::session::{Diagnostics, Session, SessionSeed};
+use crate::session::{CreateAs, Diagnostics, Session, SessionSeed};
 use crate::{Fingerprint, Role};
+
+#[cfg(feature = "pairing")]
+mod wiring;
 
 /// Bytes of each of the two startup-test draws. This build's choice, not a
 /// specification value: the startup test's parameters are a Phase 3 choice
@@ -82,6 +86,13 @@ pub enum Output {
         peer: Option<Fingerprint>,
         status: Status,
     },
+    /// Bytes for the pairing link: §6.2 pairing link records, or §12 fast
+    /// link records once this device's pairing run reached Done (§6.2,
+    /// revision 6).
+    PairingLink(Vec<u8>),
+    /// One controller message for this node's phone (§6.1), `msg_type ||
+    /// body`; the controller link's own framing delimits it.
+    Controller(Vec<u8>),
 }
 
 /// What the phone shows (§6.1 RESULT and the §13 actions).
@@ -98,6 +109,12 @@ pub enum Status {
     /// §13 M-08, M-09, S-04: a store commit failed.
     StoreError,
     PairingFailed(FailureId),
+    /// A pairing ended on a §6.4 Fail row that has no §13 row: CANCEL, a
+    /// START during the run, or an internal refusal.
+    PairingStopped,
+    /// A controller message refused outside a pairing: P-11 (§6.1), P-13
+    /// (CERT_INSTALL, the previous certificate kept) or P-14.
+    Refused(FailureId),
     Paired,
     Pending,
 }
@@ -121,6 +138,9 @@ pub struct Node<M: Medium, E: Entropy> {
     held: VecDeque<(Fingerprint, Vec<u8>)>,
     last_release_ms: Option<u64>,
     audit: Box<dyn Audit>,
+    /// The controller link and the pairing link.
+    #[cfg(feature = "pairing")]
+    wiring: wiring::Wiring,
 }
 
 impl<M: Medium, E: Entropy> Node<M, E> {
@@ -164,6 +184,8 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             }
             Err(kept) => return Err(CoreError::Store(kept.error)),
         };
+        #[cfg(feature = "pairing")]
+        let wiring = wiring::Wiring::load(store.secret_settings());
         let mut node = Self {
             store,
             rng,
@@ -173,6 +195,8 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             held: VecDeque::new(),
             last_release_ms: None,
             audit: Box::new(NoAudit),
+            #[cfg(feature = "pairing")]
+            wiring,
         };
         node.load_sessions(&mut outputs);
         node.seal_boot_resyncs(&mut outputs);
@@ -275,6 +299,18 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         seed: SessionSeed,
         status: InstallStatus,
     ) -> Result<Vec<Output>, CoreError> {
+        self.install(seed, status, CreateAs::Fresh)
+    }
+
+    /// [`Node::install_session`] with the store call a replacing pairing
+    /// needs: `Beside` keeps the old row until promotion (R), `Replacing`
+    /// removes it in the same commit (I at Done).
+    fn install(
+        &mut self,
+        seed: SessionSeed,
+        status: InstallStatus,
+        how: CreateAs,
+    ) -> Result<Vec<Output>, CoreError> {
         if !self.rng_ok {
             return Err(CoreError::Reject(FailureId::P10));
         }
@@ -284,12 +320,20 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             Role::R => seed.fp_i,
         };
         let table = self.store.table();
-        if table
+        let listed = table
             .entries
             .iter()
             .flatten()
-            .any(|(held, _)| *held == peer)
-        {
+            .filter(|(held, _)| *held == peer)
+            .count();
+        let allowed = match how {
+            CreateAs::Fresh => listed == 0,
+            CreateAs::Beside => listed == 1 && status == InstallStatus::Pending,
+            CreateAs::Replacing(old) => {
+                table.entries[usize::from(old)].is_some_and(|(held, _)| held == peer)
+            }
+        };
+        if !allowed {
             return Err(CoreError::Reject(FailureId::P12));
         }
         let Some(index) = table.entries.iter().position(Option::is_none) else {
@@ -300,7 +344,7 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             InstallStatus::Pending => (SessionStatus::Pending, Status::Pending),
             InstallStatus::Paired => (SessionStatus::Paired, Status::Paired),
         };
-        let mut session = Session::establish_with_status(
+        let mut session = Session::establish_as(
             &mut self.store,
             s,
             peer,
@@ -308,7 +352,13 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             self.config.profile,
             &mut self.rng,
             stored,
+            how,
         )?;
+        if let CreateAs::Replacing(old) = how {
+            // The old row went in the commit that listed this one.
+            self.sessions[usize::from(old)] = None;
+            self.held.retain(|(held, _)| *held != peer);
+        }
         let mut outputs = alloc::vec![Output::Status {
             peer: Some(peer),
             status: shown,
@@ -371,7 +421,7 @@ impl<M: Medium, E: Entropy> Node<M, E> {
                         outputs.push(Output::Deliver { peer, body });
                     }
                     if received.promoted {
-                        let status = match self.commit_row(index, SessionStatus::Paired) {
+                        let status = match self.promote(index) {
                             Ok(()) => Status::Paired,
                             Err(_) => Status::StoreError,
                         };
@@ -379,6 +429,17 @@ impl<M: Medium, E: Entropy> Node<M, E> {
                             peer: Some(peer),
                             status,
                         });
+                        // §6.4 Session status: R's node then sends RESULT
+                        // paired to its phone.
+                        #[cfg(feature = "pairing")]
+                        if status == Status::Paired {
+                            outputs.push(Output::Controller(
+                                crate::controller::ControllerMsg::Result(
+                                    crate::controller::PairResult::Paired,
+                                )
+                                .encode(),
+                            ));
+                        }
                     }
                     received.opened
                 }
@@ -412,7 +473,7 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// the node keeps no copy of the body (Q-1); M-10 at the counter limit;
     /// M-08 when a commit fails, and nothing is output.
     pub fn send(&mut self, peer: &Fingerprint, body: &[u8]) -> Result<Vec<Output>, CoreError> {
-        let index = self.row_of(peer).ok_or(CoreError::UnknownPeer)?;
+        let index = self.send_row_of(peer).ok_or(CoreError::UnknownPeer)?;
         let session = self.sessions[index].as_mut().ok_or(CoreError::Halted)?;
         // §7.3 step 1: every refusal before anything changes.
         session.send_check(body)?;
@@ -503,16 +564,24 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// [`FailureId::P14`] when no stored session has this fingerprint, and
     /// nothing changes; a store error otherwise.
     pub fn delete_session(&mut self, peer: &Fingerprint) -> Result<(), CoreError> {
-        let index = self.row_of(peer).ok_or(CoreError::Reject(FailureId::P14))?;
-        let s = u8::try_from(index).map_err(|_| CoreError::Reject(FailureId::P14))?;
-        let result = self.store.delete_session(s, &mut self.rng);
-        // After a poisoned call the outcome is not known; the RAM state goes
-        // either way, and the next boot takes the store as the truth.
-        if result.is_ok() || self.store.poisoned().is_some() {
-            self.sessions[index] = None;
-            self.held.retain(|(held, _)| held != peer);
+        let mut index = self.row_of(peer).ok_or(CoreError::Reject(FailureId::P14))?;
+        // A replacing pairing on R can list the peer twice (old and Pending):
+        // DELETE_SESSION erases both (§6.4 Session status).
+        loop {
+            let s = u8::try_from(index).map_err(|_| CoreError::Reject(FailureId::P14))?;
+            let result = self.store.delete_session(s, &mut self.rng);
+            // After a poisoned call the outcome is not known; the RAM state
+            // goes either way, and the next boot takes the store as the truth.
+            if result.is_ok() || self.store.poisoned().is_some() {
+                self.sessions[index] = None;
+                self.held.retain(|(held, _)| held != peer);
+            }
+            result.map_err(CoreError::Store)?;
+            match self.row_of(peer) {
+                Some(next) => index = next,
+                None => return Ok(()),
+            }
         }
-        result.map_err(CoreError::Store)
     }
 
     /// `false` when the RNG startup test of this boot failed (§6.5).
@@ -538,6 +607,61 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// Power loss: RAM is gone, the medium is kept.
     pub fn into_medium(self) -> M {
         self.store.into_medium()
+    }
+
+    /// The row a send to `peer` uses: while a replacing pairing on R holds an
+    /// old row and a Pending one for the peer, the old one (a Pending session
+    /// sends nothing, §6.4).
+    fn send_row_of(&self, peer: &Fingerprint) -> Option<usize> {
+        let rows = self
+            .store
+            .table()
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.is_some_and(|(held, _)| held == *peer))
+            .map(|(index, _)| index);
+        let mut first = None;
+        for index in rows {
+            first.get_or_insert(index);
+            let pending = self.sessions[index]
+                .as_ref()
+                .is_some_and(|session| session.status() == SessionStatus::Pending);
+            if !pending {
+                return Some(index);
+            }
+        }
+        first
+    }
+
+    /// Promotion of the Pending session in row `index` (§7.4 step 7, Q-5).
+    /// When another row lists the same peer (a replacing pairing on R, §6.4
+    /// "Re-keying in person"), one global commit promotes this row and
+    /// removes the other, whose keys are then destroyed.
+    fn promote(&mut self, index: usize) -> Result<(), CoreError> {
+        let Some((peer, _)) = self.store.table().entries[index] else {
+            return Ok(());
+        };
+        let other = self
+            .store
+            .table()
+            .entries
+            .iter()
+            .enumerate()
+            .position(|(at, row)| at != index && row.is_some_and(|(held, _)| held == peer));
+        let Some(other) = other else {
+            return self.commit_row(index, SessionStatus::Paired);
+        };
+        let keep = u8::try_from(index).map_err(|_| CoreError::Reject(FailureId::P12))?;
+        let drop = u8::try_from(other).map_err(|_| CoreError::Reject(FailureId::P12))?;
+        let result = self
+            .store
+            .supersede(keep, drop, SessionStatus::Paired, &mut self.rng);
+        if result.is_ok() || self.store.poisoned().is_some() {
+            self.sessions[other] = None;
+            self.held.retain(|(held, _)| *held != peer);
+        }
+        result.map_err(CoreError::Store)
     }
 
     /// The table row of `peer`, whatever its status.

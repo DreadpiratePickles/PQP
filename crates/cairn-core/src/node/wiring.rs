@@ -1,0 +1,667 @@
+//! The controller link and the pairing link of a [`Node`] (feature `pairing`):
+//! provisioning (§5), the nine controller messages (§6.1, P-11), the pairing
+//! machines of §6.4 driven from both links, and the framing of the pairing
+//! link (§6.2 records while a run is in its flights, §12 fast link records
+//! from Done until the next PAIR_START, §6.2 revision 6).
+//!
+//! **Device identity** (controller's ruling of 2026-11-22). The 32-byte X-Wing
+//! seed and the certificate live in the store's secret settings, encoded as
+//! `version 0x01 || seed 32 || has_cert u8 || cert 6655 if has_cert`. The seed
+//! is drawn only after the RNG startup test passed, at the first KEY_REPORT,
+//! and committed before KEY_REPORT is released. CERT_INSTALL replaces the
+//! certificate in one global commit after the §5 checks and the `xwing_ek`
+//! equality; on any failure the previous certificate stays (P-13).
+//!
+//! **Role.** PAIR_START carries no role (§6.1: "I is the device whose user
+//! starts pairing ... I's phone scans; R's phone displays"), and the
+//! controller link carries exactly nine messages, so the role is the phone
+//! user's choice handed to the node by the platform that hosts the controller
+//! link, before PAIR_START: [`Node::set_pairing_role`]. It is kept in RAM for
+//! later runs; a PAIR_START while no role was ever set starts nothing.
+
+use alloc::boxed::Box;
+use alloc::collections::VecDeque;
+use alloc::vec::Vec;
+use cairn_primitives::{xwing, Entropy, SecretBytes};
+use cairn_store::{Medium, SecretSettings, StoreError};
+use zeroize::Zeroize;
+
+use super::{InstallStatus, Node, Output, Status};
+use crate::cert::{self, CARD_LEN, CERT_LEN, XWING_EK_LEN};
+use crate::controller::{ControllerMsg, PairResult, PairStart};
+use crate::error::{CoreError, FailureId};
+use crate::fastlink::fast_link_record;
+use crate::pairing::flights::{link_record, FlightReader, ReadOutcome};
+use crate::pairing::{
+    Initiator, NewSession, PairContext, PairEffect, PairEvent, PairFailure, Responder,
+};
+use crate::session::{CreateAs, SessionSeed};
+use crate::{Fingerprint, Role};
+
+const IDENTITY_VERSION: u8 = 0x01;
+const SEED_LEN: usize = 32;
+const IDENTITY_SEED_ONLY: usize = 1 + SEED_LEN + 1;
+const IDENTITY_FULL: usize = IDENTITY_SEED_ONLY + CERT_LEN;
+
+/// The device's static key and certificate (§5 "Device static key"). Not
+/// `Clone` and not `Debug`; the seed and the decapsulation key wipe
+/// themselves when dropped.
+struct Identity {
+    seed: SecretBytes<SEED_LEN>,
+    dk: xwing::DecapsKey,
+    ek: Box<[u8; XWING_EK_LEN]>,
+    cert: Option<Box<[u8; CERT_LEN]>>,
+}
+
+impl Identity {
+    fn from_seed(seed: SecretBytes<SEED_LEN>) -> Option<Self> {
+        let (dk, ek) = xwing::keygen_derand(&seed).ok()?;
+        Some(Self {
+            seed,
+            dk,
+            ek: Box::new(ek),
+            cert: None,
+        })
+    }
+
+    /// The secret settings that hold this identity with `cert`. One buffer of
+    /// its exact size, so no unwiped copy is left by a reallocation.
+    fn encode(&self, cert: Option<&[u8; CERT_LEN]>) -> SecretSettings {
+        let len = if cert.is_some() {
+            IDENTITY_FULL
+        } else {
+            IDENTITY_SEED_ONLY
+        };
+        let mut out = Vec::with_capacity(len);
+        out.push(IDENTITY_VERSION);
+        out.extend_from_slice(self.seed.expose());
+        match cert {
+            Some(cert) => {
+                out.push(1);
+                out.extend_from_slice(&cert[..]);
+            }
+            None => out.push(0),
+        }
+        SecretSettings::new(out)
+    }
+}
+
+enum Held {
+    /// Not provisioned: no seed yet.
+    None,
+    Loaded(Identity),
+    /// Secret settings this build cannot read: nothing is generated over them
+    /// and no pairing starts (fail closed, nothing destroyed).
+    Unreadable,
+}
+
+fn decode_identity(secret: &SecretSettings) -> Held {
+    let bytes = secret.expose();
+    if bytes.is_empty() {
+        return Held::None;
+    }
+    let (Some(&IDENTITY_VERSION), Some(seed), Some(&flag)) = (
+        bytes.first(),
+        bytes.get(1..1 + SEED_LEN),
+        bytes.get(1 + SEED_LEN),
+    ) else {
+        return Held::Unreadable;
+    };
+    let mut buf = [0u8; SEED_LEN];
+    buf.copy_from_slice(seed);
+    let seed = SecretBytes::new(buf);
+    buf.zeroize();
+    let cert = match (flag, bytes.len()) {
+        (0, IDENTITY_SEED_ONLY) => None,
+        (1, IDENTITY_FULL) => match cert::boxed(&bytes[IDENTITY_SEED_ONLY..]) {
+            Some(cert) => Some(cert),
+            None => return Held::Unreadable,
+        },
+        _ => return Held::Unreadable,
+    };
+    match Identity::from_seed(seed) {
+        Some(mut identity) => {
+            identity.cert = cert;
+            Held::Loaded(identity)
+        }
+        None => Held::Unreadable,
+    }
+}
+
+enum Machine {
+    I(Box<Initiator>),
+    R(Box<Responder>),
+}
+
+impl Machine {
+    fn on_event(&mut self, ev: PairEvent<'_>, ctx: &PairContext<'_>) -> Vec<PairEffect> {
+        match self {
+            Machine::I(m) => m.on_event(ev, ctx),
+            Machine::R(m) => m.on_event(ev, ctx),
+        }
+    }
+
+    fn expected_flight_len(&self) -> Option<usize> {
+        match self {
+            Machine::I(m) => m.expected_flight_len(),
+            Machine::R(m) => m.expected_flight_len(),
+        }
+    }
+
+    fn state_name(&self) -> &'static str {
+        match self {
+            Machine::I(m) => m.state_name(),
+            Machine::R(m) => m.state_name(),
+        }
+    }
+}
+
+/// The one pairing instance of this device (§6.4: at most one at a time).
+struct Run {
+    machine: Machine,
+    /// The certificate this run started with; a CERT_INSTALL during the run
+    /// does not change what the run presents.
+    own_cert: Vec<u8>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Framing {
+    /// §6.2 pairing link records.
+    Flights,
+    /// §12 fast link records, from Done until the next PAIR_START.
+    FastLink,
+}
+
+/// A split-tolerant reader of §12 fast link records. A record longer than
+/// the node's largest frame is skipped without being buffered: §7.4 would
+/// drop it (M-01). An empty record is dropped the same way.
+#[derive(Default)]
+struct FastReader {
+    header: [u8; 2],
+    have: usize,
+    want: Option<usize>,
+    skip: usize,
+    buf: Vec<u8>,
+}
+
+impl FastReader {
+    fn reset(&mut self) {
+        self.buf.zeroize();
+        *self = Self::default();
+    }
+
+    /// The next whole frame, consuming `input` up to its end; `None` when
+    /// `input` is used up first.
+    fn next(&mut self, input: &mut &[u8], max_frame: usize) -> Option<Vec<u8>> {
+        while !input.is_empty() {
+            if self.skip > 0 {
+                let n = self.skip.min(input.len());
+                self.skip -= n;
+                *input = &input[n..];
+                continue;
+            }
+            let Some(want) = self.want else {
+                let n = (2 - self.have).min(input.len());
+                self.header[self.have..self.have + n].copy_from_slice(&input[..n]);
+                self.have += n;
+                *input = &input[n..];
+                if self.have < 2 {
+                    return None;
+                }
+                self.have = 0;
+                let len = usize::from(u16::from_be_bytes(self.header));
+                if len == 0 {
+                    continue;
+                }
+                if len > max_frame {
+                    self.skip = len;
+                    continue;
+                }
+                self.want = Some(len);
+                self.buf = Vec::with_capacity(len);
+                continue;
+            };
+            let n = want.saturating_sub(self.buf.len()).min(input.len());
+            self.buf.extend_from_slice(&input[..n]);
+            *input = &input[n..];
+            if self.buf.len() == want {
+                self.want = None;
+                return Some(core::mem::take(&mut self.buf));
+            }
+        }
+        None
+    }
+}
+
+impl Drop for FastReader {
+    fn drop(&mut self) {
+        self.buf.zeroize();
+    }
+}
+
+/// The node's pairing-side state. RAM only, except the identity, which is
+/// loaded from the store at boot.
+pub(super) struct Wiring {
+    identity: Held,
+    role: Option<Role>,
+    run: Option<Run>,
+    reader: FlightReader,
+    framing: Framing,
+    fast: FastReader,
+    /// I's hello, sealed and committed by the session save, waiting for the
+    /// SendHello effect.
+    hello: Option<Vec<u8>>,
+}
+
+impl Wiring {
+    pub(super) fn load(secret: &SecretSettings) -> Self {
+        Self {
+            identity: decode_identity(secret),
+            role: None,
+            run: None,
+            reader: FlightReader::new(),
+            framing: Framing::Flights,
+            fast: FastReader::default(),
+            hello: None,
+        }
+    }
+}
+
+fn controller(msg: &ControllerMsg) -> Output {
+    Output::Controller(msg.encode())
+}
+
+fn result(r: PairResult) -> Output {
+    controller(&ControllerMsg::Result(r))
+}
+
+fn status(status: Status) -> Output {
+    Output::Status { peer: None, status }
+}
+
+impl<M: Medium, E: Entropy> Node<M, E> {
+    /// The pairing role for the next PAIR_START (see the module notes: the
+    /// phone's user chose to scan, I, or to display, R).
+    pub fn set_pairing_role(&mut self, role: Role) {
+        self.wiring.role = Some(role);
+    }
+
+    /// The installed certificate (§5), if any.
+    #[must_use]
+    pub fn certificate(&self) -> Option<&[u8]> {
+        match &self.wiring.identity {
+            Held::Loaded(identity) => identity.cert.as_deref().map(|cert| &cert[..]),
+            _ => None,
+        }
+    }
+
+    /// This device's fingerprint (§5), once a certificate is installed.
+    #[must_use]
+    pub fn fingerprint(&self) -> Option<Fingerprint> {
+        self.certificate()
+            .and_then(|cert| cert.get(..CARD_LEN))
+            .map(cert::device_fingerprint)
+    }
+
+    /// KEY_REPORT (§5 "Provisioning", §6.1): the node's `xwing_ek` for its
+    /// phone. The first call draws the seed, only if the RNG startup test
+    /// passed, and commits it in the global record before the message is
+    /// returned; later calls report the same key.
+    ///
+    /// # Errors
+    /// [`FailureId::P10`] when no seed exists and the RNG test failed or the
+    /// draw was refused; a store error when the commit failed, and nothing is
+    /// released; `Store(Parse)` when the stored identity cannot be read.
+    pub fn key_report(&mut self) -> Result<Vec<Output>, CoreError> {
+        match &self.wiring.identity {
+            Held::Loaded(identity) => {
+                return Ok(alloc::vec![controller(&ControllerMsg::key_report(
+                    &identity.ek
+                ))])
+            }
+            Held::Unreadable => return Err(CoreError::Store(StoreError::Parse)),
+            Held::None => {}
+        }
+        if !self.rng_ok {
+            return Err(CoreError::Reject(FailureId::P10));
+        }
+        let mut buf = [0u8; SEED_LEN];
+        let drawn = self.rng.fill(&mut buf);
+        let seed = SecretBytes::new(buf);
+        buf.zeroize();
+        if drawn.is_err() {
+            // The continuous test failed (§6.5): block key generation and
+            // pairing from now on.
+            self.rng_ok = false;
+            return Err(CoreError::Reject(FailureId::P10));
+        }
+        let identity = Identity::from_seed(seed).ok_or(CoreError::Reject(FailureId::P10))?;
+        self.store
+            .commit_secret_settings(identity.encode(None), &mut self.rng)
+            .map_err(CoreError::Store)?;
+        let out = controller(&ControllerMsg::key_report(&identity.ek));
+        self.wiring.identity = Held::Loaded(identity);
+        Ok(alloc::vec![out])
+    }
+
+    /// One controller message from this node's phone (§6.1). A message of
+    /// unknown type, wrong length, wrong direction or undefined value is
+    /// P-11: refused, and during a pairing it fails the pairing.
+    pub fn on_controller(&mut self, bytes: &[u8]) -> Vec<Output> {
+        let msg = match ControllerMsg::parse_from_phone(bytes) {
+            Ok(msg) => msg,
+            Err(_) => return self.bad_controller(),
+        };
+        match msg {
+            ControllerMsg::CertInstall(cert) => self.cert_install(cert),
+            ControllerMsg::PairStart(start) => self.pair_start(start),
+            ControllerMsg::PeerVerdict(v) => self.drive(PairEvent::from_peer_verdict(v)),
+            ControllerMsg::UserVerdict(v) => self.drive(PairEvent::from_user_verdict(v)),
+            ControllerMsg::DeleteSession(peer) => self.delete_from_phone(&peer),
+            // `parse_from_phone` refuses the node-to-phone types.
+            ControllerMsg::KeyReport(_)
+            | ControllerMsg::PeerCert(_)
+            | ControllerMsg::SasShow(_)
+            | ControllerMsg::Result(_) => self.bad_controller(),
+        }
+    }
+
+    /// Bytes from the pairing link. While §6.2 framing is in force they go
+    /// through the flight reader to the running instance, and are ignored when
+    /// no instance exists; while §12 framing is in force each record is a §7
+    /// frame received as from any carrier (§6.2 revision 6).
+    pub fn on_pairing_link(&mut self, bytes: &[u8]) -> Vec<Output> {
+        let mut outputs = Vec::new();
+        let mut input = bytes;
+        while !input.is_empty() {
+            match self.wiring.framing {
+                Framing::Flights => {
+                    let Some(run) = self.wiring.run.as_ref() else {
+                        break;
+                    };
+                    let expected = run.machine.expected_flight_len();
+                    match self.wiring.reader.feed(&mut input, expected) {
+                        ReadOutcome::NeedMore => {}
+                        ReadOutcome::Flight(mut flight) => {
+                            self.step(PairEvent::Flight(&flight), &mut outputs);
+                            flight.zeroize();
+                        }
+                        ReadOutcome::Bad => self.step(PairEvent::Bad, &mut outputs),
+                    }
+                }
+                Framing::FastLink => {
+                    let max = self.config.profile.max_frame;
+                    if let Some(frame) = self.wiring.fast.next(&mut input, max) {
+                        outputs.extend(self.on_carrier(&frame));
+                    }
+                }
+            }
+        }
+        outputs
+    }
+
+    fn bad_controller(&mut self) -> Vec<Output> {
+        if self.wiring.run.is_some() {
+            return self.drive(PairEvent::BadController);
+        }
+        alloc::vec![status(Status::Refused(FailureId::P11))]
+    }
+
+    /// CERT_INSTALL (§5, P-13).
+    fn cert_install(&mut self, cert: Box<[u8; CERT_LEN]>) -> Vec<Output> {
+        let refused = alloc::vec![status(Status::Refused(FailureId::P13))];
+        let Held::Loaded(identity) = &self.wiring.identity else {
+            return refused;
+        };
+        if cert::check_cert_install(&cert[..], &identity.ek).is_err() {
+            return refused;
+        }
+        let secret = identity.encode(Some(&cert));
+        if self
+            .store
+            .commit_secret_settings(secret, &mut self.rng)
+            .is_err()
+        {
+            return alloc::vec![status(Status::StoreError)];
+        }
+        if let Held::Loaded(identity) = &mut self.wiring.identity {
+            identity.cert = Some(cert);
+        }
+        Vec::new()
+    }
+
+    /// DELETE_SESSION (§6.1, §8; P-14 sends RESULT failed). §8 says the node
+    /// "sends RESULT" after a deletion and §6.1 defines no RESULT value for
+    /// it, so a deletion that succeeded sends nothing.
+    fn delete_from_phone(&mut self, peer: &Fingerprint) -> Vec<Output> {
+        match self.delete_session(peer) {
+            Ok(()) => Vec::new(),
+            Err(CoreError::Reject(FailureId::P14)) => alloc::vec![
+                result(PairResult::Failed),
+                status(Status::Refused(FailureId::P14)),
+            ],
+            Err(_) => alloc::vec![result(PairResult::Failed), status(Status::StoreError)],
+        }
+    }
+
+    /// PAIR_START: the START row of a running instance, or a fresh instance
+    /// in Idle (§6.4). §6.2 framing is in force from here.
+    fn pair_start(&mut self, start: PairStart) -> Vec<Output> {
+        self.wiring.framing = Framing::Flights;
+        self.wiring.fast.reset();
+        if self.wiring.run.is_some() {
+            return self.drive(PairEvent::Start {
+                start,
+                node_entropy: None,
+            });
+        }
+        let Some(role) = self.wiring.role else {
+            return alloc::vec![
+                result(PairResult::Failed),
+                status(Status::Refused(FailureId::P11)),
+            ];
+        };
+        // A device that is not provisioned has no certificate to present:
+        // P-01, as the machines report an unparsable own certificate.
+        let own_cert = match &self.wiring.identity {
+            Held::Loaded(Identity {
+                cert: Some(cert), ..
+            }) => cert.to_vec(),
+            _ => {
+                return alloc::vec![
+                    result(PairResult::Failed),
+                    status(Status::PairingFailed(FailureId::P01)),
+                ]
+            }
+        };
+        let node_entropy = self.pairing_draw();
+        self.wiring.reader.reset();
+        self.wiring.hello = None;
+        let machine = match role {
+            Role::I => Machine::I(Box::default()),
+            Role::R => Machine::R(Box::default()),
+        };
+        self.wiring.run = Some(Run { machine, own_cert });
+        let mut outputs = Vec::new();
+        self.step(
+            PairEvent::Start {
+                start,
+                node_entropy,
+            },
+            &mut outputs,
+        );
+        outputs
+    }
+
+    /// The 32 node RNG bytes of §6.5, or `None` when the RNG test failed or
+    /// the continuous test refuses the draw (the START guard fails, P-10).
+    fn pairing_draw(&mut self) -> Option<SecretBytes<32>> {
+        if !self.rng_ok {
+            return None;
+        }
+        let mut buf = [0u8; 32];
+        let drawn = self.rng.fill(&mut buf);
+        let out = SecretBytes::new(buf);
+        buf.zeroize();
+        if drawn.is_err() {
+            self.rng_ok = false;
+            return None;
+        }
+        Some(out)
+    }
+
+    fn drive(&mut self, ev: PairEvent<'_>) -> Vec<Output> {
+        let mut outputs = Vec::new();
+        if self.wiring.run.is_some() {
+            self.step(ev, &mut outputs);
+        }
+        outputs
+    }
+
+    /// One event into the running instance, then its effects carried out in
+    /// order. A Done or Failed instance is discarded afterwards; Done puts the
+    /// §12 framing in force (§6.2 revision 6).
+    fn step(&mut self, ev: PairEvent<'_>, outputs: &mut Vec<Output>) {
+        let effects = self.machine_event(ev);
+        let saved = self.carry(effects, outputs);
+        let Some(run) = self.wiring.run.as_ref() else {
+            return;
+        };
+        match run.machine.state_name() {
+            "Done" => {
+                if saved {
+                    self.wiring.framing = Framing::FastLink;
+                    self.wiring.fast.reset();
+                }
+                self.wiring.run = None;
+            }
+            "Failed" => self.wiring.run = None,
+            _ => {}
+        }
+    }
+
+    fn machine_event(&mut self, ev: PairEvent<'_>) -> Vec<PairEffect> {
+        let super::wiring::Wiring { identity, run, .. } = &mut self.wiring;
+        let (Some(run), Held::Loaded(identity)) = (run.as_mut(), &*identity) else {
+            return Vec::new();
+        };
+        let table = self.store.table();
+        let holds =
+            |peer: &Fingerprint| table.entries.iter().flatten().any(|(held, _)| held == peer);
+        let ctx = PairContext {
+            own_cert: &run.own_cert,
+            own_static: &identity.dk,
+            sessions_held: table.entries.iter().flatten().count(),
+            holds_session_with: &holds,
+            known_bad: &[],
+        };
+        run.machine.on_event(ev, &ctx)
+    }
+
+    /// Carry out `effects` in order. Returns false when I's save failed: the
+    /// effects after it (RESULT paired, the hello) are not carried out and
+    /// RESULT failed is sent instead.
+    fn carry(&mut self, effects: Vec<PairEffect>, outputs: &mut Vec<Output>) -> bool {
+        let mut queue: VecDeque<PairEffect> = effects.into();
+        let mut saved = true;
+        while let Some(effect) = queue.pop_front() {
+            if !saved {
+                continue;
+            }
+            match effect {
+                PairEffect::SendFlight(mut flight) => {
+                    outputs.push(Output::PairingLink(link_record(&flight)));
+                    flight.zeroize();
+                }
+                PairEffect::ToPhone(msg) => outputs.push(controller(&msg)),
+                PairEffect::SavePending(session) => {
+                    // P-15: commit before flight 4. A failed create destroys
+                    // what it wrote of the session (§8); the machine then
+                    // Fails and sends no flight 4.
+                    let ok = self.save(session, InstallStatus::Pending, outputs);
+                    let ev = if ok {
+                        PairEvent::CommitOk
+                    } else {
+                        PairEvent::CommitFailed
+                    };
+                    queue.extend(self.machine_event(ev));
+                }
+                PairEffect::SavePaired(session) => {
+                    if !self.save(session, InstallStatus::Paired, outputs) {
+                        saved = false;
+                        outputs.push(result(PairResult::Failed));
+                    }
+                }
+                // Done in the same global commit as the save (I: the store's
+                // `create_replacing`).
+                PairEffect::EraseOldSession(_) => {}
+                PairEffect::SendHello => {
+                    if let Some(frame) = self.wiring.hello.take() {
+                        if let Ok(record) = fast_link_record(&frame) {
+                            outputs.push(Output::PairingLink(record));
+                        }
+                    }
+                }
+                PairEffect::Reject => {}
+                PairEffect::Fail(failure) => outputs.push(status(match failure {
+                    PairFailure::Row(id) => Status::PairingFailed(id),
+                    PairFailure::Cancelled | PairFailure::Restarted | PairFailure::Internal => {
+                        Status::PairingStopped
+                    }
+                })),
+            }
+        }
+        saved
+    }
+
+    /// Save a new session from a pairing (§8 Session creation): R Pending, I
+    /// Paired. A replacement takes a free index: R beside the old row until
+    /// promotion, I removing the old row in the same commit (§6.4, R7-34).
+    /// I's hello, sealed and committed here, waits for SendHello.
+    fn save(
+        &mut self,
+        session: NewSession,
+        status_as: InstallStatus,
+        outputs: &mut Vec<Output>,
+    ) -> bool {
+        let replaces = session.replaces_existing;
+        let peer = session.peer();
+        let seed: SessionSeed = session.into();
+        let how = match (replaces, status_as) {
+            (false, _) => CreateAs::Fresh,
+            (true, InstallStatus::Pending) => CreateAs::Beside,
+            (true, InstallStatus::Paired) => {
+                let old = self
+                    .row_of(&peer)
+                    .and_then(|index| u8::try_from(index).ok());
+                match old {
+                    Some(old) => CreateAs::Replacing(old),
+                    None => CreateAs::Fresh,
+                }
+            }
+        };
+        match self.install(seed, status_as, how) {
+            Ok(out) => {
+                for o in out {
+                    match o {
+                        Output::Carrier { frame, .. } => self.wiring.hello = Some(frame),
+                        other => outputs.push(other),
+                    }
+                }
+                true
+            }
+            Err(error) => {
+                let shown = match error {
+                    CoreError::Reject(FailureId::P10) => Status::RngError,
+                    CoreError::Reject(id) => Status::PairingFailed(id),
+                    _ => Status::StoreError,
+                };
+                outputs.push(Output::Status {
+                    peer: Some(peer),
+                    status: shown,
+                });
+                false
+            }
+        }
+    }
+}
