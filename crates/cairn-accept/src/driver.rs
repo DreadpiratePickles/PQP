@@ -523,7 +523,9 @@ fn results(outputs: &[Output]) -> Vec<PairResult> {
 
 /// KEY_REPORT out, CERT_INSTALL in: the node holds its certificate.
 fn provision(node: &mut N, phone: &mut Phone) -> Result<(), String> {
-    let report = node.key_report().map_err(|e| format!("key report: {e:?}"))?;
+    let report = node
+        .key_report()
+        .map_err(|e| format!("key report: {e:?}"))?;
     let msgs = controller_msgs(&report);
     let [msg] = msgs.as_slice() else {
         return Err("key report: not exactly one message".into());

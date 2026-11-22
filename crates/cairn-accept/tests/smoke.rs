@@ -28,7 +28,7 @@ fn twenty_conversations_without_loss_are_clean() {
 }
 
 /// Seeds 1..=20 of this cell; `accept` over seeds 1..=50 was also clean. The
-/// failures that other seeds show are the ignored tests below.
+/// seeds that once failed are pinned below.
 #[test]
 fn twenty_conversations_at_20_percent_loss_are_clean() {
     smoke(
@@ -58,25 +58,22 @@ fn must_be_clean(seed: u64, loss_pct: u32, bursty: bool) {
     assert!(outcome.violations.is_empty(), "{:?}", outcome.violations);
 }
 
-// Finding (report of 2026-11-22): after a power loss the rebooted node's boot
-// RESYNC can be lost; its frames in the new block then match no tag at the
-// peer. The drain (128 alternating messages per side, loss off) does not heal
-// it: no RESYNC is sent, because `heard_this_block` is never cleared on block
-// entry, so rule (b) cannot fire. See the crate README.
+// Seeds of the finding of 2026-11-22: after a power loss the rebooted node's
+// boot RESYNC can be lost; its frames in the new block then match no tag at
+// the peer until rules (b) and (g) heal the link (ruling G1: `heard` is
+// cleared at block entry, `crates/cairn-core/tests/rule_b.rs`). Each must now
+// be clean.
 #[test]
-#[ignore = "real finding: R to I direction stays dead after a lost boot RESYNC"]
 fn probe_not_delivered_seed_5048_loss20_independent() {
     must_be_clean(5048, 20, false);
 }
 
 #[test]
-#[ignore = "real finding: see probe_not_delivered_seed_5048_loss20_independent"]
 fn probe_not_delivered_seed_5000_loss20_bursty() {
     must_be_clean(5000, 20, true);
 }
 
 #[test]
-#[ignore = "real finding: see probe_not_delivered_seed_5048_loss20_independent"]
 fn probe_not_delivered_seed_5201_loss40_independent() {
     must_be_clean(5201, 40, false);
 }
