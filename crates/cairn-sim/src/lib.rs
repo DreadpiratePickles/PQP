@@ -15,6 +15,8 @@
 //! Reticulum profile uses 276-byte chunk frames) cannot be simulated by this crate
 //! as it stands.
 
+pub mod phone;
+
 use std::collections::VecDeque;
 
 use cairn_airtime::{time_on_air_us, LoraParams};

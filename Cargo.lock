@@ -187,6 +187,7 @@ version = "0.0.0"
 dependencies = [
  "cairn-chunk",
  "cairn-primitives",
+ "cairn-sim",
  "cairn-store",
  "zeroize",
 ]
@@ -220,6 +221,9 @@ name = "cairn-sim"
 version = "0.0.0"
 dependencies = [
  "cairn-airtime",
+ "cairn-primitives",
+ "ed25519-dalek",
+ "ml-dsa",
  "rand_chacha",
 ]
 
