@@ -284,7 +284,14 @@ impl Session {
             SessionStatus::Paired => {}
         }
         let (epoch, block, _) = self.send.position();
-        let at_start = !self.send.entered() && self.resync_sent != Some((epoch, block));
+        // §7.6 "At the start of a block (i = 0)": the next entry is entry 0 of
+        // a block, either one not entered yet or the one after a block whose
+        // 32 entries are all used. A block a RESYNC has announced is not a
+        // start for a second one. At the counter limit it is not a start.
+        let (next_block, at_start) = match self.send.next_position() {
+            Ok((next, _, enters)) => (next, enters && self.resync_sent != Some((epoch, next))),
+            Err(_) => (block, false),
+        };
         let rule = self
             .control
             .due(at_start, self.heard_this_block, self.recv.current_block());
@@ -294,10 +301,10 @@ impl Session {
             }
             return Ok(None);
         };
-        let announce = resync::block_to_announce(self.send.position().1, at_start);
+        let current = if at_start { next_block } else { block };
+        let announce = resync::block_to_announce(current, at_start);
         while self.send.position().1 < announce {
             self.send.skip_to_next_block()?;
-            self.heard_this_block = false;
         }
         let fresh_headroom = self.control.is_capped()
             && matches!(
@@ -311,6 +318,9 @@ impl Session {
             let lease = announce.saturating_add(1);
             self.commit::<M, E>(store, Some(lease), FailureId::M08)?;
         }
+        // Ruling G1: "heard" is false at each block entry; sealing this
+        // RESYNC enters block `announce`.
+        self.heard_this_block = false;
         let epoch = self.send.position().0;
         let plain = Plain::Resync(crate::frame::ResyncFields {
             epoch,
@@ -377,6 +387,11 @@ impl Session {
         let (block, index, enters) = self.send.next_position()?;
         if enters {
             self.commit::<M, E>(store, Some(block.saturating_add(1)), FailureId::M08)?;
+            // Ruling G1: "heard" (rule (b)) is false at each block entry. A
+            // block a RESYNC announced was entered when that RESYNC was sealed.
+            if self.resync_sent != Some((epoch, block)) {
+                self.heard_this_block = false;
+            }
         }
         // §7.3 steps 3 and 4: the entry seals the frame where it lies, is
         // erased there, and the commit comes before the frame is handed back.
@@ -602,7 +617,10 @@ impl Session {
             fields.ack_block,
             fields.ack_epoch == sending_epoch,
         );
-        self.heard_this_block = true;
+        // Ruling G1: a reopened kept RESYNC is not "heard" for rule (b).
+        if kind == crate::resync::ResyncAccept::Fresh {
+            self.heard_this_block = true;
+        }
         if fields.capped {
             let reply = kind != crate::resync::ResyncAccept::RetransmissionOfKept
                 || self.limiter.allow(self.now_ms);
