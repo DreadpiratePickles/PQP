@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use cairn_primitives::{aead, SecretBytes};
 use zeroize::Zeroize;
 
-use crate::medium::{RecordSlot, SessionStatus, SessionTable};
+use crate::medium::{RecordSlot, SecretSettings, SessionStatus, SessionTable};
 use crate::wipe::SecretBuf;
 use crate::StoreError;
 use crate::MAX_SESSIONS;
@@ -141,14 +141,23 @@ fn aad(record_id: u16, generation: u64) -> Vec<u8> {
     aad
 }
 
-pub(crate) fn encode_table(table: &SessionTable) -> Result<Vec<u8>, StoreError> {
-    if table.entries.len() != MAX_SESSIONS || table.settings.len() > u16::MAX as usize {
+/// The global record's plaintext: the table, the caller's settings and the
+/// secret settings. The buffer is reserved once at its exact size, so the
+/// secret settings are never left behind in a reallocated copy; the caller
+/// wraps it in a `SecretBuf` at once.
+pub(crate) fn encode_global(table: &SessionTable, secret: &[u8]) -> Result<Vec<u8>, StoreError> {
+    if table.entries.len() != MAX_SESSIONS
+        || table.settings.len() > u16::MAX as usize
+        || secret.len() > u16::MAX as usize
+    {
         return Err(StoreError::Parse);
     }
-    if duplicate_fingerprint(table) {
+    if !fingerprints_ok(table) {
         return Err(StoreError::SessionExists);
     }
-    let mut out = Vec::with_capacity(1 + MAX_SESSIONS * TABLE_ENTRY + 2 + table.settings.len());
+    let mut out = Vec::with_capacity(
+        1 + MAX_SESSIONS * TABLE_ENTRY + 2 + table.settings.len() + 2 + secret.len(),
+    );
     out.push(TABLE_VERSION);
     for entry in &table.entries {
         match entry {
@@ -165,10 +174,21 @@ pub(crate) fn encode_table(table: &SessionTable) -> Result<Vec<u8>, StoreError> 
     let len = u16::try_from(table.settings.len()).map_err(|_| StoreError::Parse)?;
     out.extend_from_slice(&len.to_be_bytes());
     out.extend_from_slice(&table.settings);
+    let secret_len = u16::try_from(secret.len()).map_err(|_| StoreError::Parse)?;
+    out.extend_from_slice(&secret_len.to_be_bytes());
+    out.extend_from_slice(secret);
     Ok(out)
 }
 
+/// The table of a global record, the secret settings dropped (and wiped).
 pub(crate) fn decode_table(bytes: &[u8]) -> Result<SessionTable, StoreError> {
+    decode_global(bytes).map(|(table, _secret)| table)
+}
+
+/// The table and the secret settings of a global record. A record that ends
+/// right after the caller's settings was written before the secret settings
+/// existed and holds none.
+pub(crate) fn decode_global(bytes: &[u8]) -> Result<(SessionTable, SecretSettings), StoreError> {
     let need = 1 + MAX_SESSIONS * TABLE_ENTRY + 2;
     if bytes.len() < need || bytes[0] != TABLE_VERSION {
         return Err(StoreError::Parse);
@@ -195,18 +215,28 @@ pub(crate) fn decode_table(bytes: &[u8]) -> Result<SessionTable, StoreError> {
     }
     let len_at = 1 + MAX_SESSIONS * TABLE_ENTRY;
     let settings_len = usize::from(u16::from_be_bytes([bytes[len_at], bytes[len_at + 1]]));
-    let settings = bytes.get(len_at + 2..).ok_or(StoreError::Parse)?;
-    if settings.len() != settings_len {
-        return Err(StoreError::Parse);
-    }
+    let settings_end = len_at + 2 + settings_len;
+    let settings = bytes
+        .get(len_at + 2..settings_end)
+        .ok_or(StoreError::Parse)?;
+    let secret = match bytes.get(settings_end..) {
+        Some([]) => SecretSettings::empty(),
+        Some([high, low, rest @ ..]) => {
+            if rest.len() != usize::from(u16::from_be_bytes([*high, *low])) {
+                return Err(StoreError::Parse);
+            }
+            SecretSettings::new(rest.to_vec())
+        }
+        _ => return Err(StoreError::Parse),
+    };
     let table = SessionTable {
         entries,
         settings: settings.to_vec(),
     };
-    if duplicate_fingerprint(&table) {
+    if !fingerprints_ok(&table) {
         return Err(StoreError::Parse);
     }
-    Ok(table)
+    Ok((table, secret))
 }
 
 fn status_byte(status: SessionStatus) -> u8 {
@@ -218,18 +248,31 @@ fn status_byte(status: SessionStatus) -> u8 {
     }
 }
 
-fn duplicate_fingerprint(table: &SessionTable) -> bool {
+/// A fingerprint is listed at most twice, and twice only while one of the
+/// two rows is Pending: a replacing pairing on R keeps the old session until
+/// the new Pending one is promoted (§6.4 "Re-keying in person"; R7-34: the
+/// replacement takes a free index).
+pub(crate) fn fingerprints_ok(table: &SessionTable) -> bool {
     for i in 0..MAX_SESSIONS {
-        let Some((fingerprint, _)) = &table.entries[i] else {
+        let Some((fingerprint, status)) = &table.entries[i] else {
             continue;
         };
-        for other in table.entries.iter().skip(i + 1).flatten() {
-            if &other.0 == fingerprint {
-                return true;
+        let mut others = table
+            .entries
+            .iter()
+            .skip(i + 1)
+            .flatten()
+            .filter(|(other, _)| other == fingerprint);
+        if let Some((_, other_status)) = others.next() {
+            if others.next().is_some() {
+                return false;
+            }
+            if *status != SessionStatus::Pending && *other_status != SessionStatus::Pending {
+                return false;
             }
         }
     }
-    false
+    true
 }
 
 /// Hot plaintext: version, cold slot, cold generation, cold key, then the

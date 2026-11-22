@@ -23,7 +23,7 @@ use crate::commit::{
     advance, claims_record, destroy_slots, write_initial, LoadedKey, LoadedSession, StepError,
 };
 use crate::keyring::{copy_key, decode_slot};
-use crate::medium::{Medium, MediumError, RecordSlot, SessionTable};
+use crate::medium::{Medium, MediumError, RecordSlot, SecretSettings, SessionTable};
 use crate::record::{self, cold_id, hot_id, GLOBAL_ID};
 use crate::wipe::{is_blank, KeySlots, SecretBuf};
 use crate::{BootReport, SlotAddr, Store, StoreError, KEY_SLOT_LEN, MAX_SESSIONS};
@@ -143,7 +143,7 @@ impl<M: Medium> Store<M> {
             Ok(key) => key,
             Err(error) => return Err(KeptMedium { error, medium }),
         };
-        let plain = match record::encode_table(&SessionTable::empty()) {
+        let plain = match record::encode_global(&SessionTable::empty(), &[]) {
             Ok(plain) => SecretBuf::new(plain),
             Err(error) => return Err(KeptMedium { error, medium }),
         };
@@ -151,6 +151,7 @@ impl<M: Medium> Store<M> {
             Ok(global) => Ok(Self::from_loaded(
                 medium,
                 SessionTable::empty(),
+                SecretSettings::empty(),
                 global,
                 Self::no_sessions(),
                 [None; MAX_SESSIONS],
@@ -215,6 +216,7 @@ impl<M: Medium> Store<M> {
                 Self::from_loaded(
                     medium,
                     booted.table,
+                    booted.secret,
                     booted.global,
                     booted.sessions,
                     booted.down,
@@ -315,6 +317,7 @@ impl<M: Medium> Medium for Watched<M> {
 /// What a boot that did not fail hands to [`Store::from_loaded`].
 struct Booted {
     table: SessionTable,
+    secret: SecretSettings,
     global: LoadedKey,
     sessions: [Option<LoadedSession>; MAX_SESSIONS],
     down: [Option<StoreError>; MAX_SESSIONS],
@@ -339,7 +342,7 @@ fn boot_steps<M: Medium, E: Entropy>(
     if found.highest_generation == u64::MAX {
         return Err(StoreError::Lost);
     }
-    let table = record::decode_table(found.plaintext.as_slice())?;
+    let (table, secret) = record::decode_global(found.plaintext.as_slice())?;
     let from = LoadedKey {
         generation: found.highest_generation,
         record_slot: found.slot,
@@ -417,6 +420,7 @@ fn boot_steps<M: Medium, E: Entropy>(
     lost_sessions.sort_unstable();
     Ok(Booted {
         table,
+        secret,
         global,
         sessions,
         down,

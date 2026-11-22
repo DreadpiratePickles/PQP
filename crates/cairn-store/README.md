@@ -112,6 +112,23 @@ at this boot is deleted the same way; a delete is the only call that destroys
 a lost session's material (R7-20). A replacing pairing removes the old session
 through it.
 
+**A replacing pairing (§6.4 "Re-keying in person", R7-34 default).** The
+new session takes a free index; the old one stays until the new one is Done
+(I) or promoted (R). Two calls serve it, and `create_session` still refuses a
+listed fingerprint:
+
+- `create_pending_beside` (R) creates a Pending session beside the one row
+  that already lists the peer. The global record may then list one
+  fingerprint twice, and only while one of the two rows is Pending; any other
+  repeat does not encode (`SessionExists`, nothing written) and does not
+  decode (`Parse`, S-02). `supersede(keep, drop, status)` promotes: one global
+  commit sets `keep` to `status` and removes `drop`, then destroys `drop`'s
+  hot key slots as a delete does.
+- `create_replacing(s, old, ..)` (I) creates the new session at `s` and
+  removes the row `old` in the same global commit, then destroys `old`'s hot
+  key slots. A power loss leaves the old row or the new one, never both and
+  never neither.
+
 `commit_table` changes the settings and the status of existing rows. It refuses
 (`Parse`, nothing written) a table that adds or removes a row, changes a row's
 fingerprint, or moves a row into or out of `Lost` compared with `table()`
@@ -135,7 +152,16 @@ Global record, version `0x01`:
 version u8
 for each of the 64 sessions: status u8, fingerprint 32
 settings length u16, settings bytes
+secret settings length u16, secret settings bytes
 ```
+
+The secret settings field was added on 2026-11-22 (controller's ruling: the
+device identity of §5 lives in the global record's node-wide settings). A
+record that ends right after the settings bytes holds none; the store always
+writes the field. Secret settings longer than 65535 bytes are rejected. With 64
+rows, no plain settings and the node's identity (1 + 32 + 1 + 6655 bytes) the
+plaintext is 1 + 64 x 33 + 2 + 2 + 6689 = 8806 bytes, above the "about 2.2 KB"
+estimate of §8 and below the hot-record bound of about 12 KB.
 
 Status 0 is an empty row and its fingerprint must be 32 zero bytes. 1 pending,
 2 paired, 3 halted, 4 lost. This store never puts 4 into a row. A row that
@@ -280,6 +306,15 @@ invalid slot, and nothing is destroyed because of it.
 
 ## Secrets in RAM (M1-F7)
 
+**Secret settings.** `Store::secret_settings` lends the secret part of the
+node-wide settings as `SecretSettings`, which zeroizes on drop and is neither
+`Clone`, `Copy` nor `Debug`; `Store::commit_secret_settings` takes a new value
+by move and commits it in one global commit. The plain `SessionTable::settings`
+stays a `Vec<u8>`: the existing tests, which are protected, assign it a
+`Vec<u8>` and clone the table, so the ruling's "the settings field becomes a
+secret type" is met by this second field and not by changing the type of the
+first (parked for the owner; see the session log of 2026-11-22).
+
 Every copy of a wrapping key, a cold key or a record plaintext that the store
 makes lives in a type that zeroizes on drop, from the moment it exists:
 `SecretBytes` (keys), `KeySlots` (the key ring as `Medium::key_slots` returned
@@ -366,6 +401,7 @@ Run alone with `cargo test -p cairn-store --features test-util --locked`.
 | `tests/units_strong.rs` | Stronger versions of the unit tests the review found vacuous. |
 | `tests/fix_m1.rs`, `tests/fix_m1_b.rs`, `tests/ring.rs`, `tests/secret_hygiene.rs` | One or more tests per review finding. The M1-F2, M1-F4, M1-F5 (wipe) and M1-F11 (exhausted generation) tests and one `units_strong.rs` test were rewritten to the rulings R7-19 iii, R7-20, R7-21 and R7-22 iii; each says what it replaces. |
 | `tests/rulings.rs` | Behaviour of the part 1 rulings that the conformance units do not reach. |
+| `tests/identity_and_replace.rs` | Secret settings (not `Clone` or `Debug`, kept by every global commit, a power loss at every mutation of their commit, the size with 64 rows) and the replacing-pairing calls with a power loss at every mutation. Written on 2026-11-22 after the code, in the same change. |
 | `tests/reads.rs` | Read errors in the cases the conformance units do not isolate: a failed listing in boot step 3, and read errors after boot. |
 | `tests/ring_read_boot.rs` | One failed read at every position of a two-session boot: a ring read error, wherever it falls, fails the node with `Medium(Io)` and nothing changes on the medium after it; a record-slot read error takes only that session out of service. The global record's boot commit reports `Medium(Io)`, not `BootCommit`, when it wrote nothing. |
 | `tests/mutated_media.rs` | No panic from boot or format on randomly mutated media (the review's experiment `e7`, carried over). |

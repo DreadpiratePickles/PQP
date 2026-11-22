@@ -124,6 +124,55 @@ impl SessionTable {
     }
 }
 
+/// The secret part of the global record's node-wide settings (§8: the global
+/// record holds the session table and node-wide settings). The node keeps its
+/// device identity here: its X-Wing seed and its certificate (§5; controller's
+/// ruling of 2026-11-22 in `stages/00_design/output/decisions.md`). The store
+/// does not interpret the bytes.
+///
+/// Zeroized on drop; neither `Clone`, `Copy` nor `Debug`. The store holds the
+/// only copy outside the caller's hands: [`crate::Store::secret_settings`]
+/// lends it, and [`crate::Store::commit_secret_settings`] takes a new value
+/// by move. The plain [`SessionTable::settings`] field stays a `Vec<u8>` for
+/// settings that are not secret.
+pub struct SecretSettings(Vec<u8>);
+
+impl SecretSettings {
+    /// No secret settings.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self(Vec::new())
+    }
+
+    /// Takes `bytes` as they are; nothing is copied.
+    #[must_use]
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+
+    /// The bytes, lent.
+    #[must_use]
+    pub fn expose(&self) -> &[u8] {
+        &self.0
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl Drop for SecretSettings {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.0);
+    }
+}
+
 /// What boot did besides returning a store.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct BootReport {

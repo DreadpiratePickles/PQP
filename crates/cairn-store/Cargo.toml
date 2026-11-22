@@ -72,3 +72,7 @@ required-features = ["test-util"]
 [[test]]
 name = "units_strong"
 required-features = ["test-util"]
+
+[[test]]
+name = "identity_and_replace"
+required-features = ["test-util"]
