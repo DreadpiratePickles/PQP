@@ -4,16 +4,17 @@
 //! `SessionState` is what the version-2 codec encodes: `hot` into the hot
 //! record (record id 2s+1), `cold` into the cold record (2s+2). The store adds
 //! the cold key, slot and generation to the hot plaintext itself; the core
-//! never encodes them. `SessionRam` is rebuilt at load and never stored.
+//! never encodes them. `FullSeed` and `SessionView` are here because tests build
+//! and compare them (Stage C B5). The RAM half (`SessionRam`, `RamDelta`) is
+//! in the mutable `session/ram.rs` (Stage C B9).
 
 use alloc::vec::Vec;
 use cairn_primitives::SecretBytes;
 
-use super::Diagnostics;
-use crate::braid::{BraidCold, BraidHot, BraidRam};
+use crate::braid::{BraidCold, BraidHot, BraidState};
 use crate::chain::{RecvChain, SendChain};
-use crate::ratchet::{AbsorbQueue, RatchetCold};
-use crate::resync::{RecvResync, ReplyLimiter, SendResync, SendResyncRam, WindowTags};
+use crate::ratchet::{AbsorbQueue, RatchetCold, RatchetState};
+use crate::resync::{RecvResync, SendResync};
 use crate::skipped::Skipped;
 use crate::{Fingerprint, Role};
 
@@ -85,33 +86,34 @@ pub struct ColdState {
     pub braid: Option<BraidCold>,
 }
 
-/// RAM only, rebuilt by `Session::load` (1.1 "RAM only"). Look-ahead entries
-/// and `BK_(b+2)` live inside each `RecvChain`. Not read by any conformance
-/// test; the F0 oracle author proposes to the Stage C reviewer that this type
-/// and `RamDelta` stay outside the frozen set, so Stage D can add RAM fields.
-#[allow(dead_code)] // skeleton: F0 Stage D builds it
-pub(crate) struct SessionRam {
-    /// R7-26 (iii): a halting commit that failed.
-    pub(crate) halted: bool,
-    /// G1 RAM of the current sending chain (G8 boot due, heard, rules (f), (g)).
-    pub(crate) send_resync: SendResyncRam,
-    /// Window tags of each live receive chain, current first (G12).
-    pub(crate) windows: Vec<WindowTags>,
-    /// R7-24.
-    pub(crate) limiter: ReplyLimiter,
-    /// R7-16 user request, ACK obligations, reassembler and chunker.
-    pub(crate) braid: Option<BraidRam>,
-    /// §13 counts.
-    pub(crate) diagnostics: Diagnostics,
+/// Everything pairing hands to `Session::establish_full` (1.6.4).
+pub struct FullSeed {
+    pub role: Role,
+    pub s0: SecretBytes<32>,
+    pub th: [u8; 32],
+    pub fp_i: Fingerprint,
+    pub fp_r: Fingerprint,
+    pub x0_public: [u8; 32],
+    /// R only.
+    pub x0_secret: Option<SecretBytes<32>>,
+    pub b_init: SecretBytes<32>,
 }
 
-/// RAM-only changes of one call, applied only after its commit succeeded (1.5).
-#[allow(dead_code)] // skeleton: F0 Stage D builds it
-pub(crate) struct RamDelta {
-    pub(crate) halted: bool,
-    pub(crate) send_resync: Option<SendResyncRam>,
-    pub(crate) rebuild_windows: bool,
-    pub(crate) limiter_reset: bool,
-    pub(crate) aead_failures: u32,
-    pub(crate) invalid_plaintexts: u32,
+/// How a conformance test or the node reads a session's state (1.6.4).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SessionView {
+    pub halted: bool,
+    /// Authoritative cap level (R7-37): `send_lease >= A + 240`, from stored state.
+    pub capped: bool,
+    /// Authoritative LIMIT refusal level (R7-33), from stored state: true iff a
+    /// SEND now would be refused for LIMIT, that is, the next message entry is
+    /// at or past block 2^19 - 1 and either the ratchet is Wait, or no entry of
+    /// block 2^19 - 1 remains; false in Turn and in Proposing while entries of
+    /// that block remain, where a SEND is the proposal or repeats it.
+    pub limit: bool,
+    pub ratchet: Option<RatchetState>,
+    pub cs: u32,
+    pub braid: Option<(BraidState, u64)>,
+    /// The absorb queue, not messages.
+    pub queue_len: u8,
 }

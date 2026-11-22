@@ -9,10 +9,10 @@ Owner's hard rule of 2026-11-22 applies: no existing test file, `tests/vectors/`
 - Skeleton of 1.6 in `crates/cairn-core/src/`. Every new body that needs behaviour returns `CoreError::NotImplemented` (no `todo!`, `unimplemented!` or panic). Bodies that return no `Result` are placeholders, each documented in place: `view()` all false, `tags()` empty, `request_healing()` nothing, `BraidState::name()` empty, `is_ek_sender()` false, `BraidParams::for_profile` and `ResyncParams::spec()` zeros, `resync::gate` `Spent`, `is_capped` false, `fresh_block` `None`, `decide` nothing, `sealed`/`message_sealed`/`on_peer_ack` return their input, `chain_replaced` `acked: u32::MAX`, `WindowTags::lookup` filters, `turn_holder` `Role::I`, `codec::hot_bound()` 0, `Transport::classify` `Other`, `payload_len` 0. Fallible placeholders: `resync::on_resync` `Err(M07)`, `transport::check_header` `Err(C01)`, `Transport::push` `Err(C05)`.
 - `braid.rs` moved by `git mv` to `braid/auth.rs`; `Authenticator::updated` written there (clone, then the kept `update`), as 1.6 allows.
 - The legacy move: M2's `Ratchet`, `RatchetEvent`, `RatchetEffect`, `Sent` into `ratchet/legacy.rs`; `ResyncSend`, `ResyncWindow`, `ResyncAccept` and their constants into `resync/legacy.rs`, verbatim.
-- `test-hooks = []` in `crates/cairn-core/Cargo.toml`; `Session::test_halt_now` and `test_push_queued_key` behind it (`NotImplemented`).
+- `test-hooks = []` in `crates/cairn-core/Cargo.toml`; `Session::test_halt_now` and `test_push_queued_key` behind it (`NotImplemented`). After Stage C (B7) the conformance crate's `cairn-core` dependency enables it (controller's decision of 2026-11-22, `decisions.md` last section), so the hook unit compiles and runs.
 - Readers: `conformance/src/record_bounds.rs` (`record_bounds()` from line 687, `braid_last_index()` from line 908, `braid_info_suffixes()` from line 97), one `pub mod` line in `conformance/src/lib.rs`, tests in `conformance/tests/record_bounds_reader.rs` (4 pass). Every number is parsed from the text and cross-checked (the hot terms against the bullet's own sum, the objects against the §10.2 frame tables).
-- 40 units: `conformance/tests/f0.rs` (one-line wrappers) and `conformance/tests/f0/{codec,commit,halt,pins,scan,state,support}.rs`.
-- `rules.tsv`, `checklist.json` (40 units), `oracle_files.txt`.
+- 41 units (the 40 of 4.1 and `f0-next-block-drop-is-consumed`, Stage C B2): `conformance/tests/f0.rs` (one-line wrappers) and `conformance/tests/f0/{codec,commit,halt,pins,scan,state,support}.rs`.
+- `rules.tsv`, `checklist.json` (41 units), `oracle_files.txt`.
 
 ## Deviations from the plan, and why
 
@@ -26,7 +26,11 @@ Owner's hard rule of 2026-11-22 applies: no existing test file, `tests/vectors/`
 8. `f0-read-error-during-commit-is-failed-commit` uses `MemMedium::fail_reads(ReadFault::Record(..))`: the fallible-read API has landed, so the plan's interim `fail_at` is not needed.
 9. `f0-pin-three-steps` ports `e12` to `step`, `epoch_keys` and `x25519` directly (no legacy `Ratchet`), so M4's deletion of `ratchet/legacy.rs` does not break it.
 10. `f0-pin-resync-entry` compares by sealing one RESYNC plaintext under `resync_entry(..)` and under the test's own entry bytes (`Entry` does not expose its bytes).
-11. `f0-halted-session-contributes-no-tags` and `f0-lost-session-contributes-no-tags` check M-03 at another session loaded on the same store (there is no `Node` in F0).
+11. `f0-halted-session-contributes-no-tags` and `f0-lost-session-contributes-no-tags` check M-03 at another session loaded on the same store (there is no `Node` in F0). After Stage C (N5) the halted unit also checks that the halted session itself refuses the frame with `Halted` and no AEAD trial.
+12. `SessionRam` and `RamDelta` are in the mutable `session/ram.rs`, not in the protected `session/state.rs` of 1.6's file table (Stage C B9): no test reads them, and Stage D adds RAM fields.
+13. `FullSeed` and `SessionView` are in the protected `session/state.rs`, re-exported from `session.rs` (Stage C B5): tests build and compare them, and 1.5 freezes `SessionView::{capped, limit}` with their documentation.
+14. `f0-read-error-during-commit-is-failed-commit` also checks that a store already stopped refuses without trying, `Err(Store(_))` with nothing written (Stage C B1; the controller approved extending its 4.1 line).
+15. The unit `f0-next-block-drop-is-consumed` is added (Stage C B2, approved by the controller): a RESYNC plaintext under the block-(b+1) entry (1, 0) is M-05 and consumes the entry exactly as accepting a genuine frame would. It kills Stage E mutation (17).
 
 ## Oracle assumptions (for the reviewer)
 
@@ -40,11 +44,12 @@ None to call sites: every F0 call matches the landed `Store` and `MemMedium` API
 
 ## Parked for the owner
 
-- `conformance/Cargo.toml` (protected): enabling the hook feature. Proposed edit: `[features]` `default = ["test-hooks"]`, `test-hooks = ["cairn-core/test-hooks"]`. Until then `f0-halt-without-frame-committed-first` is compiled out behind `#[cfg(feature = "test-hooks")]`, and a fallback wrapper fails naming the reason. Checked by forcing the cfg (`RUSTFLAGS='--cfg feature="test-hooks"'`, separate target directory): the unit compiles and fails `NotImplemented`.
+- Unparked by the controller (Stage C B7): `conformance/Cargo.toml`'s `cairn-core` dependency now carries `features = ["test-hooks"]`, the dependency-line form of Q-7. The unit's own `#[cfg(feature = "test-hooks")]` and its fallback wrapper were removed, so the unit is always compiled (N10's concern does not arise). The `conformance/src/lib.rs` mod line and the `crates/cairn-core/Cargo.toml` feature line are ratified by the same decision.
+- **B8, blocks the freeze** (waits on the owner's C0 decision): content that depends on C0 and on the later deletion of the legacy files sits in hashed files: `lib.rs` re-exports of the legacy types, `lossless_epoch` and `braid_machine`; `pub(crate) mod legacy;` and `pub use legacy::..` in `resync.rs` and `ratchet.rs`; `lossless_epoch` in `braid/mod.rs` and `braid/auth.rs`. Preferred fix: C0 lands, then deviations 1 to 3 are applied in plan form and the `legacy` module declarations move to a mutable file. Otherwise the controller records exactly these lines as removable after the freeze, with a re-hash.
 - `conformance/src/spec.rs` and `tests/spec_reader.rs` (protected): not edited; see deviation 5.
 - The C0 retirements of 1.9 (not on `main`, and the owner's rule forbids an agent to make them). Until they are approved:
   - `f0-epoch0-send-body-limit` cannot pass: `review_m2.rs::e15_body_length_boundary` and `review_m2_fix.rs::v01_frame_exactly_at_the_profile_limit_is_sent_and_accepted` require the legacy `send` to accept frame − 21.
-  - Every unit whose sessions must write version-2 records through `establish` or `establish_ratcheted` cannot pass without breaking `m2_send_and_state.rs::f10_impossible_hot_records_are_refused`, `f10_impossible_cold_records_are_refused` and `the_fullest_hot_record_is_within_the_bound`, which decode stored records with the version-1 codec and refuse version 2: `f0-hot-prefix-is-m2-layout`, `f0-cold-written-only-on-change`, `f0-load-out-of-service-session-is-refused-alone`, the nine commit units and the seven halt units.
+  - Every unit whose sessions must write version-2 records through `establish` or `establish_ratcheted` cannot pass without breaking `m2_send_and_state.rs::f10_impossible_hot_records_are_refused`, `f10_impossible_cold_records_are_refused` and `the_fullest_hot_record_is_within_the_bound`, which decode stored records with the version-1 codec and refuse version 2: `f0-hot-prefix-is-m2-layout`, `f0-cold-written-only-on-change`, `f0-load-out-of-service-session-is-refused-alone`, the ten commit units (with `f0-next-block-drop-is-consumed`) and the seven halt units.
   - Not blocked by C0: the pure codec units (`f0-hot-v2-*`, `f0-cold-v2-*`, `f0-cross-record-checks`, `f0-v1-record-is-s02`, the two bounds, `f0-decode-state-never-panics`), the `establish_full` units, the pins and the scans.
   - The legacy types' `pub(crate)` and the deletion of `braid_machine.rs` (deviations 1 to 3) also wait on C0.
 - The heap-scan test `f0_staged_path_leaves_no_secret` belongs in the protected `conformance/tests/m2_heap_scan.rs`. Its body, written against that file's helpers (`freed_blocks_holding`, `label`, `seed`, `SeqEntropy`, `SECRET`, `NONE`), to be added by the controller:
@@ -114,9 +119,21 @@ fn f0_staged_path_leaves_no_secret() {
 }
 ```
 
+## Stage C (review of 2026-11-22: FREEZE WITH FIXES)
+
+Applied: B1 (deviation 14), B2 (deviation 15), B3 (`decode_hot` refuses version 1; `decode_hot` and `decode_cold` run on every input of `f0-decode-state-never-panics`), B4 (exactly one `Sealed` per warm send and one for the resend), B5 (deviation 13), B6 (`CoreError::Capped` doc), B7 (above), B9 (deviation 12); non-blocking N2 (`entered` = 2, sending index past its block, proposed-chain flag 2, 65 skipped rows), N3 (the cs cross-check in Turn), N4 (Braid epoch 0 from epoch 2), N5, N6 (any `impl SessionCounters` outside `session/state.rs` is flagged), N7 (UFCS and turbofish forms of the store calls), N8 (`entries_per_block()`), N9 (`encode_state()` and the records compared on refusal), N15 (the deviation count), N17 (`Notice::CapReleased` doc).
+
+Not applied (left as notes):
+- B8: blocks the freeze (Parked, above).
+- N1: patching the "33 receive rows" byte misaligns the record, so mutation (8) is equivalent while the decoder uses `RecvChain::restored`. For the Stage E reviewer: replace mutation (8) or count it equivalent.
+- N11, for the Stage D worker: `f0-halting-commit-failure-is-ram-halt` needs `load` to rebuild the legacy ratchet from `ColdState.ratchet` (M2's `reload` left `ratchet: None`); the legacy-wiring clause allows it.
+- N12, for Stage D and M4: M2's panic paths moved verbatim into `ratchet/legacy.rs` (an `unwrap()`, and `epoch + 1` that can overflow).
+- N13, for the controller: `f0-machines-are-pure` and `f0-halted-never-cleared` pass at Stage B by construction; record them as an exception to the Stage B rule.
+- N16: Stage D waits on C0 and the heap-scan append.
+
 ## Stage B results (2026-11-22)
 
-`cargo test --manifest-path conformance/Cargo.toml --locked --test f0`: 8 passed, 32 failed, wall time under 1 s (the red units stop at their first call). `--list` prints 40 tests, equal to the checklist. `make conformance-list MILESTONE=f0`: pass 8, not-implemented 30, fail 2, missing 0.
+After the Stage C fixes: `cargo test --manifest-path conformance/Cargo.toml --locked --test f0`: 8 passed, 33 failed, wall time under 1 s (the red units stop at their first call). `--list` prints 41 tests, equal to the checklist. `make conformance-list MILESTONE=f0`: pass 8, not-implemented 32, fail 1, missing 0. (Before the fixes: 40 units, pass 8, not-implemented 30, fail 2.)
 
 | Unit | Result | Reason |
 |---|---|---|
@@ -144,9 +161,10 @@ fn f0_staged_path_leaves_no_secret() {
 | f0-legacy-adapters-equivalent | not-implemented | `send_message` (the legacy half runs) |
 | f0-epoch0-send-body-limit | not-implemented | `send_message` |
 | m2-receiver-accepts-data-body-to-frame-limit | not-implemented | `on_frame` |
+| f0-next-block-drop-is-consumed | not-implemented | `encode_state`, then `on_frame` |
 | f0-halt-by-frame-stored-in-consuming-commit | not-implemented | `on_frame` |
 | f0-halt-survives-reboot | not-implemented | `on_frame` |
-| f0-halt-without-frame-committed-first | fail | parked: the conformance crate cannot enable `test-hooks`; first failure line "parked for the owner: needs Session::test_halt_now, feature test-hooks of conformance/Cargo.toml" (with the cfg forced: `NotImplemented`) |
+| f0-halt-without-frame-committed-first | not-implemented | `decode_state` of the records before the hook, then `test_halt_now` (feature enabled after Stage C B7) |
 | f0-halting-commit-failure-is-ram-halt | not-implemented | `on_frame` (reference run) |
 | f0-halted-session-contributes-no-tags | not-implemented | `on_frame` |
 | f0-lost-session-contributes-no-tags | not-implemented | `Session::load` |
@@ -161,4 +179,4 @@ fn f0_staged_path_leaves_no_secret() {
 | f0-machines-are-pure | pass | the skeleton already satisfies it: the machine files hold no store, entropy constructor or clock, no `&mut self` on the state types, and the five machine functions take state by `&` or by value. For the reviewer to confirm (5.1); it guards Stage D |
 | f0-halted-never-cleared | pass | the skeleton writes `halted: false` in no session state (the `view()` placeholder builds a `SessionView`, which the scan does not count), and `SessionCounters` derives no `Default`. For the reviewer to confirm; it guards Stage D |
 
-Existing tests: `cargo test --workspace` passes (also clippy with `--features test-hooks`). Every other conformance target passes: `m1` 23, `m1_rulings` 30, `m1_rulings_reads` 4, `m2` 12, `m2_constants` 10, `m2_heap_scan` 1, `spec_reader` 17, `record_bounds_reader` 4.
+Existing tests: `cargo test --workspace` passes (also clippy with `--features test-hooks`). Every other conformance target passes, with `test-hooks` enabled: `m1` 23, `m1_rulings` 30, `m1_rulings_reads` 4, `m2` 12, `m2_constants` 10, `m2_heap_scan` 1, `spec_reader` 17, `record_bounds_reader` 4.

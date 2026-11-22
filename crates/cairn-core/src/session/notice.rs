@@ -50,7 +50,9 @@ pub enum Notice {
     /// R7-37 hint: the session may now accept messages; read `SessionView.capped`.
     /// Carried iff the session was capped before the call and is not capped
     /// after the call's last successful commit; never by a failed call, a
-    /// halting call or a reopened kept RESYNC.
+    /// halting call or a reopened kept RESYNC. Only the receipt commit of an
+    /// accepted fresh RESYNC that raises A, or of a frame that replaces the
+    /// sending chain, produces it (1.5 item 2).
     CapReleased,
     /// R7-37 hint: `Session::load`, iff `send_lease >= A + 240` for the current
     /// sending chain (stored state, G2); never for a halted or lost session.

@@ -211,6 +211,27 @@ pub fn f0_hot_v2_strict() {
     patch(rsk + m, 2, "m = 2");
     patch(rsk + flags, 2, "F.flags = 2");
     patch(rsk + send_resync_at::F_FLAG, 2, "F present flag 2");
+    assert_eq!(hot[at::SEND_ENTERED], 1, "layout: entered");
+    patch(at::SEND_ENTERED, 2, "entered = 2");
+    assert_eq!(hot[at::SEND_INDEX], 0, "layout: sending index");
+    patch(
+        at::SEND_INDEX,
+        u8::try_from(entries_per_block()).unwrap(),
+        "sending index past its block",
+    );
+    let proposed_flag = rsk + a_big + 4;
+    assert_eq!(hot[proposed_flag], 1, "layout: proposed-chain present flag");
+    patch(proposed_flag, 2, "proposed-chain present flag 2");
+    {
+        let row = record_bounds().skipped_row;
+        let count_at = hot.len() - 1 - 64 * row;
+        assert_eq!(hot[count_at], 64, "layout: skipped count");
+        let mut h = hot.clone();
+        h[count_at] = 65;
+        let last = h[h.len() - row..].to_vec();
+        h.extend_from_slice(&last);
+        assert_s02(&h, &cold, "65 skipped rows");
+    }
     // The counters row is the 12 bytes before the skipped section (1.1).
     let b = record_bounds();
     let counters = hot.len() - (1 + b.skipped_rows * b.skipped_row) - 12;
@@ -321,6 +342,23 @@ pub fn f0_cold_v2_strict() {
     );
     patch_cold(&|c| c[present] = 2, "Braid present flag 2");
     patch_cold(&|c| c[epoch_at..epoch_at + 8].fill(0), "Braid epoch 0");
+    {
+        // Epoch 2 to 0 keeps the parity, so only the epoch >= 1 rule refuses it.
+        let r_shape = Shape {
+            role: Role::R,
+            ..shape
+        };
+        let (rh, rc) = enc(&state::state(&r_shape));
+        let at2 = find_once(&rc, &marker("queued 2"), "second queued key") + 33 + 2;
+        assert_eq!(
+            u64::from_be_bytes(rc[at2..at2 + 8].try_into().unwrap()),
+            2,
+            "layout: R's Braid epoch"
+        );
+        let mut c = rc.clone();
+        c[at2..at2 + 8].fill(0);
+        assert_s02(&rh, &c, "Braid epoch 0 (from 2)");
+    }
     // A Braid state byte whose slot set differs from the slots present.
     let mut braid_codes = Vec::new();
     for braid in ALL_BRAID {
@@ -356,9 +394,14 @@ pub fn f0_cross_record_checks() {
     let base = Shape::fullest();
     let cases: Vec<(&str, Vec<u8>, Vec<u8>)> = vec![
         {
-            // Hot sending epoch cs + 1 against cold cs.
-            let mut s = state::state(&base);
-            let cs = base.cs();
+            // Hot sending epoch cs + 1 against cold cs, in Turn (no proposed
+            // chain whose epoch could hide the check).
+            let turn = Shape {
+                ratchet: RatchetState::Turn,
+                ..base
+            };
+            let mut s = state::state(&turn);
+            let cs = turn.cs();
             s.hot.send = SendChain::restored(
                 cs + 1,
                 state::SEND_BLOCK,
@@ -448,6 +491,10 @@ pub fn f0_v1_record_is_s02() {
         Err(e) => assert_eq!(e, S02, "a version-1 hot record is S-02 (1.3)"),
         Ok(_) => panic!("a version-1 hot record decoded; version 2 refuses it (1.3)"),
     }
+    match cairn_core::codec::decode_hot(&v1) {
+        Err(e) => assert_eq!(e, S02, "decode_hot refuses version 1 (1.3)"),
+        Ok(_) => panic!("decode_hot accepted a version-1 record"),
+    }
 }
 
 /// Offsets of the M2 version-1 sending chain (`crates/cairn-core/tests/m2_support/mod.rs`,
@@ -504,12 +551,13 @@ fn fullest_hot_len() -> (usize, usize, usize) {
     let key = 32; // BK, RSK, chain keys: 32 bytes (1.1)
     let send_fixed = 4 + 4 + 1 + 1 + 4 + key + 1; // epoch, block, index, entered, lease, BK, count
     let resync = key + 4 + 1 + state::resync_frame_len() + 4 + 4 + 1 + 1 + 4;
-    let send = send_fixed + 32 * e + resync;
+    let n = entries_per_block();
+    let send = send_fixed + n * e + resync;
     let proposed = 1 + 4 + key + key;
     let recv_fixed = 4 + 4 + key + 1;
     let recv_resync = key + 4 + 4;
-    let recv = recv_fixed + 32 * (1 + e) + recv_resync;
-    let other = 1 + recv_fixed + 32 * (1 + e) + recv_resync;
+    let recv = recv_fixed + n * (1 + e) + recv_resync;
+    let other = 1 + recv_fixed + n * (1 + e) + recv_resync;
     let counters = 1 + 2 + 2 + 2 + 2 + 2 + 1;
     let b = record_bounds();
     let skipped = 1 + b.skipped_rows * b.skipped_row;
@@ -935,6 +983,8 @@ pub fn f0_decode_state_never_panics() {
     };
     let check = |h: &[u8], c: &[u8], what: &str| {
         let outcome = std::panic::catch_unwind(|| {
+            let _ = cairn_core::codec::decode_hot(h);
+            let _ = cairn_core::codec::decode_cold(c);
             decode_state(h, c).map(|st| must(encode_state(&st), "re-encode"))
         });
         match outcome {

@@ -10,7 +10,7 @@ use cairn_store::{Medium, Store};
 use zeroize::Zeroizing;
 
 use super::notice::Released;
-use super::state::RamDelta;
+use super::ram::RamDelta;
 use super::Session;
 use crate::audit::AuditEvent;
 use crate::error::{CoreError, FailureId, HaltCause};

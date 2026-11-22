@@ -282,6 +282,16 @@
     },
     {
       "deps": [],
+      "id": "f0-next-block-drop-is-consumed",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 4 conventions \"Consumed\" (B5); \u00a77.5; \u00a713 M-05; Stage C B2",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_next_block_drop_is_consumed"
+    },
+    {
+      "deps": [],
       "id": "f0-halt-by-frame-stored-in-consuming-commit",
       "iterations": 0,
       "kept_commit": null,

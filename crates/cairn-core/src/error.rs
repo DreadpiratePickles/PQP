@@ -175,6 +175,10 @@ pub enum CoreError {
     UnknownPeer,
     Halted,
     Pending,
+    /// R7-37, M-10 at the cap: returned by `send_message` only after the status checks
+    /// (`Halted`, `Pending`) and the body checks (`BodyEmpty`, `BodyTooLong`), with no
+    /// change to the store or to any RAM field. Shown "waiting for peer"; the level is
+    /// `SessionView.capped`. No message is held anywhere in the core.
     Capped,
     /// The halting event's own result (D-14); every later call gets `Halted`.
     HaltedBy(HaltCause),

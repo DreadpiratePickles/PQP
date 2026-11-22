@@ -17,7 +17,6 @@ use cairn_store::{Medium, SessionStatus, Store};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::audit::{Audit, AuditEvent};
-use crate::braid::BraidState;
 use crate::chain::{counter_at, RecvChain, SendChain, MAX_BLOCK};
 use crate::codec::{self, decode_hot};
 use crate::error::{CoreError, FailureId};
@@ -39,13 +38,15 @@ use crate::{Dir, Fingerprint, Role};
 mod commit;
 mod compose;
 mod notice;
+mod ram;
 mod receive;
 mod send;
 mod state;
 
 pub use notice::{Body, Notice, Released, ShowError};
 pub use state::{
-    ChainRole, ColdState, HotState, OtherRecvChain, ProposedChain, SessionCounters, SessionState,
+    ChainRole, ColdState, FullSeed, HotState, OtherRecvChain, ProposedChain, SessionCounters,
+    SessionState, SessionView,
 };
 
 pub struct SessionSeed {
@@ -591,38 +592,6 @@ impl Session {
                 other => CoreError::Store(other),
             })
     }
-}
-
-/// Everything pairing hands to `Session::establish_full` (1.6.4).
-pub struct FullSeed {
-    pub role: Role,
-    pub s0: SecretBytes<32>,
-    pub th: [u8; 32],
-    pub fp_i: Fingerprint,
-    pub fp_r: Fingerprint,
-    pub x0_public: [u8; 32],
-    /// R only.
-    pub x0_secret: Option<SecretBytes<32>>,
-    pub b_init: SecretBytes<32>,
-}
-
-/// How a conformance test or the node reads a session's state (1.6.4).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct SessionView {
-    pub halted: bool,
-    /// Authoritative cap level (R7-37): `send_lease >= A + 240`, from stored state.
-    pub capped: bool,
-    /// Authoritative LIMIT refusal level (R7-33), from stored state: true iff a
-    /// SEND now would be refused for LIMIT, that is, the next message entry is
-    /// at or past block 2^19 - 1 and either the ratchet is Wait, or no entry of
-    /// block 2^19 - 1 remains; false in Turn and in Proposing while entries of
-    /// that block remain, where a SEND is the proposal or repeats it.
-    pub limit: bool,
-    pub ratchet: Option<RatchetState>,
-    pub cs: u32,
-    pub braid: Option<(BraidState, u64)>,
-    /// The absorb queue, not messages.
-    pub queue_len: u8,
 }
 
 /// The new public API of 1.6.4. Skeleton: F0 Stage D fills `establish_full`,

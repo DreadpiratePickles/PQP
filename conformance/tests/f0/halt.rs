@@ -47,6 +47,7 @@ fn halted_r() -> Pair {
 fn assert_all_refused(s: &mut Session, store: &mut St, what: &str) {
     let mutations = store.medium().mutations();
     let stored = records(store, 0);
+    let state = encoded(s);
     let frame = data_under(&spec_entry("i2r", 0, 1), b"after");
     let results: Vec<(&str, Result<(), CoreError>)> = vec![
         ("send_message", send_msg(s, store, b"x").map(drop)),
@@ -84,6 +85,7 @@ fn assert_all_refused(s: &mut Session, store: &mut St, what: &str) {
         "{what}: nothing written"
     );
     assert_eq!(records(store, 0), stored, "{what}: store unchanged");
+    assert_eq!(encoded(s), state, "{what}: encode_state() unchanged");
 }
 
 /// Unit `f0-halt-by-frame-stored-in-consuming-commit`.
@@ -122,9 +124,8 @@ pub fn f0_halt_survives_reboot() {
     assert_all_refused(&mut s, &mut store, "after the reboot");
 }
 
-/// Unit `f0-halt-without-frame-committed-first` (needs the `test-hooks`
-/// feature, which the conformance crate cannot enable yet; parked).
-#[cfg(feature = "test-hooks")]
+/// Unit `f0-halt-without-frame-committed-first` (`Session::test_halt_now`,
+/// feature `test-hooks`, enabled for this crate only).
 pub fn f0_halt_without_frame_committed_first() {
     use cairn_core::RuledFailure;
     let mut p = legacy_pair(MESHTASTIC);
@@ -265,6 +266,21 @@ pub fn f0_halted_session_contributes_no_tags() {
         "a halted session contributes no tags"
     );
     let frame = data_under(&spec_entry("i2r", 0, 1), b"to the halted session");
+    let mut audit = Events::default();
+    let at_halted =
+        p.r.on_frame::<_, Seq>(&mut p.sr, &frame, 0, &mut audit, None);
+    assert_eq!(
+        at_halted.map(drop),
+        Err(CoreError::Halted),
+        "the halted R refuses"
+    );
+    assert!(
+        !audit
+            .take()
+            .iter()
+            .any(|e| matches!(e, AuditEvent::AeadTrial)),
+        "the halted R tries no AEAD"
+    );
     assert_m03_without_trial(&mut other, &mut p.sr, &frame, "halted");
 }
 

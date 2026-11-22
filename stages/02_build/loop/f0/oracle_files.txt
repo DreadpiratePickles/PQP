@@ -19,3 +19,4 @@ crates/cairn-core/src/braid/mod.rs
 crates/cairn-core/src/braid/auth.rs
 crates/cairn-core/src/session/state.rs
 crates/cairn-core/src/session/notice.rs
+conformance/Cargo.toml

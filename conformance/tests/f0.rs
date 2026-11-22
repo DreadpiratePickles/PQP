@@ -1,17 +1,12 @@
 #![forbid(unsafe_code)]
-// The `test-hooks` feature is not declared by this crate yet (enabling it in
-// `conformance/Cargo.toml` is parked for the owner).
-#![allow(unexpected_cfgs)]
 //! The F0 units (foundation) of the Phase 1 rebuild plan of 2026-11-21,
-//! Section 4.1: 40 units in five groups. Each test is a one-line wrapper so
-//! `--exact <name>` selects it (`conformance/README.md`); the bodies are in
-//! `f0/*.rs`. Not in `make verify`: the units are red until F0 Stage D.
+//! Section 4.1, plus `f0-next-block-drop-is-consumed` (Stage C B2): 41 units
+//! in five groups. Each test is a one-line wrapper so `--exact <name>`
+//! selects it (`conformance/README.md`); the bodies are in `f0/*.rs`. Not in `make verify`: the units are red until F0 Stage D.
 //!
-//! Parked for the owner (see `stages/02_build/loop/f0/progress.md`):
-//! - `f0_halt_without_frame_committed_first` needs `Session::test_halt_now`
-//!   (feature `test-hooks`); without the feature its wrapper fails, naming why.
-//! - `f0_staged_path_leaves_no_secret` belongs in the protected
-//!   `tests/m2_heap_scan.rs`; its body is in progress.md.
+//! Parked for the owner (see `stages/02_build/loop/f0/progress.md`): the
+//! heap-scan test `f0_staged_path_leaves_no_secret` belongs in the protected
+//! `tests/m2_heap_scan.rs`; its body is in progress.md.
 
 #[path = "f0/codec.rs"]
 mod codec;
@@ -149,6 +144,11 @@ fn m2_receiver_accepts_data_body_to_frame_limit() {
 }
 
 #[test]
+fn f0_next_block_drop_is_consumed() {
+    commit::f0_next_block_drop_is_consumed()
+}
+
+#[test]
 fn f0_halt_by_frame_stored_in_consuming_commit() {
     halt::f0_halt_by_frame_stored_in_consuming_commit()
 }
@@ -158,16 +158,9 @@ fn f0_halt_survives_reboot() {
     halt::f0_halt_survives_reboot()
 }
 
-#[cfg(feature = "test-hooks")]
 #[test]
 fn f0_halt_without_frame_committed_first() {
     halt::f0_halt_without_frame_committed_first()
-}
-
-#[cfg(not(feature = "test-hooks"))]
-#[test]
-fn f0_halt_without_frame_committed_first() {
-    panic!("parked for the owner: needs Session::test_halt_now, feature test-hooks of conformance/Cargo.toml")
 }
 
 #[test]

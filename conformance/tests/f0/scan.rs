@@ -190,7 +190,17 @@ pub fn f0_store_touched_only_in_commit_and_node() {
             for call in calls {
                 // `.commit_session::<E>(` is the same call as `.commit_session(`.
                 let turbofish = call.strip_suffix('(').map(|c| format!("{c}::<"));
-                if squeezed.contains(call) || turbofish.is_some_and(|t| squeezed.contains(&t)) {
+                // The same call in UFCS form: `Store::commit_session(`, `Store::<M>::load_session(`.
+                let ufcs = call.strip_prefix('.').map(|c| format!("::{c}"));
+                let ufcs_turbofish = ufcs
+                    .as_deref()
+                    .and_then(|c| c.strip_suffix('('))
+                    .map(|c| format!("{c}::<"));
+                let hit = [Some(call.to_string()), turbofish, ufcs, ufcs_turbofish]
+                    .into_iter()
+                    .flatten()
+                    .any(|form| squeezed.contains(&form));
+                if hit {
                     found.push(format!("{path}: {call}"));
                 }
             }
@@ -379,6 +389,13 @@ pub fn f0_halted_never_cleared() {
     let mut found = Vec::new();
     for (path, code) in sources() {
         let squeezed: String = code.split_whitespace().collect();
+        // `Self { halted: false, .. }` in an impl of SessionCounters elsewhere
+        // would escape the literal check below (Stage C N6).
+        if path != "session/state.rs" && !impl_blocks(&code, "SessionCounters").is_empty() {
+            found.push(format!(
+                "{path}: an impl of SessionCounters outside session/state.rs"
+            ));
+        }
         let mut search = 0;
         while let Some(rel) = code[search..].find("halted") {
             let at = search + rel;

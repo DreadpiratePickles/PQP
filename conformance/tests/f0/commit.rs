@@ -296,6 +296,14 @@ pub fn f0_read_error_during_commit_is_failed_commit() {
     assert_err(&result, M08, "send with an unreadable hot record");
     assert!(p.si.poisoned().is_some(), "the store is stopped");
     assert_eq!(encoded(&i), before, "RAM unchanged");
+    // 1.4a: a store already stopped refuses without trying; not a failed commit.
+    let writes = p.si.medium().mutations();
+    match send_msg(&mut i, &mut p.si, BODY) {
+        Err(CoreError::Store(_)) => {}
+        other => panic!("send on a stopped store: {other:?}, expected Err(Store(_))"),
+    }
+    assert_eq!(p.si.medium().mutations(), writes, "nothing written");
+    assert_eq!(encoded(&i), before, "RAM unchanged");
     drop(i);
     let mut store = reboot(p.si, &mut p.rng);
     let (loaded, _) = must(load(&mut store, 0, MESHTASTIC), "the session is not lost");
@@ -340,6 +348,20 @@ pub fn f0_audit_events_only_after_commit() {
             must(send_with(&mut p, false, BODY, &mut audit), &run.what);
         }
         sealed.extend(audit.take().iter().filter_map(entry_digest));
+        // `failed_receive` seals BODY before it takes `warm_events`.
+        let warm_sealed = run.warm_events.iter().filter_map(entry_digest).count();
+        let expected_warm = 2 * WARM as usize + usize::from(!at_i);
+        assert_eq!(
+            warm_sealed, expected_warm,
+            "{}: one Sealed per warm send",
+            run.what
+        );
+        assert_eq!(
+            sealed.len(),
+            expected_warm + 1,
+            "{}: the resend has exactly one Sealed",
+            run.what
+        );
         let unique: HashSet<[u8; 32]> = sealed.iter().copied().collect();
         assert_eq!(
             unique.len(),
@@ -563,14 +585,14 @@ pub fn f0_epoch0_send_body_limit() {
         let what = profile.name;
         // New API.
         let mut p = legacy_pair(profile);
-        let before = (encoded(&p.i), p.si.medium().mutations());
+        let before = (encoded(&p.i), p.si.medium().mutations(), records(&p.si, 0));
         let long = vec![0x42; limit + 1];
         match send_msg(&mut p.i, &mut p.si, &long) {
             Err(e) => assert_eq!(e, CoreError::BodyTooLong, "{what}: limit + 1"),
             Ok(_) => panic!("{what}: send_message accepted limit + 1 = {}", limit + 1),
         }
         assert_eq!(
-            (encoded(&p.i), p.si.medium().mutations()),
+            (encoded(&p.i), p.si.medium().mutations(), records(&p.si, 0)),
             before,
             "{what}: store unchanged"
         );
@@ -614,4 +636,43 @@ pub fn m2_receiver_accepts_data_body_to_frame_limit() {
         let got = must(on_frame(&mut p.r, &mut p.sr, &frame), profile.name);
         assert_eq!(delivered(&got), Some(body), "{}: delivered", profile.name);
     }
+}
+
+/// Unit `f0-next-block-drop-is-consumed` (plan 4 conventions "Consumed", B5;
+/// §13 M-05; Stage C B2). A RESYNC plaintext sealed under the message entry
+/// (1, 0) of block b + 1 is dropped as M-05, and the drop consumes the entry
+/// exactly as accepting a genuine frame under it would: the receiver advances.
+pub fn f0_next_block_drop_is_consumed() {
+    let entry = spec_entry("i2r", 1, 0);
+    let forged = cairn_core::seal_frame(
+        cairn_core::Entry::from_bytes(&entry, false),
+        &cairn_core::Plain::Resync(cairn_core::ResyncFields {
+            epoch: 0,
+            block: 1,
+            ack_epoch: 0,
+            ack_block: 0,
+            capped: false,
+        }),
+    )
+    .unwrap();
+    let mut dropped = legacy_pair(MESHTASTIC);
+    let before = encoded(&dropped.r);
+    assert_err(
+        &on_frame(&mut dropped.r, &mut dropped.sr, &forged),
+        CoreError::Reject(FailureId::M05),
+        "M-05 under (1, 0)",
+    );
+    let mut taken = legacy_pair(MESHTASTIC);
+    let got = must(
+        on_frame(&mut taken.r, &mut taken.sr, &data_under(&entry, b"x")),
+        "genuine (1, 0)",
+    );
+    assert_eq!(delivered(&got).as_deref(), Some(&b"x"[..]));
+    assert_ne!(encoded(&dropped.r), before, "the drop consumed the entry");
+    assert_eq!(
+        encoded(&dropped.r),
+        encoded(&taken.r),
+        "consumed = the advance of §7.5"
+    );
+    assert_eq!(records(&dropped.sr, 0), encoded(&dropped.r), "committed");
 }
