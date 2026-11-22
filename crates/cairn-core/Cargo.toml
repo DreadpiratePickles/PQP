@@ -14,6 +14,10 @@ cairn-primitives = { path = "../cairn-primitives", version = "=0.0.0" }
 cairn-store = { path = "../cairn-store", version = "=0.0.0" }
 zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 
+[dev-dependencies]
+# Test-only phone that signs certificates (signing keys never enter this crate).
+cairn-sim = { path = "../cairn-sim", version = "=0.0.0" }
+
 [features]
 # The audit hook Task 17's harness counts. The types are always built so a
 # conformance test can count tag lookups without a second code path.
