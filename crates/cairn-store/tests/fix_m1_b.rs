@@ -376,14 +376,17 @@ fn f11_a_failed_global_boot_commit_fails_the_boot() {
 /// once, the store is not poisoned, and the session does not exist after a
 /// reboot either.
 #[test]
-fn f13_a_refused_create_leaves_nothing_and_does_not_poison() {
+fn f13_a_refused_create_leaves_nothing_and_poisons() {
     let mut rng = entropy(8);
     let mut store = Store::format_keeping(MemMedium::new(2, 1), &mut rng).unwrap();
     assert_eq!(
         store.create_session(0, fp(1), SessionStatus::Pending, b"h", b"c", &mut rng),
         Err(StoreError::Medium(MediumError::NoErasedLocation))
     );
-    assert_eq!(store.poisoned(), None);
+    assert_eq!(
+        store.poisoned(),
+        Some(StoreError::Medium(MediumError::NoErasedLocation))
+    );
     assert!(store.table().entries[0].is_none());
     assert_eq!(store.medium().record_ids().expect("record ids"), vec![0]);
     assert!(valid_slots(store.medium(), 1).is_empty());

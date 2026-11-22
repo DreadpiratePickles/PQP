@@ -411,11 +411,11 @@ fn create_cleans_up_when_the_global_commit_cannot_allocate() {
         .expect("ring")
         .iter()
         .all(|(_, bytes)| { decode_slot(bytes).is_none_or(|slot| slot.record_id == 0) }));
-    // The store is still usable: the failed create did not poison it.
+    // R7-40: the failed create poisons the store; a later commit is refused.
     let mut table = SessionTable::empty();
     table.settings = b"ok".to_vec();
-    store.commit_table(&table, &mut rng).unwrap();
-    assert_eq!(store.table().settings, b"ok");
+    assert_eq!(store.commit_table(&table, &mut rng), Err(error));
+    assert!(store.table().settings.is_empty());
 }
 
 #[test]
