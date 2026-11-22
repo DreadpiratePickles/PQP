@@ -2,20 +2,31 @@
 //!
 //! Boot loads the highest generation that opens, commits it as one past the
 //! highest valid key (so a generation is never sealed twice), and only then
-//! destroys older and invalid key slots. Sessions that do not open are marked
-//! lost. Record ids the global record does not list are destroyed.
+//! destroys older and invalid key slots. A session that does not load is lost
+//! for this boot only: nothing of it is written or destroyed, and the next
+//! boot determines it again (R7-20). Record ids the global record does not
+//! list are destroyed.
+//!
+//! A medium read error is not a lost record and not an invalid or erased slot
+//! (R7-22 ii). In the key ring or the global record it stops the boot, at
+//! whatever point of the boot the read was made (a session's scan, boot
+//! commit or clean-up included), and nothing is written after it; in one
+//! session's record slots it takes that session out of service. A boot that
+//! saw a read error destroys nothing in boot step 3, and `format` wipes
+//! nothing unless every read succeeded (R7-21).
 
 use alloc::vec::Vec;
 use cairn_primitives::{CheckedEntropy, Entropy, SecretBytes};
-use zeroize::Zeroize;
+use core::cell::Cell;
 
 use crate::commit::{
-    advance, destroy_record_keys, write_initial, LoadedKey, LoadedSession, StepError,
+    advance, claims_record, destroy_slots, write_initial, LoadedKey, LoadedSession, StepError,
 };
 use crate::keyring::{copy_key, decode_slot};
-use crate::medium::{Medium, MediumError, RecordSlot, SessionStatus, SessionTable};
+use crate::medium::{Medium, MediumError, RecordSlot, SessionTable};
 use crate::record::{self, cold_id, hot_id, GLOBAL_ID};
-use crate::{BootReport, SlotAddr, Store, StoreError, MAX_SESSIONS};
+use crate::wipe::{is_blank, KeySlots, SecretBuf};
+use crate::{BootReport, SlotAddr, Store, StoreError, KEY_SLOT_LEN, MAX_SESSIONS};
 
 /// A failed [`Store::format`] or [`Store::boot`] that still holds the medium.
 ///
@@ -37,25 +48,50 @@ impl<M> core::fmt::Debug for KeptMedium<M> {
 struct Found {
     /// Record slot the opened plaintext was read from.
     slot: RecordSlot,
-    plaintext: Vec<u8>,
+    plaintext: SecretBuf,
     highest_generation: u64,
-    highest_addr: SlotAddr,
     highest_key: SecretBytes<32>,
+    /// Slot of the generation that opened, when that is not the highest one.
+    loaded_elsewhere: Option<SlotAddr>,
 }
 
 enum Scan {
+    /// No valid key slot, or no generation opens under its own slot (S-01).
     Missing,
-    /// Two valid keys of one generation differ, or both record slots open to
-    /// different plaintexts. Treated as not loadable.
+    /// Two valid key slots of one generation hold different keys (R7-19 iii),
+    /// or both record slots of one generation open to different plaintexts.
+    /// The record is lost (S-01).
     Conflict,
+    /// A record slot opens under a valid key of the record and carries a
+    /// `version` byte this build does not know (R7-20): unavailable.
+    OtherVersion,
+    /// The key ring or a record slot of the record could not be read
+    /// (R7-22 ii): not lost, unavailable, nothing destroyed. Which of the two
+    /// failed is known from [`Watched`] during boot: a ring read stops the
+    /// whole node.
+    Unreadable,
     Open(Found),
 }
 
 impl<M: Medium> Store<M> {
     /// First boot: an empty global record at generation 0.
     ///
+    /// Only a medium that holds no session can be formatted (R7-21): the
+    /// global record has no loadable generation and every record slot of every
+    /// hot and cold record id reads as erased or destroyed. That is a blank
+    /// medium, or a first format that a power loss interrupted. Then every key
+    /// slot and every record slot is destroyed and a new global record is
+    /// written. On any other medium nothing is changed.
+    ///
     /// # Errors
-    /// [`StoreError::Parse`] if the medium already holds a key or a record;
+    /// [`StoreError::Parse`] if the medium boots (its global record loads);
+    /// [`StoreError::Unavailable`] if the global record does not load and the
+    /// medium is not an interrupted first format (session record slots are
+    /// programmed, or the global record is of a later `version`): nothing is
+    /// destroyed, and the node tries again at the next boot;
+    /// [`StoreError::Medium`] with [`MediumError::Io`] if any read of the
+    /// check failed: R7-21 needs every read to succeed, so nothing is
+    /// destroyed;
     /// [`StoreError::Entropy`] if the wrapping key cannot be drawn;
     /// a medium error. The medium is dropped; see [`Store::format_keeping`].
     pub fn format<E: Entropy>(medium: M, rng: &mut CheckedEntropy<E>) -> Result<Self, StoreError> {
@@ -73,18 +109,42 @@ impl<M: Medium> Store<M> {
         mut medium: M,
         rng: &mut CheckedEntropy<E>,
     ) -> Result<Self, KeptMedium<M>> {
-        if !medium.key_slots().is_empty() || !medium.record_ids().is_empty() {
-            return Err(KeptMedium {
-                error: StoreError::Parse,
-                medium,
-            });
+        // A medium that boots is never formatted, and neither is one that
+        // holds a session record or a global record of a later build: an
+        // unloadable global record does not show that the sessions are gone
+        // (R7-21). What is left is a blank medium or an interrupted first
+        // format, which is wiped: every key slot, then every record slot. An
+        // erased medium needs no wipe and no mutation.
+        match format_state(&medium) {
+            FormatState::Boots => {
+                return Err(KeptMedium {
+                    error: StoreError::Parse,
+                    medium,
+                })
+            }
+            FormatState::Keep => {
+                return Err(KeptMedium {
+                    error: StoreError::Unavailable,
+                    medium,
+                })
+            }
+            FormatState::Unreadable => {
+                return Err(KeptMedium {
+                    error: StoreError::Medium(MediumError::Io),
+                    medium,
+                })
+            }
+            FormatState::Blank => {}
+        }
+        if let Err(error) = wipe(&mut medium) {
+            return Err(KeptMedium { error, medium });
         }
         let key = match crate::keyring::draw32(rng) {
             Ok(key) => key,
             Err(error) => return Err(KeptMedium { error, medium }),
         };
         let plain = match record::encode_table(&SessionTable::empty()) {
-            Ok(plain) => plain,
+            Ok(plain) => SecretBuf::new(plain),
             Err(error) => return Err(KeptMedium { error, medium }),
         };
         match write_initial(&mut medium, GLOBAL_ID, key, plain) {
@@ -93,6 +153,8 @@ impl<M: Medium> Store<M> {
                 SessionTable::empty(),
                 global,
                 Self::no_sessions(),
+                [None; MAX_SESSIONS],
+                [false; MAX_SESSIONS],
             )),
             Err(step) => Err(KeptMedium {
                 error: step.error,
@@ -102,11 +164,19 @@ impl<M: Medium> Store<M> {
     }
 
     /// Boot steps 1 to 3. Nothing is released to the caller until every listed
-    /// record has either been committed or marked lost.
+    /// record has either been committed or found lost or unavailable. A lost
+    /// or unavailable session's row, keys and records are left as they are.
     ///
     /// # Errors
-    /// [`StoreError::Lost`] (S-01) or [`StoreError::Parse`] (S-02) when the
-    /// global record itself cannot be used;
+    /// [`StoreError::Lost`] (S-01, R7-19 iii, R7-22 iii) or
+    /// [`StoreError::Parse`] (S-02) when the global record itself cannot be
+    /// used, and [`StoreError::Unavailable`] when it is of a later `version`
+    /// (R7-20); nothing is written in these cases;
+    /// [`StoreError::Medium`] with [`MediumError::Io`] when the key ring or
+    /// the global record cannot be read (R7-22 ii), wherever in the boot the
+    /// read is made, or when the global record's boot commit finds the key it
+    /// loaded gone from the ring: nothing is written or destroyed after the
+    /// failed read, boot step 3 included;
     /// [`StoreError::Medium`] with [`MediumError::PowerLoss`] when power fails;
     /// [`StoreError::BootCommit`] (S-04) when the boot commit fails for another
     /// medium reason. The medium is dropped; see [`Store::boot_keeping`].
@@ -125,124 +195,331 @@ impl<M: Medium> Store<M> {
     /// # Errors
     /// Same as [`Store::boot`].
     pub fn boot_keeping<E: Entropy>(
-        mut medium: M,
+        medium: M,
         rng: &mut CheckedEntropy<E>,
     ) -> Result<(Self, BootReport), KeptMedium<M>> {
-        let found = match scan(&medium, GLOBAL_ID) {
-            Scan::Open(found) => found,
-            Scan::Missing | Scan::Conflict => {
-                return Err(KeptMedium {
-                    error: StoreError::Lost,
-                    medium,
-                });
-            }
-        };
-        let mut table = match record::decode_table(&found.plaintext) {
-            Ok(table) => table,
-            Err(error) => {
-                let mut plain = found.plaintext;
-                plain.zeroize();
-                return Err(KeptMedium { error, medium });
-            }
-        };
-        let from = LoadedKey {
-            generation: found.highest_generation,
-            record_slot: found.slot,
-            addr: found.highest_addr,
-            key: found.highest_key,
-        };
-        let global = match advance(&mut medium, GLOBAL_ID, &from, found.plaintext, Some(rng)) {
-            Ok(global) => global,
-            Err(step) => return Err(fail(medium, step)),
-        };
-        if let Err(error) = destroy_below(&mut medium, GLOBAL_ID, global.generation, global.addr) {
-            return Err(KeptMedium {
-                error: boot_error(error),
+        let mut watched = Watched::new(medium);
+        let outcome = boot_steps(&mut watched, rng);
+        let ring_failed = watched.ring_failed.get();
+        let medium = watched.inner;
+        match outcome {
+            // R7-22 (ii): a read error of the key ring cannot be attributed to
+            // one record, wherever in the boot it happened, so the whole node
+            // is unavailable. `boot_steps` stops at the failed read, so nothing
+            // is written or destroyed after it, boot step 3 included.
+            _ if ring_failed => Err(KeptMedium {
+                error: StoreError::Medium(MediumError::Io),
                 medium,
-            });
-        }
-
-        let mut sessions = Self::no_sessions();
-        let mut lost_sessions = Vec::new();
-        let mut changed = false;
-        for (index, (entry, session_slot)) in table
-            .entries
-            .iter_mut()
-            .zip(sessions.iter_mut())
-            .enumerate()
-        {
-            if entry.is_none() {
-                continue;
-            }
-            match load_session_record(&mut medium, index, rng) {
-                Ok(Some(session)) => *session_slot = Some(session),
-                Ok(None) => {
-                    let Ok(id) = u8::try_from(index) else {
-                        return Err(KeptMedium {
-                            error: StoreError::Parse,
-                            medium,
-                        });
-                    };
-                    lost_sessions.push(id);
-                    if !matches!(entry, Some((_, SessionStatus::Lost))) {
-                        let fingerprint = match entry {
-                            Some((fingerprint, _)) => *fingerprint,
-                            None => [0u8; 32],
-                        };
-                        *entry = Some((fingerprint, SessionStatus::Lost));
-                        changed = true;
-                    }
-                }
-                Err(step) => return Err(fail(medium, step)),
-            }
-        }
-        let global = if changed {
-            let plain = match record::encode_table(&table) {
-                Ok(plain) => plain,
-                Err(error) => return Err(KeptMedium { error, medium }),
-            };
-            match advance(&mut medium, GLOBAL_ID, &global, plain, Some(rng)) {
-                Ok(global) => {
-                    if let Err(error) =
-                        destroy_below(&mut medium, GLOBAL_ID, global.generation, global.addr)
-                    {
-                        return Err(KeptMedium {
-                            error: boot_error(error),
-                            medium,
-                        });
-                    }
-                    global
-                }
-                Err(step) => return Err(fail(medium, step)),
-            }
-        } else {
-            global
-        };
-
-        let destroyed_unlisted = match destroy_unlisted(&mut medium, &table) {
-            Ok(ids) => ids,
-            Err(error) => {
-                return Err(KeptMedium {
-                    error: boot_error(error),
+            }),
+            Ok(booted) => Ok((
+                Self::from_loaded(
                     medium,
-                })
-            }
-        };
-        lost_sessions.sort_unstable();
-        Ok((
-            Self::from_loaded(medium, table, global, sessions),
-            BootReport {
-                lost_sessions,
-                destroyed_unlisted,
-            },
-        ))
+                    booted.table,
+                    booted.global,
+                    booted.sessions,
+                    booted.down,
+                    booted.lost,
+                ),
+                booted.report,
+            )),
+            Err(error) => Err(KeptMedium { error, medium }),
+        }
     }
 }
 
-fn fail<M>(medium: M, step: StepError) -> KeptMedium<M> {
-    KeptMedium {
-        error: boot_error(step.error),
+/// The medium as boot sees it: every call is passed through, and a read that
+/// fails is remembered, so a read error is known for what it is however the
+/// step that made it reports it (a commit step reports a failed ring read and
+/// a missing key alike as `Io`).
+struct Watched<M> {
+    inner: M,
+    /// A read of the key ring failed (R7-22 ii: the whole node).
+    ring_failed: Cell<bool>,
+    /// Any read failed: boot step 3 destroys nothing (R7-22 ii).
+    read_failed: Cell<bool>,
+}
+
+impl<M> Watched<M> {
+    fn new(inner: M) -> Self {
+        Self {
+            inner,
+            ring_failed: Cell::new(false),
+            read_failed: Cell::new(false),
+        }
+    }
+
+    fn seen<T>(&self, read: Result<T, MediumError>, ring: bool) -> Result<T, MediumError> {
+        if read.is_err() {
+            self.read_failed.set(true);
+            if ring {
+                self.ring_failed.set(true);
+            }
+        }
+        read
+    }
+}
+
+impl<M: Medium> Medium for Watched<M> {
+    fn key_slots(&self) -> Result<Vec<(SlotAddr, [u8; KEY_SLOT_LEN])>, MediumError> {
+        self.seen(self.inner.key_slots(), true)
+    }
+
+    fn write_key_slot(
+        &mut self,
+        bytes: &[u8; KEY_SLOT_LEN],
+        not_in_sector_of: Option<SlotAddr>,
+    ) -> Result<SlotAddr, MediumError> {
+        self.inner.write_key_slot(bytes, not_in_sector_of)
+    }
+
+    fn write_key_slot_avoiding(
+        &mut self,
+        bytes: &[u8; KEY_SLOT_LEN],
+        not_in_sector_of: Option<SlotAddr>,
+        prefer_not_in_sector_of: Option<SlotAddr>,
+    ) -> Result<SlotAddr, MediumError> {
+        self.inner
+            .write_key_slot_avoiding(bytes, not_in_sector_of, prefer_not_in_sector_of)
+    }
+
+    fn destroy_key_slot(&mut self, at: SlotAddr) -> Result<(), MediumError> {
+        self.inner.destroy_key_slot(at)
+    }
+
+    fn record_ids(&self) -> Result<Vec<u16>, MediumError> {
+        self.seen(self.inner.record_ids(), false)
+    }
+
+    fn read_record(
+        &self,
+        record_id: u16,
+        slot: RecordSlot,
+    ) -> Result<Option<Vec<u8>>, MediumError> {
+        self.seen(self.inner.read_record(record_id, slot), false)
+    }
+
+    fn write_record(
+        &mut self,
+        record_id: u16,
+        slot: RecordSlot,
+        bytes: &[u8],
+    ) -> Result<(), MediumError> {
+        self.inner.write_record(record_id, slot, bytes)
+    }
+
+    fn destroy_record(&mut self, record_id: u16, slot: RecordSlot) -> Result<(), MediumError> {
+        self.inner.destroy_record(record_id, slot)
+    }
+}
+
+/// What a boot that did not fail hands to [`Store::from_loaded`].
+struct Booted {
+    table: SessionTable,
+    global: LoadedKey,
+    sessions: [Option<LoadedSession>; MAX_SESSIONS],
+    down: [Option<StoreError>; MAX_SESSIONS],
+    lost: [bool; MAX_SESSIONS],
+    report: BootReport,
+}
+
+/// Boot steps 1 to 3. It returns at the first failed read of the key ring,
+/// before anything more is written; [`Store::boot_keeping`] turns that into
+/// the node-level `Medium(Io)`.
+fn boot_steps<M: Medium, E: Entropy>(
+    medium: &mut Watched<M>,
+    rng: &mut CheckedEntropy<E>,
+) -> Result<Booted, StoreError> {
+    let found = match scan(medium, GLOBAL_ID) {
+        Scan::Open(found) => found,
+        Scan::Missing | Scan::Conflict => return Err(StoreError::Lost),
+        Scan::OtherVersion => return Err(StoreError::Unavailable),
+        Scan::Unreadable => return Err(StoreError::Medium(MediumError::Io)),
+    };
+    // R7-22 (iii): no generation H+1 exists, so the record is lost.
+    if found.highest_generation == u64::MAX {
+        return Err(StoreError::Lost);
+    }
+    let table = record::decode_table(found.plaintext.as_slice())?;
+    let from = LoadedKey {
+        generation: found.highest_generation,
+        record_slot: found.slot,
+        key: found.highest_key,
+    };
+    let global = advance(
         medium,
+        GLOBAL_ID,
+        &from,
+        found.plaintext,
+        Some(rng),
+        found.loaded_elsewhere,
+    )
+    .map_err(global_failure)?;
+    destroy_below(medium, GLOBAL_ID, global.generation).map_err(boot_error)?;
+
+    let mut sessions = Store::<M>::no_sessions();
+    let mut down = [None; MAX_SESSIONS];
+    let mut lost = [false; MAX_SESSIONS];
+    let mut lost_sessions = Vec::new();
+    let mut unavailable_sessions = Vec::new();
+    for (index, (entry, session_slot)) in table.entries.iter().zip(sessions.iter_mut()).enumerate()
+    {
+        if entry.is_none() {
+            continue;
+        }
+        // Every listed row is loaded, whatever its stored status: lost is
+        // determined again at every boot from what loads (R7-20).
+        let outcome = load_session_record(medium, index, rng);
+        // R7-22 (ii): a ring read error stops the boot here, in this session's
+        // scan, boot commit or clean-up alike; the next session is not
+        // touched and boot step 3 does not run.
+        if medium.ring_failed.get() {
+            return Err(StoreError::Medium(MediumError::Io));
+        }
+        let id = u8::try_from(index).map_err(|_| StoreError::Parse)?;
+        match outcome {
+            Ok(Loaded::Session(session)) => *session_slot = Some(session),
+            Ok(Loaded::Unavailable(error)) => {
+                // S-04, or a record of a later version, for this session
+                // only. Whatever a failed commit left on the medium is what
+                // a power loss would have left; the next boot finishes it.
+                down[index] = Some(error);
+                unavailable_sessions.push(id);
+            }
+            Ok(Loaded::Unreadable) => {
+                // R7-22 (ii): not lost; nothing of it is written or
+                // destroyed, and the next boot reads it again.
+                down[index] = Some(StoreError::Medium(MediumError::Io));
+                unavailable_sessions.push(id);
+            }
+            Ok(Loaded::Lost) => {
+                // Shown, not stored: the row, the keys and the records
+                // stay as they are (R7-20).
+                lost[index] = true;
+                lost_sessions.push(id);
+            }
+            Err(step) => return Err(boot_error(step.error)),
+        }
+    }
+
+    // R7-22 (ii): a boot that saw a read error destroys nothing in step 3.
+    let destroyed_unlisted = if medium.read_failed.get() {
+        Vec::new()
+    } else {
+        match destroy_unlisted(medium, &table) {
+            Ok(ids) => ids,
+            Err(StepError {
+                error,
+                wrote: false,
+            }) => return Err(error),
+            Err(step) => return Err(boot_error(step.error)),
+        }
+    };
+    lost_sessions.sort_unstable();
+    Ok(Booted {
+        table,
+        global,
+        sessions,
+        down,
+        lost,
+        report: BootReport {
+            lost_sessions,
+            destroyed_unlisted,
+            unavailable_sessions,
+        },
+    })
+}
+
+/// What [`Store::format`] may do with a medium.
+enum FormatState {
+    /// [`Store::boot`] gets past the global record: a generation opens, it is
+    /// a session table, and the ratchet has a next generation.
+    Boots,
+    /// The global record does not load, and the medium may still hold
+    /// sessions or a later build's global record (R7-20, R7-21): keep it.
+    Keep,
+    /// The global record does not load and every record slot of every hot and
+    /// cold record id reads as erased or destroyed: a blank medium or an
+    /// interrupted first format (R7-21).
+    Blank,
+    /// A read of the check failed: R7-21's "every read succeeded" is false,
+    /// so nothing may be wiped.
+    Unreadable,
+}
+
+fn format_state<M: Medium>(medium: &M) -> FormatState {
+    match scan(medium, GLOBAL_ID) {
+        Scan::Open(found) => {
+            if record::decode_table(found.plaintext.as_slice()).is_ok()
+                && found.highest_generation != u64::MAX
+            {
+                return FormatState::Boots;
+            }
+        }
+        Scan::OtherVersion => return FormatState::Keep,
+        Scan::Unreadable => return FormatState::Unreadable,
+        Scan::Missing | Scan::Conflict => {}
+    }
+    // R7-21: every read succeeded. The ring, the listing of record ids and
+    // both slots of the global record and of every hot and cold record id are
+    // read, and a failed read is never taken for an erased slot.
+    if KeySlots::read(medium).is_err() || medium.record_ids().is_err() {
+        return FormatState::Unreadable;
+    }
+    for slot in [RecordSlot::A, RecordSlot::B] {
+        if medium.read_record(GLOBAL_ID, slot).is_err() {
+            return FormatState::Unreadable;
+        }
+    }
+    let mut programmed = false;
+    for index in 0..MAX_SESSIONS {
+        for id in [hot_id(index), cold_id(index)] {
+            for slot in [RecordSlot::A, RecordSlot::B] {
+                match medium.read_record(id, slot) {
+                    Ok(None) => {}
+                    Ok(Some(_)) => programmed = true,
+                    Err(_) => return FormatState::Unreadable,
+                }
+            }
+        }
+    }
+    if programmed {
+        FormatState::Keep
+    } else {
+        FormatState::Blank
+    }
+}
+
+/// Destroy every key slot, then every record slot. Keys go first: a power loss
+/// in between leaves ciphertext without a key, and `format` runs this again.
+fn wipe<M: Medium>(medium: &mut M) -> Result<(), StoreError> {
+    destroy_slots(medium, |_| true)?;
+    for id in medium.record_ids().map_err(StoreError::Medium)? {
+        for slot in [RecordSlot::A, RecordSlot::B] {
+            if medium
+                .read_record(id, slot)
+                .map_err(StoreError::Medium)?
+                .is_some()
+            {
+                medium
+                    .destroy_record(id, slot)
+                    .map_err(StoreError::Medium)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A failed boot commit of the global record stops the node (R7-22 i). One
+/// that wrote nothing and failed with `Io` is a read of the key ring that
+/// failed or found the loaded key gone: `Medium(Io)`, as for any read error
+/// of the ring or the global record, not `BootCommit`.
+fn global_failure(step: StepError) -> StoreError {
+    match step {
+        StepError {
+            error: StoreError::Medium(MediumError::Io),
+            wrote: false,
+        } => StoreError::Medium(MediumError::Io),
+        StepError { error, .. } => boot_error(error),
     }
 }
 
@@ -254,111 +531,233 @@ fn boot_error(error: StoreError) -> StoreError {
     }
 }
 
-/// `Ok(None)` marks the session lost. `Err` is a boot-commit failure.
+/// What boot found for one listed session.
+enum Loaded {
+    /// Loaded and committed as generation H+1.
+    Session(LoadedSession),
+    /// No loadable generation (S-01), contents that do not parse (S-02), two
+    /// keys for one generation (R7-19 iii), or a ratchet with no next
+    /// generation (R7-22 iii). Nothing is written or destroyed (R7-20).
+    Lost,
+    /// Out of service for this boot, nothing destroyed: the boot commit
+    /// failed for a reason other than a power loss (S-04,
+    /// [`StoreError::BootCommit`]), or a record is of a later `version`
+    /// (R7-20, [`StoreError::Unavailable`]).
+    Unavailable(StoreError),
+    /// A record slot of it could not be read (R7-22 ii): out of service for
+    /// this boot, nothing written or destroyed. (A ring read error is not
+    /// this session's: boot stops the node, see [`Watched`].)
+    Unreadable,
+}
+
+/// Boot steps 1 and 2 for one session. `Err` is a power loss: the device is
+/// off and the boot is over. A failed ring read returns at once, as whatever
+/// the failing step makes of it; the caller sees it on [`Watched`] and stops
+/// the node. Any other failure concerns this session only.
 fn load_session_record<M: Medium, E: Entropy>(
     medium: &mut M,
     index: usize,
     _rng: &mut CheckedEntropy<E>,
-) -> Result<Option<LoadedSession>, StepError> {
+) -> Result<Loaded, StepError> {
     let found = match scan(medium, hot_id(index)) {
         Scan::Open(found) => found,
-        Scan::Missing | Scan::Conflict => return Ok(None),
+        Scan::Missing | Scan::Conflict => return Ok(Loaded::Lost),
+        Scan::OtherVersion => return Ok(Loaded::Unavailable(StoreError::Unavailable)),
+        Scan::Unreadable => return Ok(Loaded::Unreadable),
     };
-    let parts = match record::decode_hot(&found.plaintext) {
-        Ok(parts) => parts,
-        Err(_) => {
-            let mut plain = found.plaintext;
-            plain.zeroize();
-            return Ok(None);
-        }
+    // A slot at the last generation leaves no H+1: the boot commit cannot be
+    // made, so the record is lost (R7-22 iii). Its material stays (R7-20).
+    if found.highest_generation == u64::MAX {
+        return Ok(Loaded::Lost);
+    }
+    // Every copy opened here (the envelope, the hot bytes inside it, the cold
+    // plaintext) is in a wiping container, so each return path wipes them.
+    let Ok(parts) = record::decode_hot(found.plaintext.as_slice()) else {
+        return Ok(Loaded::Lost);
     };
-    if !cold_opens(
+    match cold_state(
         medium,
         index,
         parts.cold_slot,
         parts.cold_generation,
         &parts.cold_key,
     ) {
-        let mut plain = found.plaintext;
-        plain.zeroize();
-        return Ok(None);
+        Cold::Opens => {}
+        Cold::OtherVersion => return Ok(Loaded::Unavailable(StoreError::Unavailable)),
+        Cold::Missing => return Ok(Loaded::Lost),
+        Cold::Unreadable => return Ok(Loaded::Unreadable),
     }
+    // Read before anything is written, so a read error writes nothing.
+    let Ok(unnamed) = unnamed_cold_generation(medium, index, parts.cold_slot) else {
+        return Ok(Loaded::Unreadable);
+    };
     let from = LoadedKey {
         generation: found.highest_generation,
         record_slot: found.slot,
-        addr: found.highest_addr,
         key: found.highest_key,
     };
     // A boot commit is not a Braid-epoch reseed. The global record reseeds; a
     // hot record uses the ordinary step from the highest key (§8).
     let reseed: Option<&mut CheckedEntropy<E>> = None;
-    let hot = advance(medium, hot_id(index), &from, found.plaintext, reseed)?;
-    destroy_below(medium, hot_id(index), hot.generation, hot.addr)
-        .map_err(|error| StepError { error, wrote: true })?;
-    Ok(Some(LoadedSession {
+    let hot = match advance(
+        medium,
+        hot_id(index),
+        &from,
+        found.plaintext,
+        reseed,
+        found.loaded_elsewhere,
+    ) {
+        Ok(hot) => hot,
+        Err(step) => return session_failure(step),
+    };
+    if let Err(error) = destroy_below(medium, hot_id(index), hot.generation) {
+        // The commit is durable but an older key may be too: not in service.
+        return session_failure(StepError { error, wrote: true });
+    }
+    Ok(Loaded::Session(LoadedSession {
         hot,
         cold_slot: parts.cold_slot,
         cold_generation: parts.cold_generation,
+        cold_written: parts.cold_generation.max(unnamed.unwrap_or(0)),
         cold_key: parts.cold_key,
     }))
 }
 
-fn cold_opens<M: Medium>(
+fn session_failure(step: StepError) -> Result<Loaded, StepError> {
+    if matches!(step.error, StoreError::Medium(MediumError::PowerLoss)) {
+        Err(step)
+    } else {
+        Ok(Loaded::Unavailable(StoreError::BootCommit))
+    }
+}
+
+/// Generation in the header of the cold slot the loaded hot record does not
+/// name, if a cold record frame was programmed there (whole or torn).
+///
+/// That slot holds the previous cold record, or one a commit wrote before it
+/// lost power. Either way its key is gone after this boot, so it cannot be
+/// opened; its header is read only so that the cold counter continues above
+/// it and no cold generation is written twice (M1-F9). The header is not
+/// authenticated: a wrong value can only raise the counter.
+fn unnamed_cold_generation<M: Medium>(
+    medium: &M,
+    index: usize,
+    named: RecordSlot,
+) -> Result<Option<u64>, MediumError> {
+    let Some(bytes) = medium.read_record(cold_id(index), named.other())? else {
+        return Ok(None);
+    };
+    Ok(record::frame_header(&bytes)
+        .filter(|(record_id, _)| *record_id == cold_id(index))
+        .map(|(_, generation)| generation))
+}
+
+/// What the cold record the loaded hot record names holds.
+enum Cold {
+    Opens,
+    /// It opens under the cold key and is of a later `version` (R7-20).
+    OtherVersion,
+    /// It is not there or does not open as that generation (S-01).
+    Missing,
+    /// It could not be read (R7-22 ii).
+    Unreadable,
+}
+
+fn cold_state<M: Medium>(
     medium: &M,
     index: usize,
     slot: RecordSlot,
     generation: u64,
     key: &SecretBytes<32>,
-) -> bool {
-    let Some(bytes) = medium.read_record(cold_id(index), slot) else {
-        return false;
+) -> Cold {
+    let bytes = match medium.read_record(cold_id(index), slot) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Cold::Missing,
+        Err(_) => return Cold::Unreadable,
     };
+    if record::opens_as_other_version(&bytes, cold_id(index), key) {
+        return Cold::OtherVersion;
+    }
     match record::open_record(&bytes, key) {
-        Some(opened) => opened.record_id == cold_id(index) && opened.generation == generation,
-        None => false,
+        Some(opened) if opened.record_id == cold_id(index) && opened.generation == generation => {
+            Cold::Opens
+        }
+        _ => Cold::Missing,
     }
 }
 
 fn scan<M: Medium>(medium: &M, record_id: u16) -> Scan {
-    let mut keys: Vec<(u64, SlotAddr, SecretBytes<32>)> = Vec::new();
-    for (addr, bytes) in medium.key_slots() {
-        let Some(decoded) = decode_slot(&bytes) else {
+    // Every valid slot of the record is a candidate (§8 boot step 1). Two slots
+    // of one generation with the same key are one candidate (R7-19 ii); with
+    // different keys the key ring is corrupted and the record is lost
+    // (R7-19 iii), whichever of them opens a record.
+    //
+    // The capacity is reserved once and the candidates are ordered through an
+    // index, so no key is copied by a reallocation or by a sort.
+    let Ok(slots) = KeySlots::read(medium) else {
+        return Scan::Unreadable;
+    };
+    let mut keys: Vec<(u64, SlotAddr, SecretBytes<32>)> = Vec::with_capacity(slots.len());
+    for (addr, bytes) in slots.iter() {
+        let Some(decoded) = decode_slot(bytes) else {
             continue;
         };
         if decoded.record_id != record_id {
             continue;
         }
-        if let Some((_, _, existing)) = keys
+        if keys
             .iter()
-            .find(|(generation, _, _)| *generation == decoded.generation)
+            .any(|(generation, _, key)| *generation == decoded.generation && key == &decoded.key)
         {
-            if existing != &decoded.key {
-                return Scan::Conflict;
-            }
             continue;
+        }
+        if keys
+            .iter()
+            .any(|(generation, _, _)| *generation == decoded.generation)
+        {
+            return Scan::Conflict;
         }
         keys.push((decoded.generation, addr, decoded.key));
     }
     if keys.is_empty() {
         return Scan::Missing;
     }
-    keys.sort_by_key(|entry| core::cmp::Reverse(entry.0));
-    let highest_generation = keys[0].0;
-    let highest_addr = keys[0].1;
-    let highest_key = copy_key(&keys[0].2);
-    for (generation, _, key) in &keys {
+    // A record slot that opens under one of the record's keys with a version
+    // byte this build does not know was written by a later build: loading an
+    // older generation or committing over it would destroy that (R7-20).
+    for (_, _, key) in &keys {
+        for slot in [RecordSlot::A, RecordSlot::B] {
+            match medium.read_record(record_id, slot) {
+                Ok(Some(bytes)) => {
+                    if record::opens_as_other_version(&bytes, record_id, key) {
+                        return Scan::OtherVersion;
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => return Scan::Unreadable,
+            }
+        }
+    }
+    let mut order: Vec<usize> = (0..keys.len()).collect();
+    order.sort_by_key(|position| core::cmp::Reverse(keys[*position].0));
+    // wk_H, from which the boot commit derives wk_(H+1): one key per
+    // generation is left, so it is the key of the highest generation.
+    let highest = order[0];
+    for position in &order {
+        let (generation, addr, key) = &keys[*position];
         match open_both(medium, record_id, *generation, key) {
-            OpenBoth::Conflict => return Scan::Conflict,
-            OpenBoth::None => continue,
+            OpenBoth::None => {}
             OpenBoth::One { slot, plaintext } => {
                 return Scan::Open(Found {
                     slot,
                     plaintext,
-                    highest_generation,
-                    highest_addr,
-                    highest_key,
+                    highest_generation: keys[highest].0,
+                    highest_key: copy_key(&keys[highest].2),
+                    loaded_elsewhere: (*position != highest).then_some(*addr),
                 });
             }
+            OpenBoth::Conflict => return Scan::Conflict,
+            OpenBoth::Unreadable => return Scan::Unreadable,
         }
     }
     Scan::Missing
@@ -367,9 +766,10 @@ fn scan<M: Medium>(medium: &M, record_id: u16) -> Scan {
 enum OpenBoth {
     None,
     Conflict,
+    Unreadable,
     One {
         slot: RecordSlot,
-        plaintext: Vec<u8>,
+        plaintext: SecretBuf,
     },
 }
 
@@ -379,22 +779,17 @@ fn open_both<M: Medium>(
     generation: u64,
     key: &SecretBytes<32>,
 ) -> OpenBoth {
-    let left = open_slot(medium, record_id, RecordSlot::A, generation, key);
-    let right = open_slot(medium, record_id, RecordSlot::B, generation, key);
+    let (Ok(left), Ok(right)) = (
+        open_slot(medium, record_id, RecordSlot::A, generation, key),
+        open_slot(medium, record_id, RecordSlot::B, generation, key),
+    ) else {
+        return OpenBoth::Unreadable;
+    };
     match (left, right) {
-        (Some(mut left), Some(mut right)) if !same_bytes(&left, &right) => {
-            left.zeroize();
-            right.zeroize();
+        (Some(left), Some(right)) if !same_bytes(left.as_slice(), right.as_slice()) => {
             OpenBoth::Conflict
         }
-        (Some(left), Some(mut right)) => {
-            right.zeroize();
-            OpenBoth::One {
-                slot: RecordSlot::A,
-                plaintext: left,
-            }
-        }
-        (Some(left), None) => OpenBoth::One {
+        (Some(left), Some(_)) | (Some(left), None) => OpenBoth::One {
             slot: RecordSlot::A,
             plaintext: left,
         },
@@ -412,13 +807,17 @@ fn open_slot<M: Medium>(
     slot: RecordSlot,
     generation: u64,
     key: &SecretBytes<32>,
-) -> Option<Vec<u8>> {
-    let bytes = medium.read_record(record_id, slot)?;
-    let opened = record::open_record(&bytes, key)?;
+) -> Result<Option<SecretBuf>, MediumError> {
+    let Some(bytes) = medium.read_record(record_id, slot)? else {
+        return Ok(None);
+    };
+    let Some(mut opened) = record::open_record(&bytes, key) else {
+        return Ok(None);
+    };
     if opened.record_id == record_id && opened.generation == generation {
-        Some(opened.plaintext)
+        Ok(Some(SecretBuf::new(core::mem::take(&mut opened.plaintext))))
     } else {
-        None
+        Ok(None)
     }
 }
 
@@ -433,63 +832,85 @@ fn same_bytes(left: &[u8], right: &[u8]) -> bool {
     diff == 0
 }
 
+/// After a boot commit to `new_generation` (§8 boot step 2): destroy every
+/// valid slot of the record below it, and every invalid slot that claims the
+/// record. The slot of `new_generation` itself is not below it and stays.
 fn destroy_below<M: Medium>(
     medium: &mut M,
     record_id: u16,
     new_generation: u64,
-    keep: SlotAddr,
 ) -> Result<(), StoreError> {
-    let slots = medium.key_slots();
-    for (addr, bytes) in slots {
-        if addr == keep || bytes.iter().all(|byte| *byte == 0) {
-            continue;
-        }
-        let destroy = match decode_slot(&bytes) {
-            Some(slot) => slot.record_id == record_id && slot.generation < new_generation,
-            None => u16::from_be_bytes([bytes[0], bytes[1]]) == record_id,
-        };
-        if destroy {
-            medium.destroy_key_slot(addr).map_err(StoreError::Medium)?;
-        }
-    }
-    Ok(())
+    destroy_slots(medium, |bytes| match decode_slot(bytes) {
+        Some(slot) => slot.record_id == record_id && slot.generation < new_generation,
+        None => claims_record(bytes, record_id),
+    })
 }
 
+/// Boot step 3 (§8, S-03). Every key slot whose record id the table does not
+/// list is destroyed, whether or not a record slot of that record survives:
+/// the ring is walked, not the record ids. Keys go before record slots, so a
+/// power loss inside this step leaves at most ciphertext without a key.
+///
+/// The ring and the record ids are read before anything is destroyed. If the
+/// listing of record ids fails, this step destroys nothing (R7-22 ii) and the
+/// next boot does it; if the ring cannot be read, the boot fails with that
+/// error and nothing is destroyed. `Err` with `wrote` false destroyed nothing.
 fn destroy_unlisted<M: Medium>(
     medium: &mut M,
     table: &SessionTable,
-) -> Result<Vec<u16>, StoreError> {
+) -> Result<Vec<u16>, StepError> {
     let mut listed = [false; MAX_SESSIONS];
     for (index, entry) in table.entries.iter().enumerate() {
         listed[index] = entry.is_some();
     }
-    let mut destroyed = Vec::new();
-    let ids = medium.record_ids();
+    // A valid slot's record id is its first two bytes; an invalid slot is
+    // attributed to the id it claims.
+    let claimed = |bytes: &[u8; KEY_SLOT_LEN]| u16::from_be_bytes([bytes[0], bytes[1]]);
+    let Ok(ids) = medium.record_ids() else {
+        return Ok(Vec::new());
+    };
+    let mut destroyed: Vec<u16> = {
+        let slots = KeySlots::read(medium).map_err(|error| StepError {
+            error: StoreError::Medium(error),
+            wrote: false,
+        })?;
+        slots
+            .iter()
+            .filter(|(_, bytes)| !is_blank(bytes) && !key_listed(claimed(bytes), &listed))
+            .map(|(_, bytes)| claimed(bytes))
+            .collect()
+    };
+    let destroyed_any = |error| StepError { error, wrote: true };
+    destroy_slots(medium, |bytes| !key_listed(claimed(bytes), &listed)).map_err(destroyed_any)?;
+    // Every invalid slot left now claims the hot id of a listed session that
+    // did not load at this boot (an invalid slot of a loaded record went with
+    // its boot commit, boot step 2). It is that session's material and stays
+    // until a later boot commits the session or a delete unlists it (R7-20).
     for id in ids {
         if record_listed(id, &listed) {
             continue;
         }
         medium
             .destroy_record(id, RecordSlot::A)
-            .map_err(StoreError::Medium)?;
+            .map_err(|error| destroyed_any(StoreError::Medium(error)))?;
         medium
             .destroy_record(id, RecordSlot::B)
-            .map_err(StoreError::Medium)?;
-        destroy_record_keys(medium, id)?;
+            .map_err(|error| destroyed_any(StoreError::Medium(error)))?;
         destroyed.push(id);
-    }
-    let slots = medium.key_slots();
-    for (addr, bytes) in slots {
-        if bytes.iter().all(|byte| *byte == 0) {
-            continue;
-        }
-        if decode_slot(&bytes).is_none() {
-            medium.destroy_key_slot(addr).map_err(StoreError::Medium)?;
-        }
     }
     destroyed.sort_unstable();
     destroyed.dedup();
     Ok(destroyed)
+}
+
+/// Only the global record and the hot record of a listed session have key
+/// slots (§8 "Frame: wrap key slot": global or hot only).
+fn key_listed(record_id: u16, sessions: &[bool; MAX_SESSIONS]) -> bool {
+    if record_id == GLOBAL_ID {
+        return true;
+    }
+    let index = usize::from((record_id - 1) / 2);
+    record_id % 2 == 1 && index < MAX_SESSIONS && sessions[index]
 }
 
 fn record_listed(record_id: u16, sessions: &[bool; MAX_SESSIONS]) -> bool {

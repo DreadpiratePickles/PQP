@@ -13,6 +13,7 @@ use cairn_primitives::{aead, SecretBytes};
 use zeroize::Zeroize;
 
 use crate::medium::{RecordSlot, SessionStatus, SessionTable};
+use crate::wipe::SecretBuf;
 use crate::StoreError;
 use crate::MAX_SESSIONS;
 
@@ -41,12 +42,19 @@ pub(crate) const fn cold_id(session: usize) -> u16 {
     (session as u16) * 2 + 2
 }
 
-/// A record that opened under `key`. `plaintext` may hold a cold key; the
-/// caller wipes it.
+/// A record that opened under `key`. `plaintext` may hold a cold key and
+/// session state: it is wiped when this value is dropped. Not `Clone` and not
+/// `Debug`.
 pub struct OpenedRecord {
     pub record_id: u16,
     pub generation: u64,
     pub plaintext: Vec<u8>,
+}
+
+impl Drop for OpenedRecord {
+    fn drop(&mut self) {
+        self.plaintext.zeroize();
+    }
 }
 
 /// Seal `plaintext` into a state-record frame. The plaintext is not wiped here.
@@ -84,6 +92,44 @@ pub fn open_record(bytes: &[u8], key: &SecretBytes<32>) -> Option<OpenedRecord> 
         generation,
         plaintext,
     })
+}
+
+/// True when `bytes` is a frame of `record_id` whose `version` byte is not the
+/// one this build writes and that opens under `key` with its own header as
+/// associated data (§8 AAD). Such a record was written by a build that held
+/// this key and knows a later layout: it is unavailable, not S-02 (R7-20).
+/// Bytes that do not open, noise included, are not such a record. The opened
+/// plaintext is wiped at once.
+pub(crate) fn opens_as_other_version(bytes: &[u8], record_id: u16, key: &SecretBytes<32>) -> bool {
+    if bytes.len() < RECORD_HEADER_LEN + aead::TAG_LEN || bytes[0] == RECORD_VERSION {
+        return false;
+    }
+    if u16::from_be_bytes([bytes[1], bytes[2]]) != record_id {
+        return false;
+    }
+    let mut aad = Vec::with_capacity(LABEL_RECORD.len() + RECORD_HEADER_LEN);
+    aad.extend_from_slice(LABEL_RECORD);
+    aad.extend_from_slice(&bytes[..RECORD_HEADER_LEN]);
+    match aead::open(key, &NONCE, &aad, &bytes[RECORD_HEADER_LEN..]) {
+        Ok(mut plaintext) => {
+            plaintext.zeroize();
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// record_id and generation of a programmed frame, read without opening it.
+/// `None` if the bytes are shorter than the header or the version is wrong.
+/// Nothing here is authenticated.
+pub(crate) fn frame_header(bytes: &[u8]) -> Option<(u16, u64)> {
+    if bytes.len() < RECORD_HEADER_LEN || bytes[0] != RECORD_VERSION {
+        return None;
+    }
+    let record_id = u16::from_be_bytes([bytes[1], bytes[2]]);
+    let mut gen_bytes = [0u8; 8];
+    gen_bytes.copy_from_slice(&bytes[3..11]);
+    Some((record_id, u64::from_be_bytes(gen_bytes)))
 }
 
 fn aad(record_id: u16, generation: u64) -> Vec<u8> {
@@ -194,8 +240,10 @@ pub(crate) fn encode_hot(
     cold_generation: u64,
     cold_key: &SecretBytes<32>,
     hot: &[u8],
-) -> Result<Vec<u8>, StoreError> {
+) -> Result<SecretBuf, StoreError> {
     let hot_len = u32::try_from(hot.len()).map_err(|_| StoreError::Parse)?;
+    // Exact capacity: the buffer is never reallocated, so no unwiped copy of
+    // the cold key or the hot state is left behind.
     let mut out = Vec::with_capacity(HOT_PREFIX + hot.len());
     out.push(HOT_VERSION);
     out.push(match cold_slot {
@@ -206,14 +254,15 @@ pub(crate) fn encode_hot(
     out.extend_from_slice(cold_key.expose());
     out.extend_from_slice(&hot_len.to_be_bytes());
     out.extend_from_slice(hot);
-    Ok(out)
+    Ok(SecretBuf::new(out))
 }
 
+/// A decoded hot envelope. Both secret fields wipe themselves when dropped.
 pub(crate) struct HotParts {
     pub cold_slot: RecordSlot,
     pub cold_generation: u64,
     pub cold_key: SecretBytes<32>,
-    pub hot: Vec<u8>,
+    pub hot: SecretBuf,
 }
 
 pub(crate) fn decode_hot(bytes: &[u8]) -> Result<HotParts, StoreError> {
@@ -244,6 +293,6 @@ pub(crate) fn decode_hot(bytes: &[u8]) -> Result<HotParts, StoreError> {
         cold_slot,
         cold_generation,
         cold_key,
-        hot: rest.to_vec(),
+        hot: SecretBuf::new(rest.to_vec()),
     })
 }

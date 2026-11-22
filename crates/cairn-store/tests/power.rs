@@ -272,7 +272,7 @@ fn unique_seals(log: &[MemOp]) {
 
 fn retired_keys_absent(medium: &MemMedium) -> bool {
     let mut current: BTreeMap<u16, u64> = BTreeMap::new();
-    for (_, bytes) in medium.key_slots() {
+    for (_, bytes) in medium.key_slots().expect("ring") {
         if let Some(slot) = decode_slot(&bytes) {
             current
                 .entry(slot.record_id)
@@ -328,12 +328,17 @@ fn destroyed_keys_are_not_in_the_dump() {
     let slots: Vec<_> = store
         .medium()
         .key_slots()
+        .expect("ring")
         .into_iter()
         .filter_map(|(_, bytes)| decode_slot(&bytes))
         .collect();
-    for record_id in store.medium().record_ids() {
+    for record_id in store.medium().record_ids().expect("record ids") {
         for which in [cairn_store::RecordSlot::A, cairn_store::RecordSlot::B] {
-            let Some(bytes) = store.medium().read_record(record_id, which) else {
+            let Some(bytes) = store
+                .medium()
+                .read_record(record_id, which)
+                .expect("record")
+            else {
                 continue;
             };
             for slot in &slots {
