@@ -17,8 +17,13 @@ mod boot;
 mod commit;
 pub mod keyring;
 pub mod medium;
+/// The in-memory medium and its operation log: a test instrument that keeps
+/// every programmed byte. Compiled only with the `test-util` feature, which a
+/// firmware build turns off (`default-features = false`).
+#[cfg(feature = "test-util")]
 pub mod mem;
 pub mod record;
+mod wipe;
 
 pub use boot::KeptMedium;
 pub use commit::Store;
