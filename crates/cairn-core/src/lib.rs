@@ -22,6 +22,8 @@ pub mod fastlink;
 pub mod frame;
 pub mod labels;
 pub mod node;
+#[cfg(feature = "pairing")]
+pub mod pairing;
 pub mod profile;
 pub mod ratchet;
 pub mod resync;

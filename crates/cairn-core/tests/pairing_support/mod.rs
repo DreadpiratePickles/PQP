@@ -2,6 +2,9 @@
 //! X-Wing key and the certificate the phone issued for it.
 #![allow(dead_code)]
 
+#[cfg(feature = "pairing")]
+pub mod run;
+
 use cairn_primitives::hash::sha256;
 use cairn_primitives::{xwing, SecretBytes};
 use cairn_sim::phone::Phone;
