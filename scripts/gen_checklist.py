@@ -33,6 +33,7 @@ STATE_TABLES: dict[str, list[tuple[str, list[tuple[str, str | None]]]]] = {
     "m6": [("6.4", [("initiator", "Initiator I:"), ("responder", "Responder R:")])],
 }
 FAILURE_SELECT: dict[str, list[str]] = {
+    "f0": [],
     "m1": ["S-"],
     "m2": ["M-01", "M-02", "M-03", "M-04", "M-05", "M-06", "M-08", "M-09", "M-10"],
     "m3": ["M-07"],

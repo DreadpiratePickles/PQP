@@ -89,7 +89,25 @@ How to send a review or a finding is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Try it
 
-There is no demonstration of two parties exchanging a message yet. What runs today is the test suite, the gate and the model.
+### Simulated conversation
+
+```sh
+make demo      # a short conversation between two simulated devices; prints each send, delivery, loss and reboot
+make accept    # 2,000 seeded conversations in each of four cells (20% and 40% loss, independent and bursty)
+```
+
+What the demo is: two Cairn nodes in one process, joined by a seeded lossy channel (frames dropped, duplicated and reordered), exchanging messages both ways. A node loses power at a random point in its storage writes (some writes torn), restarts from what was kept on its medium, and the conversation goes on. A checker then enforces: no message key used twice, no message delivered twice, nothing delivered that the peer did not send, nothing delivered before it was saved, and after a lossless drain one probe message each way gets through with no session halted. `make accept-smoke` is the quick version (200 per cell). Neither target is part of `make verify`.
+
+What it is not, and what is not built:
+
+- The two devices start from a shared test seed. Pairing is not wired into the node yet, so no pairing happens.
+- No ratchet healing: only the first key epoch runs.
+- No post-quantum rekey (the Braid): the protocol's rekeying is not run.
+- No radio: the channel is a simulation, nothing is transmitted.
+
+The demo makes no security claim. It shows that this build keeps delivering through loss and power cuts under these checks, nothing more.
+
+What else runs today is the test suite, the gate and the model.
 
 With only [rustup](https://rustup.rs) installed, from a fresh clone:
 

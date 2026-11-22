@@ -1,0 +1,194 @@
+//! For each invariant, a hand-built event stream that breaks it is reported,
+//! and a clean stream reports nothing.
+#![forbid(unsafe_code)]
+
+use cairn_accept::{check, Event, Violation};
+use cairn_core::Dir;
+
+const S: [u8; 32] = [7; 32];
+
+fn sealed(node: u8, dir: Dir, counter: u32) -> Event {
+    Event::Sealed {
+        node,
+        session: S,
+        dir,
+        epoch: 0,
+        counter,
+    }
+}
+
+fn opened(node: u8) -> Event {
+    Event::Opened {
+        node,
+        resync: false,
+        reopen_of_kept: false,
+    }
+}
+
+fn sent(from: u8, body: &[u8]) -> Event {
+    Event::Sent {
+        from,
+        body: body.to_vec(),
+    }
+}
+
+fn delivered(to: u8, body: &[u8]) -> Event {
+    Event::Delivered {
+        to,
+        body: body.to_vec(),
+    }
+}
+
+fn clean() -> Vec<Event> {
+    vec![
+        Event::Frame { checked: true },
+        sealed(0, Dir::I2R, 1),
+        sent(0, b"a"),
+        opened(1),
+        delivered(1, b"a"),
+        Event::Frame { checked: true },
+        sealed(1, Dir::R2I, 1),
+        sent(1, b"b"),
+        opened(0),
+        delivered(0, b"b"),
+        sealed(0, Dir::I2R, 2),
+        Event::ProbeSent {
+            from: 0,
+            body: b"pa".to_vec(),
+        },
+        opened(1),
+        delivered(1, b"pa"),
+        sealed(1, Dir::R2I, 2),
+        Event::ProbeSent {
+            from: 1,
+            body: b"pb".to_vec(),
+        },
+        opened(0),
+        delivered(0, b"pb"),
+        Event::Oversize(0),
+        Event::DrainEnd,
+    ]
+}
+
+#[test]
+fn a_clean_stream_reports_nothing() {
+    assert_eq!(check(&clean()), vec![]);
+}
+
+#[test]
+fn sealing_a_direction_and_counter_twice_is_reported() {
+    let mut events = clean();
+    // The same (direction, counter) sealed again after a reboot.
+    events.insert(3, sealed(0, Dir::I2R, 1));
+    assert_eq!(
+        check(&events),
+        vec![Violation::SealedTwice {
+            node: 0,
+            dir: Dir::I2R,
+            epoch: 0,
+            counter: 1
+        }]
+    );
+}
+
+#[test]
+fn delivering_a_body_twice_is_reported() {
+    let mut events = clean();
+    events.insert(5, opened(1));
+    events.insert(6, delivered(1, b"a"));
+    assert_eq!(
+        check(&events),
+        vec![Violation::DeliveredTwice {
+            to: 1,
+            body: b"a".to_vec()
+        }]
+    );
+}
+
+#[test]
+fn delivering_a_body_the_peer_never_sent_is_reported() {
+    let mut events = clean();
+    events.insert(5, opened(1));
+    events.insert(6, delivered(1, b"forged"));
+    assert_eq!(
+        check(&events),
+        vec![Violation::DeliveredUnsent {
+            to: 1,
+            body: b"forged".to_vec()
+        }]
+    );
+    // A body the receiver itself sent does not count as the peer's.
+    let mut own = clean();
+    own.insert(5, opened(0));
+    own.insert(6, delivered(0, b"a"));
+    assert_eq!(
+        check(&own),
+        vec![Violation::DeliveredUnsent {
+            to: 0,
+            body: b"a".to_vec()
+        }]
+    );
+}
+
+#[test]
+fn a_deliver_with_no_commit_before_it_is_reported() {
+    let events = vec![sent(0, b"a"), delivered(1, b"a")];
+    assert_eq!(
+        check(&events),
+        vec![Violation::DeliverBeforeCommit { to: 1 }]
+    );
+    // The same stream with the commit first is clean.
+    let events = vec![sent(0, b"a"), opened(1), delivered(1, b"a")];
+    assert_eq!(check(&events), vec![]);
+}
+
+#[test]
+fn an_undelivered_probe_is_reported() {
+    let mut events = clean();
+    // Drop the Opened and Delivered of I's probe.
+    events.drain(12..14);
+    assert_eq!(
+        check(&events),
+        vec![Violation::ProbeNotDelivered { from: 0 }]
+    );
+}
+
+#[test]
+fn a_probe_that_could_not_be_sent_is_reported() {
+    let mut events = clean();
+    events.insert(0, Event::ProbeUnsent { from: 1 });
+    assert_eq!(check(&events), vec![Violation::ProbeUnsent { from: 1 }]);
+}
+
+#[test]
+fn a_halted_session_is_reported() {
+    let mut events = clean();
+    events.insert(2, Event::Halted { node: 1 });
+    assert_eq!(check(&events), vec![Violation::SessionHalted { node: 1 }]);
+}
+
+#[test]
+fn an_oversize_frame_is_reported() {
+    let mut events = clean();
+    let at = events.len() - 2;
+    events[at] = Event::Oversize(3);
+    assert_eq!(check(&events), vec![Violation::Oversize(3)]);
+}
+
+#[test]
+fn an_unchecked_send_is_reported() {
+    let mut events = clean();
+    events[0] = Event::Frame { checked: false };
+    assert_eq!(check(&events), vec![Violation::UncheckedSend]);
+}
+
+#[test]
+fn a_livelock_and_a_failed_boot_are_reported() {
+    let mut events = clean();
+    events.insert(1, Event::Livelock);
+    events.insert(2, Event::BootFailed { node: 0 });
+    assert_eq!(
+        check(&events),
+        vec![Violation::Livelock, Violation::BootFailed { node: 0 }]
+    );
+}
