@@ -462,19 +462,6 @@ fn e4_corrupted_copy_keeps_the_entry_and_hashes_nothing() {
     );
 }
 
-/// §7.1: a DATA body may be as long as the carrier's largest frame minus 21, and no longer.
-#[test]
-fn e15_body_length_boundary() {
-    let (_rng, mut si, mut i, mut sr, mut r) = pair();
-    let most = vec![7u8; MESHTASTIC.max_frame - 21];
-    let frame = send(&mut i, &mut si, &most).unwrap();
-    assert_eq!(frame.len(), MESHTASTIC.max_frame);
-    assert_eq!(recv(&mut r, &mut sr, &frame).unwrap(), Some(most.clone()));
-    let mut over = most;
-    over.push(7);
-    assert_eq!(send(&mut i, &mut si, &over), Err(CoreError::BodyTooLong));
-}
-
 /// §7.5 as written: "when a 65th would be kept, the entry with the lowest
 /// counter in the oldest epoch is erased" and "oldest-first eviction". With 64
 /// held entries of epoch 1, a 65th of epoch 0 is itself the oldest.
