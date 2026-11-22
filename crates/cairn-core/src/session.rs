@@ -2,6 +2,13 @@
 //!
 //! A frame or a body is returned only after the commit that records it. The
 //! chains themselves do not touch the store.
+//!
+//! F0 skeleton (plan 2026-11-21, 1.6.4): the new public API (`establish_full`,
+//! `load`, `send_message`, `on_frame`, `on_slot`, `poll`, `request_healing`,
+//! `view`, `tags`, `encode_state`) is declared below with `NotImplemented`
+//! bodies or documented placeholders; F0 Stage D rewrites this file over
+//! `SessionState` and `commit_and_release`. The M2 code here reaches the moved
+//! resync and ratchet types through `resync::legacy` and `ratchet::legacy`.
 
 use alloc::vec::Vec;
 use cairn_primitives::hash::sha256;
@@ -10,6 +17,7 @@ use cairn_store::{Medium, SessionStatus, Store};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::audit::{Audit, AuditEvent};
+use crate::braid::BraidState;
 use crate::chain::{counter_at, RecvChain, SendChain, MAX_BLOCK};
 use crate::codec::{self, decode_hot};
 use crate::error::{CoreError, FailureId};
@@ -21,12 +29,24 @@ use crate::labels::{
     LABEL_CHAIN_I2R, LABEL_CHAIN_R2I, LABEL_RATCHET_ROOT, LABEL_RESYNC_I2R, LABEL_RESYNC_R2I,
 };
 use crate::profile::Profile;
-use crate::ratchet::{AbsorbQueue, Ratchet, RatchetEffect, RatchetEvent, RatchetState};
-use crate::resync::{self, ReplyLimiter, ResyncRule, ResyncSend, ResyncWindow};
+use crate::ratchet::legacy::{Ratchet, RatchetEffect, RatchetEvent};
+use crate::ratchet::{AbsorbQueue, RatchetState};
+use crate::resync::legacy::{ResyncSend, ResyncWindow};
+use crate::resync::{self, ReplyLimiter, ResyncRule};
 use crate::skipped::Skipped;
 use crate::{Dir, Fingerprint, Role};
 
+mod commit;
+mod compose;
+mod notice;
 mod receive;
+mod send;
+mod state;
+
+pub use notice::{Body, Notice, Released, ShowError};
+pub use state::{
+    ChainRole, ColdState, HotState, OtherRecvChain, ProposedChain, SessionCounters, SessionState,
+};
 
 pub struct SessionSeed {
     pub role: Role,
@@ -570,6 +590,168 @@ impl Session {
                 cairn_store::StoreError::Medium(_) => CoreError::Reject(on_medium),
                 other => CoreError::Store(other),
             })
+    }
+}
+
+/// Everything pairing hands to `Session::establish_full` (1.6.4).
+pub struct FullSeed {
+    pub role: Role,
+    pub s0: SecretBytes<32>,
+    pub th: [u8; 32],
+    pub fp_i: Fingerprint,
+    pub fp_r: Fingerprint,
+    pub x0_public: [u8; 32],
+    /// R only.
+    pub x0_secret: Option<SecretBytes<32>>,
+    pub b_init: SecretBytes<32>,
+}
+
+/// How a conformance test or the node reads a session's state (1.6.4).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SessionView {
+    pub halted: bool,
+    /// Authoritative cap level (R7-37): `send_lease >= A + 240`, from stored state.
+    pub capped: bool,
+    /// Authoritative LIMIT refusal level (R7-33), from stored state: true iff a
+    /// SEND now would be refused for LIMIT, that is, the next message entry is
+    /// at or past block 2^19 - 1 and either the ratchet is Wait, or no entry of
+    /// block 2^19 - 1 remains; false in Turn and in Proposing while entries of
+    /// that block remain, where a SEND is the proposal or repeats it.
+    pub limit: bool,
+    pub ratchet: Option<RatchetState>,
+    pub cs: u32,
+    pub braid: Option<(BraidState, u64)>,
+    /// The absorb queue, not messages.
+    pub queue_len: u8,
+}
+
+/// The new public API of 1.6.4. Skeleton: F0 Stage D fills `establish_full`,
+/// `load`, `send_message`, `on_frame` (epoch-0 traffic), `encode_state`,
+/// `view` and `tags`; M3 to M5 fill `on_slot`, `poll` and `request_healing`.
+impl Session {
+    #[allow(clippy::too_many_arguments)]
+    pub fn establish_full<M: Medium, E: Entropy>(
+        _store: &mut Store<M>,
+        _index: u8,
+        _peer: Fingerprint,
+        _seed: FullSeed,
+        _profile: Profile,
+        _busy_mesh: bool,
+        _rng: &mut CheckedEntropy<E>,
+    ) -> Result<Session, CoreError> {
+        Err(CoreError::NotImplemented)
+    }
+
+    /// F0: seals nothing; `CappedAtLoad`, `HaltedAtLoad`. M3: G8 boot RESYNC.
+    /// Refuses an out-of-service index alone (1.4a). `rng` is never drawn from
+    /// by an ordinary commit; it gives `E` a value (Section 8 item 2).
+    pub fn load<M: Medium, E: Entropy>(
+        _store: &mut Store<M>,
+        _index: u8,
+        _profile: Profile,
+        _busy_mesh: bool,
+        _audit: &mut dyn Audit,
+        _rng: Option<&mut CheckedEntropy<E>>,
+    ) -> Result<(Session, Released), CoreError> {
+        Err(CoreError::NotImplemented)
+    }
+
+    pub fn send_message<M: Medium, E: Entropy>(
+        &mut self,
+        _store: &mut Store<M>,
+        _body: &[u8],
+        _monotonic_ms: u64,
+        _audit: &mut dyn Audit,
+        _rng: Option<&mut CheckedEntropy<E>>,
+    ) -> Result<Released, CoreError> {
+        Err(CoreError::NotImplemented)
+    }
+
+    pub fn on_frame<M: Medium, E: Entropy>(
+        &mut self,
+        _store: &mut Store<M>,
+        _frame: &[u8],
+        _monotonic_ms: u64,
+        _audit: &mut dyn Audit,
+        _rng: Option<&mut CheckedEntropy<E>>,
+    ) -> Result<Released, CoreError> {
+        Err(CoreError::NotImplemented)
+    }
+
+    pub fn on_slot<M: Medium, E: Entropy>(
+        &mut self,
+        _store: &mut Store<M>,
+        _monotonic_ms: u64,
+        _audit: &mut dyn Audit,
+        _rng: Option<&mut CheckedEntropy<E>>,
+    ) -> Result<Released, CoreError> {
+        Err(CoreError::NotImplemented)
+    }
+
+    /// Owed RESYNCs, capped retransmission.
+    pub fn poll<M: Medium, E: Entropy>(
+        &mut self,
+        _store: &mut Store<M>,
+        _monotonic_ms: u64,
+        _audit: &mut dyn Audit,
+        _rng: Option<&mut CheckedEntropy<E>>,
+    ) -> Result<Released, CoreError> {
+        Err(CoreError::NotImplemented)
+    }
+
+    /// RAM DUE (R7-16). Placeholder until M5: does nothing.
+    pub fn request_healing(&mut self) {}
+
+    /// Placeholder until F0 Stage D: every level false, no ratchet, no Braid,
+    /// `cs` 0, `queue_len` 0, whatever the session holds.
+    pub fn view(&self) -> SessionView {
+        SessionView {
+            halted: false,
+            capped: false,
+            limit: false,
+            ratchet: None,
+            cs: 0,
+            braid: None,
+            queue_len: 0,
+        }
+    }
+
+    /// Empty when halted or lost (R7-26 (iv)). Placeholder until F0 Stage D:
+    /// always empty.
+    pub fn tags(&self) -> Vec<[u8; 4]> {
+        Vec::new()
+    }
+
+    /// The records the store must hold now.
+    pub fn encode_state(&self) -> Result<codec::Records, CoreError> {
+        Err(CoreError::NotImplemented)
+    }
+}
+
+/// Conformance hooks (plan 2026-11-21, 4.1; Q-7). Enabling the feature from
+/// `conformance/Cargo.toml` is parked for the owner.
+#[cfg(feature = "test-hooks")]
+impl Session {
+    /// Conformance only; never enabled by a product crate.
+    /// R7-26 (ii): a halt that no frame caused, through `halt_commit`.
+    pub fn test_halt_now<M: Medium>(
+        &mut self,
+        _store: &mut Store<M>,
+        _cause: crate::error::HaltCause,
+    ) -> Result<(), CoreError> {
+        Err(CoreError::NotImplemented)
+    }
+
+    /// Conformance only; never enabled by a product crate.
+    /// R7-16: place a key in the absorb queue through a normal commit (no input reaches a third key).
+    pub fn test_push_queued_key<M: Medium>(
+        &mut self,
+        _store: &mut Store<M>,
+        _epoch: u64,
+        _key: [u8; 32],
+        _confirmed: bool,
+    ) -> Result<(), CoreError> {
+        Err(CoreError::NotImplemented)
     }
 }
 

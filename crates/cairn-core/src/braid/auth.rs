@@ -1,5 +1,13 @@
 //! ML-KEM Braid authenticator and one lossless epoch (specification §10).
 //!
+//! M2's `braid.rs`, moved here by `git mv` in F0 Stage A (plan 2026-11-21,
+//! 1.6.3); the arithmetic is unchanged. Added by the F0 oracle author:
+//! `Authenticator::updated` (a clone followed by the kept `update`, so that
+//! `f0-pin-authenticator` passes at Stage B) and the two `pub(crate)` key
+//! accessors the version-2 cold codec needs. `lossless_epoch` stays because
+//! `tests/braid.rs` on `main` still calls it (its retirement in task C0 is
+//! parked for the owner).
+//!
 //! `KDF_AUTH`, `KDF_OK`, `MacHdr` and `MacCt` are the functions in Signal's
 //! ML-KEM Braid specification, section 2.4, fetched 2026-11-20 from
 //! <https://signal.org/docs/specifications/mlkembraid/>. The info strings are
@@ -44,6 +52,25 @@ impl Authenticator {
         self.root = root;
         self.mac = mac;
         Ok(())
+    }
+
+    /// `update` into a temporary: `self` is unchanged (deviation 5 of §10).
+    pub fn updated(&self, epoch: u64, key: &SecretBytes<32>) -> Result<Authenticator, CoreError> {
+        let mut next = self.clone_keys()?;
+        next.update(epoch, key)?;
+        Ok(next)
+    }
+
+    /// The root key and the MAC key, for the cold record (F0 codec).
+    #[allow(dead_code)] // skeleton: the F0 Stage D codec is the caller
+    pub(crate) fn keys(&self) -> (&SecretBytes<32>, &SecretBytes<32>) {
+        (&self.root, &self.mac)
+    }
+
+    /// An authenticator rebuilt from the cold record (F0 codec).
+    #[allow(dead_code)] // skeleton: the F0 Stage D codec is the caller
+    pub(crate) fn from_keys(root: SecretBytes<32>, mac: SecretBytes<32>) -> Self {
+        Self { root, mac }
     }
 
     pub fn mac_hdr(&self, epoch: u64, header: &[u8]) -> Result<[u8; 32], CoreError> {

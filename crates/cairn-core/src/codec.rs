@@ -21,6 +21,29 @@ use crate::frame::{Entry, ENTRY_LEN};
 use crate::skipped::{Skipped, SKIPPED_CAP};
 use crate::{Fingerprint, Role};
 
+mod cold;
+mod hot;
+
+/// The hot and the cold plaintext of one session, each wiped on drop.
+pub type Records = (Zeroizing<Vec<u8>>, Zeroizing<Vec<u8>>);
+
+/// The full version-2 encoder (plan 2026-11-21, 1.3): the hot and the cold
+/// record of `state`. F0 Stage D fills it (`codec/hot.rs`, `codec/cold.rs`).
+pub fn encode_state(_state: &crate::session::SessionState) -> Result<Records, CoreError> {
+    Err(CoreError::NotImplemented)
+}
+
+/// The full version-2 decoder with the cross-record checks of 1.3. F0 Stage D fills it.
+pub fn decode_state(_hot: &[u8], _cold: &[u8]) -> Result<crate::session::SessionState, CoreError> {
+    Err(CoreError::NotImplemented)
+}
+
+/// The fullest version-2 hot record's length, computed from the layout of 1.1.
+/// Placeholder until F0 Stage D: 0.
+pub fn hot_bound() -> usize {
+    0
+}
+
 pub const HOT_VERSION: u8 = 1;
 pub const COLD_VERSION: u8 = 1;
 pub const ENTRY_WIRE: usize = ENTRY_LEN;

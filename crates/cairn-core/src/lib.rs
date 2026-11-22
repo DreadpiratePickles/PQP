@@ -30,7 +30,7 @@ pub use audit::{Audit, AuditEvent, NoAudit};
 pub use braid::{kdf_ok, lossless_epoch, Authenticator};
 pub use chain::{EntryRef, RecvChain, SendChain};
 pub use combine::{combine, Component};
-pub use error::{CoreError, FailureId};
+pub use error::{CoreError, FailureId, HaltCause, RuledFailure};
 pub use fastlink::{fast_link_record, next_fast_link, split_fast_link, FAST_LINK_BATCH};
 pub use frame::{
     open_frame, seal_frame, source_fits, Entry, FrameType, Plain, ResyncFields, MAX_CANDIDATES,
@@ -39,14 +39,17 @@ pub use labels::{
     all as all_labels, LABEL_CHAIN_I2R, LABEL_CHAIN_NEXT, LABEL_CHAIN_R2I, LABEL_MSG,
 };
 pub use profile::{Profile, FAST_LINK, MESHCORE, MESHTASTIC, RETICULUM};
-pub use ratchet::{
-    epoch_keys, step, AbsorbQueue, EpochKeys, Ratchet, RatchetEffect, RatchetEvent, RatchetState,
+// M2's ratchet and resync types, moved to the `legacy` modules in F0 Stage A
+// (plan 2026-11-21, B4). Their root re-exports stay while M2 tests on `main`
+// import them (retirement in task C0 parked for the owner); `ratchet::RatchetEvent`
+// and `ratchet::RatchetEffect` are the new types of the same names.
+pub use ratchet::legacy::{Ratchet, RatchetEffect, RatchetEvent};
+pub use ratchet::{epoch_keys, step, AbsorbQueue, EpochKeys, RatchetState};
+pub use resync::legacy::{ResyncAccept, ResyncSend, ResyncWindow};
+pub use resync::{block_to_announce, resync_entry, ReplyLimiter, ResyncRule};
+pub use session::{
+    Body, Diagnostics, FullSeed, Notice, Released, Session, SessionSeed, SessionView, ShowError,
 };
-pub use resync::{
-    block_to_announce, resync_entry, ReplyLimiter, ResyncAccept, ResyncRule, ResyncSend,
-    ResyncWindow,
-};
-pub use session::{Diagnostics, Session, SessionSeed};
 pub use skipped::Skipped;
 
 /// Device fingerprint, 32 bytes (§5).
