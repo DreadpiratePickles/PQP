@@ -58,11 +58,11 @@ fn must_be_clean(seed: u64, loss_pct: u32, bursty: bool) {
     assert!(outcome.violations.is_empty(), "{:?}", outcome.violations);
 }
 
-// Finding (see the report of 2026-11-22): after a power loss the rebooted
-// node's boot RESYNC can be lost; its frames in the new block then match no
-// tag at the peer, nothing in the node recovers the direction while the peer
-// keeps sending, and a lossless drain does not heal it. The probe from R is
-// never delivered although both sessions are Paired and nothing is capped.
+// Finding (report of 2026-11-22): after a power loss the rebooted node's boot
+// RESYNC can be lost; its frames in the new block then match no tag at the
+// peer. The drain (128 alternating messages per side, loss off) does not heal
+// it: no RESYNC is sent, because `heard_this_block` is never cleared on block
+// entry, so rule (b) cannot fire. See the crate README.
 #[test]
 #[ignore = "real finding: R to I direction stays dead after a lost boot RESYNC"]
 fn probe_not_delivered_seed_5048_loss20_independent() {

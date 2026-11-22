@@ -50,6 +50,8 @@ pub struct Stats {
     pub reboots: u64,
     pub power_losses: u64,
     pub frames: u64,
+    /// Drain rounds (one message per side each) before both had heard the other.
+    pub drain_rounds: u64,
 }
 
 pub struct Outcome {
@@ -390,6 +392,31 @@ impl Driver {
         self.pump();
         self.oversize_old = self.chans[0].oversize() + self.chans[1].oversize();
         self.chans = channels(loss_free_seed, LossModel::Independent { loss_ppm: 0 }, 0);
+        // Controller's ruling: spec 7.6 recovers a dead direction only through
+        // traffic, so with loss off both sides alternate messages until each
+        // has delivered one the peer sent after the drain began, or 128 each.
+        let drain_start = self.events.len();
+        for round in 0..128u64 {
+            let heard = |events: &[Event], side: u8| {
+                let prefix = format!("{}-d", name(usize::from(1 - side)));
+                events[drain_start..].iter().any(|e| {
+                    matches!(e, Event::Delivered { to, body }
+                        if *to == side && body.starts_with(prefix.as_bytes()))
+                })
+            };
+            if heard(&self.events, 0) && heard(&self.events, 1) {
+                break;
+            }
+            self.stats.drain_rounds = round + 1;
+            self.now_ms += GAP_MS;
+            self.tick_both();
+            self.pump();
+            for side in 0..2 {
+                let body = format!("{}-d{round}", name(side)).into_bytes();
+                let _ = self.call(side, Op::Send(body));
+                self.pump();
+            }
+        }
         let mut probed = [false; 2];
         for round in 0..60 {
             self.now_ms += GAP_MS;
