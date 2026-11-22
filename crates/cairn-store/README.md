@@ -210,7 +210,9 @@ others in it. `BootReport::unavailable_sessions` lists it, `load_session` and
 `commit_session` return `BootCommit` (S-04) or `Unavailable` (another version)
 for it, nothing of it is destroyed, and the next boot tries again. A power loss
 ends the boot. A failure of the global record's own boot commit fails the boot
-(`BootCommit`) and nothing after it runs (R7-22 i).
+(`BootCommit`, or `Medium(Io)` when it wrote nothing because the ring could
+not be read or no longer holds the loaded key) and nothing after it runs
+(R7-22 i). A ring read error is never one session's: see Read errors.
 
 The global record failing to load is `StoreError::Lost` (S-01, R7-19 iii,
 R7-22 iii), `Parse` (S-02), `Unavailable` (another version) or `Medium(Io)`
@@ -254,13 +256,19 @@ erased: it is never `Ok(None)`, and no slot or id is left out of a list
 because a read failed. A read error is not a lost record (S-01) and not an
 invalid slot, and nothing is destroyed because of it.
 
-- In one session's hot or cold record at boot: that session is out of service
+- In one session's hot or cold record slots at boot: that session is out of service
   for this boot (`BootReport::unavailable_sessions`; `load_session` and
   `commit_session` return `Medium(Io)`), and the other sessions load. The
   session's records are read before its boot commit, so nothing of it is
   written. Boot step 3 destroys nothing in a boot that saw a read error.
-- In the key ring or the global record at boot: `boot` returns `Medium(Io)`,
-  and nothing is written or destroyed.
+- In the key ring or the global record at boot: `boot` returns `Medium(Io)`
+  for the whole node. This holds wherever in the boot the ring is read: the
+  scans, the boot commits (`locate`, the destroy of the superseded slot) and
+  the clean-up of older slots, the global record's or any session's. Boot
+  stops at the failed read, so nothing is written or destroyed after it, the
+  other sessions are not touched and boot step 3 does not run. Boot watches
+  every read of the medium (`Watched` in `boot.rs`), so a ring read error is
+  known as such even where a commit step reports it only as `Io`.
 - In boot step 3: the ring and the record ids are read before anything is
   destroyed. A failed listing of record ids makes the step destroy nothing; a
   failed read of the ring fails the boot with `Medium(Io)`.
@@ -325,9 +333,11 @@ feature `test-util`, which is off by default, so a default build, firmware
 included, does not contain it. `cairn-core` and the conformance package name
 the feature on a dev-dependency, because only their tests use the in-memory
 medium; the fuzz package does not use it. This crate's own tests need it:
-`cargo test -p cairn-store --features test-util`. Under
+`cargo test -p cairn-store --features test-util --locked`. Each test target
+that uses it names it in `required-features`, so a plain
+`cargo test -p cairn-store --locked` compiles and skips them. Under
 `cargo test --workspace` the feature is turned on through `cairn-core`'s
-dev-dependency.
+dev-dependency, and they run.
 
 ## Errors
 
@@ -347,7 +357,7 @@ or out-of-range index.
 
 ## Tests
 
-Run alone with `cargo test -p cairn-store --features test-util`.
+Run alone with `cargo test -p cairn-store --features test-util --locked`.
 
 | File | What it holds |
 |---|---|
@@ -357,6 +367,7 @@ Run alone with `cargo test -p cairn-store --features test-util`.
 | `tests/fix_m1.rs`, `tests/fix_m1_b.rs`, `tests/ring.rs`, `tests/secret_hygiene.rs` | One or more tests per review finding. The M1-F2, M1-F4, M1-F5 (wipe) and M1-F11 (exhausted generation) tests and one `units_strong.rs` test were rewritten to the rulings R7-19 iii, R7-20, R7-21 and R7-22 iii; each says what it replaces. |
 | `tests/rulings.rs` | Behaviour of the part 1 rulings that the conformance units do not reach. |
 | `tests/reads.rs` | Read errors in the cases the conformance units do not isolate: a failed listing in boot step 3, and read errors after boot. |
+| `tests/ring_read_boot.rs` | One failed read at every position of a two-session boot: a ring read error, wherever it falls, fails the node with `Medium(Io)` and nothing changes on the medium after it; a record-slot read error takes only that session out of service. The global record's boot commit reports `Medium(Io)`, not `BootCommit`, when it wrote nothing. |
 | `tests/mutated_media.rs` | No panic from boot or format on randomly mutated media (the review's experiment `e7`, carried over). |
 
 The review's experiments assert that each defect is present, so they fail once

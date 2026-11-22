@@ -20,3 +20,55 @@ test-util = []
 [dependencies]
 cairn-primitives = { path = "../cairn-primitives", version = "=0.0.0" }
 zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
+
+# These tests use `cairn_store::mem`, which only `test-util` compiles. Without
+# the feature they are skipped, so `cargo test -p cairn-store --locked` builds;
+# run them with `--features test-util` (`cargo test --workspace` turns it on
+# through `cairn-core`'s dev-dependency).
+[[test]]
+name = "fix_m1"
+required-features = ["test-util"]
+
+[[test]]
+name = "fix_m1_b"
+required-features = ["test-util"]
+
+[[test]]
+name = "mutated_media"
+required-features = ["test-util"]
+
+[[test]]
+name = "power"
+required-features = ["test-util"]
+
+[[test]]
+name = "power_strong"
+required-features = ["test-util"]
+
+[[test]]
+name = "reads"
+required-features = ["test-util"]
+
+[[test]]
+name = "ring"
+required-features = ["test-util"]
+
+[[test]]
+name = "ring_read_boot"
+required-features = ["test-util"]
+
+[[test]]
+name = "rulings"
+required-features = ["test-util"]
+
+[[test]]
+name = "secret_hygiene"
+required-features = ["test-util"]
+
+[[test]]
+name = "store"
+required-features = ["test-util"]
+
+[[test]]
+name = "units_strong"
+required-features = ["test-util"]
