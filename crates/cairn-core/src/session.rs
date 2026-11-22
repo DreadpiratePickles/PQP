@@ -15,7 +15,6 @@ use crate::codec::{self, decode_hot};
 use crate::error::{CoreError, FailureId};
 use crate::frame::{
     open_counted, seal_frame, seal_with, source_fits, Entry, FrameType, Plain, FRAME_OVERHEAD,
-    MAX_CANDIDATES,
 };
 use crate::labels::{
     LABEL_CHAIN_I2R, LABEL_CHAIN_R2I, LABEL_RATCHET_ROOT, LABEL_RESYNC_I2R, LABEL_RESYNC_R2I,
@@ -27,6 +26,8 @@ use crate::skipped::Skipped;
 use crate::{Dir, Fingerprint, Role};
 
 mod receive;
+
+pub(crate) use receive::Received;
 
 pub struct SessionSeed {
     pub role: Role,
@@ -68,6 +69,10 @@ pub struct Session {
     absorb: AbsorbQueue,
     next_recv: Option<RecvChain>,
     next_send: Option<SecretBytes<32>>,
+    /// `(epoch, block)` of the last RESYNC sealed, RAM only. A block whose
+    /// resync entry was used is not a block start for a second RESYNC (§7.6:
+    /// "Each resync entry is therefore used for at most one plaintext").
+    resync_sent: Option<(u32, u32)>,
 }
 
 impl Session {
@@ -79,6 +84,32 @@ impl Session {
         profile: Profile,
         rng: &mut CheckedEntropy<E>,
     ) -> Result<Self, CoreError> {
+        Self::establish_with_status(
+            store,
+            index,
+            peer,
+            seed,
+            profile,
+            rng,
+            SessionStatus::Paired,
+        )
+    }
+
+    /// [`Session::establish`] saving the session as `status` (§6.4: R saves
+    /// Pending, I saves Paired). Committed (§8 Session creation) before it
+    /// returns.
+    pub(crate) fn establish_with_status<M: Medium, E: Entropy>(
+        store: &mut Store<M>,
+        index: u8,
+        peer: Fingerprint,
+        seed: SessionSeed,
+        profile: Profile,
+        rng: &mut CheckedEntropy<E>,
+        status: SessionStatus,
+    ) -> Result<Self, CoreError> {
+        if !matches!(status, SessionStatus::Pending | SessionStatus::Paired) {
+            return Err(CoreError::Store(cairn_store::StoreError::Parse));
+        }
         let keys = epoch_keys(seed.s0)?;
         let (send_key, recv_key, send_rsk, recv_rsk) = match seed.role {
             Role::I => (
@@ -99,7 +130,7 @@ impl Session {
             role: seed.role,
             profile,
             index,
-            status: SessionStatus::Paired,
+            status,
             send: SendChain::new(0, send_key),
             recv: RecvChain::new(0, recv_key)?,
             skipped: Skipped::new(),
@@ -114,6 +145,7 @@ impl Session {
             absorb: AbsorbQueue::new(),
             next_recv: None,
             next_send: None,
+            resync_sent: None,
         };
         let hot = codec::encode_hot(&session.send, &session.recv, &session.skipped, None)?;
         let cold = codec::encode_cold(
@@ -126,7 +158,7 @@ impl Session {
             &keys.rsk_r2i,
         )?;
         store
-            .create_session(index, peer, SessionStatus::Paired, &hot, &cold, rng)
+            .create_session(index, peer, status, &hot, &cold, rng)
             .map_err(CoreError::Store)?;
         Ok(session)
     }
@@ -177,6 +209,7 @@ impl Session {
             absorb: AbsorbQueue::new(),
             next_recv: None,
             next_send: None,
+            resync_sent: None,
         })
     }
 
@@ -218,6 +251,21 @@ impl Session {
         self.status = status;
     }
 
+    /// The status this session runs under (RAM; §6.4, §10.3).
+    pub fn status(&self) -> SessionStatus {
+        self.status
+    }
+
+    /// The peer's fingerprint.
+    pub fn peer(&self) -> Fingerprint {
+        self.peer
+    }
+
+    /// §7.6 rule (d): I's first frame under a new session is a RESYNC.
+    pub(crate) fn mark_hello(&mut self) {
+        self.control.mark_hello();
+    }
+
     pub fn expands(&self) -> u64 {
         self.send.expands() + self.recv.expands()
     }
@@ -235,7 +283,8 @@ impl Session {
             SessionStatus::Pending => return Err(CoreError::Pending),
             SessionStatus::Paired => {}
         }
-        let at_start = !self.send.entered();
+        let (epoch, block, _) = self.send.position();
+        let at_start = !self.send.entered() && self.resync_sent != Some((epoch, block));
         let rule = self
             .control
             .due(at_start, self.heard_this_block, self.recv.current_block());
@@ -272,19 +321,16 @@ impl Session {
         });
         let entry = resync::resync_entry(&self.send_rsk, announce);
         let frame = seal_frame(entry, &plain)?;
+        self.resync_sent = Some((epoch, announce));
         self.control
             .note_sent(rule, self.recv.current_block(), frame.clone());
         self.commit::<M, E>(store, None, FailureId::M08)?;
         Ok(Some(frame))
     }
 
-    pub fn send<M: Medium, E: Entropy>(
-        &mut self,
-        store: &mut Store<M>,
-        body: &[u8],
-        audit: &mut dyn Audit,
-        _reseed: Option<&mut CheckedEntropy<E>>,
-    ) -> Result<Vec<u8>, CoreError> {
+    /// The refusals of [`Session::send`] that come before any change (§7.3
+    /// step 1, M-10, plan Review Focus 1), without changing anything.
+    pub(crate) fn send_check(&self, body: &[u8]) -> Result<(), CoreError> {
         match self.status {
             SessionStatus::Halted | SessionStatus::Lost => return Err(CoreError::Halted),
             SessionStatus::Pending => return Err(CoreError::Pending),
@@ -306,6 +352,17 @@ impl Session {
         if enters && !self.control.may_enter(block, false) {
             return Err(CoreError::Capped);
         }
+        Ok(())
+    }
+
+    pub fn send<M: Medium, E: Entropy>(
+        &mut self,
+        store: &mut Store<M>,
+        body: &[u8],
+        audit: &mut dyn Audit,
+        _reseed: Option<&mut CheckedEntropy<E>>,
+    ) -> Result<Vec<u8>, CoreError> {
+        self.send_check(body)?;
         let mut plain_rk: Option<([u8; 32], bool)> = None;
         if self.ratchet.is_some() {
             let mut ratchet = self.ratchet.take().unwrap();
@@ -466,14 +523,16 @@ impl Session {
     }
 
     /// `budget` is how many of the four AEAD trials of §7.4 step 4 are left
-    /// after the message entries that matched the tag.
+    /// after the message entries that matched the tag; `message_tried` is how
+    /// many message entries of this session were tried before (M-04 count).
     fn recv_resync<M: Medium, E: Entropy>(
         &mut self,
         store: &mut Store<M>,
         frame: &[u8],
         audit: &mut dyn Audit,
         budget: usize,
-    ) -> Result<Option<Vec<u8>>, CoreError> {
+        message_tried: usize,
+    ) -> Result<Received, CoreError> {
         let mut tag = [0u8; 4];
         tag.copy_from_slice(&frame[1..5]);
         let mut blocks = Vec::new();
@@ -482,30 +541,37 @@ impl Session {
                 blocks.push(block);
             }
         }
+        let mut outcome = Received {
+            trials: message_tried,
+            ..Received::default()
+        };
         if blocks.is_empty() {
-            if budget < MAX_CANDIDATES {
+            if message_tried > 0 {
                 // Message entries were tried and none opened: M-04.
                 self.count_aead_failure();
             }
-            return Ok(None);
+            return Ok(outcome);
         }
         let entries: Vec<Entry> = blocks
             .iter()
             .map(|block| self.window.entry(*block))
             .collect();
         let borrowed: Vec<&Entry> = entries.iter().collect();
+        let trials = &mut outcome.trials;
         let opened = open_counted(&borrowed, frame, &mut || {
+            *trials += 1;
             audit.event(AuditEvent::AeadTrial);
         });
         let (index, ty, bytes) = match opened {
             Ok(opened) => opened,
             Err(FailureId::M04) => {
                 self.count_aead_failure();
-                return Ok(None);
+                return Ok(outcome);
             }
-            Err(FailureId::M01 | FailureId::M02 | FailureId::M03) => return Ok(None),
+            Err(FailureId::M01 | FailureId::M02 | FailureId::M03) => return Ok(outcome),
             Err(other) => return Err(CoreError::Reject(other)),
         };
+        outcome.opened = true;
         if let Err(id) = source_fits(entries[index].is_resync(), ty) {
             return Err(CoreError::Reject(id));
         }
@@ -513,12 +579,12 @@ impl Session {
             Ok(plain) => plain,
             Err(FailureId::M06) => {
                 self.count_invalid_plaintext();
-                return Ok(None);
+                return Ok(outcome);
             }
             Err(other) => return Err(CoreError::Reject(other)),
         };
         let crate::frame::Plain::Resync(fields) = plain else {
-            return Ok(None);
+            return Ok(outcome);
         };
         if fields.epoch != self.recv.epoch() || fields.block >= MAX_BLOCK {
             return Err(CoreError::Reject(FailureId::M07));
@@ -547,7 +613,11 @@ impl Session {
         if kind != crate::resync::ResyncAccept::RetransmissionOfKept {
             self.commit::<M, E>(store, None, FailureId::M09)?;
         }
-        Ok(None)
+        if kind != crate::resync::ResyncAccept::Unknown {
+            outcome.accepted = true;
+            outcome.promoted = self.promote();
+        }
+        Ok(outcome)
     }
 
     fn dir(&self) -> Dir {

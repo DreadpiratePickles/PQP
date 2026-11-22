@@ -4,8 +4,9 @@
 //!
 //! Chain and frame code does not touch the store, a clock or entropy. The
 //! epoch-0 [`session`] commits through [`cairn_store::Store`] and releases a
-//! frame or a delivery only after that commit returns. Later milestones move
-//! that commit into `node.rs`.
+//! frame or a delivery only after that commit returns. [`node::Node`] holds
+//! every session of a device over one store and constructs the one checked
+//! entropy source.
 
 extern crate alloc;
 
