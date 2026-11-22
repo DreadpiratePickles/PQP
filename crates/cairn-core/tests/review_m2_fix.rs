@@ -18,7 +18,7 @@ use cairn_core::chain::MAX_BLOCK;
 use cairn_core::codec::decode_hot;
 use cairn_core::{
     resync_entry, seal_frame, CoreError, Entry, EntryRef, FailureId, NoAudit, Plain, RecvChain,
-    ResyncFields, Skipped,
+    ResyncFields, ResyncSend, Skipped, MESHTASTIC,
 };
 use cairn_primitives::SecretBytes;
 use m2_support::*;
@@ -34,6 +34,31 @@ fn body(k: usize) -> Vec<u8> {
 }
 
 // ---------------------------------------------------------------- boundaries
+
+/// §12 Meshtastic largest frame 233: a frame of exactly 233 bytes is sent and
+/// accepted; a body one byte longer is refused before anything changes.
+#[test]
+fn v01_frame_exactly_at_the_profile_limit_is_sent_and_accepted() {
+    let (_rng, mut si, mut i, mut sr, mut r) = pair();
+    let most = MESHTASTIC.max_frame - 21;
+    let writes = si.medium().mutations();
+    assert_eq!(
+        send(&mut i, &mut si, &vec![7u8; most + 1]),
+        Err(CoreError::BodyTooLong)
+    );
+    assert_eq!(si.medium().mutations(), writes);
+    let frame = send(&mut i, &mut si, &vec![7u8; most]).unwrap();
+    assert_eq!(frame.len(), MESHTASTIC.max_frame);
+    assert_eq!(&frame[1..5], &tag_of(0, 0), "the refusal used no entry");
+    assert_eq!(
+        recv_counted(&mut r, &mut sr, &frame),
+        (Ok(Some(vec![7u8; most])), 1, 1)
+    );
+    // One byte over, same held tag (the next entry's): no lookup.
+    let mut over = send(&mut i, &mut si, &vec![7u8; most]).unwrap();
+    over.push(0);
+    assert_eq!(recv_counted(&mut r, &mut sr, &over), (Ok(None), 0, 0));
+}
 
 /// §7.5 skipped keys: the first and the last entry of a block both open as
 /// skipped keys, once each, also across a reload.
@@ -85,6 +110,20 @@ fn v03_skipped_window_keeps_exactly_64_and_evicts_the_lowest_counters() {
     }
     let expect: BTreeSet<usize> = (30..96).filter(|n| *n != 32 && *n != 64).collect();
     assert_eq!(delivered, expect);
+}
+
+/// §7.6 send cap with A above zero: `j >= A + 240` is refused, `A + 239` is not;
+/// an acknowledgement for another epoch does not raise A.
+#[test]
+fn v04_cap_boundary_follows_the_acknowledged_block() {
+    let mut control = ResyncSend::new();
+    assert!(control.may_enter(239, false) && !control.may_enter(240, false));
+    control.on_peer_ack(1, 50, 0);
+    assert!(!control.may_enter(240, false), "ack for another epoch");
+    control.on_peer_ack(0, 5, 0);
+    assert!(control.may_enter(244, false) && !control.may_enter(245, false));
+    control.on_peer_ack(0, 3, 0);
+    assert!(!control.may_enter(245, false), "A never goes down");
 }
 
 /// §7.2 `j < 2^19`: the receive chain reaches the last block through the
