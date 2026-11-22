@@ -41,6 +41,8 @@ pub enum Event {
     Livelock,
     /// A node failed to boot from its kept medium.
     BootFailed { node: u8 },
+    /// Provisioning or pairing did not end with both sessions Paired.
+    PairingFailed { reason: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,6 +78,9 @@ pub enum Violation {
     Livelock,
     BootFailed {
         node: u8,
+    },
+    PairingFailed {
+        reason: String,
     },
 }
 
@@ -174,6 +179,9 @@ pub fn check(events: &[Event]) -> Vec<Violation> {
             }
             Event::Livelock => out.push(Violation::Livelock),
             Event::BootFailed { node } => out.push(Violation::BootFailed { node: *node }),
+            Event::PairingFailed { reason } => out.push(Violation::PairingFailed {
+                reason: reason.clone(),
+            }),
         }
     }
     out

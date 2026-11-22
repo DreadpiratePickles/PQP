@@ -4,14 +4,20 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use cairn_airtime::LoraParams;
-use cairn_core::node::{InstallStatus, Node, NodeConfig, Output, Status};
-use cairn_core::{Audit, AuditEvent, CoreError, Fingerprint, Role, SessionSeed, MESHTASTIC};
-use cairn_primitives::{Entropy, PrimError, SecretBytes};
+use std::collections::VecDeque;
+
+use cairn_core::controller::{ControllerMsg, PairResult};
+use cairn_core::node::{Node, NodeConfig, Output, Status};
+use cairn_core::{Audit, AuditEvent, CoreError, Fingerprint, Role, MESHTASTIC};
+use cairn_primitives::{Entropy, PrimError};
+use cairn_sim::phone::Phone;
 use cairn_sim::{Channel, ChannelConfig, LossModel};
 use cairn_store::mem::MemMedium;
 use cairn_store::SessionStatus;
 use rand_chacha::rand_core::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
+
+pub use cairn_core::controller::Mode;
 
 use crate::checker::{check, Event, Violation};
 use crate::scenario::{Scenario, Step};
@@ -20,6 +26,12 @@ const GAP_MS: u64 = 1_000;
 const STEP_MS: u64 = 400;
 /// Meshtastic header bytes added to every frame on the air.
 const HEADER_LEN: u8 = 16;
+/// Test phones' certificate validity window and clock (as the wiring tests).
+const ISSUED_AT: u64 = 1_000;
+const NOT_AFTER: u64 = 4_000_000_000;
+const PHONE_NOW: u64 = 2_000_000;
+/// The optical secret both phones share in optical mode.
+const OS: [u8; 32] = [0x5C; 32];
 
 struct SeededEntropy(ChaCha8Rng);
 
@@ -60,12 +72,25 @@ pub struct Outcome {
     pub stats: Stats,
     /// Human-readable trace; filled only when `verbose`.
     pub log: Vec<String>,
+    /// The pairing mode this conversation used (chosen by seed).
+    pub pairing_mode: Mode,
 }
 
-fn fp(n: u8) -> Fingerprint {
-    let mut out = [0x44; 32];
-    out[0] = n;
-    out
+/// Half the seeds pair optically, half by short authentication string.
+#[must_use]
+pub fn pairing_mode(seed: u64) -> Mode {
+    if seed.is_multiple_of(2) {
+        Mode::Optical
+    } else {
+        Mode::Sas
+    }
+}
+
+fn mode_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Optical => "optical",
+        Mode::Sas => "sas",
+    }
 }
 
 fn name(side: usize) -> char {
@@ -99,6 +124,7 @@ enum Op {
 struct Driver {
     seed: u64,
     nodes: [Option<N>; 2],
+    fps: [Fingerprint; 2],
     chans: [Channel; 2],
     taps: [Tap; 2],
     armed: [bool; 2],
@@ -150,7 +176,7 @@ impl Driver {
     /// One call into a node, its audit events and outputs recorded. A
     /// commit failure (power loss) reboots the node from its kept medium.
     fn call(&mut self, side: usize, op: Op) -> Result<(), CoreError> {
-        let peer = fp(2 - side as u8);
+        let peer = self.fps[1 - side];
         let Some(node) = self.nodes[side].as_mut() else {
             return Ok(());
         };
@@ -244,6 +270,8 @@ impl Driver {
                         self.events.push(Event::Halted { node: side as u8 });
                     }
                 }
+                // Pairing outputs only occur during setup, which `pair` routes.
+                Output::PairingLink(_) | Output::Controller(_) => {}
             }
         }
     }
@@ -473,25 +501,167 @@ impl Driver {
     }
 }
 
-fn session_seed(role: Role, bytes: [u8; 32]) -> SessionSeed {
-    SessionSeed {
-        role,
-        s0: SecretBytes::new(bytes),
-        th: [0x11; 32],
-        fp_i: fp(1),
-        fp_r: fp(2),
+fn controller_msgs(outputs: &[Output]) -> Vec<Vec<u8>> {
+    outputs
+        .iter()
+        .filter_map(|o| match o {
+            Output::Controller(m) => Some(m.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn results(outputs: &[Output]) -> Vec<PairResult> {
+    controller_msgs(outputs)
+        .iter()
+        .filter_map(|m| match ControllerMsg::parse_from_node(m) {
+            Ok(ControllerMsg::Result(r)) => Some(r),
+            _ => None,
+        })
+        .collect()
+}
+
+/// KEY_REPORT out, CERT_INSTALL in: the node holds its certificate.
+fn provision(node: &mut N, phone: &mut Phone) -> Result<(), String> {
+    let report = node.key_report().map_err(|e| format!("key report: {e:?}"))?;
+    let msgs = controller_msgs(&report);
+    let [msg] = msgs.as_slice() else {
+        return Err("key report: not exactly one message".into());
+    };
+    let install = phone
+        .on_key_report(msg, ISSUED_AT, NOT_AFTER)
+        .ok_or("the phone refused the KEY_REPORT")?;
+    let out = node.on_controller(&install);
+    if out.iter().any(|o| matches!(o, Output::Status { .. })) {
+        return Err(format!("CERT_INSTALL refused: {out:?}"));
     }
+    node.fingerprint()
+        .map(|_| ())
+        .ok_or_else(|| "no fingerprint after CERT_INSTALL".into())
+}
+
+enum Ev {
+    Link(usize, Vec<u8>),
+    Ctl(usize, Vec<u8>),
+}
+
+/// Pair the two provisioned nodes over a lossless in-memory pairing link, R's
+/// phone starting first. In sas mode both users confirm when the digits match.
+/// The hello that promotes R travels on the same link after Done.
+fn pair(
+    nodes: &mut [N; 2],
+    phones: &mut [Phone; 2],
+    mode: Mode,
+) -> Result<[Vec<PairResult>; 2], String> {
+    let os = if mode == Mode::Optical { OS } else { [0; 32] };
+    nodes[0].set_pairing_role(Role::I);
+    nodes[1].set_pairing_role(Role::R);
+    let mut sas: [Option<u32>; 2] = [None, None];
+    let mut got: [Vec<PairResult>; 2] = [Vec::new(), Vec::new()];
+    let mut queue = VecDeque::new();
+    let (start_r, _) = phones[1].pair_start(mode.byte(), &os);
+    let (start_i, _) = phones[0].pair_start(mode.byte(), &os);
+    queue.push_back(Ev::Ctl(1, start_r));
+    queue.push_back(Ev::Ctl(0, start_i));
+    let mut confirmed = false;
+    let mut steps = 0u32;
+    loop {
+        while let Some(ev) = queue.pop_front() {
+            steps += 1;
+            if steps > 10_000 {
+                return Err("pairing did not settle".into());
+            }
+            let (to, out) = match ev {
+                Ev::Link(to, bytes) => (to, nodes[to].on_pairing_link(&bytes)),
+                Ev::Ctl(to, bytes) => (to, nodes[to].on_controller(&bytes)),
+            };
+            got[to].extend(results(&out));
+            for o in &out {
+                match o {
+                    Output::PairingLink(b) => queue.push_back(Ev::Link(1 - to, b.clone())),
+                    Output::Controller(m) => match ControllerMsg::parse_from_node(m) {
+                        Ok(ControllerMsg::PeerCert(cert)) => {
+                            let v = phones[to].peer_verdict(&cert[..], PHONE_NOW, false);
+                            queue.push_back(Ev::Ctl(to, v));
+                        }
+                        Ok(ControllerMsg::SasShow(v)) => sas[to] = Some(v),
+                        Ok(_) => {}
+                        Err(e) => return Err(format!("bad controller message: {e:?}")),
+                    },
+                    _ => {}
+                }
+            }
+        }
+        if mode == Mode::Sas && !confirmed {
+            if let [Some(a), Some(b)] = sas {
+                confirmed = true;
+                let v = u8::from(a == b);
+                queue.push_back(Ev::Ctl(1, phones[1].user_verdict(v)));
+                queue.push_back(Ev::Ctl(0, phones[0].user_verdict(v)));
+                continue;
+            }
+        }
+        break;
+    }
+    Ok(got)
+}
+
+/// Provision both nodes and pair them; leaves the nodes in the driver.
+fn setup(driver: &mut Driver, mode: Mode) -> Result<(), String> {
+    let seed = driver.seed;
+    let a = driver
+        .boot_node(MemMedium::new(8, 32))
+        .ok_or("I failed to boot")?
+        .0;
+    let b = driver
+        .boot_node(MemMedium::new(8, 32))
+        .ok_or("R failed to boot")?
+        .0;
+    let mut nodes = [a, b];
+    let mut phones = [
+        Phone::from_seed(seed ^ 0x5048_4F4E_4549),
+        Phone::from_seed(seed ^ 0x5048_4F4E_4552),
+    ];
+    for side in 0..2 {
+        provision(&mut nodes[side], &mut phones[side])
+            .map_err(|e| format!("provisioning {}: {e}", name(side)))?;
+    }
+    driver.say(|| "-- I and R provisioned (a test phone issued each certificate)".to_string());
+    let got = pair(&mut nodes, &mut phones, mode)?;
+    let (Some(fi), Some(fr)) = (nodes[0].fingerprint(), nodes[1].fingerprint()) else {
+        return Err("a node lost its fingerprint".into());
+    };
+    let paired = |n: &N, peer| n.sessions() == vec![(peer, SessionStatus::Paired)];
+    if got[0].contains(&PairResult::Failed) || got[1].contains(&PairResult::Failed) {
+        return Err(format!("RESULT failed (I {:?}, R {:?})", got[0], got[1]));
+    }
+    if !paired(&nodes[0], fr) {
+        return Err(format!("I is not Paired with R (I results {:?})", got[0]));
+    }
+    if !paired(&nodes[1], fi) {
+        return Err(format!(
+            "R was not promoted to Paired by the hello (R results {:?})",
+            got[1]
+        ));
+    }
+    let [mut a, mut b] = nodes;
+    driver.fps = [fi, fr];
+    driver.say(|| format!("-- paired ({m}), trust: {m}", m = mode_name(mode)));
+    driver.say(|| "-- R promoted by hello".to_string());
+    a.set_audit(Box::new(TapAudit(driver.taps[0].clone())));
+    b.set_audit(Box::new(TapAudit(driver.taps[1].clone())));
+    driver.nodes = [Some(a), Some(b)];
+    Ok(())
 }
 
 /// Run one scenario and check it. `verbose` fills [`Outcome::log`].
 #[must_use]
 pub fn run(scenario: &Scenario, verbose: bool) -> Outcome {
-    let mut rng = ChaCha8Rng::seed_from_u64(scenario.seed ^ 0x5345_4544_5F5F);
-    let mut s0 = [0u8; 32];
-    rng.fill_bytes(&mut s0);
+    let mode = pairing_mode(scenario.seed);
     let mut driver = Driver {
         seed: scenario.seed,
         nodes: [None, None],
+        fps: [[0; 32]; 2],
         chans: channels(scenario.seed, scenario.loss, scenario.duplicate_ppm),
         taps: [
             Rc::new(RefCell::new(Vec::new())),
@@ -507,47 +677,19 @@ pub fn run(scenario: &Scenario, verbose: bool) -> Outcome {
         oversize_old: 0,
         arrived: 0,
     };
-    // Setup: both devices start from one shared test seed (the pairing
-    // wiring is not built); the hello travels directly, not over the channel.
-    let mut hello = Vec::new();
-    for side in 0..2 {
-        let Some((mut node, _)) = driver.boot_node(MemMedium::new(8, 32)) else {
-            driver.events.push(Event::BootFailed { node: side as u8 });
-            let violations = check(&driver.events);
-            return Outcome {
-                events: driver.events,
-                violations,
-                stats: driver.stats,
-                log: driver.log.unwrap_or_default(),
-            };
-        };
-        let (role, status) = if side == 0 {
-            (Role::I, InstallStatus::Paired)
-        } else {
-            (Role::R, InstallStatus::Pending)
-        };
-        if let Ok(outputs) = node.install_session(session_seed(role, s0), status) {
-            for output in outputs {
-                if let Output::Carrier { frame, .. } = output {
-                    hello.push(frame);
-                }
-            }
-        }
-        node.set_audit(Box::new(TapAudit(driver.taps[side].clone())));
-        driver.nodes[side] = Some(node);
+    if let Err(reason) = setup(&mut driver, mode) {
+        driver.say(|| format!("-- PAIRING FAILED: {reason}"));
+        driver.events.push(Event::PairingFailed { reason });
+    } else {
+        driver.run_steps(&scenario.steps);
+        driver.drain(scenario.seed ^ 0xD4A1_4E00);
     }
-    for frame in hello {
-        let _ = driver.call(1, Op::Carrier(frame));
-    }
-    driver.pump();
-    driver.say(|| "-- paired from a shared test seed".to_string());
-    driver.run_steps(&scenario.steps);
-    driver.drain(scenario.seed ^ 0xD4A1_4E00);
     let violations = check(&driver.events);
     Outcome {
         events: driver.events,
         violations,
         stats: driver.stats,
         log: driver.log.unwrap_or_default(),
+        pairing_mode: mode,
     }
 }

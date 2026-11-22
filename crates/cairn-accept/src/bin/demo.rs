@@ -1,8 +1,9 @@
 #![forbid(unsafe_code)]
 //! A short simulated conversation between two Cairn devices over a lossy
 //! channel, with one power loss on each side. Exits 0 only if no invariant is
-//! violated. The devices start from a shared test seed (no pairing wiring
-//! yet); there is no ratchet healing, no Braid and no radio.
+//! violated. Each device is provisioned by a test phone and the two pair over
+//! an in-memory pairing link first. There is no ratchet healing, no Braid, no
+//! radio and no real phone app.
 
 use cairn_accept::{run, Scenario, Step};
 use cairn_sim::LossModel;
@@ -38,7 +39,7 @@ fn main() {
     };
     let outcome = run(&scenario, true);
     println!("Cairn demo: 10 messages each way, 20% frame loss, one power loss on each side.");
-    println!("(I = the device that paired first, R = the other.)\n");
+    println!("(I = the device that scanned, R = the one that displayed; a test phone stands in for the phone app.)\n");
     for line in &outcome.log {
         println!("{line}");
     }

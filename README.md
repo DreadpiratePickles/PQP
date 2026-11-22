@@ -100,9 +100,10 @@ What the demo is: two Cairn nodes in one process, joined by a seeded lossy chann
 
 What it is not, and what is not built:
 
-- The two devices start from a shared test seed. Pairing is not wired into the node yet, so no pairing happens.
-- No ratchet healing: only the first key epoch runs.
-- No post-quantum rekey (the Braid): the protocol's rekeying is not run.
+- Pairing is real: each conversation starts by provisioning both nodes (a test phone issues each certificate) and pairing them over an in-memory pairing link, half the conversations in optical mode and half in sas mode, with the hello promoting R. The pairing link is lossless; only the message channel afterwards is lossy.
+- The phone is a test phone (`cairn-sim`), not a real phone app.
+- No ratchet healing (spec section 9): only the first key epoch runs.
+- No post-quantum rekey, the Braid (spec section 10): the protocol's rekeying is not run.
 - No radio: the channel is a simulation, nothing is transmitted.
 
 The demo makes no security claim. It shows that this build keeps delivering through loss and power cuts under these checks, nothing more.

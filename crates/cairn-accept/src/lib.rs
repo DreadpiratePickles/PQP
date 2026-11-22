@@ -7,5 +7,5 @@ pub mod driver;
 pub mod scenario;
 
 pub use checker::{check, Event, Violation};
-pub use driver::{run, Outcome, Stats};
+pub use driver::{pairing_mode, run, Mode, Outcome, Stats};
 pub use scenario::{generate, Cell, Scenario, Step};

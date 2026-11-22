@@ -10,7 +10,7 @@ workspace = true
 
 [dependencies]
 cairn-airtime = { path = "../cairn-airtime", version = "=0.0.0" }
-cairn-core = { path = "../cairn-core", version = "=0.0.0" }
+cairn-core = { path = "../cairn-core", version = "=0.0.0", features = ["pairing"] }
 cairn-primitives = { path = "../cairn-primitives", version = "=0.0.0" }
 cairn-sim = { path = "../cairn-sim", version = "=0.0.0" }
 cairn-store = { path = "../cairn-store", version = "=0.0.0", features = ["test-util"] }
