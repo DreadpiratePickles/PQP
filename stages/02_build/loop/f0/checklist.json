@@ -1,0 +1,455 @@
+{
+  "baseline": "5576a3a4c93d1d8ba4151899e44d0ca22bb70303",
+  "milestone": "f0",
+  "units": [
+    {
+      "deps": [],
+      "id": "f0-hot-v2-round-trip",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.1, 1.3; \u00a78 Record size bound (line 687)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_hot_v2_round_trip"
+    },
+    {
+      "deps": [],
+      "id": "f0-cold-v2-round-trip",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.1, 1.3, 1.6.4 slot sets; \u00a78 line 687",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_cold_v2_round_trip"
+    },
+    {
+      "deps": [
+        "f0-hot-v2-round-trip"
+      ],
+      "id": "f0-hot-v2-strict",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.3; \u00a713 S-02",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_hot_v2_strict"
+    },
+    {
+      "deps": [
+        "f0-cold-v2-round-trip"
+      ],
+      "id": "f0-cold-v2-strict",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.3; \u00a713 S-02",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_cold_v2_strict"
+    },
+    {
+      "deps": [
+        "f0-hot-v2-round-trip",
+        "f0-cold-v2-round-trip",
+        "f0-load-round-trip"
+      ],
+      "id": "f0-cross-record-checks",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.3 cross-record rules; \u00a713 S-02",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_cross_record_checks"
+    },
+    {
+      "deps": [
+        "f0-hot-v2-round-trip"
+      ],
+      "id": "f0-v1-record-is-s02",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.3; \u00a713 S-02",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_v1_record_is_s02"
+    },
+    {
+      "deps": [
+        "f0-load-round-trip"
+      ],
+      "id": "f0-hot-prefix-is-m2-layout",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.1 (M2 prefix kept)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_hot_prefix_is_m2_layout"
+    },
+    {
+      "deps": [
+        "f0-hot-v2-round-trip"
+      ],
+      "id": "f0-hot-bound-fullest",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.2; \u00a78 line 687",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_hot_bound_fullest"
+    },
+    {
+      "deps": [
+        "f0-cold-v2-round-trip"
+      ],
+      "id": "f0-cold-bound-fullest",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.2; \u00a78 line 687",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_cold_bound_fullest"
+    },
+    {
+      "deps": [],
+      "id": "f0-cold-written-only-on-change",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a78 commit procedure step 2; plan 1.5",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_cold_written_only_on_change"
+    },
+    {
+      "deps": [
+        "f0-cold-v2-round-trip"
+      ],
+      "id": "f0-establish-full-writes-every-section",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.6.4; \u00a79.1 epoch 0; \u00a710.1",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_establish_full_writes_every_section"
+    },
+    {
+      "deps": [
+        "f0-establish-full-writes-every-section"
+      ],
+      "id": "f0-b-init-not-stored",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.6.4; \u00a710.1",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_b_init_not_stored"
+    },
+    {
+      "deps": [
+        "f0-establish-full-writes-every-section"
+      ],
+      "id": "f0-load-round-trip",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.4a, B4",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_load_round_trip"
+    },
+    {
+      "deps": [
+        "f0-load-round-trip"
+      ],
+      "id": "f0-load-out-of-service-session-is-refused-alone",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.4a; R7-20, R7-22 (ii), R7-38; \u00a713 S-01, S-04",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_load_out_of_service_session_is_refused_alone"
+    },
+    {
+      "deps": [
+        "f0-hot-v2-strict",
+        "f0-cold-v2-strict"
+      ],
+      "id": "f0-decode-state-never-panics",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.3, N22; R9",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_decode_state_never_panics"
+    },
+    {
+      "deps": [],
+      "id": "f0-no-release-before-commit-send",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.5 (B6); \u00a78; \u00a713 M-08",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_no_release_before_commit_send"
+    },
+    {
+      "deps": [],
+      "id": "f0-no-release-before-commit-receive",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.5 (B1, B6); \u00a78; \u00a713 M-09",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_no_release_before_commit_receive"
+    },
+    {
+      "deps": [
+        "f0-no-release-before-commit-send",
+        "f0-no-release-before-commit-receive"
+      ],
+      "id": "f0-ram-equals-store-after-failed-commit",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.5 (B6); \u00a78 commit step 3",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_ram_equals_store_after_failed_commit"
+    },
+    {
+      "deps": [
+        "f0-no-release-before-commit-send"
+      ],
+      "id": "f0-read-error-during-commit-is-failed-commit",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.4a, 1.5; R7-22 (ii); \u00a713 M-08",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_read_error_during_commit_is_failed_commit"
+    },
+    {
+      "deps": [
+        "f0-no-release-before-commit-send",
+        "f0-no-release-before-commit-receive"
+      ],
+      "id": "f0-audit-events-only-after-commit",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.5 (N6)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_audit_events_only_after_commit"
+    },
+    {
+      "deps": [
+        "f0-no-release-before-commit-send",
+        "f0-no-release-before-commit-receive"
+      ],
+      "id": "f0-power-loss-at-every-mutation",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan Section 3 (B4); \u00a77.3; \u00a78",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_power_loss_at_every_mutation"
+    },
+    {
+      "deps": [],
+      "id": "f0-legacy-adapters-equivalent",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.9 legacy adapters",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_legacy_adapters_equivalent"
+    },
+    {
+      "deps": [],
+      "id": "f0-epoch0-send-body-limit",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-11, D-16; \u00a712",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_epoch0_send_body_limit"
+    },
+    {
+      "deps": [],
+      "id": "m2-receiver-accepts-data-body-to-frame-limit",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-11 (third unit); \u00a77.1 DATA plaintext (line 504); N20",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m2_receiver_accepts_data_body_to_frame_limit"
+    },
+    {
+      "deps": [],
+      "id": "f0-halt-by-frame-stored-in-consuming-commit",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-26 (i); \u00a79.2; \u00a713 R-03",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_halt_by_frame_stored_in_consuming_commit"
+    },
+    {
+      "deps": [
+        "f0-halt-by-frame-stored-in-consuming-commit",
+        "f0-load-round-trip"
+      ],
+      "id": "f0-halt-survives-reboot",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-26; plan 1.6.4 load",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_halt_survives_reboot"
+    },
+    {
+      "deps": [],
+      "id": "f0-halt-without-frame-committed-first",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-26 (ii); plan 4.1 test hooks (Q-7)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_halt_without_frame_committed_first"
+    },
+    {
+      "deps": [
+        "f0-halt-by-frame-stored-in-consuming-commit"
+      ],
+      "id": "f0-halting-commit-failure-is-ram-halt",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-26 (iii); plan 1.5 (B6)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_halting_commit_failure_is_ram_halt"
+    },
+    {
+      "deps": [
+        "f0-halt-by-frame-stored-in-consuming-commit"
+      ],
+      "id": "f0-halted-session-contributes-no-tags",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-26 (iv); \u00a713 M-03",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_halted_session_contributes_no_tags"
+    },
+    {
+      "deps": [
+        "f0-load-out-of-service-session-is-refused-alone"
+      ],
+      "id": "f0-lost-session-contributes-no-tags",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-26 (iv); N12; \u00a713 S-01, S-02, M-03",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_lost_session_contributes_no_tags"
+    },
+    {
+      "deps": [
+        "f0-halt-by-frame-stored-in-consuming-commit"
+      ],
+      "id": "f0-halted-session-sends-and-accepts-nothing",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-26; \u00a710.3 Halted",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_halted_session_sends_and_accepts_nothing"
+    },
+    {
+      "deps": [],
+      "id": "f0-pin-epoch-keys",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.9 kept list; \u00a79.1 lines 714 to 718",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_pin_epoch_keys"
+    },
+    {
+      "deps": [],
+      "id": "f0-pin-step",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.9 kept list; \u00a79.1 lines 706 to 711",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_pin_step"
+    },
+    {
+      "deps": [],
+      "id": "f0-pin-three-steps",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.9 kept list; m4_review.rs e12; \u00a79.1",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_pin_three_steps"
+    },
+    {
+      "deps": [],
+      "id": "f0-pin-resync-entry",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.9 kept list; \u00a77.6 line 595",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_pin_resync_entry"
+    },
+    {
+      "deps": [],
+      "id": "f0-pin-authenticator",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.9 kept list; \u00a710.1; R7-28; m5_braid_review.md e19",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_pin_authenticator"
+    },
+    {
+      "deps": [],
+      "id": "f0-pin-kdf-ok",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.9 kept list; \u00a710.1 KDF_OK; R7-28",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_pin_kdf_ok"
+    },
+    {
+      "deps": [],
+      "id": "f0-store-touched-only-in-commit-and-node",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.4 D-1 (B7)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_store_touched_only_in_commit_and_node"
+    },
+    {
+      "deps": [],
+      "id": "f0-machines-are-pure",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.4 (B7)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_machines_are_pure"
+    },
+    {
+      "deps": [],
+      "id": "f0-halted-never-cleared",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.7 halt paragraph (N13)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_halted_never_cleared"
+    }
+  ]
+}

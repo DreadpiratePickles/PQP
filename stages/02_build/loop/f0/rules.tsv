@@ -1,0 +1,42 @@
+# F0 units of docs/superpowers/plans/2026-11-21-cairn-phase1-rebuild.md, Section 4.1.
+# id<TAB>spec reference<TAB>deps (comma separated). Tests: conformance/tests/f0.rs.
+f0-hot-v2-round-trip	plan 1.1, 1.3; §8 Record size bound (line 687)
+f0-cold-v2-round-trip	plan 1.1, 1.3, 1.6.4 slot sets; §8 line 687
+f0-hot-v2-strict	plan 1.3; §13 S-02	f0-hot-v2-round-trip
+f0-cold-v2-strict	plan 1.3; §13 S-02	f0-cold-v2-round-trip
+f0-cross-record-checks	plan 1.3 cross-record rules; §13 S-02	f0-hot-v2-round-trip,f0-cold-v2-round-trip,f0-load-round-trip
+f0-v1-record-is-s02	plan 1.3; §13 S-02	f0-hot-v2-round-trip
+f0-hot-prefix-is-m2-layout	plan 1.1 (M2 prefix kept)	f0-load-round-trip
+f0-hot-bound-fullest	plan 1.2; §8 line 687	f0-hot-v2-round-trip
+f0-cold-bound-fullest	plan 1.2; §8 line 687	f0-cold-v2-round-trip
+f0-cold-written-only-on-change	§8 commit procedure step 2; plan 1.5
+f0-establish-full-writes-every-section	plan 1.6.4; §9.1 epoch 0; §10.1	f0-cold-v2-round-trip
+f0-b-init-not-stored	plan 1.6.4; §10.1	f0-establish-full-writes-every-section
+f0-load-round-trip	plan 1.4a, B4	f0-establish-full-writes-every-section
+f0-load-out-of-service-session-is-refused-alone	plan 1.4a; R7-20, R7-22 (ii), R7-38; §13 S-01, S-04	f0-load-round-trip
+f0-decode-state-never-panics	plan 1.3, N22; R9	f0-hot-v2-strict,f0-cold-v2-strict
+f0-no-release-before-commit-send	plan 1.5 (B6); §8; §13 M-08
+f0-no-release-before-commit-receive	plan 1.5 (B1, B6); §8; §13 M-09
+f0-ram-equals-store-after-failed-commit	plan 1.5 (B6); §8 commit step 3	f0-no-release-before-commit-send,f0-no-release-before-commit-receive
+f0-read-error-during-commit-is-failed-commit	plan 1.4a, 1.5; R7-22 (ii); §13 M-08	f0-no-release-before-commit-send
+f0-audit-events-only-after-commit	plan 1.5 (N6)	f0-no-release-before-commit-send,f0-no-release-before-commit-receive
+f0-power-loss-at-every-mutation	plan Section 3 (B4); §7.3; §8	f0-no-release-before-commit-send,f0-no-release-before-commit-receive
+f0-legacy-adapters-equivalent	plan 1.9 legacy adapters
+f0-epoch0-send-body-limit	R7-11, D-16; §12
+m2-receiver-accepts-data-body-to-frame-limit	R7-11 (third unit); §7.1 DATA plaintext (line 504); N20
+f0-halt-by-frame-stored-in-consuming-commit	R7-26 (i); §9.2; §13 R-03
+f0-halt-survives-reboot	R7-26; plan 1.6.4 load	f0-halt-by-frame-stored-in-consuming-commit,f0-load-round-trip
+f0-halt-without-frame-committed-first	R7-26 (ii); plan 4.1 test hooks (Q-7)
+f0-halting-commit-failure-is-ram-halt	R7-26 (iii); plan 1.5 (B6)	f0-halt-by-frame-stored-in-consuming-commit
+f0-halted-session-contributes-no-tags	R7-26 (iv); §13 M-03	f0-halt-by-frame-stored-in-consuming-commit
+f0-lost-session-contributes-no-tags	R7-26 (iv); N12; §13 S-01, S-02, M-03	f0-load-out-of-service-session-is-refused-alone
+f0-halted-session-sends-and-accepts-nothing	R7-26; §10.3 Halted	f0-halt-by-frame-stored-in-consuming-commit
+f0-pin-epoch-keys	plan 1.9 kept list; §9.1 lines 714 to 718
+f0-pin-step	plan 1.9 kept list; §9.1 lines 706 to 711
+f0-pin-three-steps	plan 1.9 kept list; m4_review.rs e12; §9.1
+f0-pin-resync-entry	plan 1.9 kept list; §7.6 line 595
+f0-pin-authenticator	plan 1.9 kept list; §10.1; R7-28; m5_braid_review.md e19
+f0-pin-kdf-ok	plan 1.9 kept list; §10.1 KDF_OK; R7-28
+f0-store-touched-only-in-commit-and-node	plan 1.4 D-1 (B7)
+f0-machines-are-pure	plan 1.4 (B7)
+f0-halted-never-cleared	plan 1.7 halt paragraph (N13)

@@ -1,0 +1,164 @@
+# F0 (foundation): oracle progress
+
+Plan: `docs/superpowers/plans/2026-11-21-cairn-phase1-rebuild.md` (Sections 1, 2 A/B, 3, 4.1).
+Branch `oracle/f0`, cut from `origin/main` at `5576a3a4c93d1d8ba4151899e44d0ca22bb70303` (the checklist baseline).
+Owner's hard rule of 2026-11-22 applies: no existing test file, `tests/vectors/` file, frozen spec or protected path is edited; every existing test still compiles and passes.
+
+## Stage A: what was written
+
+- Skeleton of 1.6 in `crates/cairn-core/src/`. Every new body that needs behaviour returns `CoreError::NotImplemented` (no `todo!`, `unimplemented!` or panic). Bodies that return no `Result` are placeholders, each documented in place: `view()` all false, `tags()` empty, `request_healing()` nothing, `BraidState::name()` empty, `is_ek_sender()` false, `BraidParams::for_profile` and `ResyncParams::spec()` zeros, `resync::gate` `Spent`, `is_capped` false, `fresh_block` `None`, `decide` nothing, `sealed`/`message_sealed`/`on_peer_ack` return their input, `chain_replaced` `acked: u32::MAX`, `WindowTags::lookup` filters, `turn_holder` `Role::I`, `codec::hot_bound()` 0, `Transport::classify` `Other`, `payload_len` 0. Fallible placeholders: `resync::on_resync` `Err(M07)`, `transport::check_header` `Err(C01)`, `Transport::push` `Err(C05)`.
+- `braid.rs` moved by `git mv` to `braid/auth.rs`; `Authenticator::updated` written there (clone, then the kept `update`), as 1.6 allows.
+- The legacy move: M2's `Ratchet`, `RatchetEvent`, `RatchetEffect`, `Sent` into `ratchet/legacy.rs`; `ResyncSend`, `ResyncWindow`, `ResyncAccept` and their constants into `resync/legacy.rs`, verbatim.
+- `test-hooks = []` in `crates/cairn-core/Cargo.toml`; `Session::test_halt_now` and `test_push_queued_key` behind it (`NotImplemented`).
+- Readers: `conformance/src/record_bounds.rs` (`record_bounds()` from line 687, `braid_last_index()` from line 908, `braid_info_suffixes()` from line 97), one `pub mod` line in `conformance/src/lib.rs`, tests in `conformance/tests/record_bounds_reader.rs` (4 pass). Every number is parsed from the text and cross-checked (the hot terms against the bullet's own sum, the objects against the §10.2 frame tables).
+- 40 units: `conformance/tests/f0.rs` (one-line wrappers) and `conformance/tests/f0/{codec,commit,halt,pins,scan,state,support}.rs`.
+- `rules.tsv`, `checklist.json` (40 units), `oracle_files.txt`.
+
+## Deviations from the plan, and why
+
+1. Legacy types stay `pub` and re-exported from `lib.rs` (plan: `pub(crate)`, re-exports removed). Existing tests import them: `tests/ratchet.rs` (`Ratchet`, `RatchetEvent`, `RatchetEffect`, `AbsorbQueue`), `tests/resync.rs` and `tests/review_m2_fix.rs` (`ResyncSend`, `ResyncWindow`), `conformance/tests/m2_constants.rs` (`ResyncSend`). Their C0 retirement is not on `main`.
+2. `AbsorbQueue`, `RatchetState` and `ResyncRule` are single types shared by the new code and the legacy modules (plan: an old `AbsorbQueue` moves to legacy). `tests/ratchet.rs` and `tests/braid.rs` use `AbsorbQueue` through both paths; it has the new two-slot layout of 1.6.2 with M2's method bodies adapted to it (`push` returns `Result<(), RuledFailure>`, a third key is R-05).
+3. `braid_machine.rs` is kept, and `lossless_epoch` stays in `braid/auth.rs` (plan: deleted in Stage A). `tests/braid.rs` uses both.
+4. `braid/auth.rs` also gains `pub(crate) fn keys()` and `from_keys()`, which the version-2 cold codec needs to store the authenticator keys.
+5. `spec::record_bounds` and the two other readers live in the new `conformance/src/record_bounds.rs`, their test in the new `tests/record_bounds_reader.rs` (plan: `spec.rs`, `spec_reader.rs`, both protected).
+6. The checklist was generated with `origin/rebuild/base`'s `scripts/gen_checklist.py` (which accepts `f0`), run from the session scratchpad with `check_spec.py` beside it; `scripts/` on this branch is unchanged.
+7. `f0-load-out-of-service-session-is-refused-alone`: the failed boot commit (S-04) is injected as a `MediumError::Io` on session 1's record write by a wrapper medium (`support::Faulty`), not by `fail_at`: on the landed store a `fail_at` power loss fails the whole boot (`store_api.md`).
+8. `f0-read-error-during-commit-is-failed-commit` uses `MemMedium::fail_reads(ReadFault::Record(..))`: the fallible-read API has landed, so the plan's interim `fail_at` is not needed.
+9. `f0-pin-three-steps` ports `e12` to `step`, `epoch_keys` and `x25519` directly (no legacy `Ratchet`), so M4's deletion of `ratchet/legacy.rs` does not break it.
+10. `f0-pin-resync-entry` compares by sealing one RESYNC plaintext under `resync_entry(..)` and under the test's own entry bytes (`Entry` does not expose its bytes).
+11. `f0-halted-session-contributes-no-tags` and `f0-lost-session-contributes-no-tags` check M-03 at another session loaded on the same store (there is no `Node` in F0).
+
+## Oracle assumptions (for the reviewer)
+
+- `codec::encode_state` is total over the types (it encodes what the types hold, without validating); strictness is the decoder's (1.3). The strict units build an impossible state with the types and encode it, or patch a byte reached from a marker through the field order of 1.1, checking the found value first. One exception: a cold `RatchetState::Halted` may instead be refused by the encoder.
+- "Failure after §8 commit step 3" is read from the `MemMedium` program log: a complete `WriteRecord` of the hot record during the call.
+- A test's first call needs Stage D behaviour, so each unit fails `NotImplemented` before any assertion it cannot yet meet.
+
+## `store_api.md` adaptations
+
+None to call sites: every F0 call matches the landed `Store` and `MemMedium` API (`create_session`, `commit_session::<E>`, `load_session`, `poisoned`, `boot`, `into_medium`, `medium_mut`, `fail_at`, `fail_reads`, `op_log`, `reboot`). Fault injection differs only as deviations 7 and 8 say. No assertion was changed by the adaptation.
+
+## Parked for the owner
+
+- `conformance/Cargo.toml` (protected): enabling the hook feature. Proposed edit: `[features]` `default = ["test-hooks"]`, `test-hooks = ["cairn-core/test-hooks"]`. Until then `f0-halt-without-frame-committed-first` is compiled out behind `#[cfg(feature = "test-hooks")]`, and a fallback wrapper fails naming the reason. Checked by forcing the cfg (`RUSTFLAGS='--cfg feature="test-hooks"'`, separate target directory): the unit compiles and fails `NotImplemented`.
+- `conformance/src/spec.rs` and `tests/spec_reader.rs` (protected): not edited; see deviation 5.
+- The C0 retirements of 1.9 (not on `main`, and the owner's rule forbids an agent to make them). Until they are approved:
+  - `f0-epoch0-send-body-limit` cannot pass: `review_m2.rs::e15_body_length_boundary` and `review_m2_fix.rs::v01_frame_exactly_at_the_profile_limit_is_sent_and_accepted` require the legacy `send` to accept frame − 21.
+  - Every unit whose sessions must write version-2 records through `establish` or `establish_ratcheted` cannot pass without breaking `m2_send_and_state.rs::f10_impossible_hot_records_are_refused`, `f10_impossible_cold_records_are_refused` and `the_fullest_hot_record_is_within_the_bound`, which decode stored records with the version-1 codec and refuse version 2: `f0-hot-prefix-is-m2-layout`, `f0-cold-written-only-on-change`, `f0-load-out-of-service-session-is-refused-alone`, the nine commit units and the seven halt units.
+  - Not blocked by C0: the pure codec units (`f0-hot-v2-*`, `f0-cold-v2-*`, `f0-cross-record-checks`, `f0-v1-record-is-s02`, the two bounds, `f0-decode-state-never-panics`), the `establish_full` units, the pins and the scans.
+  - The legacy types' `pub(crate)` and the deletion of `braid_machine.rs` (deviations 1 to 3) also wait on C0.
+- The heap-scan test `f0_staged_path_leaves_no_secret` belongs in the protected `conformance/tests/m2_heap_scan.rs`. Its body, written against that file's helpers (`freed_blocks_holding`, `label`, `seed`, `SeqEntropy`, `SECRET`, `NONE`), to be added by the controller:
+
+```rust
+/// N5 (plan 2026-11-21, 4.1): no heap block freed during a successful commit,
+/// a failed commit (`fail_at`) or a block advance on receive holds the first
+/// 16 bytes of a chain key, block key, entry key or RSK of the session.
+#[test]
+fn f0_staged_path_leaves_no_secret() {
+    let chain = label("/chain/i2r");
+    let next = label("/chain/next");
+    let msg = label("/msg");
+    let resync = label("/resync/i2r");
+    let expand32 = |key: &[u8; 32], info: &[u8]| {
+        let mut out = [0u8; 32];
+        hkdf_expand_sha256(&SecretBytes::new(*key), info, &mut out).unwrap();
+        out
+    };
+    let ck = expand32(&SECRET, chain.as_bytes());
+    let rsk = expand32(&SECRET, resync.as_bytes());
+    let bk1 = expand32(&ck, next.as_bytes());
+    let prefix = |bytes: &[u8; 32]| -> [u8; 16] { bytes[..16].try_into().unwrap() };
+    let mut needles = vec![("CK_i2r", prefix(&ck)), ("RSK_i2r", prefix(&rsk)), ("BK_1", prefix(&bk1))];
+    for (j, i) in [(0u32, 1u8), (0, 31), (1, 0), (1, 1)] {
+        needles.push(("entry", key_prefix(&chain, &next, &msg, j, i)));
+    }
+    for (what, needle) in needles {
+        let mut rng = CheckedEntropy::new(SeqEntropy { next: 1 });
+        let mut si = Store::format_keeping(MemMedium::new(4, 8), &mut rng).unwrap();
+        let mut sr = Store::format_keeping(MemMedium::new(4, 8), &mut rng).unwrap();
+        let mut i = Session::establish(&mut si, 0, [2; 32], seed(Role::I), MESHTASTIC, &mut rng).unwrap();
+        let mut r = Session::establish(&mut sr, 0, [1; 32], seed(Role::R), MESHTASTIC, &mut rng).unwrap();
+        // Successful commits: 34 sends (block 0 into block 1) and their receipts
+        // (the receiver's block advance).
+        let (frames, sizes) = freed_blocks_holding(&needle, || {
+            (0..34u8)
+                .map(|n| {
+                    let released = i
+                        .send_message::<_, SeqEntropy>(&mut si, &[n + 1], 0, &mut NoAudit, None)
+                        .unwrap();
+                    released.frames[0].clone()
+                })
+                .collect::<Vec<Vec<u8>>>()
+        });
+        assert_eq!(sizes, NONE, "{what}: successful send commits");
+        let (_, sizes) = freed_blocks_holding(&needle, || {
+            for f in &frames {
+                r.on_frame::<_, SeqEntropy>(&mut sr, f, 0, &mut NoAudit, None).unwrap();
+            }
+        });
+        assert_eq!(sizes, NONE, "{what}: receipts and the block advance");
+        // A failed commit, at each mutation of one send.
+        for k in 0..3u64 {
+            let at = si.medium().mutations() + k;
+            si.medium_mut().fail_at(at, false);
+            let (_, sizes) = freed_blocks_holding(&needle, || {
+                let _ = i.send_message::<_, SeqEntropy>(&mut si, b"x", 0, &mut NoAudit, None);
+            });
+            assert_eq!(sizes, NONE, "{what}: failed commit at mutation {k}");
+            si = Store::boot(si.into_medium().reboot(), &mut rng).unwrap().0;
+            i = Session::load::<_, SeqEntropy>(&mut si, 0, MESHTASTIC, false, &mut NoAudit, None)
+                .unwrap()
+                .0;
+        }
+    }
+}
+```
+
+## Stage B results (2026-11-22)
+
+`cargo test --manifest-path conformance/Cargo.toml --locked --test f0`: 8 passed, 32 failed, wall time under 1 s (the red units stop at their first call). `--list` prints 40 tests, equal to the checklist. `make conformance-list MILESTONE=f0`: pass 8, not-implemented 30, fail 2, missing 0.
+
+| Unit | Result | Reason |
+|---|---|---|
+| f0-hot-v2-round-trip | not-implemented | `encode_state` |
+| f0-cold-v2-round-trip | not-implemented | `encode_state` |
+| f0-hot-v2-strict | not-implemented | `encode_state` |
+| f0-cold-v2-strict | not-implemented | `encode_state` |
+| f0-cross-record-checks | not-implemented | `encode_state`, then `Session::load` |
+| f0-v1-record-is-s02 | not-implemented | `encode_state` (the valid cold record), then `decode_state` |
+| f0-hot-prefix-is-m2-layout | not-implemented | `send_message` |
+| f0-hot-bound-fullest | not-implemented | `encode_state` |
+| f0-cold-bound-fullest | not-implemented | `encode_state` |
+| f0-cold-written-only-on-change | not-implemented | `send_message` |
+| f0-establish-full-writes-every-section | not-implemented | `establish_full` |
+| f0-b-init-not-stored | not-implemented | `establish_full` |
+| f0-load-round-trip | not-implemented | `establish_full` |
+| f0-load-out-of-service-session-is-refused-alone | not-implemented | `Session::load` |
+| f0-decode-state-never-panics | not-implemented | `encode_state` |
+| f0-no-release-before-commit-send | not-implemented | `send_message` (warm-up) |
+| f0-no-release-before-commit-receive | not-implemented | `send_message` (warm-up) |
+| f0-ram-equals-store-after-failed-commit | not-implemented | `send_message` (warm-up) |
+| f0-read-error-during-commit-is-failed-commit | not-implemented | `send_message` (warm-up) |
+| f0-audit-events-only-after-commit | not-implemented | `send_message` (warm-up) |
+| f0-power-loss-at-every-mutation | not-implemented | `send_message` |
+| f0-legacy-adapters-equivalent | not-implemented | `send_message` (the legacy half runs) |
+| f0-epoch0-send-body-limit | not-implemented | `send_message` |
+| m2-receiver-accepts-data-body-to-frame-limit | not-implemented | `on_frame` |
+| f0-halt-by-frame-stored-in-consuming-commit | not-implemented | `on_frame` |
+| f0-halt-survives-reboot | not-implemented | `on_frame` |
+| f0-halt-without-frame-committed-first | fail | parked: the conformance crate cannot enable `test-hooks`; first failure line "parked for the owner: needs Session::test_halt_now, feature test-hooks of conformance/Cargo.toml" (with the cfg forced: `NotImplemented`) |
+| f0-halting-commit-failure-is-ram-halt | not-implemented | `on_frame` (reference run) |
+| f0-halted-session-contributes-no-tags | not-implemented | `on_frame` |
+| f0-lost-session-contributes-no-tags | not-implemented | `Session::load` |
+| f0-halted-session-sends-and-accepts-nothing | not-implemented | `on_frame` |
+| f0-pin-epoch-keys | pass | kept `epoch_keys`, recomputed from lines 714 to 718 |
+| f0-pin-step | pass | kept `step`, recomputed with `combine` from lines 706 to 711 |
+| f0-pin-three-steps | pass | kept `step`/`epoch_keys`, both sides and the test agree |
+| f0-pin-resync-entry | pass | kept `resync_entry`, line 595 |
+| f0-pin-authenticator | pass | kept authenticator and `updated`; also matches the M5 reviewer's independent Python prefixes |
+| f0-pin-kdf-ok | pass | kept `kdf_ok` |
+| f0-store-touched-only-in-commit-and-node | fail | first failure line "store or entropy outside commit.rs and node.rs: session.rs: .commit_session( / .create_session( / .load_session(": M2's session code, which Stage D routes through `session/commit.rs` |
+| f0-machines-are-pure | pass | the skeleton already satisfies it: the machine files hold no store, entropy constructor or clock, no `&mut self` on the state types, and the five machine functions take state by `&` or by value. For the reviewer to confirm (5.1); it guards Stage D |
+| f0-halted-never-cleared | pass | the skeleton writes `halted: false` in no session state (the `view()` placeholder builds a `SessionView`, which the scan does not count), and `SessionCounters` derives no `Default`. For the reviewer to confirm; it guards Stage D |
+
+Existing tests: `cargo test --workspace` passes (also clippy with `--features test-hooks`). Every other conformance target passes: `m1` 23, `m1_rulings` 30, `m1_rulings_reads` 4, `m2` 12, `m2_constants` 10, `m2_heap_scan` 1, `spec_reader` 17, `record_bounds_reader` 4.

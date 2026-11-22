@@ -4,4 +4,5 @@
 //! specification through [`spec`], never typed here.
 #![forbid(unsafe_code)]
 
+pub mod record_bounds;
 pub mod spec;
