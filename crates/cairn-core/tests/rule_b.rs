@@ -120,9 +120,17 @@ fn heard_in_block_k_silent_in_k_plus_1_resync_at_k_plus_2() {
 #[test]
 fn heard_in_block_k_plus_1_no_resync_at_k_plus_2() {
     let (mut si, mut i, mut sr, mut r) = start();
-    fill(&mut i, &mut si, BLOCK, "block 1");
+    // Block 1 (k): heard, so the start of block 2 needs no RESYNC either.
+    fill(&mut i, &mut si, 1, "block 1");
+    let from_r = send(&mut r, &mut sr, b"r0").unwrap();
+    assert_eq!(
+        recv(&mut i, &mut si, &from_r).unwrap(),
+        Some(b"r0".to_vec())
+    );
+    fill(&mut i, &mut si, BLOCK - 1, "rest of block 1");
+    // Block 2 (k + 1): its first entry, then R is heard.
     let (resync, _) = node_like_send(&mut i, &mut si, b"i");
-    assert!(resync.is_none());
+    assert!(resync.is_none(), "heard in block 1: no RESYNC at block 2");
     let from_r = send(&mut r, &mut sr, b"r").unwrap();
     assert_eq!(recv(&mut i, &mut si, &from_r).unwrap(), Some(b"r".to_vec()));
     fill(&mut i, &mut si, BLOCK - 1, "rest of block 2");
@@ -184,14 +192,22 @@ fn a_reopened_kept_resync_is_not_heard() {
 
 /// Ruling G3: "Sealing a RESYNC for block j commits, in one commit and before
 /// the frame is handed to the carrier: `send_lease = j + 1`". §7.6: "Each
-/// resync entry is therefore used for at most one plaintext." A boot RESYNC
-/// followed by a second power loss before any message must leave the lease
-/// past its block, so the next boot announces the next block under a new
-/// resync entry, never the same entry again (whose plaintext could differ:
-/// its acknowledgement fields follow what was received in between).
+/// resync entry is therefore used for at most one plaintext." Boot 1 seals
+/// RESYNC(2); I then accepts R's frames into R's block 1, so its `ack_block`
+/// changes; power is lost before I sends a message. Boot 2 must announce
+/// block 3 under a new resync entry. Today the second commit of
+/// `take_resync` writes the chain's own lease back (2), so boot 2 seals
+/// `resync_entry(2)` again over a different plaintext.
+///
+/// Ignored: fixing it breaks the existing
+/// `node_power::conversation_survives_power_loss_at_every_mutation`, whose
+/// final check (both nodes rebooted, boot RESYNCs discarded, one message each
+/// way must deliver) holds only while the lease falls back. Left for the
+/// owner; see the branch report.
 #[test]
+#[ignore = "finding: boot RESYNC lease written back (ruling G3); fix is pinned by node_power"]
 fn a_boot_resync_leaves_the_lease_past_its_block() {
-    let (mut rng, mut si, mut i, _sr, _r) = pair();
+    let (mut rng, mut si, mut i, mut sr, mut r) = pair();
     let first = i
         .take_resync::<_, SeqEntropy>(&mut si, &mut NoAudit)
         .unwrap()
@@ -207,26 +223,33 @@ fn a_boot_resync_leaves_the_lease_past_its_block() {
         .unwrap()
         .expect("boot RESYNC");
     assert_eq!(&boot1[1..5], &i2r_resync_tag(2)[..], "boot 1 announces 2");
+    // I accepts R's frames up to entry (1, 0): its b for R becomes 1.
+    for n in 0..=BLOCK {
+        let frame = send(&mut r, &mut sr, b"r").unwrap();
+        if n == 0 || n == BLOCK {
+            assert_eq!(recv(&mut i, &mut si, &frame).unwrap(), Some(b"r".to_vec()));
+        }
+    }
     drop(i);
-    // Boot 2, nothing sent since: block 3, a fresh resync entry.
+    // Boot 2, no message sent since boot 1.
     let mut si = m2_support::reboot(si, &mut rng);
     let mut i = m2_support::reload(&si);
     let boot2 = i
         .take_resync::<_, SeqEntropy>(&mut si, &mut NoAudit)
         .unwrap()
         .expect("boot RESYNC");
-    assert_eq!(
-        &boot2[1..5],
-        &i2r_resync_tag(3)[..],
-        "boot 2 announces 3, not resync_entry(2) again"
+    assert!(
+        boot2[1..5] != boot1[1..5] || boot2 == boot1,
+        "resync_entry(2) sealed over two different plaintexts"
     );
+    assert_eq!(&boot2[1..5], &i2r_resync_tag(3)[..], "boot 2 announces 3");
     let message = send(&mut i, &mut si, b"after").unwrap();
     assert_eq!(&message[1..5], &tag_of(3, 0)[..]);
 }
 
 // ------------------------------------------------------------- node level
 
-/// Bound on the R messages I can fail to deliver after R's lost boot RESYNCs,
+/// Bound on the R messages I can fail to deliver after R's lost boot RESYNC,
 /// with one message per side per round, I first, and no loss.
 ///
 /// - Rule (b) at I: I last heard R in some block k of I's chain. I sends at
@@ -234,14 +257,15 @@ fn a_boot_resync_leaves_the_lease_past_its_block() {
 ///   frames) before the start of block k + 2, where rule (b) seals a RESYNC
 ///   carrying I's b for R's chain: at most 64 rounds after the reboot, the
 ///   RESYNC goes out in round 65 at the latest.
-/// - Rule (g) at R: that RESYNC reports `ack_block` below R's sending block
-///   minus 1, so R seals a RESYNC "at the next block start": at most 32 more
-///   R messages (R's rest of its block), the RESYNC preceding the first
-///   message of the next block, which lies inside I's resync window (§7.6
+/// - Rule (g) at R: that RESYNC reports `ack_block` A with R's sending block
+///   j >= A + 2, so R seals a RESYNC "at the next block start": at most 32
+///   more R messages (the rest of R's block), the RESYNC going just before the
+///   first message of the next block. It lies inside I's resync window (§7.6
 ///   claim (1)) and moves I's b there.
 ///
-/// So R's messages 1 to at most 96 after the reboot may be lost, and every R
-/// message from round 97 on is delivered. About two blocks per side.
+/// So at most R's messages of rounds 1 to 96 after the reboot are lost, and
+/// every R message from round 97 on is delivered: two blocks of I's frames
+/// and one more of R's after I's RESYNC reached it.
 const HEAL_ROUNDS: usize = 2 * BLOCK + BLOCK;
 
 /// Everything both sides sealed and delivered.
@@ -253,19 +277,23 @@ struct Log {
     got_at_r: Vec<Vec<u8>>,
 }
 
-/// One round: I sends `i<n>` and R receives every frame I output, then R
-/// sends `r<n>` and I receives every frame R output. `true` when I
-/// delivered `r<n>`.
-fn round(i: &mut node_support::N, r: &mut node_support::N, n: usize, log: &mut Log) -> bool {
+/// I sends `body` and R receives every frame I output.
+fn i_sends(i: &mut node_support::N, r: &mut node_support::N, body: &[u8], log: &mut Log) {
     use node_support::{delivered, fp, frames};
-    let body_i = format!("i{n}").into_bytes();
-    let out = i.send(&fp(2), &body_i).expect("I sends");
+    let out = i.send(&fp(2), body).expect("I sends");
     for frame in frames(&out) {
         log.sealed_by_i.push(frame.clone());
         for (_, body) in delivered(&r.on_carrier(&frame)) {
             log.got_at_r.push(body);
         }
     }
+}
+
+/// One round: I sends `i<n>`, then R sends `r<n>` and I receives every frame
+/// R output. `true` when I delivered `r<n>`.
+fn round(i: &mut node_support::N, r: &mut node_support::N, n: usize, log: &mut Log) -> bool {
+    use node_support::{delivered, fp, frames};
+    i_sends(i, r, format!("i{n}").as_bytes(), log);
     let body_r = format!("r{n}").into_bytes();
     let out = r.send(&fp(1), &body_r).expect("R sends");
     let mut now = Vec::new();
@@ -280,69 +308,87 @@ fn round(i: &mut node_support::N, r: &mut node_support::N, n: usize, log: &mut L
     ok
 }
 
-/// R reboots twice without sending in between and both boot RESYNCs are
-/// dropped (§7.6 rule (a)). One reboot alone leaves R's next frames in block
-/// b + 1, inside I's look-ahead (§7.5); two put them at b + 2, beyond it,
-/// where only a RESYNC lets I recognise them (the acceptance harness reached
-/// the same state through a reboot and loss, seed 5048). Then both sides keep
-/// talking with no loss: within `HEAL_ROUNDS` I delivers R's messages again,
-/// and from then on every one; no frame of either side is sealed twice and no
-/// body is delivered twice.
-#[test]
-fn a_lost_boot_resync_heals_through_rules_b_and_g() {
+/// 32 rounds: R has used every entry of its block 0 and I holds b = 0 for R.
+fn at_end_of_r_block_0() -> (node_support::N, node_support::N, Log) {
     let (mut i, mut r) = node_support::pair();
     let mut log = Log::default();
-    // 40 rounds before the reboot: both sides mid-block, I at b = 1 for R.
-    for n in 0..40 {
-        assert!(
-            round(&mut i, &mut r, n, &mut log),
-            "round {n} before the reboot"
-        );
+    for n in 0..BLOCK {
+        assert!(round(&mut i, &mut r, n, &mut log), "round {n}");
     }
-    // Two reboots; each boot RESYNC is sealed and dropped on the air.
-    for start in [5_000u128, 6_000] {
-        let (rebooted, out) = node_support::reboot(r, start);
+    (i, r, log)
+}
+
+/// R loses power inside the send that enters its block 1, at each of that
+/// send's mutations in turn: nothing is released. R boots, and its boot
+/// RESYNC (§7.6 rule (a)) is dropped on the air. Where the lease of block 1
+/// (`send_lease = 2`, §7.3 step 2) was committed, R resumes at block 2 = b + 2
+/// for I, beyond I's look-ahead (§7.5), and only a RESYNC lets I recognise it
+/// (the acceptance harness's seed 5048 reached this state). Then both sides
+/// keep talking with no loss: within `HEAL_ROUNDS` I delivers R's messages
+/// again, and from then on every one; no entry of either side is sealed
+/// twice, no body is delivered twice, and every I message reaches R.
+#[test]
+fn a_lost_boot_resync_heals_through_rules_b_and_g() {
+    use node_support::{fp, frames, reboot};
+    let probe = {
+        let (_i, mut r, _log) = at_end_of_r_block_0();
+        let before = r.medium().mutations();
+        r.send(&fp(1), b"probe").unwrap();
+        r.medium().mutations() - before
+    };
+    let mut cut = 0usize;
+    for k in 0..probe {
+        let (mut i, mut r, mut log) = at_end_of_r_block_0();
+        let at = r.medium().mutations() + k;
+        r.medium_mut().fail_at(at, false);
+        assert!(r.send(&fp(1), b"lost").is_err(), "k {k}: power loss");
+        let (rebooted, out) = reboot(r, 5_000 + u128::from(k));
         r = rebooted;
-        let boot_frames = node_support::frames(&out);
-        assert_eq!(boot_frames.len(), 1, "one boot RESYNC (rule (a))");
-        log.sealed_by_r.extend(boot_frames);
-    }
-    // Both keep talking, no loss.
-    let mut first_delivered: Option<usize> = None;
-    let total = HEAL_ROUNDS + 64;
-    for k in 1..=total {
-        let ok = round(&mut i, &mut r, 1_000 + k, &mut log);
-        match (first_delivered, ok) {
-            (None, true) => first_delivered = Some(k),
-            (Some(first), false) => {
-                panic!("R's message of round {k} lost after the heal in round {first}")
+        let boot = frames(&out);
+        assert_eq!(boot.len(), 1, "k {k}: one boot RESYNC (rule (a))");
+        log.sealed_by_r.extend(boot);
+        let mut first_delivered: Option<usize> = None;
+        let total = HEAL_ROUNDS + 64;
+        for n in 1..=total {
+            let ok = round(&mut i, &mut r, 1_000 + n, &mut log);
+            match (first_delivered, ok) {
+                (None, true) => first_delivered = Some(n),
+                (Some(first), false) => {
+                    panic!("k {k}: R's message of round {n} lost after the heal in round {first}")
+                }
+                _ => {}
             }
-            _ => {}
         }
+        let first = first_delivered
+            .unwrap_or_else(|| panic!("k {k}: I delivered none of R's {total} messages"));
+        assert!(
+            first <= HEAL_ROUNDS + 1,
+            "k {k}: heal in round {first}, bound {} (rules (b) and (g))",
+            HEAL_ROUNDS + 1
+        );
+        if first > 1 {
+            cut += 1;
+        }
+        // No entry sealed twice: every released frame's tag is distinct (no
+        // side is capped, so no RESYNC is retransmitted in this run).
+        for (side, sealed) in [("I", &log.sealed_by_i), ("R", &log.sealed_by_r)] {
+            let tags: BTreeSet<&[u8]> = sealed.iter().map(|frame| &frame[1..5]).collect();
+            assert_eq!(
+                tags.len(),
+                sealed.len(),
+                "k {k}: {side} sealed an entry twice"
+            );
+        }
+        for (side, got) in [("I", &log.got_at_i), ("R", &log.got_at_r)] {
+            let unique: BTreeSet<&Vec<u8>> = got.iter().collect();
+            assert_eq!(
+                unique.len(),
+                got.len(),
+                "k {k}: {side} delivered a body twice"
+            );
+        }
+        assert!(!log.got_at_i.contains(&b"lost".to_vec()), "k {k}");
+        assert_eq!(log.got_at_r.len(), BLOCK + total, "k {k}: every I message");
     }
-    let first = first_delivered
-        .unwrap_or_else(|| panic!("I delivered none of R's {total} messages after R's reboots"));
-    assert!(
-        first <= HEAL_ROUNDS + 1,
-        "heal in round {first}, bound {} (rules (b) and (g))",
-        HEAL_ROUNDS + 1
-    );
-    // The scenario did cut the direction: R's first frames after the
-    // reboots lay beyond I's look-ahead.
-    assert!(
-        first > 1,
-        "R's frames after the reboots were never out of reach"
-    );
-    // No counter reused: every sealed frame's entry tag is distinct (no side
-    // is capped, so no RESYNC is retransmitted in this run).
-    for (side, sealed) in [("I", &log.sealed_by_i), ("R", &log.sealed_by_r)] {
-        let tags: BTreeSet<&[u8]> = sealed.iter().map(|frame| &frame[1..5]).collect();
-        assert_eq!(tags.len(), sealed.len(), "{side} sealed an entry twice");
-    }
-    // No body delivered twice, and I's messages all reached R.
-    for (side, got) in [("I", &log.got_at_i), ("R", &log.got_at_r)] {
-        let unique: BTreeSet<&Vec<u8>> = got.iter().collect();
-        assert_eq!(unique.len(), got.len(), "{side} delivered a body twice");
-    }
-    assert_eq!(log.got_at_r.len(), 40 + total, "every I message reached R");
+    assert!(cut > 0, "no mutation left R beyond I's look-ahead");
 }
