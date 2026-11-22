@@ -195,17 +195,10 @@ fn a_reopened_kept_resync_is_not_heard() {
 /// resync entry is therefore used for at most one plaintext." Boot 1 seals
 /// RESYNC(2); I then accepts R's frames into R's block 1, so its `ack_block`
 /// changes; power is lost before I sends a message. Boot 2 must announce
-/// block 3 under a new resync entry. Today the second commit of
-/// `take_resync` writes the chain's own lease back (2), so boot 2 seals
+/// block 3 under a new resync entry. Before the fix the second commit of
+/// `take_resync` wrote the chain's own lease back (2), so boot 2 sealed
 /// `resync_entry(2)` again over a different plaintext.
-///
-/// Ignored: fixing it breaks the existing
-/// `node_power::conversation_survives_power_loss_at_every_mutation`, whose
-/// final check (both nodes rebooted, boot RESYNCs discarded, one message each
-/// way must deliver) holds only while the lease falls back. Left for the
-/// owner; see the branch report.
 #[test]
-#[ignore = "finding: boot RESYNC lease written back (ruling G3); fix is pinned by node_power"]
 fn a_boot_resync_leaves_the_lease_past_its_block() {
     let (mut rng, mut si, mut i, mut sr, mut r) = pair();
     let first = i

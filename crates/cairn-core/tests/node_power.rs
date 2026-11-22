@@ -223,22 +223,51 @@ fn converse(fail: Option<(usize, u64)>) -> (Vec<(Fingerprint, Vec<u8>)>, u64) {
         bodies.len() <= in_conversation + 1,
         "{context}: more than one replay delivered"
     );
-    // The session still works both ways.
-    for side in 0..2 {
-        let out = nodes[side]
-            .as_mut()
-            .unwrap()
-            .send(&ids[1 - side], b"after")
-            .unwrap();
-        let got = feed(nodes[1 - side].as_mut().unwrap(), &frames(&out));
-        assert_eq!(
-            delivered(&got),
-            vec![(ids[side], b"after".to_vec())],
-            "{context}"
+    // The session still works both ways, within the §7.6 liveness bound. The
+    // boot RESYNCs of this last reboot were discarded, so a side may resume
+    // beyond the peer's look-ahead (§7.5) until rules (b) and (g) heal it
+    // (`rule_b.rs`, `HEAL_ROUNDS`). With one message per side per round, I
+    // first, messages each way are delivered again within `HEAL_ROUNDS + 1`
+    // rounds, and from then on every one. A message either delivers exactly
+    // its own body from its sender or nothing, and no entry is used twice.
+    let mut healed = [None, None];
+    for n in 1..=HEAL_ROUNDS + 1 {
+        for side in 0..2 {
+            let body = format!("after {side} {n}").into_bytes();
+            let out = nodes[side]
+                .as_mut()
+                .unwrap()
+                .send(&ids[1 - side], &body)
+                .unwrap();
+            released[side].add(&frames(&out), &context);
+            let got = feed(nodes[1 - side].as_mut().unwrap(), &frames(&out));
+            assert!(!store_failed(&got), "{context}: round {n}");
+            let got = delivered(&got);
+            if got.is_empty() {
+                assert!(
+                    healed[side].is_none(),
+                    "{context}: side {side} round {n} lost after the heal in round {:?}",
+                    healed[side]
+                );
+                continue;
+            }
+            assert_eq!(got, vec![(ids[side], body)], "{context}: round {n}");
+            healed[side].get_or_insert(n);
+        }
+    }
+    for (side, healed) in healed.iter().enumerate() {
+        assert!(
+            healed.is_some(),
+            "{context}: side {side} delivered nothing within {} rounds",
+            HEAL_ROUNDS + 1
         );
     }
     (bodies, used)
 }
+
+/// The §7.6 heal bound of `rule_b.rs` (`HEAL_ROUNDS`): rule (b) at the peer
+/// within two blocks of its frames, then rule (g) within one more block.
+const HEAL_ROUNDS: usize = 2 * 32 + 32;
 
 /// Power loss at every mutation of either node during a conversation of 20
 /// messages: reboot, continue; every body is delivered at most once, the

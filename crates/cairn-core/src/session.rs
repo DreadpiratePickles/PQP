@@ -684,13 +684,21 @@ impl Session {
         }
     }
 
+    /// Commit the hot record. `lease`, when given, raises the chain's lease
+    /// in RAM before the record is encoded, so this commit and every later
+    /// one writes it: no later commit writes an older lease back (ruling G3,
+    /// invariant I3). The lease is raised even when the commit then fails,
+    /// because the store may hold it; a higher lease only skips entries.
     fn commit<M: Medium, E: Entropy>(
         &mut self,
         store: &mut Store<M>,
         lease: Option<u32>,
         on_medium: FailureId,
     ) -> Result<(), CoreError> {
-        let hot = codec::encode_hot(&self.send, &self.recv, &self.skipped, lease)?;
+        if let Some(lease) = lease {
+            self.send.raise_lease(lease);
+        }
+        let hot = codec::encode_hot(&self.send, &self.recv, &self.skipped, None)?;
         store
             .commit_session::<E>(self.index, &hot, None, None)
             .map_err(|error| match error {
