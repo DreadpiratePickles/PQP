@@ -266,10 +266,17 @@ impl Signer {
         drop(events);
     }
 
-    /// One body from the carrier.
-    pub fn on_body(&mut self, body: &[u8], now_ms: u64) -> Vec<SignerOutput> {
+    /// One body from the carrier, received under `session` (see
+    /// [`Ferry::on_body`]). A body from another session than the ferry's
+    /// changes nothing and returns nothing.
+    pub fn on_body(
+        &mut self,
+        body: &[u8],
+        session: Option<[u8; 32]>,
+        now_ms: u64,
+    ) -> Vec<SignerOutput> {
         let mut out = Vec::new();
-        let received = self.ferry.on_body(body, now_ms);
+        let received = self.ferry.on_body(body, session, now_ms);
         self.ferry_events();
         if let Ok(Some(payload)) = received {
             if let Ok(message) = Message::decode(&payload) {

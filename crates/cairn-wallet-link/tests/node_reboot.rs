@@ -47,7 +47,7 @@ fn to_signer(
     for frame in frames {
         let out = sn.on_carrier(&frame);
         for b in delivered(&out, &fp(1)) {
-            for so in signer.on_body(b, now) {
+            for so in signer.on_body(b, sn.session_th(&fp(1)), now) {
                 match so {
                     SignerOutput::Display(s) => shown.push(s),
                     so => other.push(so),
@@ -68,7 +68,7 @@ fn to_wallet(
     for frame in frames {
         let out: Vec<Output> = wn.on_carrier(&frame);
         for b in delivered(&out, &fp(2)) {
-            if let Ok(Some(m)) = wallet.on_body(b, now) {
+            if let Ok(Some(m)) = wallet.on_body(b, wn.session_th(&fp(2)), now) {
                 got.push(Message::decode(&m).unwrap());
             }
         }

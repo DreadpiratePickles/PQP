@@ -55,8 +55,8 @@ fn re_pair(wn: &mut N, sn: &mut N) {
     }
 }
 
-/// One lossless round each way, the signer side fed directly by
-/// `Ferry::on_body`. Returns what the signer's application received and the
+/// One lossless round each way, both sides fed directly by `delivered` and
+/// `Ferry::on_body` with the session read after `on_carrier`. Returns what the signer's application received and the
 /// wallet's events.
 fn round(
     wn: &mut N,
@@ -71,7 +71,7 @@ fn round(
     for frame in carriers(&out) {
         let out = sn.on_carrier(&frame);
         for b in delivered(&out, &fp(1)) {
-            if let Ok(Some(m)) = signer.on_body(b, now) {
+            if let Ok(Some(m)) = signer.on_body(b, sn.session_th(&fp(1)), now) {
                 got.push(m);
             }
         }
@@ -81,7 +81,7 @@ fn round(
     for frame in carriers(&out) {
         let out: Vec<Output> = wn.on_carrier(&frame);
         for b in delivered(&out, &fp(2)) {
-            let _ = wallet.on_body(b, now);
+            let _ = wallet.on_body(b, wn.session_th(&fp(2)), now);
         }
     }
     (got, wallet.take_events())
@@ -315,4 +315,61 @@ fn a_stale_ferry_is_replaced_and_a_stale_display_signs_nothing() {
     }
     assert_eq!(wallet.session(), Some([0x22; 32]));
     assert_eq!(wallet.queued(), 1);
+}
+
+/// The PR #27 review's reproduction: the old session sent three frames before
+/// its ferries were built, so the old signer ferry's delivered ids sit above
+/// the new session's first id. Fed directly through `delivered` and
+/// `on_body` (the path the S7b adapters use), a stale ferry must refuse the
+/// body, or it delivers the message and its replacement delivers the
+/// retransmission again.
+#[test]
+fn the_direct_path_delivers_once_after_a_re_pair() {
+    let (mut wn, mut sn, _, _) = pair();
+    for _ in 0..3 {
+        assert!(wn.send(&fp(2), b"before the ferries").is_ok());
+    }
+    let mut signer = ferry_for(&sn, &fp(1), config()).unwrap();
+    let mut wallet = ferry_for(&wn, &fp(2), config()).unwrap();
+    let first = wallet.submit(b"one").unwrap();
+    let mut now = 0u64;
+    let mut got = Vec::new();
+    for _ in 0..10 {
+        now += 1_000;
+        got.extend(round(&mut wn, &mut wallet, &mut sn, &mut signer, now).0);
+        if wallet.queued() == 0 {
+            break;
+        }
+    }
+    assert_eq!(got, vec![b"one".to_vec()]);
+
+    re_pair(&mut wn, &mut sn);
+    let mut wallet = ferry_for(&wn, &fp(2), config()).unwrap();
+    let second = wallet.submit(b"two").unwrap();
+    assert!(
+        second < first,
+        "the new session's ids sit below the old ones"
+    );
+
+    let mut got = Vec::new();
+    let mut events = Vec::new();
+    for _ in 0..40 {
+        now += config().rto_ms;
+        let (g, e) = round(&mut wn, &mut wallet, &mut sn, &mut signer, now);
+        got.extend(g);
+        events.extend(e);
+        if wallet.queued() == 0 {
+            break;
+        }
+    }
+    for _ in 0..5 {
+        now += config().rto_ms;
+        got.extend(round(&mut wn, &mut wallet, &mut sn, &mut signer, now).0);
+    }
+    assert_eq!(
+        got,
+        vec![b"two".to_vec()],
+        "delivered once to the application"
+    );
+    assert_eq!(events, vec![FerryEvent::Delivered(second)]);
 }

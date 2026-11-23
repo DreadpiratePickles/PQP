@@ -61,8 +61,9 @@ application layer over `Node::send` and `Output::Deliver`.
 - `adapters::node`: `send_due` drives a ferry (or a signer) over a
   `cairn-core` node; `receive` hands one carrier frame to the node and the
   peer's bodies to the ferry, only when the ferry belongs to the session
-  that accepted it (feed a node-bound ferry through `receive`, not through
-  `delivered` and `on_body`). QR/UR, USB and BLE adapters (slice S7b) drive the same
+  that accepted it. `Ferry::on_body` and `Signer::on_body` take the session
+  the body came under (`Node::session_th` after `on_carrier`, `None` off a
+  node) and refuse a body from another session than the ferry's. QR/UR, USB and BLE adapters (slice S7b) drive the same
   carrier-agnostic ferry through the `FerryHost` trait.
 
 ## Sources

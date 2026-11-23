@@ -34,6 +34,20 @@ slice review left open (non-blocking), each fixed test-first.
   and digest, a Confirm without the fresh `Shown` signs nothing, the fresh
   Confirm signs once, the wallet gets one response.
 
+## PR #27 review fix (blocking)
+
+- Reviewer's reproduction kept as `node_repair::the_direct_path_delivers_once_after_a_re_pair`
+  (three frames before the ferries, direct `delivered` + `on_body`); it failed
+  with `["two", "two"]` before the fix.
+- `Ferry::on_body` / `Signer::on_body` / `FerryHost::on_body` take the
+  expected session (`Option<[u8; 32]>`); a mismatch is `FerryError::Stale`
+  and changes nothing. All callers updated (unbound ferries pass `None`, node
+  tests pass `session_th` read after `on_carrier`); `b1_node_link.rs`,
+  `node_ids.rs`, `node_reboot.rs` adjusted.
+- `receive`: the `before != after` check removed; a ferry is only built for
+  the session `send` uses, so a frame that changed it always finds the host
+  bound to the old one and the session check covers it.
+
 ## Gate
 
 `cargo test -p cairn-wallet-link` green; clippy clean on the two crates.

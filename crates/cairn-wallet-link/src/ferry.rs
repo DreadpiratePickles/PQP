@@ -126,6 +126,9 @@ pub enum FerryError {
     /// The pieces held for a message would exceed [`MAX_MESSAGE`]. The
     /// message is dropped.
     TooLarge,
+    /// The body came under a session other than the one this ferry is bound
+    /// to (a re-pair replaced it). Nothing changed.
+    Stale,
 }
 
 /// What the sender learned.
@@ -460,13 +463,28 @@ impl Ferry {
         Some(body)
     }
 
-    /// One body from the peer. Returns a message when this body completed
-    /// it; every message is returned at most once.
+    /// One body from the peer, received under `session`: for a ferry over a
+    /// node, the transcript hash of the session that delivered it
+    /// (`Node::session_th`, read right after the `on_carrier` call that
+    /// output the body); `None` for a carrier with no Cairn session. A body
+    /// whose `session` is not the one this ferry is bound to
+    /// ([`Ferry::session`], `None` for an unbound ferry) is refused with
+    /// [`FerryError::Stale`] and changes nothing: no delivery, no ack. Returns
+    /// a message when this body completed it; every message is returned at
+    /// most once.
     ///
     /// # Errors
     /// A [`FerryError`]; nothing is returned and, for `Inconsistent` and
     /// `TooLarge`, the message in reassembly is dropped.
-    pub fn on_body(&mut self, body: &[u8], now_ms: u64) -> Result<Option<Vec<u8>>, FerryError> {
+    pub fn on_body(
+        &mut self,
+        body: &[u8],
+        session: Option<[u8; 32]>,
+        now_ms: u64,
+    ) -> Result<Option<Vec<u8>>, FerryError> {
+        if session != self.session {
+            return Err(FerryError::Stale);
+        }
         if body.len() < DONE_LEN || body[0] != FERRY_VERSION {
             return Err(FerryError::Malformed);
         }

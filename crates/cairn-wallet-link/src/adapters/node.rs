@@ -117,7 +117,7 @@ pub trait FerryHost {
     type Received;
     fn poll(&mut self, now_ms: u64) -> Vec<Outgoing>;
     fn unsent(&mut self, tag: Tag);
-    fn on_body(&mut self, body: &[u8], now_ms: u64) -> Self::Received;
+    fn on_body(&mut self, body: &[u8], session: Option<[u8; 32]>, now_ms: u64) -> Self::Received;
     /// The ferry's configuration, for its replacement.
     fn ferry_config(&self) -> FerryConfig;
     /// The peer the ferry is bound to ([`Ferry::peer`]).
@@ -137,8 +137,8 @@ impl FerryHost for crate::ferry::Ferry {
     fn unsent(&mut self, tag: Tag) {
         crate::ferry::Ferry::unsent(self, tag);
     }
-    fn on_body(&mut self, body: &[u8], now_ms: u64) -> Self::Received {
-        crate::ferry::Ferry::on_body(self, body, now_ms)
+    fn on_body(&mut self, body: &[u8], session: Option<[u8; 32]>, now_ms: u64) -> Self::Received {
+        crate::ferry::Ferry::on_body(self, body, session, now_ms)
     }
     fn ferry_config(&self) -> FerryConfig {
         self.config()
@@ -162,8 +162,8 @@ impl FerryHost for crate::signer::Signer {
     fn unsent(&mut self, tag: Tag) {
         crate::signer::Signer::unsent(self, tag);
     }
-    fn on_body(&mut self, body: &[u8], now_ms: u64) -> Self::Received {
-        crate::signer::Signer::on_body(self, body, now_ms)
+    fn on_body(&mut self, body: &[u8], session: Option<[u8; 32]>, now_ms: u64) -> Self::Received {
+        crate::signer::Signer::on_body(self, body, session, now_ms)
     }
     fn ferry_config(&self) -> FerryConfig {
         self.ferry().config()
@@ -233,12 +233,14 @@ pub fn send_due<M: Medium, E: Entropy, H: FerryHost>(
 /// bodies from `peer` were handed to `host` and must not be fed again) and
 /// what `host` gave for each body.
 ///
-/// When the frame replaced the session (a promotion), or `host`'s ferry is
-/// bound to a session instance that is gone, nothing is fed: the ferry is
-/// replaced by a fresh one for the current session, and the peer's
-/// retransmission reaches that one. A body is therefore never handed to a
-/// ferry of another session, so a re-pair can neither make a stale ferry ack
-/// a message it did not get nor deliver one twice. Call it once per frame.
+/// When `host`'s ferry is bound to a session instance that is gone (a
+/// re-pair, or a frame that promoted the session that replaces it), nothing
+/// is fed: the ferry is replaced by a fresh one for the current session, and
+/// the peer's retransmission reaches that one. A ferry is only ever built for
+/// the session `send` uses, so a frame that changed that session always
+/// finds the host bound to the old one. A body is therefore never handed to
+/// a ferry of another session, so a re-pair can neither make a stale ferry
+/// ack a message it did not get nor deliver one twice.
 pub fn receive<M: Medium, E: Entropy, H: FerryHost>(
     host: &mut H,
     node: &mut Node<M, E>,
@@ -246,7 +248,6 @@ pub fn receive<M: Medium, E: Entropy, H: FerryHost>(
     frame: &[u8],
     now_ms: u64,
 ) -> (Vec<Output>, Vec<H::Received>) {
-    let before = node.session_th(peer);
     let outputs = node.on_carrier(frame);
     let mut received = Vec::new();
     if host.bound_peer() != Some(*peer) {
@@ -257,17 +258,18 @@ pub fn receive<M: Medium, E: Entropy, H: FerryHost>(
         renew(host, node, peer);
         return (outputs, received);
     }
-    if after.is_none() || before != after {
+    if after.is_none() {
         return (outputs, received);
     }
     for body in delivered(&outputs, peer) {
-        received.push(host.on_body(body, now_ms));
+        received.push(host.on_body(body, after, now_ms));
     }
     (outputs, received)
 }
 
-/// The bodies in `outputs` delivered from `peer`, in order. Over a node, feed
-/// a ferry through [`receive`], which also checks the session instance.
+/// The bodies in `outputs` delivered from `peer`, in order. Feed each to the
+/// ferry with the session read by `Node::session_th` right after the
+/// `on_carrier` call, or use [`receive`], which does both.
 #[must_use]
 pub fn delivered<'a>(outputs: &'a [Output], peer: &Fingerprint) -> Vec<&'a [u8]> {
     outputs

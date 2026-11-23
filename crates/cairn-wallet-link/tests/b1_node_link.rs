@@ -149,7 +149,7 @@ fn run(seed: u64) {
                 to_wallet.send(f);
             }
             for b in delivered(&out, &wallet_fp) {
-                for so in signer.on_body(b, now) {
+                for so in signer.on_body(b, sn.session_th(&wallet_fp), now) {
                     if let SignerOutput::Display(summary) = so {
                         let (rid, d) = (summary.request_id, summary.digest);
                         let (want, psbt) = outstanding.as_ref().expect("a request in flight");
@@ -194,7 +194,7 @@ fn run(seed: u64) {
                 to_signer.send(f);
             }
             for b in delivered(&out, &signer_fp) {
-                let Ok(Some(payload)) = wallet.on_body(b, now) else {
+                let Ok(Some(payload)) = wallet.on_body(b, wn.session_th(&signer_fp), now) else {
                     continue;
                 };
                 let Message::SpendResponse {
