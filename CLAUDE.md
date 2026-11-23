@@ -28,3 +28,4 @@ Working name for a quantum-safe messaging core for LoRa mesh networks. Rust, `no
 | Specification (frozen at Phase 0 end) | `docs/spec/` |
 | Code | `crates/` |
 | Gate | `make verify` |
+| Resume after a pause (owner says "resume") | docs/RESUME.md, then the latest status block |
