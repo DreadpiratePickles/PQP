@@ -373,3 +373,26 @@ fn the_direct_path_delivers_once_after_a_re_pair() {
     );
     assert_eq!(events, vec![FerryEvent::Delivered(second)]);
 }
+
+/// A ferry built by `ferry_for` refuses a body offered with no session (the
+/// off-node `None`): `Stale`, and nothing changes (PR #27 re-check).
+#[test]
+fn a_bound_ferry_refuses_a_body_with_no_session() {
+    let (_, sn, _, _) = pair();
+    let mut signer = ferry_for(&sn, &fp(1), config()).unwrap();
+    let th = sn.session_th(&fp(1));
+    assert!(th.is_some());
+    let mut piece = vec![cairn_wallet_link::ferry::FERRY_VERSION, 0x01];
+    piece.extend_from_slice(&5u64.to_be_bytes());
+    piece.extend_from_slice(&0u16.to_be_bytes());
+    piece.extend_from_slice(&1u16.to_be_bytes());
+    piece.extend_from_slice(b"hi");
+    assert_eq!(
+        signer.on_body(&piece, None, 0),
+        Err(cairn_wallet_link::ferry::FerryError::Stale)
+    );
+    assert!(signer.is_idle());
+    assert!(signer.poll(0).is_empty());
+    // The same body under the ferry's own session is delivered.
+    assert_eq!(signer.on_body(&piece, th, 0), Ok(Some(b"hi".to_vec())));
+}
