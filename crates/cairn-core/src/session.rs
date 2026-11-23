@@ -281,6 +281,14 @@ impl Session {
         self.now_ms = monotonic_ms;
     }
 
+    /// The epoch, block and index of the entry the next send would use, or
+    /// `None` at the counter limit. Read only: a position, never a key.
+    pub fn next_send_position(&self) -> Option<(u32, u32, u8)> {
+        let (epoch, _, _) = self.send.position();
+        let (block, index, _) = self.send.next_position().ok()?;
+        Some((epoch, block, index))
+    }
+
     /// The M-04 and M-06 counts of this contact since the session was loaded.
     pub fn diagnostics(&self) -> Diagnostics {
         self.diagnostics

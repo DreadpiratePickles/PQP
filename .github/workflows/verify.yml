@@ -84,3 +84,25 @@ jobs:
           git config --global commit.gpgsign false
           make verify
           make push-check
+
+  # Key registry contract (registry/, slice S6): `make registry`, the same command a
+  # developer runs. Foundry is pinned to v1.9.0 (released 2026-11-02); the action is
+  # pinned by commit (foundry-toolchain v1.9.2). forge downloads solc 0.8.38, the
+  # version foundry.toml pins. No RPC is configured and no test reaches a network.
+  registry:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Foundry v1.9.0
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf
+        with:
+          version: v1.9.0
+          cache: false
+
+      - name: make registry
+        run: |
+          set -eux
+          forge --version | grep -F 'forge Version: 1.9.0'
+          make registry
