@@ -315,7 +315,7 @@ impl Session {
     pub fn take_resync<M: Medium, E: Entropy>(
         &mut self,
         store: &mut Store<M>,
-        _audit: &mut dyn Audit,
+        audit: &mut dyn Audit,
     ) -> Result<Option<Vec<u8>>, CoreError> {
         match self.status {
             SessionStatus::Halted | SessionStatus::Lost => return Err(CoreError::Halted),
@@ -369,7 +369,22 @@ impl Session {
             capped: self.control.flag_byte() == 1,
         });
         let entry = resync::resync_entry(&self.send_rsk, announce);
+        let entry_digest = audit.wants_digests().then(|| entry.digest());
         let frame = seal_frame(entry, &plain)?;
+        // A fresh seal only: a retransmission above returns the kept frame
+        // and emits nothing (S1 review N1). Emitted whether or not the commit
+        // below succeeds, as for message frames.
+        if let Some(entry_digest) = entry_digest {
+            audit.event(AuditEvent::Sealed {
+                session: self.peer,
+                dir: self.dir(),
+                epoch,
+                counter: announce,
+                resync: true,
+                entry_digest,
+                frame_digest: sha256(&[&frame]),
+            });
+        }
         self.resync_sent = Some((epoch, announce));
         self.control
             .note_sent(rule, self.recv.current_block(), frame.clone());

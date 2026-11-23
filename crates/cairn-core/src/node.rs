@@ -159,6 +159,21 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         entropy: E,
         config: NodeConfig,
     ) -> Result<(Self, Vec<Output>), CoreError> {
+        Self::boot_with_audit(medium, entropy, config, Box::new(NoAudit))
+    }
+
+    /// [`Node::boot`] with the audit hook in place from the start, so that
+    /// the boot RESYNCs' `Sealed` events reach it (a harness that watches
+    /// resync entries across reboots, S1 review N1).
+    ///
+    /// # Errors
+    /// As [`Node::boot`].
+    pub fn boot_with_audit(
+        medium: M,
+        entropy: E,
+        config: NodeConfig,
+        audit: Box<dyn Audit>,
+    ) -> Result<(Self, Vec<Output>), CoreError> {
         let mut rng = CheckedEntropy::new(entropy);
         let rng_ok = startup_test(&mut rng, config.rng_startup_test);
         let mut outputs = Vec::new();
@@ -194,7 +209,7 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             sessions: (0..MAX_SESSIONS).map(|_| None).collect(),
             held: VecDeque::new(),
             last_release_ms: None,
-            audit: Box::new(NoAudit),
+            audit,
             #[cfg(feature = "pairing")]
             wiring,
         };
@@ -303,8 +318,10 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     }
 
     /// [`Node::install_session`] with the store call a replacing pairing
-    /// needs: `Beside` keeps the old row until promotion (R), `Replacing`
-    /// removes it in the same commit (I at Done).
+    /// needs: `Beside` keeps the old row until promotion (R beside a row that
+    /// is not Pending), `Replacing` removes the old row and every other row of
+    /// the peer in the same commit (I at Done; R replacing a Pending row,
+    /// which §6.4 erases when a later pairing reaches Done on R).
     fn install(
         &mut self,
         seed: SessionSeed,
@@ -319,7 +336,7 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             Role::I => seed.fp_r,
             Role::R => seed.fp_i,
         };
-        let table = self.store.table();
+        let table = self.store.table().clone();
         let listed = table
             .entries
             .iter()
@@ -354,9 +371,14 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             stored,
             how,
         )?;
-        if let CreateAs::Replacing(old) = how {
-            // The old row went in the commit that listed this one.
-            self.sessions[usize::from(old)] = None;
+        if let CreateAs::Replacing(_) = how {
+            // Every older row of the peer went in the commit that listed this
+            // one (the store's `create_replacing`).
+            for (at, row) in table.entries.iter().enumerate() {
+                if at != index && row.is_some_and(|(held, _)| held == peer) {
+                    self.sessions[at] = None;
+                }
+            }
             self.held.retain(|(held, _)| *held != peer);
         }
         let mut outputs = alloc::vec![Output::Status {
@@ -558,30 +580,57 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// DELETE_SESSION (§6.1, §8 Session deletion): commit the table without
     /// the session, destroy its hot key slots, then discard its RAM state and
     /// any boot RESYNC held for it. A lost or out-of-service session is
-    /// deleted the same way.
+    /// deleted the same way. While a replacement is in progress the peer has
+    /// two rows; then only the Pending one is deleted and the working session
+    /// stays, and a second call deletes the remaining row (controller's
+    /// ruling of 2026-11-22, `stages/00_design/output/decisions.md`).
     ///
     /// # Errors
     /// [`FailureId::P14`] when no stored session has this fingerprint, and
     /// nothing changes; a store error otherwise.
     pub fn delete_session(&mut self, peer: &Fingerprint) -> Result<(), CoreError> {
-        let mut index = self.row_of(peer).ok_or(CoreError::Reject(FailureId::P14))?;
-        // A replacing pairing on R can list the peer twice (old and Pending):
-        // DELETE_SESSION erases both (§6.4 Session status).
-        loop {
-            let s = u8::try_from(index).map_err(|_| CoreError::Reject(FailureId::P14))?;
-            let result = self.store.delete_session(s, &mut self.rng);
-            // After a poisoned call the outcome is not known; the RAM state
-            // goes either way, and the next boot takes the store as the truth.
-            if result.is_ok() || self.store.poisoned().is_some() {
-                self.sessions[index] = None;
+        let first = self.row_of(peer).ok_or(CoreError::Reject(FailureId::P14))?;
+        let index = self.pending_row_of(peer).unwrap_or(first);
+        let s = u8::try_from(index).map_err(|_| CoreError::Reject(FailureId::P14))?;
+        let result = self.store.delete_session(s, &mut self.rng);
+        // After a poisoned call the outcome is not known; the RAM state goes
+        // either way, and the next boot takes the store as the truth.
+        if result.is_ok() || self.store.poisoned().is_some() {
+            self.sessions[index] = None;
+            if self.row_of(peer).is_none() {
                 self.held.retain(|(held, _)| held != peer);
             }
-            result.map_err(CoreError::Store)?;
-            match self.row_of(peer) {
-                Some(next) => index = next,
-                None => return Ok(()),
-            }
         }
+        result.map_err(CoreError::Store)
+    }
+
+    /// The Pending row of `peer` when the table lists the peer twice (a
+    /// replacement in progress), by the status the node runs it under.
+    fn pending_row_of(&self, peer: &Fingerprint) -> Option<usize> {
+        let rows: Vec<usize> = self
+            .store
+            .table()
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.is_some_and(|(held, _)| held == *peer))
+            .map(|(index, _)| index)
+            .collect();
+        if rows.len() < 2 {
+            return None;
+        }
+        rows.into_iter()
+            .find(|index| self.status_at(*index) == Some(SessionStatus::Pending))
+    }
+
+    /// The status row `index` runs under: the loaded session's, or the table's.
+    fn status_at(&self, index: usize) -> Option<SessionStatus> {
+        let (_, stored) = self.store.table().entries[index]?;
+        Some(
+            self.sessions[index]
+                .as_ref()
+                .map_or(stored, Session::status),
+        )
     }
 
     /// `false` when the RNG startup test of this boot failed (§6.5).
@@ -637,7 +686,11 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// Promotion of the Pending session in row `index` (§7.4 step 7, Q-5).
     /// When another row lists the same peer (a replacing pairing on R, §6.4
     /// "Re-keying in person"), one global commit promotes this row and
-    /// removes the other, whose keys are then destroyed.
+    /// removes the other, whose keys are then destroyed. The other row is
+    /// removed only when it is not Pending itself: a Pending row never
+    /// supersedes another Pending row (S1 review B1; the node no longer
+    /// creates two, and this keeps an older one from winning if a table holds
+    /// them).
     fn promote(&mut self, index: usize) -> Result<(), CoreError> {
         let Some((peer, _)) = self.store.table().entries[index] else {
             return Ok(());
@@ -649,6 +702,7 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             .iter()
             .enumerate()
             .position(|(at, row)| at != index && row.is_some_and(|(held, _)| held == peer));
+        let other = other.filter(|at| self.status_at(*at) != Some(SessionStatus::Pending));
         let Some(other) = other else {
             return self.commit_row(index, SessionStatus::Paired);
         };

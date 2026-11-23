@@ -23,7 +23,7 @@ use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use cairn_primitives::{xwing, Entropy, SecretBytes};
-use cairn_store::{Medium, SecretSettings, StoreError};
+use cairn_store::{Medium, SecretSettings, SessionStatus, StoreError};
 use zeroize::Zeroize;
 
 use super::{InstallStatus, Node, Output, Status};
@@ -248,9 +248,9 @@ pub(super) struct Wiring {
     reader: FlightReader,
     framing: Framing,
     fast: FastReader,
-    /// I's hello, sealed and committed by the session save, waiting for the
-    /// SendHello effect.
-    hello: Option<Vec<u8>>,
+    /// I's hello for its peer, sealed and committed by the session save,
+    /// waiting for the SendHello effect.
+    hello: Option<(Fingerprint, Vec<u8>)>,
 }
 
 impl Wiring {
@@ -595,11 +595,19 @@ impl<M: Medium, E: Entropy> Node<M, E> {
                 // Done in the same global commit as the save (I: the store's
                 // `create_replacing`).
                 PairEffect::EraseOldSession(_) => {}
+                // §6.4: the hello goes "over the pairing link while it is still
+                // connected and otherwise over the carrier". The node cannot
+                // know when the link closes, so it does both with the one
+                // frame the save sealed: a byte-identical copy is one
+                // ciphertext, not a second use of the entry, and a link closed
+                // early does not leave R Pending (controller's ruling of
+                // 2026-11-22).
                 PairEffect::SendHello => {
-                    if let Some(frame) = self.wiring.hello.take() {
+                    if let Some((peer, frame)) = self.wiring.hello.take() {
                         if let Ok(record) = fast_link_record(&frame) {
                             outputs.push(Output::PairingLink(record));
                         }
+                        outputs.push(Output::Carrier { peer, frame });
                     }
                 }
                 PairEffect::Reject => {}
@@ -615,9 +623,13 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     }
 
     /// Save a new session from a pairing (§8 Session creation): R Pending, I
-    /// Paired. A replacement takes a free index: R beside the old row until
-    /// promotion, I removing the old row in the same commit (§6.4, R7-34).
-    /// I's hello, sealed and committed here, waits for SendHello.
+    /// Paired. A replacement takes a free index (R7-34). R keeps an old row
+    /// that is not Pending beside the new one until promotion; an old Pending
+    /// row is erased in the same commit, as §6.4 erases a Pending session
+    /// "when a later pairing with the same peer reaches Done on R" (S1 review
+    /// B1). I removes every row of the peer in the same commit (§6.4). With
+    /// two rows held, R's save is refused (P-15 at the commit). I's hello,
+    /// sealed and committed here, waits for SendHello.
     fn save(
         &mut self,
         session: NewSession,
@@ -627,24 +639,31 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         let replaces = session.replaces_existing;
         let peer = session.peer();
         let seed: SessionSeed = session.into();
-        let how = match (replaces, status_as) {
-            (false, _) => CreateAs::Fresh,
-            (true, InstallStatus::Pending) => CreateAs::Beside,
-            (true, InstallStatus::Paired) => {
-                let old = self
-                    .row_of(&peer)
-                    .and_then(|index| u8::try_from(index).ok());
-                match old {
-                    Some(old) => CreateAs::Replacing(old),
-                    None => CreateAs::Fresh,
+        let old = self
+            .row_of(&peer)
+            .and_then(|index| u8::try_from(index).ok());
+        let how = match (replaces, status_as, old) {
+            (false, _, _) | (true, _, None) => CreateAs::Fresh,
+            (true, InstallStatus::Pending, Some(old)) => {
+                let held: Vec<SessionStatus> = self
+                    .sessions()
+                    .into_iter()
+                    .filter(|(held, _)| *held == peer)
+                    .map(|(_, status)| status)
+                    .collect();
+                if held == [SessionStatus::Pending] {
+                    CreateAs::Replacing(old)
+                } else {
+                    CreateAs::Beside
                 }
             }
+            (true, InstallStatus::Paired, Some(old)) => CreateAs::Replacing(old),
         };
         match self.install(seed, status_as, how) {
             Ok(out) => {
                 for o in out {
                     match o {
-                        Output::Carrier { frame, .. } => self.wiring.hello = Some(frame),
+                        Output::Carrier { peer, frame } => self.wiring.hello = Some((peer, frame)),
                         other => outputs.push(other),
                     }
                 }
