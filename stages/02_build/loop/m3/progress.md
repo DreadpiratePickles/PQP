@@ -309,3 +309,36 @@ The heap-scan target: `cargo test --manifest-path conformance/Cargo.toml --test 
 **Freeze.** `oracle.sha256` is re-hashed: only `liveness.rs` changed. `ORACLE_m3` moves to the erratum commit on `oracle/m3-erratum`, recorded below. The M3 implementer on `m3/build` merges it.
 
 **Erratum re-freeze: `ORACLE_m3` = `0ed9ef9`** (`0ed9ef979ef6502b14430487dffba09956b0c4f9`, "oracle(m3): erratum, liveness search covers depth 8 from every start", on `oracle/m3-erratum`). It supersedes `9f05b87`. `shasum -a 256 -c stages/02_build/loop/m3/oracle.sha256` passes. `ORACLE_f0` and `ORACLE_m4a` are unchanged at `9f05b87`.
+
+## M3 erratum, part 2: five adjudicated corrections (2026-11-23)
+
+The Stage C reviewer of `oracle/m4b` ruled on these against the frozen specification (`24c5da1c…`); controller's rulings, owner-delegated and reversible. Four units were wrong, and the reference model was wrong in one place. No safety assertion is weakened: each change makes an expectation match the specification.
+
+1. **`m3-rule-f-reply`** (`session.rs`).
+   - **Why:** line 605 moves b only if j' > b + 1, "otherwise change no position". Rulings Part 3, line 377, says "a test must not assert b = 241 for both orders". After RESYNC(240), the unit's flagged RESYNC(241) left the report at 240, so the reply was not fresh.
+   - **Fix:** the second flagged RESYNC is now `fields(c + 2, 0, true)`, expecting `(c + 2, false)`. The unflagged one is now `fields(c + 3, …)`.
+2. **`m3-one-way-link-spends-at-most-rule-c-and-f`** (`property.rs`).
+   - **Why:** the same reason. Y's RESYNC(240) is j' = b + 1 at X, where b = 239, so X's report stays 239.
+   - **Fix:** the expected rule (f) RESYNC is `(cap + 2, cap - 1, true)`. The headroom, `A + 255` and `delivered == sent` checks are untouched.
+3. **`m3-window-bounds`, session part** (`receiver.rs`).
+   - **Why:** G1 makes L = 0 when no F is stored, so under G10 rule (c) fires at b = 256.
+   - **Fix:** `res.frames.is_empty()` is replaced by `res.deliver.is_none()` and one RESYNC of R. That RESYNC must be at block 1, report (0, 256) and be unflagged. It is checked inline with `as_resync`, because `session.rs`'s `only_resync` is private to that module.
+4. **`m3-power-loss-at-every-mutation`, the unfaulted setup only** (`property.rs`).
+   - **Why:** the same G1/G10 reason. Delivering Y's reply to X's boot frames moved X's position before the script began.
+   - **Fix:** each of X's boot frames is now delivered to Y (party 0), Y's released frames go to `c.note(0, …)`, and none is delivered to X. The property's assertions are unchanged. In step 3, Y's rule (f) reply now reports 239.
+5. **`m3-rule-g-peer-behind`: the unit is right, the reference model was wrong** (`model.rs`).
+   - **Why:** line 602 rule (g) says send at the next block start, at most once per block. G6 item 1 leaves (g) out of what a seal satisfies, and G1's RAM field is "the block for which rule (g) has already acted". `World::seal` set `g_block = Some(block)` on every seal.
+   - **Fix:** that assignment is dropped. `emit` sets `g_block = Some(q.p)` whenever rule (g) is owed, whether served or not. M4b's `liveness.rs` copied the same line and gets the same fix on `oracle/m4b`.
+
+**Re-run on the baseline:** `--test m3 --no-fail-fast` took 107 s. Status is unchanged: 1 passed (`m3-limiter-schedule`) and 70 failed, each for the right reason. Of the touched units:
+- `m3-rule-f-reply`, `m3-one-way-link…` and `m3-window-bounds` stop at the first M3 behaviour (no reply, no rule (e) at `load`, `ResyncParams::spec()`).
+- `m3-power-loss…` stops at `poll` with `NotImplemented`.
+- `m3-rule-g-peer-behind` stops at rule (b).
+- `m3-cap-liveness-trace-replay` stops at control trace 0, move 0.
+
+**The liveness search, with both fixes:**
+- The reference model reaches 1,593,477 distinct states at both headrooms, in 34 s each, and passes. The floor is raised to 796,000, about half.
+- The three controls still fail, with the same shortest traces: BootInHeadroom in 22 and 24 moves, FrozenReply in 8, KeptDroppedByAnyFrame in 7. The trace replay therefore replays the same control traces.
+- The walk floors hold.
+
+**Erratum part 2 re-freeze: `ORACLE_m3` = `104681b`** (`104681b1a2fd206ee1620dbdad4289297aeff6ba`, "oracle(m3): erratum part 2, five adjudicated corrections", on `oracle/m3-erratum`). It supersedes `0ed9ef9`. `oracle.sha256` covers the same 12 paths and checks clean. `ORACLE_f0` and `ORACLE_m4a` are unchanged at `9f05b87`.

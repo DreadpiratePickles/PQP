@@ -284,8 +284,13 @@ pub fn m3_one_way_link_spends_at_most_rule_c_and_f() {
         .collect();
     assert_eq!(
         blocks,
-        vec![(cap, 0, true), (cap + 1, start, true), (cap + 2, cap, true)],
-        "X's fresh RESYNCs: rule (e), rule (c), rule (f) with news"
+        vec![
+            (cap, 0, true),
+            (cap + 1, start, true),
+            (cap + 2, cap - 1, true)
+        ],
+        "X's fresh RESYNCs: rule (e), rule (c), rule (f) with news; Y's RESYNC(240) \
+         is j' = b + 1, so X's b stays 239 (line 605; M3 erratum of 2026-11-23)"
     );
     let st = side(&mut p, x).stored();
     assert_eq!(
@@ -760,7 +765,18 @@ fn conversation(fault: Option<(usize, u64, bool)>) -> [u64; 2] {
         faults: 0,
     };
     c.note(x, &boot.frames, &what);
-    c.pump(boot.frames.into_iter().map(|f| (x, f)).collect(), &what);
+    // X's boot frames reach Y; what Y releases in answer is noted (its
+    // entries count) but not delivered to X (M3 erratum of 2026-11-23: under
+    // G1 and G10 such a reply would already move X's position before the
+    // script starts; without it, Y's rule (f) reply in step 3 reports 239).
+    for f in &boot.frames {
+        c.step += 1;
+        let got = must(
+            side(&mut c.p, y).recv_at(f, ms(c.step)),
+            "setup: Y receives X's boot frame",
+        );
+        c.note(y, &got.frames, &what);
+    }
     let start = [side(&mut c.p, 0).mutations(), side(&mut c.p, 1).mutations()];
     if let Some((z, k, torn)) = fault {
         let n = start[z] + k;

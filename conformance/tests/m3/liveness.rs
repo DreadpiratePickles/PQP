@@ -526,9 +526,10 @@ fn search(m: &dyn Machine, p: ResyncParams, what: &str) -> Result<(usize, Covera
 }
 
 /// About half the distinct states the reference model reaches in the
-/// exhaustive part (measured after the M3 erratum of 2026-11-23: 1,225,684 at
-/// both headrooms; 979,963 before it, when the shared seen-set cut the search).
-const EXHAUSTIVE_FLOOR: usize = 612_000;
+/// exhaustive part (measured after the M3 erratum of 2026-11-23, with the
+/// per-state depth and the rule (g) model fix: 1,593,477 at both headrooms;
+/// 979,963 before it, when the shared seen-set cut the search).
+const EXHAUSTIVE_FLOOR: usize = 796_000;
 
 /// The first failure of a control, shortened. Panics if the control passes.
 fn control_failure(control: Control, p: ResyncParams) -> Failure {
