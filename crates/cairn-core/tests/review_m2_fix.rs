@@ -327,10 +327,18 @@ fn v08_message_and_resync_candidates_share_four_trials() {
         put_hot(&mut sr, &crafted);
         let mut sr = reboot(sr, &mut rng);
         let mut r = reload(&sr);
+        // Adjusted for M3 (ruling G6.1, owner's standing grant of 2026-11-22):
+        // no rule (b) RESYNC at block 0, so a fresh I owes none before it
+        // sends. I sends one block of frames (never delivered) first; the
+        // RESYNC announcing block 1 is then owed either way: by rule (b) at
+        // the start of block 1 when I began at (0, 0), or as the hello of
+        // rule (d) that the legacy `send` keeps for `take_resync` (plan
+        // Q-17) when I began at block 1. The assertions below are unchanged.
+        frames_from(&mut i, &mut si, 32);
         let resync = i
             .take_resync::<_, SeqEntropy>(&mut si, &mut NoAudit)
             .unwrap()
-            .expect("a quiet block start announces block 1");
+            .expect("a RESYNC announcing block 1 (rule (b) or rule (d))");
         assert_eq!((resync[0], &resync[1..5]), (0x05, &tag[..]));
         let writes = sr.medium().mutations();
         let (out, lookups, trials) = recv_counted(&mut r, &mut sr, &resync);

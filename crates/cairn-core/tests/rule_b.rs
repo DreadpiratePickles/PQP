@@ -170,10 +170,18 @@ fn a_reopened_kept_resync_is_not_heard() {
     let (mut si, mut i, mut sr, mut r) = start();
     let (resync, _) = node_like_send(&mut i, &mut si, b"i");
     assert!(resync.is_none());
+    // Adjusted for M3 (ruling G6.1, owner's standing grant of 2026-11-22):
+    // no rule (b) RESYNC at block 0, and R sends no hello, so a fresh R owes
+    // none. R first fills its block 0 (frames never delivered); its RESYNC
+    // at the start of block 1 is then owed by rule (b). The assertions below
+    // are unchanged.
+    for _ in 0..BLOCK {
+        send(&mut r, &mut sr, b"r").unwrap();
+    }
     let from_r = r
         .take_resync::<_, SeqEntropy>(&mut sr, &mut NoAudit)
         .unwrap()
-        .expect("R's first RESYNC");
+        .expect("R's rule (b) RESYNC announcing block 1");
     assert_eq!(recv(&mut i, &mut si, &from_r), Ok(None));
     fill(&mut i, &mut si, BLOCK - 1, "rest of block 1");
     let (resync, _) = node_like_send(&mut i, &mut si, b"i");

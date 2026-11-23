@@ -982,11 +982,18 @@ impl World {
 
     /// `Session::poll`: rule (e), the capped retransmission, a due boot RESYNC.
     pub fn poll(&mut self, m: &dyn Machine, x: usize, out: &mut Vec<Out>) {
-        let owed = if self.parts[x].boot_due {
+        let q = &self.parts[x];
+        let mut owed = if q.boot_due {
             rules(&[ResyncRule::Boot])
         } else {
             RuleSet(0)
         };
+        // G1: rule (d) is due while I's epoch-0 chain has sealed nothing;
+        // §6.4 sends the hello at Done, before any user frame, so `poll`
+        // seals it too (decisions.md 2026-11-23, M3 item 5).
+        if q.is_i && q.lease == 0 && q.resync_hi == 0 && q.msg_hi.is_none() {
+            owed.0 |= rules(&[ResyncRule::Hello]).0;
+        }
         let owed = self.with_capped_bit(x, owed);
         if owed.0 == 0 && !self.capped(x) {
             return;

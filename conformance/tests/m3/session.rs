@@ -333,6 +333,19 @@ pub fn m3_rule_d_hello() {
     only_message("i2r", &again, 1, 1, "the hello is sent once");
     let first = must(p.r.send(b"r"), "R's first send");
     only_message("r2i", &first, 0, 0, "R's first frame");
+    // G1 ("rule (d) is due while the chain of epoch 0 on I has sealed
+    // nothing") and §6.4 (the hello is sent at Done, before any user frame):
+    // a fresh I's `poll` seals the hello alone, and I's first message then
+    // follows at (1, 0) with no second RESYNC. A fresh R's `poll` seals
+    // nothing (no hello, no rule (b) at block 0).
+    let mut q = pair();
+    let polled = must(q.i.poll(), "a fresh I's poll");
+    let (j, f, _) = only_resync("i2r", &polled, "the hello by poll");
+    assert_eq!((j, f.block, f.capped), (1, 1, false), "RESYNC(1)");
+    let first = must(q.i.send(b"after the hello"), "I's first send");
+    only_message("i2r", &first, 1, 0, "no second hello");
+    let r_poll = must(q.r.poll(), "a fresh R's poll");
+    assert!(r_poll.frames.is_empty(), "R: nothing: {r_poll:?}");
 }
 
 /// Unit `m3-rule-e-capped` (line 602 rule (e), line 603; G7 item 1; G4; I5).
