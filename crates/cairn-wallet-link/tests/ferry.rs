@@ -46,7 +46,7 @@ fn run(
             if rng.below(100) < loss_pct {
                 continue;
             }
-            if let Ok(Some(m)) = b.on_body(&body, now) {
+            if let Ok(Some(m)) = b.on_body(&body, None, now) {
                 delivered.push(m);
             }
         }
@@ -54,7 +54,7 @@ fn run(
             if rng.below(100) < loss_pct {
                 continue;
             }
-            let _ = a.on_body(&o.body, now);
+            let _ = a.on_body(&o.body, None, now);
         }
         events.extend(a.take_events());
         if !events.is_empty() && a.queued() == 0 {
@@ -180,28 +180,31 @@ fn piece(id: u64, index: u16, count: u16, data: &[u8]) -> Vec<u8> {
 fn reassembly_is_bounded_and_never_evicts() {
     let mut b = ferry();
     for id in 0..MAX_INCOMING as u64 {
-        assert_eq!(b.on_body(&piece(id, 0, 2, &[1]), 0), Ok(None));
+        assert_eq!(b.on_body(&piece(id, 0, 2, &[1]), None, 0), Ok(None));
     }
-    assert_eq!(b.on_body(&piece(99, 0, 2, &[1]), 0), Err(FerryError::Busy));
+    assert_eq!(
+        b.on_body(&piece(99, 0, 2, &[1]), None, 0),
+        Err(FerryError::Busy)
+    );
     // An idle message is dropped by poll after the idle limit.
     let idle = b.config().incoming_idle_ms;
     let _ = b.poll(idle);
     assert_eq!(b.receiving(), 0);
-    assert_eq!(b.on_body(&piece(99, 0, 2, &[1]), idle), Ok(None));
+    assert_eq!(b.on_body(&piece(99, 0, 2, &[1]), None, idle), Ok(None));
 }
 
 #[test]
 fn inconsistent_pieces_drop_the_message() {
     let mut b = ferry();
-    assert_eq!(b.on_body(&piece(5, 0, 3, &[1]), 0), Ok(None));
+    assert_eq!(b.on_body(&piece(5, 0, 3, &[1]), None, 0), Ok(None));
     assert_eq!(
-        b.on_body(&piece(5, 1, 4, &[1]), 0),
+        b.on_body(&piece(5, 1, 4, &[1]), None, 0),
         Err(FerryError::Inconsistent)
     );
     assert_eq!(b.receiving(), 0);
-    assert_eq!(b.on_body(&piece(6, 0, 2, &[1]), 0), Ok(None));
+    assert_eq!(b.on_body(&piece(6, 0, 2, &[1]), None, 0), Ok(None));
     assert_eq!(
-        b.on_body(&piece(6, 0, 2, &[2]), 0),
+        b.on_body(&piece(6, 0, 2, &[2]), None, 0),
         Err(FerryError::Inconsistent)
     );
     assert_eq!(b.receiving(), 0);
@@ -211,9 +214,9 @@ fn inconsistent_pieces_drop_the_message() {
 fn a_delivered_message_is_never_delivered_again() {
     let mut b = ferry();
     let p = piece(7, 0, 1, b"hello");
-    assert_eq!(b.on_body(&p, 0), Ok(Some(b"hello".to_vec())));
+    assert_eq!(b.on_body(&p, None, 0), Ok(Some(b"hello".to_vec())));
     for _ in 0..5 {
-        assert_eq!(b.on_body(&p, 0), Ok(None));
+        assert_eq!(b.on_body(&p, None, 0), Ok(None));
     }
     // It answers Done for the retransmission.
     let acks = b.poll(0);
@@ -223,6 +226,52 @@ fn a_delivered_message_is_never_delivered_again() {
         acks[0].body,
         [&[FERRY_VERSION, 0x03][..], &7u64.to_be_bytes()].concat()
     );
+}
+
+/// A receiver that lost the pieces it had acked (a reboot) gets them again:
+/// the sender does not count a piece acked by a receiver that no longer
+/// holds it and wait for a Done forever (ruling 15 of 2026-11-23).
+#[test]
+fn a_receiver_that_lost_its_pieces_gets_them_again() {
+    let mut rng = XorShift(11);
+    let payload = rng.bytes(3 * (BODY - PIECE_HEADER));
+    let (mut a, mut b) = (ferry(), ferry());
+    let id = a.submit(&payload).unwrap();
+    let mut pieces = a.poll(0);
+    assert_eq!(pieces.len(), 3);
+    pieces.pop();
+    for p in &pieces {
+        assert_eq!(b.on_body(&p.body, None, 0), Ok(None));
+    }
+    for ack in b.poll(0) {
+        a.on_body(&ack.body, None, 0).unwrap();
+    }
+    // `b` reboots: a new ferry with nothing held. Only the last piece is due.
+    let mut b = ferry();
+    let rto = a.config().rto_ms;
+    let last = a.poll(rto);
+    assert_eq!(last.len(), 1);
+    assert_eq!(b.on_body(&last[0].body, None, rto), Ok(None));
+    for ack in b.poll(rto) {
+        a.on_body(&ack.body, None, rto).unwrap();
+    }
+    // The two pieces the new `b` lacks go out again, and the message arrives.
+    let (got, events) = run(&mut a, &mut b, &mut rng, 0, 20);
+    assert_eq!(got, vec![payload]);
+    assert_eq!(events, vec![FerryEvent::Delivered(id)]);
+}
+
+/// A body received under another session than the ferry's is refused and
+/// changes nothing: no delivery, no ack (ruling 14 of 2026-11-23).
+#[test]
+fn a_body_from_another_session_changes_nothing() {
+    let mut b = ferry();
+    let p = piece(3, 0, 1, b"hi");
+    assert_eq!(b.on_body(&p, Some([0x22; 32]), 0), Err(FerryError::Stale));
+    assert!(b.is_idle());
+    assert!(b.poll(0).is_empty());
+    assert_eq!(b.on_body(&p, None, 0), Ok(Some(b"hi".to_vec())));
+    assert_eq!(b.poll(0).len(), 1);
 }
 
 #[test]
@@ -247,7 +296,7 @@ fn malformed_bodies_are_refused() {
         vec![FERRY_VERSION, 0x03, 0, 0, 0, 1],
     ];
     for c in cases {
-        assert_eq!(b.on_body(&c, 0), Err(FerryError::Malformed), "{c:?}");
+        assert_eq!(b.on_body(&c, None, 0), Err(FerryError::Malformed), "{c:?}");
     }
     assert!(b.is_idle());
 }
@@ -266,7 +315,7 @@ proptest! {
                 body[0] = FERRY_VERSION;
                 body[1] = 1 + (body[1] % 3);
             }
-            let _ = f.on_body(&body, n as u64);
+            let _ = f.on_body(&body, None, n as u64);
             let _ = f.poll(n as u64 * 1_000);
             prop_assert!(f.receiving() <= MAX_INCOMING);
         }

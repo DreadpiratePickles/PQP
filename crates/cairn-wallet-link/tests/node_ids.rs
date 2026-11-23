@@ -37,7 +37,7 @@ fn carry(
         for frame in core::mem::take(pending) {
             let out = sn.on_carrier(&frame);
             for b in delivered(&out, &fp(1)) {
-                if let Ok(Some(m)) = signer.on_body(b, *now) {
+                if let Ok(Some(m)) = signer.on_body(b, sn.session_th(&fp(1)), *now) {
                     got = Some(m);
                 }
             }
@@ -46,7 +46,7 @@ fn carry(
         for frame in carriers(&out) {
             let out: Vec<Output> = wn.on_carrier(&frame);
             for b in delivered(&out, &fp(2)) {
-                let _ = wallet.on_body(b, *now);
+                let _ = wallet.on_body(b, wn.session_th(&fp(2)), *now);
             }
         }
         if got.is_some() && wallet.queued() == 0 {
