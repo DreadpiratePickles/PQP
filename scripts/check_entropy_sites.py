@@ -3,7 +3,12 @@
 Usage: python3.11 scripts/check_entropy_sites.py [repository_root]
 
 Scans `crates/*/src/**/*.rs` (comments, string and char literals, including raw and
-raw byte strings, and `#[cfg(test)]` items are ignored) and checks:
+raw byte strings, and `#[cfg(test)]` items are ignored) and checks the crates the node is
+built from. The host-only crates in `HOST_ONLY_CRATES` are not scanned: they are the crates
+the Makefile's bare-metal `cargo build --workspace` line excludes, they never build for the
+node, and the acceptance harness supplies a seeded `Entropy` to its simulated nodes (decision
+of 2026-11-22 in `stages/00_design/output/decisions.md`; a test keeps the two lists equal).
+It checks:
 
   1. exactly one non-test `impl ... Entropy for <type>`, and that type is `CheckedEntropy`.
      An impl is matched with any generics, any path prefix (`crate::Entropy`), across line
@@ -54,6 +59,9 @@ CFG_TEST_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 CFG_ALL_TEST_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*all\s*\(\s*test\b")
 CFG_ANY_TEST_WORD_RE = re.compile(r"#\s*\[\s*cfg(?:_attr)?\s*\([^\]]*\btest\b")
 CORE_NODE = "crates/cairn-core/src/node.rs"
+# Host-only crates: exactly the crates passed to `--exclude` in the Makefile's bare-metal
+# `cargo build --workspace` line (scripts/tests/test_entropy_host_only.py).
+HOST_ONLY_CRATES = ("cairn-sim", "cairn-accept")
 REQUIRED_TYPE = "CheckedEntropy"
 
 
@@ -198,7 +206,10 @@ def source_files(root: pathlib.Path) -> list[pathlib.Path]:
     crates = root / "crates"
     if not crates.is_dir():
         raise ScanError(f"no crates directory under {root}")
-    files = sorted(p for p in crates.glob("*/src/**/*.rs") if p.is_file())
+    files = sorted(
+        p for p in crates.glob("*/src/**/*.rs")
+        if p.is_file() and p.relative_to(crates).parts[0] not in HOST_ONLY_CRATES
+    )
     if not files:
         raise ScanError("no source files found under crates/*/src")
     return files
