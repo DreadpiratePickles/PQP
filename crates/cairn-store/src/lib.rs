@@ -29,7 +29,7 @@ pub use boot::KeptMedium;
 pub use commit::Store;
 pub use keyring::KEY_SLOT_LEN;
 pub use medium::{
-    BootReport, Medium, MediumError, RecordSlot, SessionStatus, SessionTable, SlotAddr, StoreError,
-    MAX_SESSIONS,
+    BootReport, Medium, MediumError, RecordSlot, SecretSettings, SessionStatus, SessionTable,
+    SlotAddr, StoreError, MAX_SESSIONS,
 };
 pub use record::RECORD_HEADER_LEN;

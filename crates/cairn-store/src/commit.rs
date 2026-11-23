@@ -10,7 +10,9 @@ use cairn_primitives::{CheckedEntropy, Entropy, SecretBytes};
 use zeroize::Zeroize;
 
 use crate::keyring::{self, copy_key, decode_slot, KEY_SLOT_LEN};
-use crate::medium::{Medium, MediumError, RecordSlot, SessionStatus, SessionTable, SlotAddr};
+use crate::medium::{
+    Medium, MediumError, RecordSlot, SecretSettings, SessionStatus, SessionTable, SlotAddr,
+};
 use crate::record::{self, cold_id, hot_id, GLOBAL_ID};
 use crate::wipe::{is_blank, KeySlots, SecretBuf};
 use crate::{StoreError, MAX_SESSIONS};
@@ -51,6 +53,9 @@ pub struct Store<M: Medium> {
     /// `stored` with [`SessionStatus::Lost`] shown for every row in `lost`.
     /// Never encoded: lost is not stored (R7-20).
     table: SessionTable,
+    /// The secret part of the node-wide settings, committed in every global
+    /// record together with `stored`.
+    secret: SecretSettings,
     global: LoadedKey,
     sessions: [Option<LoadedSession>; MAX_SESSIONS],
     /// Sessions out of service until a boot, and the error their calls return:
@@ -84,6 +89,7 @@ impl<M: Medium> Store<M> {
     pub(crate) fn from_loaded(
         medium: M,
         table: SessionTable,
+        secret: SecretSettings,
         global: LoadedKey,
         sessions: [Option<LoadedSession>; MAX_SESSIONS],
         down: [Option<StoreError>; MAX_SESSIONS],
@@ -94,6 +100,7 @@ impl<M: Medium> Store<M> {
             medium,
             stored: table,
             table: shown,
+            secret,
             global,
             sessions,
             down,
@@ -146,8 +153,9 @@ impl<M: Medium> Store<M> {
     }
 
     /// `Some` once a call has failed after the medium may have changed (a
-    /// power loss, an `Io` error, or any error after the first program of a
-    /// commit). From then on every mutating call returns that error and writes
+    /// power loss, an `Io` error, any error after the first program of a
+    /// commit, or any failed create that has made a call on the medium, R7-40).
+    /// From then on every mutating call returns that error and writes
     /// nothing, because a retry would seal the same generation again.
     ///
     /// The failed call's outcome is then not known from its error alone. A
@@ -216,13 +224,53 @@ impl<M: Medium> Store<M> {
         self.commit_global(&stored, rng)
     }
 
+    /// The secret part of the node-wide settings as the last global commit
+    /// holds it (empty on a new store).
+    #[must_use]
+    pub fn secret_settings(&self) -> &SecretSettings {
+        &self.secret
+    }
+
+    /// Replace the secret settings in one global commit; the table is
+    /// committed as it is. On success the previous value is dropped, which
+    /// wipes it; on failure `secret` is dropped and wiped and the previous
+    /// value stays.
+    ///
+    /// # Errors
+    /// [`StoreError::Parse`] if `secret` does not fit in a `u16` length, and
+    /// nothing is written; a medium error, which poisons the store when the
+    /// medium may have changed.
+    pub fn commit_secret_settings<E: Entropy>(
+        &mut self,
+        secret: SecretSettings,
+        rng: &mut CheckedEntropy<E>,
+    ) -> Result<(), StoreError> {
+        self.guard()?;
+        let plain = SecretBuf::new(record::encode_global(&self.stored, secret.expose())?);
+        match advance(
+            &mut self.medium,
+            GLOBAL_ID,
+            &self.global,
+            plain,
+            Some(rng),
+            None,
+        ) {
+            Ok(global) => {
+                self.global = global;
+                self.secret = secret;
+                Ok(())
+            }
+            Err(step) => Err(self.poison_from(step)),
+        }
+    }
+
     /// Commit `table` as the next generation of the global record.
     fn commit_global<E: Entropy>(
         &mut self,
         table: &SessionTable,
         rng: &mut CheckedEntropy<E>,
     ) -> Result<(), StoreError> {
-        let plain = SecretBuf::new(record::encode_table(table)?);
+        let plain = SecretBuf::new(record::encode_global(table, self.secret.expose())?);
         match advance(
             &mut self.medium,
             GLOBAL_ID,
@@ -386,7 +434,10 @@ impl<M: Medium> Store<M> {
     /// [`StoreError::SessionExists`] if the row or the fingerprint is taken;
     /// [`StoreError::Parse`] if `status` is [`SessionStatus::Lost`] or settings no longer encode;
     /// [`StoreError::Entropy`] if the first wrapping key cannot be drawn;
-    /// a medium error.
+    /// a medium error. A refusal for the index, a taken row or fingerprint, a
+    /// lost status or the entropy source makes no call on the medium and
+    /// leaves the store usable. Every other failure poisons the store until
+    /// reboot, after the cleanup has run (R7-40).
     pub fn create_session<E: Entropy>(
         &mut self,
         s: u8,
@@ -396,22 +447,156 @@ impl<M: Medium> Store<M> {
         cold: &[u8],
         rng: &mut CheckedEntropy<E>,
     ) -> Result<(), StoreError> {
+        let parts = NewRecords { hot, cold };
+        self.create(s, fingerprint, status, parts, rng, Create::Fresh)
+    }
+
+    /// R's replacing pairing (§6.4 "Re-keying in person"): create a Pending
+    /// session at the free index `s` beside the one row that already lists
+    /// `fingerprint`. The old row stays until [`Store::supersede`] removes it
+    /// at promotion. Otherwise as [`Store::create_session`].
+    ///
+    /// # Errors
+    /// [`StoreError::NoSuchSession`] if no row lists `fingerprint`, or `s` is
+    /// out of range; [`StoreError::SessionExists`] if `s` is taken or two
+    /// rows list it already; otherwise as [`Store::create_session`].
+    pub fn create_pending_beside<E: Entropy>(
+        &mut self,
+        s: u8,
+        fingerprint: [u8; 32],
+        hot: &[u8],
+        cold: &[u8],
+        rng: &mut CheckedEntropy<E>,
+    ) -> Result<(), StoreError> {
+        let parts = NewRecords { hot, cold };
+        let status = SessionStatus::Pending;
+        self.create(s, fingerprint, status, parts, rng, Create::Beside)
+    }
+
+    /// I's replacing pairing at Done (§6.4): create a session at the free
+    /// index `s` and, in the same global commit, remove the row `old`, which
+    /// must list `fingerprint`, and every other row that lists it (a device
+    /// that was R in a replacement still in progress holds two: S1 review
+    /// B1); then destroy the removed rows' wrapping keys as
+    /// [`Store::delete_session`] does. A power loss leaves either the old rows
+    /// or the new one, never both and never neither.
+    ///
+    /// # Errors
+    /// [`StoreError::NoSuchSession`] if `old` is empty, out of range or lists
+    /// another fingerprint; otherwise as [`Store::create_session`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_replacing<E: Entropy>(
+        &mut self,
+        s: u8,
+        old: u8,
+        fingerprint: [u8; 32],
+        status: SessionStatus,
+        hot: &[u8],
+        cold: &[u8],
+        rng: &mut CheckedEntropy<E>,
+    ) -> Result<(), StoreError> {
+        let old = session_index(old)?;
+        let parts = NewRecords { hot, cold };
+        self.create(s, fingerprint, status, parts, rng, Create::Replacing(old))
+    }
+
+    /// R's promotion of a replacement (§6.4): in one global commit set row
+    /// `keep` to `status` and remove row `drop`, which must list the same
+    /// fingerprint; then destroy `drop`'s wrapping keys as
+    /// [`Store::delete_session`] does.
+    ///
+    /// # Errors
+    /// [`StoreError::NoSuchSession`] if either row is empty or out of range,
+    /// or they are one row or list different fingerprints;
+    /// [`StoreError::Parse`] for a `Lost` status; a medium error.
+    pub fn supersede<E: Entropy>(
+        &mut self,
+        keep: u8,
+        drop: u8,
+        status: SessionStatus,
+        rng: &mut CheckedEntropy<E>,
+    ) -> Result<(), StoreError> {
+        self.guard()?;
+        let keep = session_index(keep)?;
+        let drop = session_index(drop)?;
+        let (Some((kept, _)), Some((dropped, _))) =
+            (self.stored.entries[keep], self.stored.entries[drop])
+        else {
+            return Err(StoreError::NoSuchSession);
+        };
+        if keep == drop || kept != dropped {
+            return Err(StoreError::NoSuchSession);
+        }
+        if matches!(status, SessionStatus::Lost) {
+            return Err(StoreError::Parse);
+        }
+        let mut table = self.stored.clone();
+        table.entries[keep] = Some((kept, status));
+        table.entries[drop] = None;
+        self.commit_global(&table, rng)?;
+        self.sessions[drop] = None;
+        match destroy_record_keys(&mut self.medium, hot_id(drop)) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.poison = Some(error);
+                Err(error)
+            }
+        }
+    }
+
+    fn create<E: Entropy>(
+        &mut self,
+        s: u8,
+        fingerprint: [u8; 32],
+        status: SessionStatus,
+        parts: NewRecords<'_>,
+        rng: &mut CheckedEntropy<E>,
+        mode: Create,
+    ) -> Result<(), StoreError> {
+        let NewRecords { hot, cold } = parts;
         self.guard()?;
         let index = session_index(s)?;
         if self.stored.entries[index].is_some() {
             return Err(StoreError::SessionExists);
         }
-        if self
+        let listed = self
             .table
             .entries
             .iter()
             .flatten()
-            .any(|(existing, _)| *existing == fingerprint)
-        {
-            return Err(StoreError::SessionExists);
+            .filter(|(existing, _)| *existing == fingerprint)
+            .count();
+        match mode {
+            Create::Fresh if listed > 0 => return Err(StoreError::SessionExists),
+            Create::Beside if listed == 0 => return Err(StoreError::NoSuchSession),
+            Create::Beside if listed > 1 => return Err(StoreError::SessionExists),
+            Create::Replacing(old)
+                if !self.stored.entries[old].is_some_and(|(held, _)| held == fingerprint) =>
+            {
+                return Err(StoreError::NoSuchSession)
+            }
+            _ => {}
         }
         if matches!(status, SessionStatus::Lost) {
             return Err(StoreError::Parse);
+        }
+        let mut table = self.stored.clone();
+        // Replacing: `old` and every other row of this fingerprint go in the
+        // commit that lists the new row.
+        let mut removed = [false; MAX_SESSIONS];
+        if let Create::Replacing(_) = mode {
+            for (at, row) in table.entries.iter_mut().enumerate() {
+                if row.is_some_and(|(held, _)| held == fingerprint) {
+                    *row = None;
+                    removed[at] = true;
+                }
+            }
+        }
+        table.entries[index] = Some((fingerprint, status));
+        // Refused before anything is drawn or written: a second row for one
+        // fingerprint where neither row is Pending does not encode.
+        if !record::fingerprints_ok(&table) {
+            return Err(StoreError::SessionExists);
         }
         let key = keyring::draw32(rng)?;
         let cold_key = keyring::derive_cold(&key)?;
@@ -452,9 +637,7 @@ impl<M: Medium> Store<M> {
         ) {
             return Err(self.fail_create(index, step));
         }
-        let mut table = self.stored.clone();
-        table.entries[index] = Some((fingerprint, status));
-        let plain = match record::encode_table(&table) {
+        let plain = match record::encode_global(&table, self.secret.expose()) {
             Ok(plain) => SecretBuf::new(plain),
             Err(error) => return Err(self.fail_create(index, StepError { error, wrote: true })),
         };
@@ -483,6 +666,18 @@ impl<M: Medium> Store<M> {
                     cold_key,
                     cold_written: 0,
                 });
+                for old in (0..MAX_SESSIONS).filter(|at| removed[*at]) {
+                    self.sessions[old] = None;
+                    self.down[old] = None;
+                    self.lost[old] = false;
+                }
+                self.table = shown_table(&self.stored, &self.lost);
+                for old in (0..MAX_SESSIONS).filter(|at| removed[*at]) {
+                    if let Err(error) = destroy_record_keys(&mut self.medium, hot_id(old)) {
+                        self.poison = Some(error);
+                        return Err(error);
+                    }
+                }
                 Ok(())
             }
             Err(step) => Err(self.fail_create(index, step)),
@@ -494,18 +689,19 @@ impl<M: Medium> Store<M> {
         // global record already lists it, the data has to stay: wiping it would
         // make the next boot find a committed session lost. The cleanup is
         // destroys only and writes nothing under a generation key, so it may
-        // follow a failed write (R7-39); if it fails in any way, the store is
-        // stopped until the next boot.
-        let cleanup = if session_is_listed(&self.medium, index) {
-            Ok(())
-        } else {
-            erase_session_material(&mut self.medium, index)
-        };
-        let wrote = step.wrote || cleanup.is_err();
-        self.poison_from(StepError {
-            error: step.error,
-            wrote,
-        })
+        // follow a failed write (R7-39).
+        //
+        // Whatever step failed and however the cleanup ends, the store is then
+        // stopped until the next boot (R7-40): every call here comes after the
+        // create's first call on the medium, so the medium's state is not known
+        // from the error alone. Refusals decided from the arguments and the
+        // in-RAM table return before the medium is touched and never come here.
+        if !session_is_listed(&self.medium, index) {
+            // Its outcome does not change what follows: the store is poisoned.
+            let _cleanup = erase_session_material(&mut self.medium, index);
+        }
+        self.poison = Some(step.error);
+        step.error
     }
 
     /// Commit the global record without this session, then destroy its wrapping keys.
@@ -585,6 +781,24 @@ impl<M: Medium> Store<M> {
         }
         Ok((parts.hot.release(), core::mem::take(&mut cold.plaintext)))
     }
+}
+
+/// What a create may find already listed under its fingerprint.
+#[derive(Clone, Copy)]
+enum Create {
+    /// Nothing: [`Store::create_session`].
+    Fresh,
+    /// Exactly one row: [`Store::create_pending_beside`].
+    Beside,
+    /// This row and every other row of the fingerprint, removed in the same
+    /// global commit: [`Store::create_replacing`].
+    Replacing(usize),
+}
+
+/// The plaintexts of a new session's generation 0.
+struct NewRecords<'a> {
+    hot: &'a [u8],
+    cold: &'a [u8],
 }
 
 /// `table` with the status of every row in `lost` shown as `Lost`.

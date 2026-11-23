@@ -149,6 +149,13 @@ impl SendChain {
         self.entered
     }
 
+    /// Record that `lease` is (about to be) the stored lease. The lease never
+    /// decreases, so every later commit of this chain writes at least it
+    /// (ruling G3: a commit must not write an older lease back over a newer one).
+    pub(crate) fn raise_lease(&mut self, lease: u32) {
+        self.send_lease = self.send_lease.max(lease);
+    }
+
     pub fn expands(&self) -> u64 {
         self.expands
     }
@@ -209,7 +216,7 @@ impl SendChain {
         self.block = block;
         self.entered = true;
         self.index = 0;
-        self.send_lease = block.saturating_add(1);
+        self.raise_lease(block.saturating_add(1));
         Ok(true)
     }
 

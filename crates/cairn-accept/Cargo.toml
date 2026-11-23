@@ -1,0 +1,17 @@
+[package]
+name = "cairn-accept"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Host-only conversation demo and acceptance harness for the Cairn node"
+
+[lints]
+workspace = true
+
+[dependencies]
+cairn-airtime = { path = "../cairn-airtime", version = "=0.0.0" }
+cairn-core = { path = "../cairn-core", version = "=0.0.0", features = ["pairing"] }
+cairn-primitives = { path = "../cairn-primitives", version = "=0.0.0" }
+cairn-sim = { path = "../cairn-sim", version = "=0.0.0" }
+cairn-store = { path = "../cairn-store", version = "=0.0.0", features = ["test-util"] }
+rand_chacha = "=0.10.0"

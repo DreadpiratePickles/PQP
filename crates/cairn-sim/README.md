@@ -17,3 +17,10 @@ These profiles are simulated with `radio: None`: no 255-byte PHY limit and no ai
 
 - `cairn-airtime` (path): the one time-on-air formula, so the simulator cannot disagree with the calculator.
 - `rand_chacha` =0.10.0 (MIT OR Apache-2.0): ChaCha8 gives a seedable generator with a stable stream; its re-exported `rand_core` supplies `SeedableRng` and `Rng`, so no other rand crate is needed.
+- `cairn-primitives` (path): SHA-256 for the test phone's identity fingerprint and revocation hash (`src/phone.rs`). `cairn-sim` does not depend on `cairn-core`.
+- `ed25519-dalek` =3.0.0, no default features (BSD-3-Clause): Ed25519 signing for the test phone's certificates; already in the lock file through `cairn-primitives`, which only verifies.
+- `ml-dsa` =0.1.2, no default features (Apache-2.0 OR MIT): deterministic ML-DSA-65 signing (FIPS 204 `KeyGen_internal` from a seed, empty context) for the test phone; already in the lock file through `cairn-primitives`.
+
+## Test phone (`src/phone.rs`)
+
+Host-only and for tests: it holds an identity (Ed25519 and ML-DSA-65 secret keys, deterministic from a `u64` seed through ChaCha8), builds radio cards and signs device certificates (§5), answers KEY_REPORT with CERT_INSTALL, and builds PAIR_START, PEER_VERDICT (expiry judged against a clock value the test passes), USER_VERDICT and DELETE_SESSION messages (§6.1). Its labels, sizes and message types are copied from the frozen specification with line numbers; `cairn-core`'s `tests/pairing_cert.rs` and `tests/pairing_controller.rs` check them against `cairn-core`'s own constants and parsers. No signing key exists in any other crate.

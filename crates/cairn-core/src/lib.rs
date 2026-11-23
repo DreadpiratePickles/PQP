@@ -4,22 +4,27 @@
 //!
 //! Chain and frame code does not touch the store, a clock or entropy. The
 //! epoch-0 [`session`] commits through [`cairn_store::Store`] and releases a
-//! frame or a delivery only after that commit returns. Later milestones move
-//! that commit into `node.rs`.
+//! frame or a delivery only after that commit returns. [`node::Node`] holds
+//! every session of a device over one store and constructs the one checked
+//! entropy source.
 
 extern crate alloc;
 
 pub mod audit;
 pub mod braid;
 pub mod braid_machine;
+pub mod cert;
 pub mod chain;
 pub mod codec;
 pub mod combine;
+pub mod controller;
 pub mod error;
 pub mod fastlink;
 pub mod frame;
 pub mod labels;
 pub mod node;
+#[cfg(feature = "pairing")]
+pub mod pairing;
 pub mod profile;
 pub mod ratchet;
 pub mod resync;

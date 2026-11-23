@@ -75,10 +75,12 @@ three ring reads per commit, each wiped after use; Phase 3 measures it.
 
 A power loss, an `Io` error, or any error after the first program of a commit
 poisons the store: every later mutating call returns that error and writes
-nothing, because a retry would seal the same generation again (R7-23 b). A
-create also poisons the store when a destroy of its pre-create clearing fails,
-and when the cleanup of a failed create fails in any way (R7-39).
-`Store::poisoned()` tells the two cases apart (M1-F13):
+nothing, because a retry would seal the same generation again (R7-23 b). Every
+failed create that has made a call on the medium poisons the store, whatever
+step failed and whether or not its cleanup succeeded (R7-40); the cleanup of
+R7-39 still runs first. Only a create refused from its arguments, the in-RAM
+table or the entropy source, before any call on the medium, leaves the store
+usable. `Store::poisoned()` tells the two cases apart (M1-F13):
 
 - `None` after a failed call: the call was refused and nothing of it remains.
 - `Some(error)`: the outcome of the failed call is not known from its error.
@@ -102,8 +104,9 @@ It then programs generation 0 of the hot key, the cold record and the hot
 record, and commits the global record that lists it. If a step fails and no
 loadable global record lists the session, the new key and all its record slots
 are destroyed at once (P-15); this cleanup is destroys only, so it may follow a
-failed write (R7-39). Boot step 3 is the backstop when power fails during the
-cleanup.
+failed write (R7-39). The store is then poisoned until reboot, even when the
+cleanup succeeded (R7-40). Boot step 3 is the backstop when power fails during
+the cleanup.
 
 Deleting a session commits the global record without it, then destroys every
 key slot that claims the session's hot id. The record bytes, which no key opens
@@ -111,6 +114,23 @@ any more, are removed on the next boot. A session that is lost or unavailable
 at this boot is deleted the same way; a delete is the only call that destroys
 a lost session's material (R7-20). A replacing pairing removes the old session
 through it.
+
+**A replacing pairing (§6.4 "Re-keying in person", R7-34 default).** The
+new session takes a free index; the old one stays until the new one is Done
+(I) or promoted (R). Two calls serve it, and `create_session` still refuses a
+listed fingerprint:
+
+- `create_pending_beside` (R) creates a Pending session beside the one row
+  that already lists the peer. The global record may then list one
+  fingerprint twice, and only while one of the two rows is Pending; any other
+  repeat does not encode (`SessionExists`, nothing written) and does not
+  decode (`Parse`, S-02). `supersede(keep, drop, status)` promotes: one global
+  commit sets `keep` to `status` and removes `drop`, then destroys `drop`'s
+  hot key slots as a delete does.
+- `create_replacing(s, old, ..)` (I) creates the new session at `s` and
+  removes the row `old` in the same global commit, then destroys `old`'s hot
+  key slots. A power loss leaves the old row or the new one, never both and
+  never neither.
 
 `commit_table` changes the settings and the status of existing rows. It refuses
 (`Parse`, nothing written) a table that adds or removes a row, changes a row's
@@ -135,7 +155,16 @@ Global record, version `0x01`:
 version u8
 for each of the 64 sessions: status u8, fingerprint 32
 settings length u16, settings bytes
+secret settings length u16, secret settings bytes
 ```
+
+The secret settings field was added on 2026-11-22 (controller's ruling: the
+device identity of §5 lives in the global record's node-wide settings). A
+record that ends right after the settings bytes holds none; the store always
+writes the field. Secret settings longer than 65535 bytes are rejected. With 64
+rows, no plain settings and the node's identity (1 + 32 + 1 + 6655 bytes) the
+plaintext is 1 + 64 x 33 + 2 + 2 + 6689 = 8806 bytes, above the "about 2.2 KB"
+estimate of §8 and below the hot-record bound of about 12 KB.
 
 Status 0 is an empty row and its fingerprint must be 32 zero bytes. 1 pending,
 2 paired, 3 halted, 4 lost. This store never puts 4 into a row. A row that
@@ -280,6 +309,15 @@ invalid slot, and nothing is destroyed because of it.
 
 ## Secrets in RAM (M1-F7)
 
+**Secret settings.** `Store::secret_settings` lends the secret part of the
+node-wide settings as `SecretSettings`, which zeroizes on drop and is neither
+`Clone`, `Copy` nor `Debug`; `Store::commit_secret_settings` takes a new value
+by move and commits it in one global commit. The plain `SessionTable::settings`
+stays a `Vec<u8>`: the existing tests, which are protected, assign it a
+`Vec<u8>` and clone the table, so the ruling's "the settings field becomes a
+secret type" is met by this second field and not by changing the type of the
+first (parked for the owner; see the session log of 2026-11-22).
+
 Every copy of a wrapping key, a cold key or a record plaintext that the store
 makes lives in a type that zeroizes on drop, from the moment it exists:
 `SecretBytes` (keys), `KeySlots` (the key ring as `Medium::key_slots` returned
@@ -361,11 +399,13 @@ Run alone with `cargo test -p cairn-store --features test-util --locked`.
 
 | File | What it holds |
 |---|---|
-| `tests/store.rs`, `tests/power.rs`, `tests/decode_fuzz.rs` | The first tests of the milestone. Protected: no assertion is changed; their reads take `.expect(..)` for the fallible-read API, by the controller's authorisation. |
+| `tests/store.rs`, `tests/power.rs`, `tests/decode_fuzz.rs` | The first tests of the milestone. Protected: no assertion is changed; their reads take `.expect(..)` for the fallible-read API, by the controller's authorisation. Two existing tests still assert the behaviour before R7-40 and fail under it (`store.rs` `create_cleans_up_when_the_global_commit_cannot_allocate`, `fix_m1_b.rs` `f13_a_refused_create_leaves_nothing_and_does_not_poison`); changing them is a human decision. |
+| `tests/create_poisons.rs` | R7-40: one create failed at every position in turn (an `Io` error on each medium call, a `NoErasedLocation` refusal on each key write, a clean or torn power loss on each mutation, a ring with no room) poisons the store, every later write or create returns that error and writes nothing, and after a reboot the earlier sessions load and the new one is absent; an argument or entropy refusal poisons nothing. |
 | `tests/power_strong.rs` | The two property tests as plan Task 9 states them: expected values from the script, recovery to the last or the intended state only, a second power loss at every mutation of the recovery boot, the script continued after recovery, the R10 audit against the table after every operation, torn writes in the seal audit. |
 | `tests/units_strong.rs` | Stronger versions of the unit tests the review found vacuous. |
 | `tests/fix_m1.rs`, `tests/fix_m1_b.rs`, `tests/ring.rs`, `tests/secret_hygiene.rs` | One or more tests per review finding. The M1-F2, M1-F4, M1-F5 (wipe) and M1-F11 (exhausted generation) tests and one `units_strong.rs` test were rewritten to the rulings R7-19 iii, R7-20, R7-21 and R7-22 iii; each says what it replaces. |
 | `tests/rulings.rs` | Behaviour of the part 1 rulings that the conformance units do not reach. |
+| `tests/identity_and_replace.rs` | Secret settings (not `Clone` or `Debug`, kept by every global commit, a power loss at every mutation of their commit, the size with 64 rows) and the replacing-pairing calls with a power loss at every mutation. Written on 2026-11-22 after the code, in the same change. |
 | `tests/reads.rs` | Read errors in the cases the conformance units do not isolate: a failed listing in boot step 3, and read errors after boot. |
 | `tests/ring_read_boot.rs` | One failed read at every position of a two-session boot: a ring read error, wherever it falls, fails the node with `Medium(Io)` and nothing changes on the medium after it; a record-slot read error takes only that session out of service. The global record's boot commit reports `Medium(Io)`, not `BootCommit`, when it wrote nothing. |
 | `tests/mutated_media.rs` | No panic from boot or format on randomly mutated media (the review's experiment `e7`, carried over). |

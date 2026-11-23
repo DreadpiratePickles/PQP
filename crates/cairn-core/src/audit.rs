@@ -5,8 +5,11 @@
 //! What the session emits today: `TagLookup` once per frame that reaches the
 //! tag table; `AeadTrial` once per AEAD-Open that is run; `BlockEntered` when
 //! a send enters a block, naming that block; `Sealed` for every message frame
-//! sealed, whether or not its commit then succeeds; `Opened` for every message
-//! frame accepted, after its commit. RESYNC frames emit neither `Sealed` nor
+//! sealed, whether or not its commit then succeeds; `Sealed` with `resync`
+//! set for every fresh RESYNC seal (not a byte-identical retransmission of the
+//! kept frame), with `counter` the block announced, the resync entry's digest
+//! and the frame's, also whether or not its commit then succeeds; `Opened` for
+//! every message frame accepted, after its commit. RESYNC frames emit no
 //! `Opened` yet, and `RecordSealed` belongs to the store, which has no hook.
 
 use crate::Dir;

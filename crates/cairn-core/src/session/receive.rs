@@ -26,6 +26,23 @@ enum Held {
     Skipped { epoch: u32, counter: u32 },
 }
 
+/// What one session did with one frame (`Session::receive`).
+#[derive(Default)]
+pub(crate) struct Received {
+    /// The delivered body, returned only after the commit that records it.
+    pub(crate) body: Option<Vec<u8>>,
+    /// A held entry of this session opened the frame: it is this session's,
+    /// whatever happened next, so no other session is tried.
+    pub(crate) opened: bool,
+    /// The frame was accepted (§7.4 step 7, or an accepted RESYNC).
+    pub(crate) accepted: bool,
+    /// The session was Pending and is now Paired in RAM (§7.4 step 7). The
+    /// global table is the node's to commit (rebuild plan Q-5).
+    pub(crate) promoted: bool,
+    /// AEAD-Open calls run for this frame.
+    pub(crate) trials: usize,
+}
+
 impl Session {
     /// Accept one carrier frame. `Ok(Some(body))` is a delivered user message,
     /// returned only after the commit that records it (§7.4 step 7). `Ok(None)`
@@ -49,18 +66,64 @@ impl Session {
             return Ok(None);
         }
         // Step 2 (M-02), before the tag table is consulted.
-        let Some(ty) = FrameType::from_code(frame[0]) else {
+        if FrameType::from_code(frame[0]).is_none() {
             return Ok(None);
-        };
+        }
         // Step 3: every held message entry, in table order, at most four.
         audit.event(AuditEvent::TagLookup);
+        self.receive::<M, E>(store, frame, audit, MAX_CANDIDATES)
+            .map(|received| received.body)
+    }
+
+    /// How many held entries of this session carry `tag`: message entries,
+    /// and for a RESYNC type the resync window (§7.4 step 3). Changes nothing
+    /// and runs no AEAD. A halted or lost session holds none.
+    pub(crate) fn candidate_count(&self, tag: [u8; 4], ty: FrameType) -> usize {
+        if matches!(self.status, SessionStatus::Halted | SessionStatus::Lost) {
+            return 0;
+        }
+        let mut count = self.message_candidates(tag, MAX_CANDIDATES).len();
+        if ty == FrameType::Resync && count < MAX_CANDIDATES {
+            count += self
+                .window
+                .tags()
+                .iter()
+                .filter(|(held, _)| *held == tag)
+                .count();
+        }
+        count
+    }
+
+    /// §7.4 steps 1 to 7 for this session with at most `budget` AEAD trials,
+    /// the share of the four of step 4 that the sessions before it in the
+    /// node's table order left. Emits no `TagLookup`: the caller looked up.
+    pub(crate) fn receive<M: Medium, E: Entropy>(
+        &mut self,
+        store: &mut Store<M>,
+        frame: &[u8],
+        audit: &mut dyn Audit,
+        budget: usize,
+    ) -> Result<Received, CoreError> {
+        match self.status {
+            SessionStatus::Halted | SessionStatus::Lost => return Err(CoreError::Halted),
+            SessionStatus::Pending | SessionStatus::Paired => {}
+        }
+        if frame.len() > self.profile.max_frame || frame.len() < FRAME_OVERHEAD {
+            return Ok(Received::default());
+        }
+        let Some(ty) = FrameType::from_code(frame[0]) else {
+            return Ok(Received::default());
+        };
+        let budget = budget.min(MAX_CANDIDATES);
         let mut tag = [0u8; 4];
         tag.copy_from_slice(&frame[1..5]);
+        let mut trials = 0usize;
         let (opened, tried) = {
-            let candidates = self.message_candidates(tag);
+            let candidates = self.message_candidates(tag, budget);
             let entries: Vec<&Entry> = candidates.iter().map(|candidate| candidate.1).collect();
             // Step 4: one AeadTrial event per AEAD-Open that is run.
             let result = open_counted(&entries, frame, &mut || {
+                trials += 1;
                 audit.event(AuditEvent::AeadTrial);
             });
             match result {
@@ -73,17 +136,25 @@ impl Session {
             }
         };
         let Some((held, entry_digest, bytes)) = opened else {
-            if ty == FrameType::Resync && tried < MAX_CANDIDATES {
+            if ty == FrameType::Resync && tried < budget {
                 // Resync entries come after message entries in table order and
                 // share the four trials.
-                return self.recv_resync::<M, E>(store, frame, audit, MAX_CANDIDATES - tried);
+                return self.recv_resync::<M, E>(store, frame, audit, budget - tried, tried);
             }
             // M-03 (no candidate) or M-04 (none opened): entries kept, nothing
             // stored changes. M-04 is counted for diagnostics (§13 "count").
             if tried > 0 {
                 self.count_aead_failure();
             }
-            return Ok(None);
+            return Ok(Received {
+                trials,
+                ..Received::default()
+            });
+        };
+        let mut outcome = Received {
+            opened: true,
+            trials,
+            ..Received::default()
         };
         // Step 5 (M-05): a RESYNC type under a message entry. The frame was
         // authentic, so the entry is consumed.
@@ -99,7 +170,7 @@ impl Session {
                 self.count_invalid_plaintext();
                 self.erase(held)?;
                 self.commit::<M, E>(store, None, FailureId::M09)?;
-                return Ok(None);
+                return Ok(outcome);
             }
             Err(other) => return Err(CoreError::Reject(other)),
         };
@@ -122,7 +193,20 @@ impl Session {
                 entry_digest,
             });
         }
-        Ok(plain.take_body())
+        outcome.accepted = true;
+        outcome.promoted = self.promote();
+        outcome.body = plain.take_body();
+        Ok(outcome)
+    }
+
+    /// §6.4, §7.4 step 7: a Pending session becomes Paired on the first frame
+    /// it accepts, after that frame's commit. `true` when this call promoted.
+    pub(super) fn promote(&mut self) -> bool {
+        if self.status == SessionStatus::Pending {
+            self.status = SessionStatus::Paired;
+            return true;
+        }
+        false
     }
 
     /// The direction of the frames this party receives.
@@ -142,9 +226,9 @@ impl Session {
     }
 
     /// Held message entries whose tag is `tag`, in table order (current chain:
-    /// block b, look-ahead; the other receive chain; skipped keys), cut at the
-    /// four candidates of §7.4 step 4.
-    fn message_candidates(&self, tag: [u8; 4]) -> Vec<(Held, &Entry)> {
+    /// block b, look-ahead; the other receive chain; skipped keys), cut at
+    /// `limit`, at most the four candidates of §7.4 step 4.
+    fn message_candidates(&self, tag: [u8; 4], limit: usize) -> Vec<(Held, &Entry)> {
         let live = self
             .recv
             .held()
@@ -162,7 +246,7 @@ impl Session {
         live.chain(next)
             .chain(skipped)
             .filter(|(_, entry)| entry.tag() == tag)
-            .take(MAX_CANDIDATES)
+            .take(limit.min(MAX_CANDIDATES))
             .collect()
     }
 
