@@ -1,0 +1,7 @@
+# BIP-173 valid segwit addresses of version 0 (scripts 0014.. and 0020..), copied verbatim.
+# Source: https://raw.githubusercontent.com/bitcoin/bips/fdcd8024595bc1e97db73883e716dbb91627c371/bip-0173.mediawiki
+# SHA-256 of that file: b19eab06b264bbd15ad7f7d640fa34de8f4a8809fba8a6ecc3e165545b27a543 (fetched 2026-11-23)
+# Format: <address> <scriptPubKey hex>. Encoders output lowercase (BIP-173), so tests compare lowercased.
+BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4 0014751e76e8199196d454941c45d1b3a323f1433bd6
+tb1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3q0sl5k7 00201863143c14c5166804bd19203356da136c985678cd4d27a1b8c6329604903262
+tb1qqqqqp399et2xygdj5xreqhjjvcmzhxw4aywxecjdzew6hylgvsesrxh6hy 0020000000c4a5cad46221b2a187905e5266362b99d5e91c6ce24d165dab93e86433
