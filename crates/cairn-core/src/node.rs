@@ -582,6 +582,18 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         self.sessions[index].as_ref()?.next_send_position()
     }
 
+    /// The pairing transcript hash `th` (§6) of the session [`Node::send`]
+    /// to `peer` would use; `None` for an unknown peer or a session not
+    /// loaded. Read only, and public (§9 keeps `th` with `fp_I` and `fp_R` as
+    /// the session's public pairing values): it is new at every pairing run,
+    /// so an application can tell a new session with the same peer from the
+    /// one it started with (the wallet link binds each ferry to it). It
+    /// carries no key material.
+    pub fn session_th(&self, peer: &Fingerprint) -> Option<[u8; 32]> {
+        let index = self.send_row_of(peer)?;
+        self.sessions[index].as_ref().map(Session::transcript_hash)
+    }
+
     /// The §13 "count" diagnostics of a loaded session.
     pub fn diagnostics(&self, peer: &Fingerprint) -> Option<Diagnostics> {
         let index = self.row_of(peer)?;

@@ -1,31 +1,27 @@
-//! Resync sending rules, the receiver window and the reply limiter (§7.6).
+//! Resync of specification §7.6: the kept M2 entry derivation and announce
+//! rule, and the type definitions of the rebuild (plan 2026-11-21, 1.6.1).
 //!
-//! A RESYNC announces the block it starts and never announces block 0. The
-//! reply limiter lives in RAM only. `u32` values inside the KDF info are
-//! big-endian, the same order as every other integer in the specification.
+//! This file is protected from the F0 Stage C commit on. Behaviour is in
+//! `resync/sender.rs` and `resync/receiver.rs` (delegation rule of 1.6). M2's
+//! `ResyncSend`, `ResyncWindow` and `ResyncAccept` are in `resync/legacy.rs`,
+//! a `pub(crate)` module declared from the mutable `session.rs` (so that this
+//! file needs no change when M3 deletes it). A RESYNC announces the block it starts and never
+//! announces block 0. `u32` values inside the KDF info are big-endian, the same
+//! order as every other integer in the specification.
 
 use alloc::vec::Vec;
 use cairn_primitives::{hkdf_expand_sha256, SecretBytes};
 use zeroize::Zeroize;
 
-use crate::chain::MAX_BLOCK;
-use crate::frame::Entry;
+use crate::error::FailureId;
+use crate::frame::{Entry, ResyncFields, FRAME_OVERHEAD};
 use crate::labels::LABEL_RESYNC_MSG;
 
-/// User traffic must not enter block `j >= A + 240`.
-pub const USER_AHEAD: u32 = 239;
-/// A fresh RESYNC while capped may announce up to `A + 255`.
-pub const RESYNC_AHEAD: u32 = 255;
-/// Rule (c): the peer's receive block is this far past our last report.
-pub const STALE_BLOCKS: u32 = 64;
-/// Tags are held from the floor through `b + 256`.
-pub const WINDOW_REACH: u32 = 256;
+mod receiver;
+mod sender;
 
-const FIRST_GAP_MS: u64 = 60_000;
-const HOUR_MS: u64 = 3_600_000;
-/// After a 960 second gap the next gap is one hour (§7.6's listed times).
-const GAP_BEFORE_HOUR_MS: u64 = 960_000;
-
+/// Rules (a) to (g) of §7.6, the Phase 1 plan's names. M2's resync sender
+/// (`resync/legacy.rs`) uses the same type.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ResyncRule {
     Boot,
@@ -35,13 +31,6 @@ pub enum ResyncRule {
     Capped,
     Reply,
     PeerBehind,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ResyncAccept {
-    Fresh,
-    RetransmissionOfKept,
-    Unknown,
 }
 
 /// `Expand(RSK, "cairn/v1/resync/msg" || u32be(block), 48)`.
@@ -73,288 +62,221 @@ pub fn block_to_announce(current: u32, at_block_start: bool) -> u32 {
     }
 }
 
-pub struct ResyncSend {
-    /// Largest `ack_block` whose `ack_epoch` is our sending epoch. 0 at epoch start.
-    a: u32,
-    /// `ack_block` of the last RESYNC we sent. 0 until the first one.
-    last_report: u32,
-    last_frame: Option<Vec<u8>>,
-    capped: bool,
-    capped_announced: bool,
-    boot_due: bool,
-    hello_due: bool,
-    reply_due: bool,
-    peer_behind: bool,
-}
-
-impl ResyncSend {
-    pub fn new() -> Self {
-        Self {
-            a: 0,
-            last_report: 0,
-            last_frame: None,
-            capped: false,
-            capped_announced: false,
-            boot_due: false,
-            hello_due: false,
-            reply_due: false,
-            peer_behind: false,
-        }
-    }
-
-    pub fn ack_floor(&self) -> u32 {
-        self.a
-    }
-
-    pub fn last_report(&self) -> u32 {
-        self.last_report
-    }
-
-    pub fn is_capped(&self) -> bool {
-        self.capped
-    }
-
-    /// `flags` byte. Every RESYNC sent while capped carries 0x01.
-    pub fn flag_byte(&self) -> u8 {
-        u8::from(self.capped)
-    }
-
-    pub fn mark_boot(&mut self) {
-        self.boot_due = true;
-    }
-
-    pub fn mark_hello(&mut self) {
-        self.hello_due = true;
-    }
-
-    pub fn mark_capped(&mut self) {
-        if !self.capped {
-            self.capped = true;
-            self.capped_announced = false;
-        }
-    }
-
-    pub fn mark_reply(&mut self) {
-        self.reply_due = true;
-    }
-
-    /// Rule (g): the peer's report of our sending epoch says we are at least two blocks ahead.
-    pub fn note_peer_behind(&mut self, our_block: u32, their_ack: u32, epochs_match: bool) {
-        if epochs_match && our_block >= their_ack.saturating_add(2) {
-            self.peer_behind = true;
-        }
-    }
-
-    pub fn on_peer_ack(&mut self, ack_epoch: u32, ack_block: u32, sending_epoch: u32) {
-        if ack_epoch == sending_epoch && ack_block > self.a {
-            self.a = ack_block;
-        }
-    }
-
-    /// Drop the capped flag once a user block is allowed again.
-    pub fn relax_cap(&mut self, next_user_block: u32) {
-        if self.capped && self.may_enter(next_user_block, false) {
-            self.capped = false;
-            self.capped_announced = false;
-        }
-    }
-
-    /// `false` when the block is past the send cap or past `2^19 - 1`.
-    pub fn may_enter(&self, block: u32, for_fresh_resync: bool) -> bool {
-        if block >= MAX_BLOCK {
-            return false;
-        }
-        let ahead = if for_fresh_resync {
-            RESYNC_AHEAD
-        } else {
-            USER_AHEAD
-        };
-        block <= self.a.saturating_add(ahead)
-    }
-
-    pub fn due(
-        &self,
-        at_block_start: bool,
-        heard_peer_since_block_start: bool,
-        recv_block: u32,
-    ) -> Option<ResyncRule> {
-        if self.boot_due && at_block_start {
-            return Some(ResyncRule::Boot);
-        }
-        if self.hello_due && at_block_start {
-            return Some(ResyncRule::Hello);
-        }
-        if self.reply_due {
-            return Some(ResyncRule::Reply);
-        }
-        if self.capped && !self.capped_announced {
-            return Some(ResyncRule::Capped);
-        }
-        let stale = recv_block >= self.last_report.saturating_add(STALE_BLOCKS);
-        if at_block_start && self.peer_behind {
-            return Some(ResyncRule::PeerBehind);
-        }
-        if stale {
-            return Some(ResyncRule::ReportStale);
-        }
-        if at_block_start && !heard_peer_since_block_start {
-            return Some(ResyncRule::QuietBlock);
-        }
-        None
-    }
-
-    pub fn note_sent(&mut self, rule: ResyncRule, ack_block: u32, frame: Vec<u8>) {
-        self.last_report = ack_block;
-        self.last_frame = Some(frame);
-        match rule {
-            ResyncRule::Boot => self.boot_due = false,
-            ResyncRule::Hello => self.hello_due = false,
-            ResyncRule::Reply => self.reply_due = false,
-            ResyncRule::Capped => self.capped_announced = true,
-            ResyncRule::PeerBehind => self.peer_behind = false,
-            ResyncRule::QuietBlock | ResyncRule::ReportStale => {}
-        }
-    }
-
-    /// Byte-identical retransmission of the latest RESYNC, used while capped.
-    pub fn retransmit(&self) -> Option<&[u8]> {
-        self.last_frame.as_deref()
-    }
-}
-
-impl Default for ResyncSend {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-pub struct ResyncWindow {
-    b: u32,
-    floor: u32,
-    last_accepted: Option<u32>,
-    kept_block: Option<u32>,
-    kept: Option<Entry>,
-    rsk: SecretBytes<32>,
-}
-
-impl ResyncWindow {
-    pub fn new(receive_block: u32, rsk: SecretBytes<32>) -> Self {
-        let mut window = Self {
-            b: 0,
-            floor: 1,
-            last_accepted: None,
-            kept_block: None,
-            kept: None,
-            rsk,
-        };
-        window.set_receive_block(receive_block);
-        window
-    }
-
-    pub fn set_receive_block(&mut self, b: u32) {
-        self.b = b;
-        let base = self.last_accepted.map(|j| b.max(j)).unwrap_or(b);
-        let floor = base.saturating_add(1);
-        if floor > self.floor {
-            self.floor = floor;
-        }
-    }
-
-    pub fn floor(&self) -> u32 {
-        self.floor
-    }
-
-    pub fn tags(&self) -> Vec<([u8; 4], u32)> {
-        let end = self.b.saturating_add(WINDOW_REACH);
-        let mut out = Vec::new();
-        let mut block = self.floor;
-        while block <= end && block < MAX_BLOCK {
-            out.push((resync_entry(&self.rsk, block).tag(), block));
-            block = block.saturating_add(1);
-        }
-        if let Some(kept) = self.kept_block {
-            if !out.iter().any(|(_, block)| *block == kept) && kept < MAX_BLOCK {
-                out.push((resync_entry(&self.rsk, kept).tag(), kept));
-            }
-        }
-        out
-    }
-
-    pub fn entry(&self, block: u32) -> Entry {
-        resync_entry(&self.rsk, block)
-    }
-
-    pub fn accept(&mut self, block: u32) -> ResyncAccept {
-        if self.kept_block == Some(block) {
-            return ResyncAccept::RetransmissionOfKept;
-        }
-        let end = self.b.saturating_add(WINDOW_REACH);
-        if block < self.floor || block > end || block >= MAX_BLOCK {
-            return ResyncAccept::Unknown;
-        }
-        self.last_accepted = Some(block);
-        self.floor = block.saturating_add(1);
-        self.kept = Some(resync_entry(&self.rsk, block));
-        self.kept_block = Some(block);
-        ResyncAccept::Fresh
-    }
-
-    pub fn drop_kept(&mut self) {
-        self.kept = None;
-        self.kept_block = None;
-    }
-
-    pub fn kept_block(&self) -> Option<u32> {
-        self.kept_block
-    }
-}
-
-/// RAM-only limiter for replies to a retransmitted flagged RESYNC.
+/// RAM only. R7-24: reference reading (the timer at the last reply or the
+/// last backward step), current interval, next grant. Methods `new`, `allow`,
+/// `reset` and `Default` are in `resync/sender.rs` (M2 bodies in F0, R7-24 from M3).
 pub struct ReplyLimiter {
+    reference_ms: Option<u64>,
     interval_ms: u64,
-    next_ok: Option<u64>,
-    last_now: Option<u64>,
+    next_ok_ms: Option<u64>,
 }
 
-impl ReplyLimiter {
-    pub fn new() -> Self {
-        Self {
-            interval_ms: FIRST_GAP_MS,
-            next_ok: None,
-            last_now: None,
-        }
-    }
-
-    pub fn reset(&mut self) {
-        *self = Self::new();
-    }
-
-    /// `true` when a reply is allowed. Time that repeats, moves backwards or wraps grants nothing.
-    pub fn allow(&mut self, monotonic_ms: u64) -> bool {
-        if let Some(last) = self.last_now {
-            if monotonic_ms <= last {
-                return false;
-            }
-        }
-        if let Some(next) = self.next_ok {
-            if monotonic_ms < next {
-                return false;
-            }
-        }
-        let wait = self.interval_ms;
-        self.interval_ms = if wait >= GAP_BEFORE_HOUR_MS {
-            HOUR_MS
-        } else {
-            wait.saturating_mul(2)
-        };
-        self.next_ok = Some(monotonic_ms.saturating_add(wait));
-        self.last_now = Some(monotonic_ms);
-        true
-    }
+/// The constants of §7.6 and §7.2 the machine uses. `spec()` returns the real
+/// values; `scaled` exists for m3-cap-liveness-exhaustive-small (R7-02).
+/// Methods in `resync/sender.rs`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ResyncParams {
+    /// Line 53.
+    pub entries_per_block: u32,
+    /// Line 603, the 240 of "j >= A + 240".
+    pub cap: u32,
+    /// Line 603, the 255 of "j = A + 255".
+    pub headroom_top: u32,
+    /// Line 604, the 256 of "b + 256".
+    pub window: u32,
+    /// Line 602 rule (c), the 64.
+    pub stale: u32,
+    /// Line 602 rule (g), the 2 of "j >= A + 2".
+    pub behind: u32,
+    /// Line 560, 2^19.
+    pub max_block: u32,
 }
 
-impl Default for ReplyLimiter {
-    fn default() -> Self {
-        Self::new()
-    }
+/// G1, stored per sending chain (hot).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SendResync {
+    /// a; 0 = none.
+    pub announced: u32,
+    /// F.
+    pub last: Option<LastResync>,
+    /// m.
+    pub sealed_since: bool,
+    /// A.
+    pub acked: u32,
+}
+
+/// The RESYNC as sent (F) and its report and flag.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LastResync {
+    pub frame: [u8; RESYNC_FRAME_LEN],
+    pub ack_epoch: u32,
+    pub ack_block: u32,
+    pub capped: bool,
+}
+
+/// Bytes of a RESYNC frame: the frame overhead plus the §7.1 RESYNC plaintext
+/// (`epoch` 4, `block` 4, `ack_epoch` 4, `ack_block` 4, `flags` 1, the fields of
+/// [`ResyncFields`]). Checked against `spec::frame_total` by a conformance test.
+pub const RESYNC_FRAME_LEN: usize = FRAME_OVERHEAD + 4 + 4 + 4 + 4 + 1;
+
+/// G1, RAM per sending chain.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct SendResyncRam {
+    pub boot_due: bool,
+    pub heard: bool,
+    pub rule_g_block: Option<u32>,
+    pub rule_g_owed: u32,
+    pub reply_owed: u32,
+}
+
+/// The sending chain as the resync machine sees it: positions only, no keys.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SendView {
+    pub epoch: u32,
+    pub block: u32,
+    pub index: u32,
+    pub entered: bool,
+    pub lease: u32,
+}
+
+/// The report (G1): E and b of the chain the report names.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Report {
+    pub ack_epoch: u32,
+    pub ack_block: u32,
+}
+
+/// One bit per [`ResyncRule`]; one fresh RESYNC serves all (G5 last item).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct RuleSet(pub u8);
+
+/// G2; R7-33; counter exhausted.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MessageGate {
+    Open,
+    Capped,
+    Limit,
+    Spent,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ResyncDecision {
+    Nothing,
+    /// Seal at `block` (G3, G4, G5).
+    Fresh {
+        block: u32,
+        capped: bool,
+        report: Report,
+        rules: RuleSet,
+    },
+    /// F byte-identical (G7 item 3, G6 item 2, G9).
+    Retransmit,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DecisionPoint {
+    Load,
+    BlockStart,
+    Reply,
+    Poll,
+}
+
+/// G1, stored per live receive chain (hot).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct RecvResync {
+    /// r; 0 = none.
+    pub opened: u32,
+    /// k; 0 = none.
+    pub kept: u32,
+}
+
+/// RAM tags of one live chain's window (G12): the tags of `resync_entry(j)`
+/// for j in w ..= min(b + window, max_block - 1), and of k. Built once per
+/// change of b or r. Methods in `resync/receiver.rs`.
+pub struct WindowTags {
+    tags: Vec<([u8; 4], WindowHit)>,
+    expands: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WindowHit {
+    Fresh(u32),
+    Kept(u32),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ResyncReceipt {
+    Accepted { jump_to: Option<u32> },
+    ReopenedKept,
+}
+
+/// Before any message entry is used.
+pub fn gate(p: &ResyncParams, v: &SendView, st: &SendResync) -> MessageGate {
+    sender::gate(p, v, st)
+}
+
+/// G2.
+pub fn is_capped(p: &ResyncParams, v: &SendView, st: &SendResync) -> bool {
+    sender::is_capped(p, v, st)
+}
+
+/// G5; `None` at the chain limit (G3).
+pub fn fresh_block(p: &ResyncParams, v: &SendView, st: &SendResync) -> Option<u32> {
+    sender::fresh_block(p, v, st)
+}
+
+/// G6 to G9.
+pub fn decide(
+    p: &ResyncParams,
+    v: &SendView,
+    st: &SendResync,
+    ram: &SendResyncRam,
+    report: Report,
+    owed: RuleSet,
+    at: DecisionPoint,
+) -> ResyncDecision {
+    sender::decide(p, v, st, ram, report, owed, at)
+}
+
+/// G3 fields; the lease is set by `Session`.
+pub fn sealed(st: &SendResync, block: u32, last: LastResync) -> SendResync {
+    sender::sealed(st, block, last)
+}
+
+/// m = 1.
+pub fn message_sealed(st: &SendResync) -> SendResync {
+    sender::message_sealed(st)
+}
+
+/// Line 605 A test.
+pub fn on_peer_ack(st: &SendResync, ack: Report, sending_epoch: u32) -> SendResync {
+    sender::on_peer_ack(st, ack, sending_epoch)
+}
+
+/// G14: A = 0, no a, no F, m = 0.
+pub fn chain_replaced() -> SendResync {
+    sender::chain_replaced()
+}
+
+/// R7-08 checks then line 605 (position) and G1 (r, k). `Err` is M-07; the
+/// entry is consumed either way.
+pub fn on_resync(
+    p: &ResyncParams,
+    st: &RecvResync,
+    chain_epoch: u32,
+    b: u32,
+    hit: WindowHit,
+    fields: &ResyncFields,
+) -> Result<(RecvResync, ResyncReceipt), FailureId> {
+    receiver::on_resync(p, st, chain_epoch, b, hit, fields)
+}
+
+/// R7-08 (ii): an M-05 or M-06 drop of a frame opened by a resync entry raises r.
+pub fn on_resync_entry_dropped(st: &RecvResync, block: u32) -> RecvResync {
+    receiver::on_resync_entry_dropped(st, block)
+}
+
+/// G12: a message frame from block `frame_block` clears k only if `frame_block >= k`.
+pub fn on_message_frame(st: &RecvResync, frame_block: u32) -> RecvResync {
+    receiver::on_message_frame(st, frame_block)
 }

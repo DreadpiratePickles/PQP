@@ -184,8 +184,50 @@ class BypassShapeTests(unittest.TestCase):
         nested = {**gated, "crates/prim/src/tests.rs": "mod inner;\n", "crates/prim/src/tests/inner.rs": "impl Entropy for Raw {}\n"}
         self.assertEqual(self.found(nested), [])
 
-    def test_a_path_attribute_is_refused(self):
-        self.assert_one_finding({"crates/prim/src/lib.rs": '#[path = "x.rs"]\nmod m;\n'}, "#[path]")
+    def test_a_path_attribute_to_a_missing_target_is_refused(self):
+        self.assert_one_finding({"crates/prim/src/lib.rs": '#[path = "x.rs"]\nmod m;\n'}, "#[path] target does not exist")
+
+    def test_an_in_crate_path_target_is_followed_and_scanned(self):
+        decl = {"crates/prim/src/lib.rs": '#[path = "inner/x.rs"]\n#[allow(dead_code)]\npub(crate) mod m;\n'}
+        self.assertEqual(self.found({**decl, "crates/prim/src/inner/x.rs": "fn f() {}\n"}), [])
+        findings = self.found({**decl, "crates/prim/src/inner/x.rs": "impl Entropy for Raw {}\n"})
+        self.assertEqual(len(findings), 1, findings)
+        self.assertIn("found 2", findings[0])
+        self.assertIn("crates/prim/src/inner/x.rs (Raw)", findings[0])
+
+    def test_a_path_target_is_scanned_even_under_cfg_test(self):
+        gated = {"crates/prim/src/lib.rs": '#[cfg(test)]\n#[path = "x.rs"]\nmod m;\n',
+                 "crates/prim/src/x.rs": "impl Entropy for Raw {}\n"}
+        self.assert_one_finding(gated, "found 2")
+        # A `#[cfg(test)]` path declaration that reuses a production module's name does not
+        # exempt that module's file.
+        clash = {"crates/prim/src/lib.rs": 'pub mod node;\n#[cfg(test)]\n#[path = "stub.rs"]\nmod node;\n',
+                 "crates/prim/src/node.rs": "impl Entropy for Raw {}\n", "crates/prim/src/stub.rs": "\n"}
+        self.assert_one_finding(clash, "crates/prim/src/node.rs (Raw)")
+
+    def test_a_path_target_outside_the_crate_src_is_refused(self):
+        other_crate = {"crates/prim/src/lib.rs": '#[path = "../../other/src/x.rs"]\nmod m;\n',
+                       "crates/other/src/x.rs": "fn f() {}\n"}
+        self.assert_one_finding(other_crate, "outside the crate's src/")
+        outside = {"crates/prim/src/lib.rs": '#[path = "../../../gen/x.rs"]\nmod m;\n', "gen/x.rs": "impl Entropy for Raw {}\n"}
+        self.assert_one_finding(outside, "outside the crate's src/")
+        self.assert_one_finding({"crates/prim/src/lib.rs": '#[path = "/abs/x.rs"]\nmod m;\n'}, "absolute")
+
+    def test_unsupported_path_forms_are_refused(self):
+        x = {"crates/prim/src/x.rs": "fn f() {}\n"}
+        cases = {
+            'mod a {\n    #[path = "x.rs"]\n    mod m;\n}\n': "inside a block",
+            '#[path = r"x.rs"]\nmod m;\n': "plain, non-empty string",
+            '#[path = "x.rs"]\nfn f() {}\n': "only on a `mod name;` declaration",
+            '#[cfg_attr(unix, path = "x.rs")]\nmod m;\n': "#[cfg_attr]",
+            '#![path = "x.rs"]\n': "inner #![path]",
+        }
+        for text, needle in cases.items():
+            with self.subTest(text=text):
+                self.assert_one_finding({"crates/prim/src/lib.rs": text, **x}, needle)
+        nested = {"crates/prim/src/lib.rs": '#[path = "x.rs"]\nmod m;\n', "crates/prim/src/x.rs": "mod child;\n",
+                  "crates/prim/src/child.rs": "fn f() {}\n"}
+        self.assert_one_finding(nested, "a #[path] target declares a file module")
 
     def test_raw_byte_string_does_not_hide_code_after_it(self):
         text = 'fn f() { let a = br"\\"; }\nimpl Entropy for Raw {}\nfn g() { let b = "x"; }\n'

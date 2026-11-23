@@ -28,17 +28,16 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Python 3.11 from the runner's tool cache (actions/setup-python), not
+      # the deadsnakes PPA: the PPA returned 503 on 2026-11-23 and failed CI
+      # for a reason unrelated to the code.
       - name: Install Python 3.11
-        run: |
-          set -eux
-          if ! command -v python3.11 >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y software-properties-common
-            sudo add-apt-repository -y ppa:deadsnakes/ppa
-            sudo apt-get update
-            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y python3.11
-          fi
-          python3.11 --version
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Check python3.11 is on PATH
+        run: python3.11 --version
 
       - name: Install Rust 1.99.1
         run: |
@@ -85,3 +84,25 @@ jobs:
           git config --global commit.gpgsign false
           make verify
           make push-check
+
+  # Key registry contract (registry/, slice S6): `make registry`, the same command a
+  # developer runs. Foundry is pinned to v1.9.0 (released 2026-11-02); the action is
+  # pinned by commit (foundry-toolchain v1.9.2). forge downloads solc 0.8.38, the
+  # version foundry.toml pins. No RPC is configured and no test reaches a network.
+  registry:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Foundry v1.9.0
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf
+        with:
+          version: v1.9.0
+          cache: false
+
+      - name: make registry
+        run: |
+          set -eux
+          forge --version | grep -F 'forge Version: 1.9.0'
+          make registry

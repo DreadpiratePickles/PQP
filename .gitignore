@@ -5,3 +5,5 @@ stages/*/output/*/private/
 .env*
 .claude/
 __pycache__/
+registry/out/
+registry/cache/
