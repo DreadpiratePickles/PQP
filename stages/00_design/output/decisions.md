@@ -387,6 +387,10 @@ The review of the store's conformance tests (`stages/03_verify/output/m1_rulings
 - **R7-38.** At boot, a session whose boot commit fails is stopped for this boot only and reported as unavailable; the store continues for the other sessions. Specification line 1071 (S-04) says "for that session", and the frozen specification outranks ruling R7-23 (b). After boot, in normal operation, R7-23 (b) holds as written: a commit that fails after writing has begun makes the store unusable until reboot. Cost if wrong: a medium that failed one write keeps being used for other records during that boot. Reversal: stop the whole store on any failed write at boot, which makes one bad sector a node-wide outage until the next boot.
 - **R7-39.** The cleanup the specification requires after a failed create (line 685, P-15) is allowed after the failed write: it consists of destroys only and writes nothing under a generation key, so the reason for R7-23 (b) (no second write under one generation key) does not apply. If the cleanup itself fails, the store is stopped until reboot. Reversal: skip the cleanup and leave it to the next boot's step 3.
 
+## 2026-11-22: Speedrun order after S1 follows the rebuild plan's dependencies (controller, under the standing delegation)
+
+The speedrun plan lists S2 (classical ratchet) before S3 (resync). The adopted rebuild plan (`docs/superpowers/plans/2026-11-21-cairn-phase1-rebuild.md`, 5.1) makes M4b, the session wiring of the ratchet, depend on M3 (resync) being landed. It also puts the foundation task F0 (version-2 codec, single commit path, halt, skeleton) before both. So the order run is: P0 and C0, then F0 (oracle-first), then M3 with M4a (the pure ratchet machine) beside it, then M4b, then M5a and M5b. The speedrun's S2 and S3 are delivered together as F0, M3 and M4, each merged on a green gate and one review. Why: building the ratchet first would change the record layout twice and repeat the failure mode the rebuild plan was written to prevent. P0 is trivial: `origin/claude/phase1-takeover-review` (`f07d183`) and `fix/m2-message-chain` are already ancestors of `main`, so the integration base is `main` after PR 17 (`5576a3a`). Reversal: build M4 on the current session architecture and accept a second record change in M3.
+
 ## Rebuild of M3 to M5 (2026-11-21 plan)
 
 Rulings of the controller recorded under task C0 of `docs/superpowers/plans/2026-11-21-cairn-phase1-rebuild.md` (Section 6). The owner may reverse any of them.
@@ -421,3 +425,28 @@ Rulings of the controller recorded under task C0 of `docs/superpowers/plans/2026
 ## 2026-11-22: S1 deviations recorded (controller)
 
 "(1) The pairing role (I scans, R displays) is set by the platform through `Node::set_pairing_role` before PAIR_START, because PAIR_START has no role field and the controller link carries exactly nine messages (§6.1); a PAIR_START with no role set starts nothing and sends RESULT failed. (2) R checks flight 3's optical zero field (P-09) and SAS commitment (P-08) before decapsulation and conf_I (P-07), so that P-08 is reachable from the wire; the outcome (Fail) is the same in every order. (3) Pairing failures without a §13 row are mapped to the nearest row, listed in the cairn-core README; CANCEL and restart report `PairingStopped`. (4) A third pairing with a peer while two rows are held fails at the commit (P-15). (5) N4 of the S1 review is left as it is: a failed key destroy after a durable replacement commit reports RESULT failed with the store stopped (fail closed); boot step 3 completes the destroy; tracked as an issue."
+
+## 2026-11-22: Loop-protected paths that the owner's rule does not cover are the controller's to authorise (controller, under the standing delegation)
+
+`stages/02_build/loop/protected_paths.txt` lists the paths that a build-down loop *worker* may not touch: `docs/**`, `scripts/**`, `conformance/**`, every `Cargo.toml`, the `Makefile`, and more. It is a loop configuration that the controller owns. The owner's rule in `CLAUDE.md` is narrower: existing tests, vector files, the frozen specification and the files in `protected.sha256`. So the controller authorises edits to loop-protected paths that are none of those, and records each one. For F0 (Stage C review finding B7), it ratifies one `mod` line in `conformance/src/lib.rs` (the new reader `conformance/src/record_bounds.rs`) and the `test-hooks = []` feature line in `crates/cairn-core/Cargo.toml`. It also authorises the `conformance/Cargo.toml` line that enables `cairn-core/test-hooks` for the conformance crate only, which unparks the Q-7 Cargo item. Still parked, because they are existing tests: edits to `conformance/tests/spec_reader.rs`, and the append to `conformance/tests/m2_heap_scan.rs` (Q-18). Reversal: revert those three lines; the F0 reader then moves into a `#[path]` module in the test files, and the `test-hooks` units stay parked.
+
+## 2026-11-22: Owner decision on the parked items, and a standing grant for test changes (owner, relayed by the supervisor)
+
+The owner (Bobby), through the supervisor session, approved all five parked items:
+1. the C0 retirements of the rebuild plan's §1.9 (17 tests in `crates/cairn-core/tests/` and the `ResyncSend` lines of `conformance/tests/m2_constants.rs`, listed in `docs/sessions/2026-11-22-speedrun.md`);
+2. the Q-18 appends to the protected `conformance/tests/m2_heap_scan.rs` (one F0 test and one M3 test);
+3. the R7-40 inversions in `crates/cairn-store/tests/fix_m1_b.rs` (line 386) and `crates/cairn-store/tests/store.rs` (lines 414 to 417);
+4. ratification of the call-site edits of commit `8b5bbbf` in `conformance/tests/m1/suite.rs`, `crates/cairn-store/tests/store.rs` and `crates/cairn-store/tests/power.rs`;
+5. the reading that tests of an unmerged slice may be corrected by that slice before it merges.
+
+**Standing grant.** Agents may retire or adjust existing tests, protected test files included, when a named replacement test exists or a recorded ruling changes the expected behaviour. Every change is listed with a one-line reason in the pull request, and the slice review sees the diff. A change never weakens a safety assertion: no counter, entry or key reuse, nothing delivered twice, commit before release, R9 deliver-nothing. Vector files and the frozen specification stay owner-only. `CLAUDE.md`'s test-protection rule was updated to match. Under this grant the controller also unparks the G6.1 conflict: `crates/cairn-core/tests/review_m2_fix.rs` `v08` may be adjusted to ruling G6.1 (no rule (b) RESYNC at block 0), in M3 or in the slice that changes that behaviour.
+
+## 2026-11-22: Wallet link and key registry, delegated rulings (owner, relayed by the supervisor)
+
+For `docs/superpowers/plans/2026-11-23-wallet-link-and-registry.md`:
+- Keep FrodoKEM. It already builds `no_std` through the vendored crate behind the `pairing` feature, so the plan's FrodoKEM gate is closed.
+- v1 pairing is in-person only. Remote SAS pairing is deferred to spec v0.4.
+- The registry contract is EVM-generic and the chain choice is deferred. It is tested on a local anvil chain only and never deployed.
+- Order: the speedrun core S1 to S4, then S5, then Phase C (slice S6: the registry contract and a gossip client, local only). New toolchains and crates pass the licence gate and are recorded as dependency decisions. The contract lives outside the Rust workspace.
+- Phase B (slice S7, wallet-link code) waits for gate G3, the human crypto review, exactly as the owner's plan says.
+- Gates owned by the owner: G3 (a human cryptographer reviews spec v0.3 or v0.4 and the four open questions; the owner finds and pays the reviewer), G5 (an audit of the registry contract by a Solidity security firm, funded and scoped by the owner), G6 (the field demo, satellite plus mesh plus wallet link with no internet, organised by the owner), G7 (public release, the owner's decision).
