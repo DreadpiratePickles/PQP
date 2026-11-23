@@ -343,27 +343,30 @@ The Stage C reviewer of `oracle/m4b` ruled on these against the frozen specifica
 
 **Erratum part 2 re-freeze: `ORACLE_m3` = `104681b`** (`104681b1a2fd206ee1620dbdad4289297aeff6ba`, "oracle(m3): erratum part 2, five adjudicated corrections", on `oracle/m3-erratum`). It supersedes `0ed9ef9`. `oracle.sha256` covers the same 12 paths and checks clean. `ORACLE_f0` and `ORACLE_m4a` are unchanged at `9f05b87`.
 
-## Stage D (2026-11-23): blocked, 66 of 71
+## Stage D (2026-11-23): blocked, 70 of 71
 
-Branch `m3/build`, cut from `origin/oracle/m3-m4a` at `3ce8599` (`ORACLE_m3` = `9f05b87`), with M4a's `6572b84` fast-forwarded in. Changed paths (plan 5.2):
+Branch `m3/build`, cut from `origin/oracle/m3-m4a` at `3ce8599`, with M4a's `6572b84` fast-forwarded in. It has `oracle/m3-erratum` merged, parts 1 and 2 (`ORACLE_m3` = `104681b`). Changed paths (plan 5.2):
 - `resync/sender.rs` and `resync/receiver.rs`: the pure machine, checked against the reference model function by function, with exact `u64` arithmetic;
 - `session.rs`;
 - `session/{receive,send,compose}.rs`, and the new `session/sync.rs` (machine glue and the G3 seal) and `session/window.rs` (frames under a resync entry);
 - `resync/legacy.rs` is deleted.
 
-No oracle, vector or spec file is edited. One M2 test is adjusted (below). Rulings are in `decisions.md` ("M3 Stage D open points", items 1 to 8).
+No oracle, vector or spec file is edited. One M2 test is adjusted (below). Rulings are in `decisions.md` ("M3 Stage D open points", items 1 to 8). Item 2 was reversed on the coordinator's adjudication: the rule (g) marker is set only when rule (g) acts.
 
-Results:
-- `make conformance MILESTONE=m3`: 66 passed, 5 failed. `m3-cap-liveness-trace-replay` and `m3-cap-liveness-exhaustive-small` both pass.
+Results on the erratum oracle:
+- `make conformance MILESTONE=m3`: 70 passed, 1 failed. `m3-cap-liveness-exhaustive-small` (with the corrected seen-set) and `m3-cap-liveness-trace-replay` (with the corrected model) both pass.
 - `make conformance MILESTONE=f0`: 47 of 47. `make conformance MILESTONE=m4a`: 37 of 37.
 - `cargo test -p cairn-core`: green.
 - The five ignored tests M3 was to turn green (`e14`, `v09`, `v10`, `v11`, `an_unauthenticated_resync_type_frame_costs_no_hashing`) pass with `--ignored --exact`. Their `#[ignore]` lines are left for Stage F.
 - Heap scan: 3 of 3.
 - Clippy with the Stage D lint set reports nothing in `resync/` or `session/`.
 
-**Blocked: needs a human.** Five frozen units expect behaviour that contradicts other frozen units and the reference model, which the trace replay compares the sessions against. `BLOCKED.md` at the branch root gives each one's command, first error line, a concrete sequence and the choice to make:
-- `m3-rule-f-reply` and `m3-one-way-link-spends-at-most-rule-c-and-f`: RESYNC(b + 1) is expected to move b, against line 605 and `m3-deferred-boot-resync-sealed-on-release`.
-- `m3-window-bounds` (session part) and `m3-power-loss-at-every-mutation`: rule (c) is expected not to fire at L = 0, against G1, G10, `m3-rule-c-report-stale` and the trace replay.
-- `m3-rule-g-peer-behind`: rule (g) is expected after a RESYNC sealed earlier in the same block, against the reference model. The unit's reading was tried, and the trace replay then fails.
+**First round of blocked cases, resolved.** Five frozen units were raised in `BLOCKED.md`, and the coordinator adjudicated them against the frozen spec:
+- the oracle was wrong on four: `m3-rule-f-reply`, `m3-one-way-link-spends-at-most-rule-c-and-f`, `m3-window-bounds` and `m3-power-loss-at-every-mutation`;
+- the reference model was wrong on `m3-rule-g-peer-behind`.
+
+Erratum part 2 corrects them.
+
+**Blocked: needs a human.** `m3-power-loss-at-every-mutation` still fails, at its first fault: `power loss Some((0, 0, false)): X never reaches its cap`. The erratum no longer delivers Y's setup reply to X. Any reboot of Y before X is capped still seals Y's rule (a) RESYNC, reporting b = 237 (line 602, G8). X then raises A to 237 (line 605), so X's cap moves past the script's 200 offers. The sequence and options are in `BLOCKED.md`.
 
 **Existing test adjusted** (owner's grant of 2026-11-22; decisions.md, M3 Stage D item 8): `crates/cairn-core/tests/node.rs::a_capped_send_is_refused_and_the_node_holds_nothing`. The reason is G7 item 1: the capped boot now seals and releases the flagged RESYNC(240), so the M-10-driven `WaitingForPeer` at boot is gone. Replacement units: `m3-capped-boot-seals-nothing`, `m3-send-cap`, `m3-capped-send-refused-without-state-change`. The assertions on the refused message are unchanged.
