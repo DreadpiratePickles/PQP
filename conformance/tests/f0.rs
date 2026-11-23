@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
 //! The F0 units (foundation) of the Phase 1 rebuild plan of 2026-11-21,
-//! Section 4.1, plus `f0-next-block-drop-is-consumed` (Stage C B2): 41 units
-//! in five groups. Each test is a one-line wrapper so `--exact <name>`
+//! Section 4.1, plus `f0-next-block-drop-is-consumed` (Stage C B2) and the
+//! six units of the Stage E review of PR #28 (2026-11-23): 47 units in six
+//! groups. Each test is a one-line wrapper so `--exact <name>`
 //! selects it (`conformance/README.md`); the bodies are in `f0/*.rs`. Not in `make verify`: the units are red until F0 Stage D.
 //!
 //! Parked for the owner (see `stages/02_build/loop/f0/progress.md`): the
@@ -16,6 +17,8 @@ mod commit;
 mod halt;
 #[path = "f0/pins.rs"]
 mod pins;
+#[path = "f0/resync.rs"]
+mod resync;
 #[path = "f0/scan.rs"]
 mod scan;
 #[path = "f0/state.rs"]
@@ -226,4 +229,34 @@ fn f0_machines_are_pure() {
 #[test]
 fn f0_halted_never_cleared() {
     scan::f0_halted_never_cleared()
+}
+
+#[test]
+fn f0_cold_braid_parity() {
+    codec::f0_cold_braid_parity()
+}
+
+#[test]
+fn f0_refused_commit_is_store_error() {
+    commit::f0_refused_commit_is_store_error()
+}
+
+#[test]
+fn f0_full_session_chunk_ack_not_implemented() {
+    commit::f0_full_session_chunk_ack_not_implemented()
+}
+
+#[test]
+fn f0_halt_hook_commit_failure_is_ram_halt() {
+    halt::f0_halt_hook_commit_failure_is_ram_halt()
+}
+
+#[test]
+fn f0_resync_entry_never_seals_two_plaintexts() {
+    resync::f0_resync_entry_never_seals_two_plaintexts()
+}
+
+#[test]
+fn f0_failed_resync_commit_is_never_retransmitted() {
+    resync::f0_failed_resync_commit_is_never_retransmitted()
 }

@@ -15,6 +15,7 @@ use cairn_core::{
     AuditEvent, CoreError, FailureId, Profile, Released, FAST_LINK, MESHCORE, MESHTASTIC, RETICULUM,
 };
 use cairn_store::mem::ReadFault;
+use cairn_store::StoreError;
 
 use crate::support::*;
 
@@ -684,4 +685,129 @@ pub fn f0_next_block_drop_is_consumed() {
         "consumed = the advance of §7.5"
     );
     assert_eq!(records(&dropped.sr, 0), encoded(&dropped.r), "committed");
+}
+
+/// Unit `f0-refused-commit-is-store-error` (plan 1.4a, mutation 13; Stage E
+/// review of PR #28). A commit the store refuses without writing (the
+/// session's row was deleted while the `Session` was held, so
+/// `commit_session` returns `NoSuchSession` and does not stop the store) is
+/// `Err(Store(e))`, not `Reject(on_fail)`: nothing is released and nothing
+/// changes in RAM or in the store. Both the send and the receive path.
+pub fn f0_refused_commit_is_store_error() {
+    let mut p = legacy_pair(MESHTASTIC);
+    let mut audit = Events::default();
+    warm(&mut p, &mut audit);
+    let frame = one_frame(&must(send_with(&mut p, true, BODY, &mut audit), "send"));
+    for at_i in [true, false] {
+        let what = if at_i { "send at I" } else { "receive at R" };
+        {
+            let (store, rng) = if at_i {
+                (&mut p.si, &mut p.rng)
+            } else {
+                (&mut p.sr, &mut p.rng)
+            };
+            store
+                .delete_session(0, rng)
+                .unwrap_or_else(|e| panic!("{what}: delete_session: {e:?}"));
+            assert!(
+                store.poisoned().is_none(),
+                "{what}: the delete stops nothing"
+            );
+        }
+        let session = if at_i { &p.i } else { &p.r };
+        let before = encoded(session);
+        let store = if at_i { &p.si } else { &p.sr };
+        let writes = store.medium().mutations();
+        audit.take();
+        let result = if at_i {
+            send_with(&mut p, true, BODY, &mut audit)
+        } else {
+            recv_with(&mut p, false, &frame, &mut audit)
+        };
+        match result {
+            Err(CoreError::Store(StoreError::NoSuchSession)) => {}
+            other => panic!("{what}: {other:?}, expected Err(Store(NoSuchSession))"),
+        }
+        let (session, store) = if at_i { (&p.i, &p.si) } else { (&p.r, &p.sr) };
+        assert_eq!(
+            store.medium().mutations(),
+            writes,
+            "{what}: nothing written"
+        );
+        assert!(
+            store.poisoned().is_none(),
+            "{what}: the store is not stopped"
+        );
+        assert_eq!(encoded(session), before, "{what}: RAM unchanged");
+        assert!(
+            !audit.take().iter().any(is_post_commit),
+            "{what}: a post-commit event for a refused commit"
+        );
+    }
+}
+
+/// Unit `f0-full-session-chunk-ack-not-implemented` (controller's ruling 8
+/// of 2026-11-23, `decisions.md`). At a session made by `establish_full`, a
+/// CHUNK and an ACK return `NotImplemented` like a DATA_RK (the implementer's
+/// ruling 8): before any lookup, so nothing is consumed, written or released.
+pub fn f0_full_session_chunk_ack_not_implemented() {
+    let mut p = full_pair();
+    let held = tag_of("i2r", 0, 0);
+    assert!(p.r.tags().contains(&held), "R holds I's entry (0, 0)");
+    let entry = spec_entry("i2r", 0, 0);
+    let frames = [
+        (
+            "CHUNK",
+            cairn_core::seal_frame(
+                cairn_core::Entry::from_bytes(&entry, false),
+                &cairn_core::Plain::Chunk {
+                    chunk: b"a chunk".to_vec(),
+                },
+            )
+            .unwrap(),
+        ),
+        (
+            "ACK",
+            cairn_core::seal_frame(
+                cairn_core::Entry::from_bytes(&entry, false),
+                &cairn_core::Plain::Ack { object_id: 7 },
+            )
+            .unwrap(),
+        ),
+        (
+            "DATA_RK",
+            cairn_core::seal_frame(
+                cairn_core::Entry::from_bytes(&entry, false),
+                &cairn_core::Plain::DataRk {
+                    ratchet_pk: [9u8; 32],
+                    absorb: false,
+                    body: b"rk".to_vec(),
+                },
+            )
+            .unwrap(),
+        ),
+    ];
+    for (what, frame) in &frames {
+        let before = encoded(&p.r);
+        let tags = p.r.tags();
+        let writes = p.sr.medium().mutations();
+        let mut audit = Events::default();
+        let result =
+            p.r.on_frame::<_, Seq>(&mut p.sr, frame, 0, &mut audit, None);
+        assert_eq!(
+            result.map(drop),
+            Err(CoreError::NotImplemented),
+            "{what} at an establish_full session"
+        );
+        assert_eq!(p.sr.medium().mutations(), writes, "{what}: nothing written");
+        assert_eq!(encoded(&p.r), before, "{what}: RAM unchanged");
+        assert_eq!(p.r.tags(), tags, "{what}: no entry consumed");
+        assert!(
+            !audit
+                .take()
+                .iter()
+                .any(|e| matches!(e, AuditEvent::AeadTrial | AuditEvent::Opened { .. })),
+            "{what}: refused before any lookup"
+        );
+    }
 }
