@@ -292,3 +292,20 @@ The heap-scan target: `cargo test --manifest-path conformance/Cargo.toml --test 
 **`ORACLE_m3` = `730e306`** (`730e3062d148718c396363d2c428289d324ca8a8`, "oracle(f0, m3, m4a): frozen after review", 2026-11-23, on `oracle/m3-m4a`), after the Stage C review (FREEZE AFTER FIXES) and its fixes in `4d69432`. `oracle.sha256` holds the 12 paths of `oracle_files.txt`. `shasum -a 256 -c stages/02_build/loop/m3/oracle.sha256` must pass at every later tip. The same commit re-froze F0 (`ORACLE_f0` = `730e306`, `stages/02_build/loop/f0/progress.md`); M3 Stage D starts from it.
 
 **Re-freeze after merging `main`** (PR #28, `72d08c2`, which carries F0's `ORACLE_f0` = `7bd81dc`). **`ORACLE_m3` = `9f05b87`** ("oracle(f0, m3, m4a): re-frozen after merging main"), superseding `730e306`. `conformance/tests/m3/property.rs` changed: `m3-resync-entry-single-use` now also checks every committed `Sealed` event (entry digest to frame digest) of both parties, including `load`'s. It first runs the reboot sequence of F0's new `f0-resync-entry-never-seals-two-plaintexts` through M3's API, so that unit's no-reuse property carries into M3 over M3's resync paths (the RESYNC at `poll`, at `load`, at block starts, at receipts, and capped). `oracle.sha256` holds the 12 paths of `oracle_files.txt` and checks clean. `ORACLE_f0` moves to the same commit; the reconciliation is in `stages/02_build/loop/f0/progress.md`.
+
+## M3 erratum (2026-11-23, found by the Stage C review of `oracle/m4b`)
+
+**Defect.** `exhaustive` in `conformance/tests/m3/liveness.rs` shared one seen-set across all start states and inserted a state reached at the depth limit without expanding it. A later start that reached such a state in fewer moves skipped it, and so everything below it. So the documented bound, "every sequence of at most 8 moves from each start", did not hold. The unit's safety and liveness checks themselves were not wrong. The search covered less than it claimed.
+
+**Fix** (controller's ruling, owner-delegated, reversible). `seen` now maps each state to the fewest moves from a start at which it was expanded. A state reached again in fewer moves, from a later start, is expanded again. The checks at a state still run once, the first time it is seen. No assertion changed.
+
+**Effect, measured on the baseline:**
+- The reference model now reaches 1,225,684 distinct states at both headrooms, up from 979,963. That rise is the coverage the old search was missing.
+- The floor rises to 612,000, about half, by the same rule as before.
+- The reference model still passes, and all three controls still fail: BootInHeadroom with a reply storm in 22 and 24 moves, FrozenReply in 8, KeptDroppedByAnyFrame in 7.
+- The unit's reference-model and control part takes about 28 s per headroom; the unit ran in 89 s and peaked at 2.5 GB resident.
+- It is still red at `ResyncParams::scaled`, the right reason, and the other 70 M3 units are unaffected.
+
+**Freeze.** `oracle.sha256` is re-hashed: only `liveness.rs` changed. `ORACLE_m3` moves to the erratum commit on `oracle/m3-erratum`, recorded below. The M3 implementer on `m3/build` merges it.
+
+**Erratum re-freeze: `ORACLE_m3` = `0ed9ef9`** (`0ed9ef979ef6502b14430487dffba09956b0c4f9`, "oracle(m3): erratum, liveness search covers depth 8 from every start", on `oracle/m3-erratum`). It supersedes `9f05b87`. `shasum -a 256 -c stages/02_build/loop/m3/oracle.sha256` passes. `ORACLE_f0` and `ORACLE_m4a` are unchanged at `9f05b87`.
