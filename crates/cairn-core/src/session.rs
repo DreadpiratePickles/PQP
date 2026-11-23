@@ -497,6 +497,14 @@ impl Session {
         self.peer
     }
 
+    /// The pairing transcript hash `th` (§6) of this session: a public value
+    /// (§9), fixed for the session's life and new at every pairing. Read
+    /// only; no key is derived from what this returns. F0 holds it in the
+    /// cold record (`state.cold.th`, 1.1).
+    pub fn transcript_hash(&self) -> [u8; 32] {
+        self.state.cold.th
+    }
+
     /// §7.6 rule (d): I's first frame under a new session is a RESYNC.
     pub(crate) fn mark_hello(&mut self) {
         self.control.mark_hello();

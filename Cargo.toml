@@ -11,3 +11,13 @@ license = "Apache-2.0 OR MIT"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# CI speed (2026-11-23). Tests ran unoptimised: FrodoKEM-1344, SHAKE and the
+# state-search tests took 10x longer than optimised. opt-level only; the two
+# safety switches are kept on explicitly, so every test still runs with
+# debug assertions and overflow checks, in the workspace's own crates and in
+# dependencies.
+[profile.test]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true

@@ -27,10 +27,18 @@ application layer over `Node::send` and `Output::Deliver`.
   queued messages, 2 in reassembly, 32 KiB and 256 pieces per message). One
   message in flight at a time, 64-bit message ids. No replay nonce: replay
   protection is the Cairn session's. Over a node the ferry is built with
-  `adapters::node::ferry_for`, which binds it to the peer and takes its
-  first id from the session's send position (`Node::send_position`), so ids
-  never repeat within a session, across restarts included; `send_due`
-  refuses an unbound ferry.
+  `adapters::node::ferry_for`, which binds it to the peer and to the
+  session instance (its pairing transcript hash, `Node::session_th`) and
+  takes its first id from the session's send position
+  (`Node::send_position`), so ids never repeat within a session, across
+  restarts included; `send_due` refuses an unbound ferry. A ferry whose
+  session was replaced (a re-pair starts the ids again at the bottom) sends,
+  acks and is fed nothing; the adapter replaces it and reports its queued
+  messages Failed. Delivered ids live in RAM: after a reboot the message in
+  flight can be delivered once more, so the signer shows it again and signs
+  only on a fresh Confirm of that display (ruling 15). An ack bitmap is the
+  receiver's current state, so pieces a rebooted receiver lost are sent
+  again.
 - `psbt`: BIP-174 version 0 parser and validator (magic, the three map kinds,
   every key type BIP-174 defines with its key and value format, duplicate
   keys, the unsigned transaction's empty scriptSigs and legacy serialization,
@@ -51,8 +59,11 @@ application layer over `Node::send` and `Output::Deliver`.
   and a signature is counted only once its response is queued. The key has
   no accessor and is zeroized on drop.
 - `adapters::node`: `send_due` drives a ferry (or a signer) over a
-  `cairn-core` node; `delivered` picks a peer's bodies out of the node's
-  outputs. QR/UR, USB and BLE adapters (slice S7b) drive the same
+  `cairn-core` node; `receive` hands one carrier frame to the node and the
+  peer's bodies to the ferry, only when the ferry belongs to the session
+  that accepted it. `Ferry::on_body` and `Signer::on_body` take the session
+  the body came under (`Node::session_th` after `on_carrier`, `None` off a
+  node) and refuse a body from another session than the ferry's. QR/UR, USB and BLE adapters (slice S7b) drive the same
   carrier-agnostic ferry through the `FerryHost` trait.
 
 ## Sources
@@ -96,6 +107,13 @@ mechanically from the BIP texts (each hex string is the text's own).
   ferry and the message does not fail.
 - `tests/node_ids.rs`: an unbound ferry is refused; a sender that reboots and
   builds a new ferry never reuses an id the receiver already delivered.
+- `tests/node_repair.rs`: after an in-person re-pair a stale ferry never acks
+  a request that did not arrive, a message reaches the application once, a
+  stale wallet ferry is replaced with its queue reported Failed, and a stale
+  display signs nothing.
+- `tests/node_reboot.rs`: a signer that reboots before its Done reaches the
+  wallet shows the retransmitted request again and signs only on a fresh
+  Confirm of that display; the wallet gets one response.
 
 ## Not done (S7b and later)
 
@@ -108,8 +126,10 @@ one key), and a regtest address prefix ("bcrt" is not in a BIP; v1 shows "tb").
 
 - `cairn-core`, `cairn-primitives`, `cairn-store` (workspace): the node the
   adapter drives, and the `Entropy` and `Medium` traits its type names.
-  S7a added one read-only accessor to `cairn-core`, `Node::send_position`
-  (and `Session::next_send_position`), for the ferry's first id.
+  S7a added two read-only accessors to `cairn-core`: `Node::send_position`
+  (and `Session::next_send_position`) for the ferry's first id, and
+  `Node::session_th` (and `Session::transcript_hash`), the public pairing
+  transcript hash the ferry is bound to. Neither returns key material.
 - `k256` =0.14.0 (Apache-2.0 OR MIT), `default-features = false`, `ecdsa`:
   pure-Rust `no_std` secp256k1 ECDSA with RFC 6979 nonces. Chosen because the
   `secp256k1` and `bitcoin` crates are CC0, which the licence gate does not
