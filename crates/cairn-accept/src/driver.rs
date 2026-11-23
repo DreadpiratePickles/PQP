@@ -158,13 +158,69 @@ impl Driver {
         }
     }
 
-    fn boot_node(&mut self, medium: MemMedium) -> Option<(N, Vec<Output>)> {
+    /// Boot a node; with `tap`, its audit hook is in place from the start,
+    /// so the boot RESYNCs' seals are seen.
+    fn boot_node(&mut self, medium: MemMedium, tap: Option<Tap>) -> Option<(N, Vec<Output>)> {
         self.boots += 1;
         let rng =
             ChaCha8Rng::seed_from_u64(self.seed ^ self.boots.wrapping_mul(0xA5A5_A5A5_1234_5677));
         let mut config = NodeConfig::new(MESHTASTIC);
         config.boot_resync_gap_ms = GAP_MS;
-        N::boot(medium, SeededEntropy(rng), config).ok()
+        let entropy = SeededEntropy(rng);
+        match tap {
+            Some(tap) => N::boot_with_audit(medium, entropy, config, Box::new(TapAudit(tap))),
+            None => N::boot(medium, entropy, config),
+        }
+        .ok()
+    }
+
+    /// Record one call's (or one boot's) audit events. A `Sealed` event of a
+    /// call whose commit failed released nothing and is not kept.
+    fn record_audit(&mut self, side: usize, audit: Vec<AuditEvent>, keep_sealed: bool) {
+        for event in audit {
+            match event {
+                AuditEvent::Sealed {
+                    session,
+                    dir,
+                    epoch,
+                    counter,
+                    resync: false,
+                    ..
+                } if keep_sealed => self.events.push(Event::Sealed {
+                    node: side as u8,
+                    session,
+                    dir,
+                    epoch,
+                    counter,
+                }),
+                AuditEvent::Sealed {
+                    session,
+                    dir,
+                    epoch,
+                    counter,
+                    resync: true,
+                    frame_digest,
+                    ..
+                } if keep_sealed => self.events.push(Event::ResyncSealed {
+                    node: side as u8,
+                    session,
+                    dir,
+                    epoch,
+                    block: counter,
+                    frame_digest,
+                }),
+                AuditEvent::Opened {
+                    resync,
+                    reopen_of_kept,
+                    ..
+                } => self.events.push(Event::Opened {
+                    node: side as u8,
+                    resync,
+                    reopen_of_kept,
+                }),
+                _ => {}
+            }
+        }
     }
 
     fn transmit(&mut self, side: usize, frame: Vec<u8>) {
@@ -181,6 +237,7 @@ impl Driver {
             return Ok(());
         };
         self.taps[side].borrow_mut().clear();
+        self.events.push(Event::Call { node: side as u8 });
         let result = match &op {
             Op::Send(body) => node.send(&peer, body),
             Op::Carrier(frame) => Ok(node.on_carrier(frame)),
@@ -204,33 +261,7 @@ impl Driver {
         }
         // A Sealed event of a call whose commit failed released nothing.
         let keep_sealed = result.is_ok() && !store_failed;
-        for event in audit {
-            match event {
-                AuditEvent::Sealed {
-                    session,
-                    dir,
-                    epoch,
-                    counter,
-                    ..
-                } if keep_sealed => self.events.push(Event::Sealed {
-                    node: side as u8,
-                    session,
-                    dir,
-                    epoch,
-                    counter,
-                }),
-                AuditEvent::Opened {
-                    resync,
-                    reopen_of_kept,
-                    ..
-                } => self.events.push(Event::Opened {
-                    node: side as u8,
-                    resync,
-                    reopen_of_kept,
-                }),
-                _ => {}
-            }
-        }
+        self.record_audit(side, audit, keep_sealed);
         if let Op::Send(body) = &op {
             if result.is_ok() {
                 self.stats.sent += 1;
@@ -286,9 +317,24 @@ impl Driver {
             return;
         };
         let medium = node.into_medium().reboot();
-        match self.boot_node(medium) {
-            Some((mut node, outputs)) => {
-                node.set_audit(Box::new(TapAudit(self.taps[side].clone())));
+        self.taps[side].borrow_mut().clear();
+        self.events.push(Event::Call { node: side as u8 });
+        let tap = self.taps[side].clone();
+        match self.boot_node(medium, Some(tap)) {
+            Some((node, outputs)) => {
+                // The boot RESYNCs' seals, kept as a call's are: not when a
+                // boot commit failed.
+                let audit: Vec<AuditEvent> = self.taps[side].borrow_mut().drain(..).collect();
+                let keep_sealed = !outputs.iter().any(|o| {
+                    matches!(
+                        o,
+                        Output::Status {
+                            status: Status::StoreError,
+                            ..
+                        }
+                    )
+                });
+                self.record_audit(side, audit, keep_sealed);
                 self.nodes[side] = Some(node);
                 self.say(|| {
                     format!(
@@ -612,11 +658,11 @@ fn pair(
 fn setup(driver: &mut Driver, mode: Mode) -> Result<(), String> {
     let seed = driver.seed;
     let a = driver
-        .boot_node(MemMedium::new(8, 32))
+        .boot_node(MemMedium::new(8, 32), None)
         .ok_or("I failed to boot")?
         .0;
     let b = driver
-        .boot_node(MemMedium::new(8, 32))
+        .boot_node(MemMedium::new(8, 32), None)
         .ok_or("R failed to boot")?
         .0;
     let mut nodes = [a, b];

@@ -15,6 +15,19 @@ pub enum Event {
         epoch: u32,
         counter: u32,
     },
+    /// A fresh RESYNC seal (the audit hook), by a call or a boot that
+    /// succeeded: the resync entry of `block` and the digest of the frame.
+    ResyncSealed {
+        node: u8,
+        session: [u8; 32],
+        dir: Dir,
+        epoch: u32,
+        block: u32,
+        frame_digest: [u8; 32],
+    },
+    /// The start of one call into node `node` (or of its boot): the
+    /// `Opened` and `Delivered` events up to the next one are that call's.
+    Call { node: u8 },
     /// A frame opened and committed (the audit hook, emitted after the commit).
     Opened {
         node: u8,
@@ -53,6 +66,14 @@ pub enum Violation {
         epoch: u32,
         counter: u32,
     },
+    /// One resync entry sealed two different frames (a byte-identical
+    /// retransmission is one frame).
+    ResyncEntryReused {
+        node: u8,
+        dir: Dir,
+        epoch: u32,
+        block: u32,
+    },
     DeliveredTwice {
         to: u8,
         body: Vec<u8>,
@@ -61,6 +82,9 @@ pub enum Violation {
         to: u8,
         body: Vec<u8>,
     },
+    /// A Deliver output by a call in which no frame was opened and
+    /// committed for it: every `Opened` is emitted after the receive commit,
+    /// so a body released without its commit has none in its call.
     DeliverBeforeCommit {
         to: u8,
     },
@@ -84,6 +108,10 @@ pub enum Violation {
     },
 }
 
+/// One entry of one session of one node: (node, session, direction, epoch,
+/// counter or block).
+type EntryKey = (u8, [u8; 32], u8, u32, u32);
+
 fn dir_code(dir: Dir) -> u8 {
     match dir {
         Dir::I2R => 0,
@@ -96,14 +124,37 @@ fn dir_code(dir: Dir) -> u8 {
 #[must_use]
 pub fn check(events: &[Event]) -> Vec<Violation> {
     let mut out = Vec::new();
-    let mut sealed: HashSet<(u8, [u8; 32], u8, u32, u32)> = HashSet::new();
+    let mut sealed: HashSet<EntryKey> = HashSet::new();
     let mut sent: [HashSet<Vec<u8>>; 2] = [HashSet::new(), HashSet::new()];
     let mut delivered: HashSet<(u8, Vec<u8>)> = HashSet::new();
     let mut probes: HashMap<u8, Vec<u8>> = HashMap::new();
+    let mut resyncs: HashMap<EntryKey, [u8; 32]> = HashMap::new();
+    // `Opened` events of the current call of each node not yet matched by a
+    // Deliver of that call.
     let mut opened = [0u64; 2];
-    let mut deliveries = [0u64; 2];
     for event in events {
         match event {
+            Event::ResyncSealed {
+                node,
+                session,
+                dir,
+                epoch,
+                block,
+                frame_digest,
+            } => {
+                let key = (*node, *session, dir_code(*dir), *epoch, *block);
+                if let Some(earlier) = resyncs.insert(key, *frame_digest) {
+                    if earlier != *frame_digest {
+                        out.push(Violation::ResyncEntryReused {
+                            node: *node,
+                            dir: *dir,
+                            epoch: *epoch,
+                            block: *block,
+                        });
+                    }
+                }
+            }
+            Event::Call { node } => opened[usize::from(*node & 1)] = 0,
             Event::Sealed {
                 node,
                 session,
@@ -134,9 +185,9 @@ pub fn check(events: &[Event]) -> Vec<Violation> {
             }
             Event::Delivered { to, body } => {
                 let side = usize::from(*to & 1);
-                deliveries[side] += 1;
-                if deliveries[side] > opened[side] {
-                    out.push(Violation::DeliverBeforeCommit { to: *to });
+                match opened[side].checked_sub(1) {
+                    Some(left) => opened[side] = left,
+                    None => out.push(Violation::DeliverBeforeCommit { to: *to }),
                 }
                 if !delivered.insert((*to, body.clone())) {
                     out.push(Violation::DeliveredTwice {
