@@ -308,4 +308,4 @@ Each new unit was checked against M3 behaviour (rule (d), G8, rule (b), item 10)
 
 Result on the merged code: `cargo test --manifest-path conformance/Cargo.toml --locked --test f0` gives 47 passed, 0 failed, in 77 s; `m2_heap_scan` 3 passed; `cargo test` of `cairn-core` all green No unit fails, so no F0 failure needs to be listed as one that M3 behaviour changes.
 
-**`ORACLE_f0` = `F0_SHA2`** ("oracle(f0, m3, m4a): re-frozen after merging main"), superseding `7bd81dc` and `730e306`. `shasum -a 256 -c stages/02_build/loop/f0/oracle.sha256` passes (23 paths).
+**`ORACLE_f0` = `9f05b87`** ("oracle(f0, m3, m4a): re-frozen after merging main"), superseding `7bd81dc` and `730e306` (full sha `9f05b87e4eac17bb067a6bd111bff82400a2b558`). `shasum -a 256 -c stages/02_build/loop/f0/oracle.sha256` passes (23 paths).
