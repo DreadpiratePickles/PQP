@@ -669,6 +669,8 @@ struct Conv {
     taken: Vec<Vec<u8>>,
     step: u64,
     faults: usize,
+    /// Whether frames from Y reach X (see `pump`).
+    y_to_x: bool,
 }
 
 impl Conv {
@@ -692,11 +694,24 @@ impl Conv {
 
     /// Deliver queued frames and everything they cause; a receipt hit by the
     /// power loss is delivered again after the reboot (the same bytes).
+    ///
+    /// Until step 3 of the script, the link from Y (party 0) to X is down
+    /// (`y_to_x` false): every frame Y releases is noted when released (its
+    /// entries count) and then lost (M3 erratum part 3, 2026-11-23). A power
+    /// loss of Y owes rule (a) at Y's next boot (line 602, G8), released at
+    /// `load` or deferred to Y's next call, and it reports Y's b. At X that
+    /// report raises A (line 605) and moves X's cap 240 blocks on, so the
+    /// script's premise, that X hears nothing from Y before step 3, must hold
+    /// under any reboot of Y. In the run without a power loss Y releases
+    /// nothing before step 3, so that run is unchanged.
     fn pump(&mut self, mut q: VecDeque<(usize, Vec<u8>)>, what: &str) {
         let mut n = 0;
         while let Some((from, frame)) = q.pop_front() {
             n += 1;
             assert!(n < 400, "{what}: reply storm");
+            if from == 0 && !self.y_to_x {
+                continue;
+            }
             self.step += 1;
             let to = 1 - from;
             let ms = ms(self.step);
@@ -708,6 +723,16 @@ impl Conv {
                     }
                     self.note(to, &r.frames, what);
                     q.extend(r.frames.into_iter().map(|f| (to, f)));
+                    // The receipt commit landed and the emission commit
+                    // failed: `Ok` with `ShowError(CommitFailed)` and the
+                    // store stopped (plan 1.5 path table, B1; R7-23 (b);
+                    // Q-16). The holder reboots; the frame is not offered
+                    // again, since its receipt is committed (M3 erratum part
+                    // 3, 2026-11-23).
+                    if let Some(load) = self.after_fault(to, what) {
+                        self.note(to, &load, what);
+                        q.extend(load.into_iter().map(|f| (to, f)));
+                    }
                 }
                 Err(CoreError::NotImplemented) => panic!("{what}: on_frame NotImplemented"),
                 Err(_) => {
@@ -763,6 +788,7 @@ fn conversation(fault: Option<(usize, u64, bool)>) -> [u64; 2] {
         taken: Vec::new(),
         step: 0,
         faults: 0,
+        y_to_x: false,
     };
     c.note(x, &boot.frames, &what);
     // X's boot frames reach Y; what Y releases in answer is noted (its
@@ -802,6 +828,7 @@ fn conversation(fault: Option<(usize, u64, bool)>) -> [u64; 2] {
             break;
         }
     }
+    c.y_to_x = true;
     // 3. Capped: rule (e) at the first poll (held back), its byte-identical
     //    retransmission at the next (delivered); Y replies under rule (f); the
     //    reply releases X; the held copy reopens Y's kept entry.
