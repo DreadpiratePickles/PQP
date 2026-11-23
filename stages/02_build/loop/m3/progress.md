@@ -342,3 +342,30 @@ The Stage C reviewer of `oracle/m4b` ruled on these against the frozen specifica
 - The walk floors hold.
 
 **Erratum part 2 re-freeze: `ORACLE_m3` = `104681b`** (`104681b1a2fd206ee1620dbdad4289297aeff6ba`, "oracle(m3): erratum part 2, five adjudicated corrections", on `oracle/m3-erratum`). It supersedes `0ed9ef9`. `oracle.sha256` covers the same 12 paths and checks clean. `ORACLE_f0` and `ORACLE_m4a` are unchanged at `9f05b87`.
+
+## M3 erratum, part 3: `m3-power-loss-at-every-mutation` under a reboot of Y (2026-11-23)
+
+Raised by the M3 implementer (`BLOCKED.md` on `m3/build` at `b3aea0a`). The coordinator asked for the option that keeps every safety assertion and makes the liveness premise hold under any reboot of Y. This is the oracle author's fix, owner-delegated and reversible. Only the script's network and holder change. No assertion and no fault point is removed.
+
+**Defect 1, the premise.** The script assumes that X hears nothing from Y before step 3, so X reaches its cap at A + 240. A power loss of Y breaks that:
+- Y's next boot owes rule (a) (line 602, G8), released at `load` or on Y's next call.
+- That RESYNC reports Y's b (237 or more) to X.
+- X raises A (line 605), which moves its cap 240 blocks on, so the 200 offers of step 2 never reach it.
+- The specification and the reference model (`World::reboot`) agree on this behaviour.
+
+**Fix 1.** Until step 3 the link from Y to X is down (`Conv::y_to_x`). Every frame Y releases is still noted when released, so its entries count for the no-reuse check, and is then lost, as Y's reply in the setup already is. The run without a power loss is unchanged, because Y releases nothing before step 3 in it. A lossy link is a legal network, and every assertion still holds:
+- no entry or resync entry seals two plaintexts;
+- no body is delivered twice;
+- at most the bodies in flight at the power loss are lost;
+- commit before release (B6, R9).
+
+**Defect 2, found once fix 1 was in.** At Y's fault points 201 to 203, the power loss hits the emission commit of Y's rule (f) reply. The receipt commit has already landed. The plan's 1.5 path table (B1; R7-23 (b); Q-16) gives `Ok(Released { deliver, frames: [], notices: [ShowError(CommitFailed)] })` with the store stopped. The script rebooted a party only on `Err`, so Y stayed stopped and X was never released.
+
+**Fix 2.** `pump` also reboots the receiver when its armed fault fired inside a call that returned `Ok`. The frame is not offered again, since its receipt is committed. The frames `load` releases are noted and queued.
+
+**Evidence.**
+- On the baseline the unit is still red for the right reason: `poll` returns `NotImplemented` in step 3.
+- Against the implementation at `origin/m3/build` (`b3aea0a`), with only this file replaced and in a detached checkout that was not committed: all 417 fault points pass (207 of Y and 210 of X; before the fix, 295 failed).
+- `--test m3` passes 71 of 71.
+
+**Erratum part 3 re-freeze: `ORACLE_m3` = `873bc15`** (`873bc158c6812c524c57618f7484c4c0c62a4d91`, "oracle(m3): erratum part 3, power-loss script under a reboot of Y", on `oracle/m3-erratum`). It supersedes `104681b`. `oracle.sha256` covers 12 paths and checks clean. `ORACLE_f0` and `ORACLE_m4a` are unchanged at `9f05b87`.
