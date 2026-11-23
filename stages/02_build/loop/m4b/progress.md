@@ -238,3 +238,11 @@ These existing tests must pass unmodified after `ratchet/legacy.rs` is deleted. 
   - `m10_the_chain_stops_at_block_2_pow_19_without_changing`
 
 Stage E checks this with `git diff ORACLE_m4b..<tip> -- <these files>`, which must be empty, and a passing run of each test by name.
+
+## Freeze
+
+**`ORACLE_m4b` = `8617111`** (`861711125aff54bb1c20c8909801a34820ca3b81`, "oracle(m4b, f0): frozen after review", 2026-11-23, on `oracle/m4b`). This follows the Stage C review (FREEZE AFTER FIXES) and its fixes. `oracle.sha256` holds the 10 paths of `oracle_files.txt`. `shasum -a 256 -c stages/02_build/loop/m4b/oracle.sha256` must pass at every later tip.
+
+The same commit re-froze F0: **`ORACLE_f0` = `8617111`** (23 paths), with the DATA_RK adjustment. `ORACLE_m3` = `873bc15` (the erratum, merged) and `ORACLE_m4a` = `9f05b87` are unchanged.
+
+Plan 5.1 has the M4b part-b tag cut later, as a merge of `rebuild/base` once M3 lands. The controller re-checks this `oracle.sha256` then.

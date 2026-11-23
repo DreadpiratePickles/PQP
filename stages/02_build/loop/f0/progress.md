@@ -319,3 +319,5 @@ Result on the merged code: `cargo test --manifest-path conformance/Cargo.toml --
 - **Status:** `--test f0` passes 47 of 47 on the baseline. No safety assertion is weakened.
 
 `oracle.sha256` was regenerated (23 paths). `ORACLE_f0` moves to the M4b freeze commit, which `stages/02_build/loop/m4b/progress.md` ("Freeze") records.
+
+**`ORACLE_f0` = `8617111`** (`861711125aff54bb1c20c8909801a34820ca3b81`, "oracle(m4b, f0): frozen after review", on `oracle/m4b`). It supersedes `9f05b87`. `shasum -a 256 -c stages/02_build/loop/f0/oracle.sha256` passes (23 paths).
