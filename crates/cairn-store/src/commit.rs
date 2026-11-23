@@ -146,8 +146,9 @@ impl<M: Medium> Store<M> {
     }
 
     /// `Some` once a call has failed after the medium may have changed (a
-    /// power loss, an `Io` error, or any error after the first program of a
-    /// commit). From then on every mutating call returns that error and writes
+    /// power loss, an `Io` error, any error after the first program of a
+    /// commit, or any failed create that has made a call on the medium, R7-40).
+    /// From then on every mutating call returns that error and writes
     /// nothing, because a retry would seal the same generation again.
     ///
     /// The failed call's outcome is then not known from its error alone. A
@@ -386,7 +387,10 @@ impl<M: Medium> Store<M> {
     /// [`StoreError::SessionExists`] if the row or the fingerprint is taken;
     /// [`StoreError::Parse`] if `status` is [`SessionStatus::Lost`] or settings no longer encode;
     /// [`StoreError::Entropy`] if the first wrapping key cannot be drawn;
-    /// a medium error.
+    /// a medium error. A refusal for the index, a taken row or fingerprint, a
+    /// lost status or the entropy source makes no call on the medium and
+    /// leaves the store usable. Every other failure poisons the store until
+    /// reboot, after the cleanup has run (R7-40).
     pub fn create_session<E: Entropy>(
         &mut self,
         s: u8,
@@ -494,18 +498,19 @@ impl<M: Medium> Store<M> {
         // global record already lists it, the data has to stay: wiping it would
         // make the next boot find a committed session lost. The cleanup is
         // destroys only and writes nothing under a generation key, so it may
-        // follow a failed write (R7-39); if it fails in any way, the store is
-        // stopped until the next boot.
-        let cleanup = if session_is_listed(&self.medium, index) {
-            Ok(())
-        } else {
-            erase_session_material(&mut self.medium, index)
-        };
-        let wrote = step.wrote || cleanup.is_err();
-        self.poison_from(StepError {
-            error: step.error,
-            wrote,
-        })
+        // follow a failed write (R7-39).
+        //
+        // Whatever step failed and however the cleanup ends, the store is then
+        // stopped until the next boot (R7-40): every call here comes after the
+        // create's first call on the medium, so the medium's state is not known
+        // from the error alone. Refusals decided from the arguments and the
+        // in-RAM table return before the medium is touched and never come here.
+        if !session_is_listed(&self.medium, index) {
+            // Its outcome does not change what follows: the store is poisoned.
+            let _cleanup = erase_session_material(&mut self.medium, index);
+        }
+        self.poison = Some(step.error);
+        step.error
     }
 
     /// Commit the global record without this session, then destroy its wrapping keys.
