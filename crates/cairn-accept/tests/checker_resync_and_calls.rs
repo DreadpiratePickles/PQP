@@ -118,3 +118,17 @@ fn the_driver_records_resync_seals_and_calls() {
     assert!(resyncs.iter().all(|n| *n > 0), "RESYNC seals {resyncs:?}");
     assert!(calls.iter().all(|n| *n > 0), "calls {calls:?}");
 }
+
+/// The seed `make accept-smoke` reported as `ResyncEntryReused { node: 0,
+/// block: 4 }` when the ruling G3 lease fix (`Session::commit` raising the
+/// lease) was reverted in a scratch run on 2026-11-22: one resync entry
+/// sealed a second, different frame. Clean with the fix.
+#[test]
+fn seed_2058_bursty_20_reuses_no_resync_entry() {
+    let cell = Cell {
+        loss_pct: 20,
+        bursty: true,
+    };
+    let outcome = run(&generate(2058, cell), false);
+    assert!(outcome.violations.is_empty(), "{:?}", outcome.violations);
+}
