@@ -247,6 +247,18 @@ impl Signer {
         self.ferry.unsent(tag);
     }
 
+    /// The session under the ferry was replaced (a re-pair): talk through
+    /// `fresh` from now on. The request in hand, if any, is dropped and the
+    /// signer is Idle, so a Confirm of what was on screen signs nothing; a
+    /// response not yet acked is not sent on the new session. The platform
+    /// clears its screen when [`Signer::state`] is Idle.
+    pub(crate) fn renew_ferry(&mut self, fresh: Ferry) {
+        self.ferry.renew(fresh);
+        self.ferry_events();
+        self.pending = None;
+        self.state = State::Idle;
+    }
+
     fn ferry_events(&mut self) {
         // The signer does not retry a response: a lost one makes the wallet
         // time out and ask again, and the user confirms again.

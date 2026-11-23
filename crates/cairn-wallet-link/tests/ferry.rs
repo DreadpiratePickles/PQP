@@ -225,6 +225,39 @@ fn a_delivered_message_is_never_delivered_again() {
     );
 }
 
+/// A receiver that lost the pieces it had acked (a reboot) gets them again:
+/// the sender does not count a piece acked by a receiver that no longer
+/// holds it and wait for a Done forever (ruling 15 of 2026-11-23).
+#[test]
+fn a_receiver_that_lost_its_pieces_gets_them_again() {
+    let mut rng = XorShift(11);
+    let payload = rng.bytes(3 * (BODY - PIECE_HEADER));
+    let (mut a, mut b) = (ferry(), ferry());
+    let id = a.submit(&payload).unwrap();
+    let mut pieces = a.poll(0);
+    assert_eq!(pieces.len(), 3);
+    pieces.pop();
+    for p in &pieces {
+        assert_eq!(b.on_body(&p.body, 0), Ok(None));
+    }
+    for ack in b.poll(0) {
+        a.on_body(&ack.body, 0).unwrap();
+    }
+    // `b` reboots: a new ferry with nothing held. Only the last piece is due.
+    let mut b = ferry();
+    let rto = a.config().rto_ms;
+    let last = a.poll(rto);
+    assert_eq!(last.len(), 1);
+    assert_eq!(b.on_body(&last[0].body, rto), Ok(None));
+    for ack in b.poll(rto) {
+        a.on_body(&ack.body, rto).unwrap();
+    }
+    // The two pieces the new `b` lacks go out again, and the message arrives.
+    let (got, events) = run(&mut a, &mut b, &mut rng, 0, 20);
+    assert_eq!(got, vec![payload]);
+    assert_eq!(events, vec![FerryEvent::Delivered(id)]);
+}
+
 #[test]
 fn malformed_bodies_are_refused() {
     let mut b = ferry();

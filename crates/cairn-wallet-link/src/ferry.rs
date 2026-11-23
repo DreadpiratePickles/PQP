@@ -20,9 +20,16 @@
 //! are zero), 0x03 says the whole message was delivered.
 //!
 //! Rules (decisions of 2026-11-23, `stages/00_design/output/decisions.md`):
-//! - One ferry per authenticated Cairn session, dropped when the session is
-//!   replaced. Replay protection is the session's; `msg_id` only removes the
+//! - One ferry per authenticated Cairn session instance, dropped when the
+//!   session is replaced. Over a node the ferry is bound to the peer and to
+//!   the session's pairing transcript hash, and the adapter replaces a ferry
+//!   whose session is gone (a re-pair starts the ids again at the bottom).
+//!   Replay protection is the session's; `msg_id` only removes the
 //!   duplicates that retransmission makes.
+//! - Delivered ids are held in RAM only: after a reboot the message in
+//!   flight may be delivered once more, which the signer answers with a
+//!   second display and a fresh confirm (ruling 15). An ack is the
+//!   receiver's state, so pieces a rebooted receiver lost are sent again.
 //! - The sender sends one message at a time, in submit order (stop and wait
 //!   per message, a window of pieces inside it). So the receiver's set of the
 //!   last [`COMPLETED_IDS`] delivered ids always covers every id the sender
@@ -173,6 +180,7 @@ pub struct Ferry {
     config: FerryConfig,
     next_id: u64,
     peer: Option<[u8; 32]>,
+    session: Option<[u8; 32]>,
     outgoing: VecDeque<OutMsg>,
     incoming: Vec<InMsg>,
     completed: VecDeque<u64>,
@@ -211,7 +219,8 @@ impl Ferry {
     /// must never repeat within one session: over a Cairn node, build the
     /// ferry with [`crate::adapters::node::ferry_for`], which derives the
     /// first id from the session's send position and binds the ferry to the
-    /// peer; `send_due` refuses a ferry that is not bound to its peer.
+    /// peer and the session instance; `send_due` refuses a ferry that is not
+    /// bound to its peer and replaces one whose session instance is gone.
     ///
     /// # Errors
     /// [`FerryError::BadConfig`].
@@ -223,6 +232,7 @@ impl Ferry {
             config,
             next_id: first_id,
             peer: None,
+            session: None,
             outgoing: VecDeque::new(),
             incoming: Vec::new(),
             completed: VecDeque::new(),
@@ -238,8 +248,28 @@ impl Ferry {
         self.peer
     }
 
-    pub(crate) fn bind(&mut self, peer: [u8; 32]) {
+    /// The pairing transcript hash of the session this ferry was bound to by
+    /// [`crate::adapters::node::ferry_for`], if any.
+    #[must_use]
+    pub fn session(&self) -> Option<[u8; 32]> {
+        self.session
+    }
+
+    pub(crate) fn bind(&mut self, peer: [u8; 32], session: [u8; 32]) {
         self.peer = Some(peer);
+        self.session = Some(session);
+    }
+
+    /// Become `fresh`, a ferry for the session that replaced this one's.
+    /// Nothing of this ferry is sent, acked or delivered again: every message
+    /// still queued is reported [`FerryEvent::Failed`] (the peer may or may
+    /// not have it), after the events not yet taken.
+    pub(crate) fn renew(&mut self, fresh: Ferry) {
+        let mut events = core::mem::take(&mut self.events);
+        events.extend(self.outgoing.iter().map(|m| FerryEvent::Failed(m.id)));
+        *self = fresh;
+        events.append(&mut self.events);
+        self.events = events;
     }
 
     #[must_use]
@@ -485,9 +515,22 @@ impl Ferry {
         if head.pieces.len() != n {
             return Err(FerryError::Inconsistent);
         }
-        for i in 0..n {
-            if map[i / 8] & (1 << (i % 8)) != 0 {
-                head.acked[i] = true;
+        let held = |i: usize| map[i / 8] & (1 << (i % 8)) != 0;
+        let all = (0..n).all(|i| head.acked[i] || held(i));
+        if all {
+            // A receiver holding every piece says Done, never a partial ack.
+            // This one lost pieces it acked before (a reboot, or reassembly
+            // dropped when idle): its bitmap is what it holds now, and the
+            // rest goes out again. Without this the sender would count every
+            // piece acked, send nothing and wait for a Done forever.
+            for i in 0..n {
+                head.acked[i] = held(i);
+            }
+        } else {
+            for i in 0..n {
+                if held(i) {
+                    head.acked[i] = true;
+                }
             }
         }
         Ok(())

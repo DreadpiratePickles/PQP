@@ -4,15 +4,20 @@
 //! `Err(Capped)` at the send cap and keeps no copy of the body. The ferry is
 //! the queue: [`send_due`] hands each due body to `Node::send`; a body the node
 //! did not take is handed back to the ferry ([`Ferry::unsent`]) and goes out
-//! on a later call. Received bodies arrive as [`Output::Deliver`]; [`delivered`]
-//! picks those of one peer for the ferry's owner.
+//! on a later call. Received frames go through [`receive`], which hands the
+//! bodies the node delivered from the peer to the ferry's owner.
 //!
-//! One ferry per session (the session gives replay protection; the ferry only
-//! dedups its own retransmissions). Build it with [`ferry_for`], which binds
-//! it to the peer and derives its first message id from the session's send
-//! position, so ids never repeat within the session, across reboots included;
-//! [`send_due`] refuses a ferry bound to another peer or to none. Drop the
-//! ferry when the session is deleted or replaced.
+//! One ferry per session instance (the session gives replay protection; the
+//! ferry only dedups its own retransmissions). Build it with [`ferry_for`],
+//! which binds it to the peer and to the session's pairing transcript hash
+//! (`Node::session_th`, public and new at every pairing), and derives its
+//! first message id from the session's send position, so ids never repeat
+//! within the session, across reboots included. [`send_due`] refuses a ferry
+//! bound to another peer or to none. A ferry whose session instance is gone
+//! (a re-pair, whose new session starts its ids again at the bottom) is
+//! stale: [`send_due`] sends and acks nothing of it and [`receive`] feeds it
+//! nothing; both replace it with a fresh ferry for the current session, and
+//! its queued messages are reported Failed (ruling 14 of 2026-11-23).
 
 use alloc::vec::Vec;
 use cairn_core::frame::FRAME_OVERHEAD;
@@ -68,8 +73,8 @@ pub fn first_id<M: Medium, E: Entropy>(node: &Node<M, E>, peer: &Fingerprint) ->
     Some((u64::from(epoch) << POSITION_BITS) | position)
 }
 
-/// A ferry for `peer`'s session on `node`: bound to the peer, first id from
-/// [`first_id`].
+/// A ferry for `peer`'s session on `node`: bound to the peer and the
+/// session's transcript hash, first id from [`first_id`].
 ///
 /// # Errors
 /// [`LinkError::NoSession`], or the ferry's own configuration error.
@@ -79,8 +84,9 @@ pub fn ferry_for<M: Medium, E: Entropy>(
     config: FerryConfig,
 ) -> Result<Ferry, LinkError> {
     let id = first_id(node, peer).ok_or(LinkError::NoSession)?;
+    let session = node.session_th(peer).ok_or(LinkError::NoSession)?;
     let mut ferry = Ferry::new(config, id).map_err(LinkError::Ferry)?;
-    ferry.bind(*peer);
+    ferry.bind(*peer, session);
     Ok(ferry)
 }
 
@@ -97,38 +103,87 @@ pub enum SendStop {
     /// The ferry was not built by [`ferry_for`] for this peer; nothing was
     /// polled or sent.
     Unbound,
+    /// The ferry's session instance is gone (re-paired or deleted). Nothing
+    /// was polled or sent. When the node holds a session with the peer, the
+    /// ferry was replaced by a fresh one bound to it, and the old ferry's
+    /// queued messages are reported Failed.
+    Stale,
 }
 
 /// Anything that owns a ferry: the bare [`crate::ferry::Ferry`] (a wallet)
 /// or a [`crate::signer::Signer`].
 pub trait FerryHost {
+    /// What one received body gives the owner.
+    type Received;
     fn poll(&mut self, now_ms: u64) -> Vec<Outgoing>;
     fn unsent(&mut self, tag: Tag);
+    fn on_body(&mut self, body: &[u8], now_ms: u64) -> Self::Received;
+    /// The ferry's configuration, for its replacement.
+    fn ferry_config(&self) -> FerryConfig;
     /// The peer the ferry is bound to ([`Ferry::peer`]).
     fn bound_peer(&self) -> Option<Fingerprint>;
+    /// The session instance the ferry is bound to ([`Ferry::session`]).
+    fn bound_session(&self) -> Option<[u8; 32]>;
+    /// Replace the ferry with `fresh`, built for the current session.
+    #[doc(hidden)]
+    fn renew(&mut self, fresh: Ferry);
 }
 
 impl FerryHost for crate::ferry::Ferry {
-    fn bound_peer(&self) -> Option<Fingerprint> {
-        self.peer()
-    }
+    type Received = Result<Option<Vec<u8>>, FerryError>;
     fn poll(&mut self, now_ms: u64) -> Vec<Outgoing> {
         crate::ferry::Ferry::poll(self, now_ms)
     }
     fn unsent(&mut self, tag: Tag) {
         crate::ferry::Ferry::unsent(self, tag);
     }
+    fn on_body(&mut self, body: &[u8], now_ms: u64) -> Self::Received {
+        crate::ferry::Ferry::on_body(self, body, now_ms)
+    }
+    fn ferry_config(&self) -> FerryConfig {
+        self.config()
+    }
+    fn bound_peer(&self) -> Option<Fingerprint> {
+        self.peer()
+    }
+    fn bound_session(&self) -> Option<[u8; 32]> {
+        self.session()
+    }
+    fn renew(&mut self, fresh: Ferry) {
+        crate::ferry::Ferry::renew(self, fresh);
+    }
 }
 
 impl FerryHost for crate::signer::Signer {
-    fn bound_peer(&self) -> Option<Fingerprint> {
-        self.ferry().peer()
-    }
+    type Received = Vec<crate::signer::SignerOutput>;
     fn poll(&mut self, now_ms: u64) -> Vec<Outgoing> {
         crate::signer::Signer::poll(self, now_ms)
     }
     fn unsent(&mut self, tag: Tag) {
         crate::signer::Signer::unsent(self, tag);
+    }
+    fn on_body(&mut self, body: &[u8], now_ms: u64) -> Self::Received {
+        crate::signer::Signer::on_body(self, body, now_ms)
+    }
+    fn ferry_config(&self) -> FerryConfig {
+        self.ferry().config()
+    }
+    fn bound_peer(&self) -> Option<Fingerprint> {
+        self.ferry().peer()
+    }
+    fn bound_session(&self) -> Option<[u8; 32]> {
+        self.ferry().session()
+    }
+    fn renew(&mut self, fresh: Ferry) {
+        self.renew_ferry(fresh);
+    }
+}
+
+/// Replace `host`'s ferry by a fresh one for `peer`'s current session on
+/// `node`, when there is one; otherwise the stale ferry stays, refused.
+fn renew<M: Medium, E: Entropy, H: FerryHost>(host: &mut H, node: &Node<M, E>, peer: &Fingerprint) {
+    if let Ok(fresh) = ferry_for(node, peer, host.ferry_config()) {
+        host.renew(fresh);
     }
 }
 
@@ -144,6 +199,11 @@ pub fn send_due<M: Medium, E: Entropy, H: FerryHost>(
     let mut outputs = Vec::new();
     if host.bound_peer() != Some(*peer) {
         return (outputs, SendStop::Unbound);
+    }
+    let current = node.session_th(peer);
+    if current.is_none() || host.bound_session() != current {
+        renew(host, node, peer);
+        return (outputs, SendStop::Stale);
     }
     let mut stop = SendStop::Done;
     for item in host.poll(now_ms) {
@@ -166,7 +226,48 @@ pub fn send_due<M: Medium, E: Entropy, H: FerryHost>(
     (outputs, stop)
 }
 
-/// The bodies in `outputs` delivered from `peer`, in order.
+/// One frame from the carrier: `node` takes it, and the bodies it delivered
+/// from `peer` go to `host`, in order, when `host`'s ferry is bound to `peer`
+/// and to the session that accepted the frame. Returns every node output
+/// (frames, status, other peers' bodies are the platform's to route; the
+/// bodies from `peer` were handed to `host` and must not be fed again) and
+/// what `host` gave for each body.
+///
+/// When the frame replaced the session (a promotion), or `host`'s ferry is
+/// bound to a session instance that is gone, nothing is fed: the ferry is
+/// replaced by a fresh one for the current session, and the peer's
+/// retransmission reaches that one. A body is therefore never handed to a
+/// ferry of another session, so a re-pair can neither make a stale ferry ack
+/// a message it did not get nor deliver one twice. Call it once per frame.
+pub fn receive<M: Medium, E: Entropy, H: FerryHost>(
+    host: &mut H,
+    node: &mut Node<M, E>,
+    peer: &Fingerprint,
+    frame: &[u8],
+    now_ms: u64,
+) -> (Vec<Output>, Vec<H::Received>) {
+    let before = node.session_th(peer);
+    let outputs = node.on_carrier(frame);
+    let mut received = Vec::new();
+    if host.bound_peer() != Some(*peer) {
+        return (outputs, received);
+    }
+    let after = node.session_th(peer);
+    if host.bound_session() != after {
+        renew(host, node, peer);
+        return (outputs, received);
+    }
+    if after.is_none() || before != after {
+        return (outputs, received);
+    }
+    for body in delivered(&outputs, peer) {
+        received.push(host.on_body(body, now_ms));
+    }
+    (outputs, received)
+}
+
+/// The bodies in `outputs` delivered from `peer`, in order. Over a node, feed
+/// a ferry through [`receive`], which also checks the session instance.
 #[must_use]
 pub fn delivered<'a>(outputs: &'a [Output], peer: &Fingerprint) -> Vec<&'a [u8]> {
     outputs

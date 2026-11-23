@@ -73,6 +73,10 @@ pub struct Session {
     /// resync entry was used is not a block start for a second RESYNC (§7.6:
     /// "Each resync entry is therefore used for at most one plaintext").
     resync_sent: Option<(u32, u32)>,
+    /// The pairing transcript hash `th` (§6), kept in the cold record. Public
+    /// (§9: `th`, `fp_I`, `fp_R` are the session's public pairing values) and
+    /// new at every pairing run, so it names this session instance.
+    th: [u8; 32],
 }
 
 /// How a new session's records enter the store.
@@ -177,6 +181,7 @@ impl Session {
             next_recv: None,
             next_send: None,
             resync_sent: None,
+            th: seed.th,
         };
         let hot = codec::encode_hot(&session.send, &session.recv, &session.skipped, None)?;
         let cold = codec::encode_cold(
@@ -249,6 +254,7 @@ impl Session {
             next_recv: None,
             next_send: None,
             resync_sent: None,
+            th: cold.th,
         })
     }
 
@@ -306,6 +312,13 @@ impl Session {
     /// The peer's fingerprint.
     pub fn peer(&self) -> Fingerprint {
         self.peer
+    }
+
+    /// The pairing transcript hash `th` (§6) of this session: a public value
+    /// (§9), fixed for the session's life and new at every pairing. Read
+    /// only; no key is derived from what this returns.
+    pub fn transcript_hash(&self) -> [u8; 32] {
+        self.th
     }
 
     /// §7.6 rule (d): I's first frame under a new session is a RESYNC.
