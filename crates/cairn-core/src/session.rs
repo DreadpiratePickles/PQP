@@ -1142,10 +1142,16 @@ impl Session {
 impl Session {
     /// Conformance only; never enabled by a product crate.
     /// R7-26 (ii): a halt that no frame caused, through `halt_commit`.
-    pub fn test_halt_now<M: Medium>(
+    /// The last argument is the node's single entropy source, as every other
+    /// entry point takes it (threat T7). A halt commit never reseeds, so
+    /// nothing is drawn; the argument gives the commit its concrete `E`
+    /// (oracle correction of 2026-11-23, `stages/00_design/output/decisions.md`).
+    /// The implementer threads it through `halt_commit`.
+    pub fn test_halt_now<M: Medium, E: Entropy>(
         &mut self,
         store: &mut Store<M>,
         cause: HaltCause,
+        _rng: Option<&mut CheckedEntropy<E>>,
     ) -> Result<(), CoreError> {
         if self.refuses_all() {
             return Err(CoreError::Halted);

@@ -283,7 +283,10 @@ pub fn f0_ram_equals_store_after_failed_commit() {
 }
 
 /// Unit `f0-read-error-during-commit-is-failed-commit`. The fallible-read API
-/// has landed (`ReadFault`), so the plan's interim `fail_at` is not used.
+/// has landed (`ReadFault`), so the plan's interim `fail_at` is not used. The
+/// fault is on storage the commit reads: the key slot of the hot record's
+/// current wrapping key, which the commit locates before its first program
+/// (§8). The commit is not required to read more than that.
 pub fn f0_read_error_during_commit_is_failed_commit() {
     let mut p = legacy_pair(MESHTASTIC);
     let mut audit = Events::default();
@@ -291,9 +294,15 @@ pub fn f0_read_error_during_commit_is_failed_commit() {
     p.si = reboot(p.si, &mut p.rng);
     let (mut i, _) = must(load(&mut p.si, 0, MESHTASTIC), "load");
     let before = encoded(&i);
-    p.si.medium_mut().fail_reads(ReadFault::Record(hot_id(0)));
+    for at in current_key_slots(p.si.medium(), hot_id(0)) {
+        p.si.medium_mut().fail_reads(ReadFault::KeySlot(at));
+    }
     let result = send_msg(&mut i, &mut p.si, BODY);
-    assert_err(&result, M08, "send with an unreadable hot record");
+    assert_err(
+        &result,
+        M08,
+        "send with an unreadable key slot of the hot record",
+    );
     assert!(p.si.poisoned().is_some(), "the store is stopped");
     assert_eq!(encoded(&i), before, "RAM unchanged");
     // 1.4a: a store already stopped refuses without trying; not a failed commit.

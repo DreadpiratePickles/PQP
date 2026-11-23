@@ -907,9 +907,9 @@ pub fn f0_load_out_of_service_session_is_refused_alone() {
         // loss, so the fault is an `Io` on session 1's record write.
         let mut a = reboot_a(n.a, &mut n.rng, |m| match fault {
             Fault::BootCommit => m.io_on_record = Some(hot_id(1)),
-            Fault::LaterVersion => {
-                edit_record_slots(&mut m.inner, hot_id(1), |b| b[0] = b[0].wrapping_add(1))
-            }
+            // A record a later build wrote: sealed at the next version under
+            // the record's key, not an edited byte (which the AEAD refuses: S-01).
+            Fault::LaterVersion => reseal_at_later_version(&mut m.inner, hot_id(1)),
             Fault::Lost => edit_record_slots(&mut m.inner, hot_id(1), |b| {
                 let last = b.len() - 1;
                 b[last] ^= 0x01;

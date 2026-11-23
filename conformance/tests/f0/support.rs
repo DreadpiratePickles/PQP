@@ -471,6 +471,68 @@ pub fn edit_record_slots(medium: &mut MemMedium, record_id: u16, edit: impl Fn(&
     }
 }
 
+/// Every key slot that holds the current (highest-generation) wrapping key
+/// of `record_id`: the slot the next commit of that record locates (§8).
+pub fn current_key_slots(medium: &MemMedium, record_id: u16) -> Vec<SlotAddr> {
+    let decoded: Vec<(SlotAddr, u64)> = medium
+        .key_slots()
+        .unwrap()
+        .iter()
+        .filter_map(|(addr, bytes)| {
+            cairn_store::keyring::decode_slot(bytes)
+                .filter(|slot| slot.record_id == record_id)
+                .map(|slot| (*addr, slot.generation))
+        })
+        .collect();
+    let highest = decoded.iter().map(|(_, g)| *g).max();
+    let out: Vec<SlotAddr> = decoded
+        .iter()
+        .filter(|(_, g)| Some(*g) == highest)
+        .map(|(addr, _)| *addr)
+        .collect();
+    assert!(!out.is_empty(), "record {record_id} has a key slot");
+    out
+}
+
+/// Rewrite each slot of `record_id` as the record a later build would write:
+/// the same record id, generation and plaintext, sealed under the same key at
+/// the next frame `version`, with that header as associated data
+/// (`AAD = "cairn/v1/store/record" || version || record_id || generation`,
+/// 12 zero nonce bytes; §8 "Frame: state record", label from §3). The record
+/// is genuinely written at a later version, not edited (R7-20).
+pub fn reseal_at_later_version(medium: &mut MemMedium, record_id: u16) {
+    let label = label("store/record");
+    let keys: Vec<cairn_store::keyring::DecodedSlot> = medium
+        .key_slots()
+        .unwrap()
+        .iter()
+        .filter_map(|(_, bytes)| cairn_store::keyring::decode_slot(bytes))
+        .filter(|slot| slot.record_id == record_id)
+        .collect();
+    let header_len = cairn_store::RECORD_HEADER_LEN;
+    let mut resealed = 0;
+    for slot in [RecordSlot::A, RecordSlot::B] {
+        let Some(bytes) = medium.read_record(record_id, slot).unwrap() else {
+            continue;
+        };
+        let Some((key, opened)) = keys.iter().find_map(|k| {
+            cairn_store::record::open_record(&bytes, &k.key).map(|opened| (&k.key, opened))
+        }) else {
+            continue;
+        };
+        let mut header = bytes[..header_len].to_vec();
+        header[0] = header[0].checked_add(1).expect("a later version exists");
+        let aad = [label.as_slice(), &header].concat();
+        let sealed =
+            cairn_primitives::aead::try_seal(key, &[0u8; 12], &aad, &opened.plaintext).unwrap();
+        medium
+            .write_record(record_id, slot, &[header, sealed].concat())
+            .unwrap();
+        resealed += 1;
+    }
+    assert!(resealed > 0, "record {record_id}: no slot opened to reseal");
+}
+
 /// Plain sends and receipts through the new API for an epoch-0 exchange.
 pub fn deliver(pair_from: (&mut Session, &mut St), pair_to: (&mut Session, &mut St), body: &[u8]) {
     let frame = one_frame(&must(

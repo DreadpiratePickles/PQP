@@ -135,7 +135,11 @@ pub fn f0_halt_without_frame_committed_first() {
     );
     let mark = p.si.medium().op_log().len();
     must(
-        p.i.test_halt_now(&mut p.si, HaltCause::Ruled(RuledFailure::R05)),
+        p.i.test_halt_now(
+            &mut p.si,
+            HaltCause::Ruled(RuledFailure::R05),
+            Some(&mut p.rng),
+        ),
         "test_halt_now",
     );
     let ops = &p.si.medium().op_log()[mark..];
