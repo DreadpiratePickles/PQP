@@ -311,7 +311,7 @@ fn junk_for_a_watched_identity_is_not_kept() {
 fn kept_entries_are_bounded() {
     let h = Holder::new(1);
     let mut chain = Chain::default();
-    for v in 1..=3 {
+    for v in 1..=5 {
         chain.append(h.publish(v, bundle(v as u8)));
     }
     let mut c = Client::new(REGISTRY, Config { max_kept: 2, ..CFG }, &[h.key()]).unwrap();
@@ -324,6 +324,14 @@ fn kept_entries_are_bounded() {
         c.kept_len(),
         0,
         "the overflowed identity's entries are dropped"
+    );
+    // Valid entries after the overflow are not kept again: the refusal is for good.
+    c.ingest(chain.entries[3].clone()).unwrap();
+    c.ingest(chain.entries[4].clone()).unwrap();
+    assert_eq!(
+        c.kept_len(),
+        0,
+        "nothing is kept for an overflowed identity"
     );
     c.observe(SourceId(0), chain.checkpoint()).unwrap();
     c.observe(SourceId(1), chain.checkpoint()).unwrap();
