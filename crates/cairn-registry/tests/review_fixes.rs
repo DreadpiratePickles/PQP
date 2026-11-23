@@ -180,8 +180,10 @@ fn an_older_ahead_observation_is_still_checked_when_reached() {
 
 // ---- Finding 3: one source cannot deny service for ever ----
 
+// Adjusted in review round 2: a source's lower report no longer clears its Stale
+// (high-water mark), so recovery from a huge claimed count is through forget_source.
 #[test]
-fn a_source_claiming_a_huge_count_is_replaceable() {
+fn a_source_claiming_a_huge_count_is_recovered_by_forgetting_it() {
     let h = Holder::new(1);
     let mut chain = Chain::default();
     chain.append(h.publish(1, bundle(1)));
@@ -197,7 +199,11 @@ fn a_source_claiming_a_huge_count_is_replaceable() {
     )
     .unwrap();
     assert_eq!(c.lookup(h.frame()), Err(RegistryError::Stale));
-    // The same source's next report replaces its last one.
+    // A lower report from the same source does not lower its high-water mark.
+    c.observe(SourceId(1), chain.checkpoint()).unwrap();
+    assert_eq!(c.lookup(h.frame()), Err(RegistryError::Stale));
+    // Forgetting the source and hearing it again from scratch recovers.
+    c.forget_source(SourceId(1));
     c.observe(SourceId(1), chain.checkpoint()).unwrap();
     assert!(c.lookup(h.frame()).is_ok());
 }
@@ -299,6 +305,8 @@ fn junk_for_a_watched_identity_is_not_kept() {
     );
 }
 
+// Adjusted in review round 2: max_kept is per identity; overflow refuses that identity
+// alone and the log keeps advancing (the bound on memory is unchanged).
 #[test]
 fn kept_entries_are_bounded() {
     let h = Holder::new(1);
@@ -309,11 +317,17 @@ fn kept_entries_are_bounded() {
     let mut c = Client::new(REGISTRY, Config { max_kept: 2, ..CFG }, &[h.key()]).unwrap();
     c.ingest(chain.entries[0].clone()).unwrap();
     c.ingest(chain.entries[1].clone()).unwrap();
+    assert_eq!(c.kept_len(), 2);
+    c.ingest(chain.entries[2].clone()).unwrap();
+    assert_eq!(c.checkpoint().count, 3, "the log advances");
     assert_eq!(
-        c.ingest(chain.entries[2].clone()),
-        Err(RegistryError::CapacityExceeded)
+        c.kept_len(),
+        0,
+        "the overflowed identity's entries are dropped"
     );
-    assert_eq!(c.checkpoint().count, 2, "nothing appended on error");
+    c.observe(SourceId(0), chain.checkpoint()).unwrap();
+    c.observe(SourceId(1), chain.checkpoint()).unwrap();
+    assert_eq!(c.lookup(h.frame()), Err(RegistryError::CapacityExceeded));
 }
 
 // ---- Finding 5: the watch list is bounded ----
@@ -354,4 +368,79 @@ fn distinct_sources_are_bounded_but_reports_are_not() {
     );
     c.forget_source(SourceId(0));
     c.observe(SourceId(2), cp).unwrap();
+}
+
+// ---- Round 2, finding 1: a source cannot clear its own Stale by reporting lower ----
+
+#[test]
+fn a_lower_report_never_clears_a_sources_stale() {
+    // The operator shows Bob count 1, hiding a rotation; the relay reports count 2; a
+    // lagging backend of the same relay then reports count 1.
+    let victim = Holder::new(1);
+    let mut honest = Chain::default();
+    honest.append(victim.publish(1, bundle(1)));
+    let shown = honest.clone();
+    honest.append(victim.publish(2, bundle(2)));
+    let mut bob = Client::new(REGISTRY, CFG, &[victim.key()]).unwrap();
+    bob.ingest(shown.entries[0].clone()).unwrap();
+    bob.observe(SourceId(0), shown.checkpoint()).unwrap();
+    bob.observe(SourceId(1), honest.checkpoint()).unwrap();
+    assert_eq!(bob.lookup(victim.frame()), Err(RegistryError::Stale));
+    bob.observe(SourceId(1), shown.checkpoint()).unwrap();
+    assert_eq!(
+        bob.lookup(victim.frame()),
+        Err(RegistryError::Stale),
+        "the pre-rotation key must not be served"
+    );
+    // Syncing the hidden entry clears it.
+    bob.ingest(honest.entries[1].clone()).unwrap();
+    bob.observe(SourceId(0), honest.checkpoint()).unwrap();
+    bob.observe(SourceId(1), honest.checkpoint()).unwrap();
+    assert_eq!(
+        bob.lookup(victim.frame()),
+        Ok(KeyStatus::Current {
+            version: 2,
+            bundle_hash: bundle(2)
+        })
+    );
+}
+
+// ---- Round 2, finding 2: one watched identity cannot halt the log ----
+
+#[test]
+fn one_identity_overflowing_kept_entries_halts_nothing_else() {
+    let mallory = Holder::new(5);
+    let alice = Holder::new(6);
+    let mut chain = Chain::default();
+    for v in 1..=5 {
+        chain.append(mallory.publish(v, bundle(v as u8)));
+    }
+    chain.append(alice.publish(1, bundle(40)));
+    let cfg = Config { max_kept: 4, ..CFG };
+    let mut c = Client::new(REGISTRY, cfg, &[mallory.key(), alice.key()]).unwrap();
+    for e in &chain.entries {
+        c.ingest(e.clone()).unwrap();
+    }
+    assert_eq!(
+        c.checkpoint(),
+        chain.checkpoint(),
+        "the heads keep advancing"
+    );
+    c.observe(SourceId(0), chain.checkpoint()).unwrap();
+    c.observe(SourceId(1), chain.checkpoint()).unwrap();
+    assert_eq!(
+        c.lookup(alice.frame()),
+        Ok(KeyStatus::Current {
+            version: 1,
+            bundle_hash: bundle(40)
+        })
+    );
+    assert_eq!(
+        c.lookup(mallory.frame()),
+        Err(RegistryError::CapacityExceeded)
+    );
+    assert!(
+        c.kept_len() <= 2 * 4,
+        "memory bounded by max_watched x max_kept"
+    );
 }

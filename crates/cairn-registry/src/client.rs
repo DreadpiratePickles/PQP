@@ -25,13 +25,16 @@ pub struct Config {
     pub min_sources: usize,
     /// Largest log the client replicates (heads, 32 bytes each).
     pub max_entries: usize,
-    /// Most distinct sources tracked at once (one latest report each, plus up to this
-    /// many older reports still ahead of the local log). At least `min_sources`.
+    /// Most distinct sources tracked at once (each: its latest report and its
+    /// high-water report). At least `min_sources`.
     pub max_sources: usize,
     /// Most watched identities.
     pub max_watched: usize,
-    /// Most entries kept for watched identities. Only valid, distinct entries are kept,
-    /// so only holders of a watched identity's signing keys can fill it.
+    /// Most entries kept per watched identity. Only valid, distinct entries are kept,
+    /// so only holders of that identity's signing keys can fill it. An identity that
+    /// would exceed it is refused alone ([`Client::lookup`] returns
+    /// [`RegistryError::CapacityExceeded`] for it, its entries are dropped); the heads
+    /// and every other identity go on. Memory: at most `max_watched * max_kept` entries.
     pub max_kept: usize,
 }
 
@@ -62,18 +65,33 @@ impl ConflictEvidence {
 pub struct Client {
     registry: RegistryId,
     config: Config,
-    watched: Vec<IdentityKey>,
+    watched: Vec<Watched>,
     /// `heads[n]` is the head after `n` entries; `heads[0]` is the genesis head.
     heads: Vec<[u8; 32]>,
-    /// Valid, distinct entries of watched identities, in log order.
-    kept: Vec<LogEntry>,
-    /// The latest report of each source (replaced by its next report).
-    latest: Vec<(SourceId, Checkpoint)>,
-    /// Earlier reports, replaced while still ahead of the local log, kept until the log
-    /// reaches their count and they are checked. Oldest dropped beyond `max_sources`.
-    pending: Vec<(SourceId, Checkpoint)>,
+    sources: Vec<SourceState>,
     conflict: Option<ConflictEvidence>,
     history: Vec<ConflictEvidence>,
+}
+
+/// A watched identity and its kept entries.
+struct Watched {
+    key: IdentityKey,
+    /// Valid, distinct entries, in log order; at most `max_kept`.
+    kept: Vec<LogEntry>,
+    /// Set when one more entry would have exceeded `max_kept`: the identity is refused
+    /// for good and `kept` is emptied.
+    overflowed: bool,
+}
+
+/// What a source has reported.
+#[derive(Clone, Copy)]
+struct SourceState {
+    source: SourceId,
+    /// Its latest report (replaced by its next report).
+    latest: Checkpoint,
+    /// Its highest-count report. A lower report never lowers it; only
+    /// [`Client::forget_source`] clears it. Staleness is judged on it.
+    high: Checkpoint,
 }
 
 impl Client {
@@ -94,24 +112,26 @@ impl Client {
         {
             return Err(RegistryError::InvalidConfig);
         }
-        let mut keys: Vec<IdentityKey> = Vec::new();
+        let mut keys: Vec<Watched> = Vec::new();
         for key in watched {
-            if keys.iter().any(|k| k.identity() == key.identity()) {
+            if keys.iter().any(|w| w.key.identity() == key.identity()) {
                 continue;
             }
             if keys.len() >= config.max_watched {
                 return Err(RegistryError::CapacityExceeded);
             }
-            keys.push(key.clone());
+            keys.push(Watched {
+                key: key.clone(),
+                kept: Vec::new(),
+                overflowed: false,
+            });
         }
         Ok(Client {
             registry,
             config,
             watched: keys,
             heads: alloc::vec![GENESIS_HEAD],
-            kept: Vec::new(),
-            latest: Vec::new(),
-            pending: Vec::new(),
+            sources: Vec::new(),
             conflict: None,
             history: Vec::new(),
         })
@@ -143,7 +163,7 @@ impl Client {
     /// Number of entries kept for watched identities.
     #[must_use]
     pub fn kept_len(&self) -> usize {
-        self.kept.len()
+        self.watched.iter().map(|w| w.kept.len()).sum()
     }
 
     fn head_at(&self, count: u64) -> Option<[u8; 32]> {
@@ -172,36 +192,43 @@ impl Client {
         RegistryError::Conflict
     }
 
-    fn reports(&self) -> impl Iterator<Item = &(SourceId, Checkpoint)> {
-        self.latest.iter().chain(self.pending.iter())
+    /// Every report held: each source's latest and high-water report.
+    fn reports(&self) -> impl Iterator<Item = (SourceId, Checkpoint)> + '_ {
+        self.sources
+            .iter()
+            .flat_map(|s| [(s.source, s.latest), (s.source, s.high)])
     }
 
-    /// Whether `entry` is kept: a watched identity, the exact signature length, valid,
-    /// and not equal to a kept entry.
-    fn keeps(&self, entry: &LogEntry) -> bool {
+    /// The watched identity `entry` is kept for: a watched, not overflowed identity, the
+    /// exact signature length, valid, and not equal to an entry already kept.
+    fn keeper(&self, entry: &LogEntry) -> Option<usize> {
         if entry.signature.len() != SIGNATURE_LEN {
-            return false;
+            return None;
         }
-        let Some(key) = self.watched.iter().find(|k| k.identity() == entry.identity) else {
-            return false;
-        };
-        let duplicate = self.kept.iter().any(|k| {
-            k.identity == entry.identity
-                && k.version == entry.version
-                && k.bundle_hash == entry.bundle_hash
-        });
-        !duplicate && verify_entry(&self.registry, key, entry)
+        let i = self
+            .watched
+            .iter()
+            .position(|w| w.key.identity() == entry.identity)?;
+        let w = self.watched.get(i)?;
+        let duplicate = w
+            .kept
+            .iter()
+            .any(|k| k.version == entry.version && k.bundle_hash == entry.bundle_hash);
+        if w.overflowed || duplicate || !verify_entry(&self.registry, &w.key, entry) {
+            return None;
+        }
+        Some(i)
     }
 
     /// Appends the next log entry and advances the head. Reports at the new count are
-    /// checked against the new head; checked reports that are not a source's latest are
-    /// dropped.
+    /// checked against the new head. A watched identity whose kept entries would exceed
+    /// `max_kept` is refused alone; the head still advances.
     ///
     /// # Errors
     /// [`RegistryError::Conflict`] while a conflict is active, or when the new head
     /// contradicts a report at the new count (the entry is then appended and the
     /// conflict recorded); [`RegistryError::OutOfOrder`] when `entry.index` is not the
-    /// local count; [`RegistryError::CapacityExceeded`] (`max_entries`, or `max_kept`);
+    /// local count; [`RegistryError::CapacityExceeded`] at `max_entries`;
     /// [`RegistryError::MalformedEntry`] for an entry the contract refuses. Nothing is
     /// appended on any other error.
     pub fn ingest(&mut self, entry: LogEntry) -> Result<(), RegistryError> {
@@ -219,21 +246,22 @@ impl Client {
         {
             return Err(RegistryError::MalformedEntry);
         }
-        let keep = self.keeps(&entry);
-        if keep && self.kept.len() >= self.config.max_kept {
-            return Err(RegistryError::CapacityExceeded);
-        }
+        let keeper = self.keeper(&entry);
         let head = next_head(&local.head, &entry);
         self.heads.push(head);
-        if keep {
-            self.kept.push(entry);
+        let max_kept = self.config.max_kept;
+        if let Some(w) = keeper.and_then(|i| self.watched.get_mut(i)) {
+            if w.kept.len() >= max_kept {
+                w.overflowed = true;
+                w.kept = Vec::new();
+            } else {
+                w.kept.push(entry);
+            }
         }
         let count = local.count.saturating_add(1);
         let contradicted = self
             .reports()
-            .find(|(_, cp)| cp.count == count && cp.head != head)
-            .copied();
-        self.pending.retain(|(_, cp)| cp.count > count);
+            .find(|(_, cp)| cp.count == count && cp.head != head);
         if let Some((source, cp)) = contradicted {
             return Err(self.record_conflict(ConflictEvidence {
                 count,
@@ -246,8 +274,9 @@ impl Client {
         Ok(())
     }
 
-    /// Records the checkpoint `source` reports, replacing that source's previous report,
-    /// and checks it against the local log and every report held.
+    /// Records the checkpoint `source` reports, replacing that source's latest report
+    /// (its high-water report only rises), and checks it against the local log and
+    /// every report held.
     ///
     /// # Errors
     /// [`RegistryError::Conflict`] when it contradicts the local head at its count or
@@ -270,8 +299,7 @@ impl Client {
         }
         let other = self
             .reports()
-            .find(|(_, seen)| seen.count == cp.count && seen.head != cp.head)
-            .copied();
+            .find(|(_, seen)| seen.count == cp.count && seen.head != cp.head);
         if let Some((other_source, seen)) = other {
             return Err(self.record_conflict(ConflictEvidence {
                 count: cp.count,
@@ -281,39 +309,41 @@ impl Client {
                 source_b: Some(source),
             }));
         }
-        let local_count = self.checkpoint().count;
-        if let Some(slot) = self.latest.iter_mut().find(|(s, _)| *s == source) {
-            let previous = core::mem::replace(&mut slot.1, cp);
-            if previous != cp && previous.count > local_count {
-                if self.pending.len() >= self.config.max_sources {
-                    self.pending.remove(0);
-                }
-                self.pending.push((source, previous));
+        if let Some(state) = self.sources.iter_mut().find(|s| s.source == source) {
+            state.latest = cp;
+            if cp.count > state.high.count {
+                state.high = cp;
             }
             return Ok(());
         }
-        if self.latest.len() >= self.config.max_sources {
+        if self.sources.len() >= self.config.max_sources {
             return Err(RegistryError::CapacityExceeded);
         }
-        self.latest.push((source, cp));
+        self.sources.push(SourceState {
+            source,
+            latest: cp,
+            high: cp,
+        });
         Ok(())
     }
 
-    /// Stops tracking `source`: its reports are dropped, and an active conflict that it
+    /// Stops tracking `source`: its reports (its high-water mark included) are dropped,
+    /// and an active conflict that it
     /// is part of is cleared. The record stays in [`Client::conflict_history`]. This is a
     /// trust decision (that source is judged faulty) and belongs to policy or a human,
     /// never to an automatic retry.
     pub fn forget_source(&mut self, source: SourceId) {
-        self.latest.retain(|(s, _)| *s != source);
-        self.pending.retain(|(s, _)| *s != source);
+        self.sources.retain(|s| s.source != source);
         if self.conflict.is_some_and(|c| c.involves(source)) {
             self.conflict = None;
         }
     }
 
-    /// The local checkpoint, if it is confirmed: no active conflict, no source's latest
-    /// report ahead of it, and at least `min_sources` distinct sources whose latest
-    /// report is exactly the local checkpoint.
+    /// The local checkpoint, if it is confirmed: no active conflict, no source's
+    /// high-water report ahead of it (a source that once reported more entries keeps
+    /// the client stale until the log catches up or the source is forgotten), and at
+    /// least `min_sources` distinct sources whose latest report is exactly the local
+    /// checkpoint.
     ///
     /// # Errors
     /// [`RegistryError::Conflict`], [`RegistryError::Stale`] or
@@ -322,11 +352,11 @@ impl Client {
         self.refuse_if_conflicted()?;
         let local = self.checkpoint();
         let mut agreeing = 0usize;
-        for (_, cp) in &self.latest {
-            if cp.count > local.count {
+        for state in &self.sources {
+            if state.high.count > local.count {
                 return Err(RegistryError::Stale);
             }
-            if *cp == local {
+            if state.latest == local {
                 agreeing = agreeing.saturating_add(1);
             }
         }
@@ -341,13 +371,21 @@ impl Client {
     ///
     /// # Errors
     /// Any error of [`Client::confirmed`]; [`RegistryError::InvalidIdentityKey`];
-    /// [`RegistryError::NotWatched`]; any error of [`resolve`].
+    /// [`RegistryError::NotWatched`]; [`RegistryError::CapacityExceeded`] for an
+    /// identity that overflowed `max_kept`; any error of [`resolve`].
     pub fn lookup(&self, identity_key: &[u8]) -> Result<KeyStatus, RegistryError> {
         self.confirmed()?;
         let key = IdentityKey::parse(identity_key)?;
-        if !self.watched.iter().any(|k| k.identity() == key.identity()) {
+        let Some(w) = self
+            .watched
+            .iter()
+            .find(|w| w.key.identity() == key.identity())
+        else {
             return Err(RegistryError::NotWatched);
+        };
+        if w.overflowed {
+            return Err(RegistryError::CapacityExceeded);
         }
-        resolve(&self.registry, &key, &self.kept)
+        resolve(&self.registry, &w.key, &w.kept)
     }
 }
