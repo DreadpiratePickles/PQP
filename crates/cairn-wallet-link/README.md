@@ -58,6 +58,20 @@ application layer over `Node::send` and `Output::Deliver`.
   slot; a Confirm with no free slot signs nothing and reports `LinkBusy`,
   and a signature is counted only once its response is queued. The key has
   no accessor and is zeroized on drop.
+- `adapters::ur` (S7b): a frame or ferry body as UR parts for animated QR
+  codes, and back. Bytewords (BCR-2020-012), the multipart fountain code
+  (BCR-2024-001) and UR strings (BCR-2020-005), written here, `no_std`. UR
+  types `cairn-frame` and `cairn-piece` (this crate's own, unregistered; the
+  `bytes` type is for UR tests only). Payload at most 8192 bytes, a part
+  string at most `MAX_PART_CHARS`, decoder memory at most 256 KiB, every
+  malformed part an error. The fountain decoder refuses parts that cannot be
+  one partition of a message, keeps at most `seq_len + 16` mixed parts and
+  resets on a bad checksum. A scanner fed a bad first part calls `reset`.
+- `adapters::envelope` (S7b): USB-serial and BLE-GATT byte-pipe framing,
+  `length u16 BE | payload`, 1 to 8192 bytes, no checksum (the Cairn frame
+  inside is authenticated). Oversize, zero, truncated and trailing bytes are
+  errors; the stream decoder closes on a bad length until `reset`. Framing
+  only, no device I/O.
 - `adapters::node`: `send_due` drives a ferry (or a signer) over a
   `cairn-core` node; `receive` hands one carrier frame to the node and the
   peer's bodies to the ferry, only when the ferry belongs to the session
@@ -84,6 +98,28 @@ The URLs are in the module headers of `src/psbt.rs` and `src/address.rs` and
 in each file under `tests/vectors/`. The vector files were extracted
 mechanically from the BIP texts (each hex string is the text's own).
 
+### S7b sources (UR, bytewords, fountain code)
+
+Fetched 2026-11-23; word list, CRC-32 table and every vector in
+`tests/vectors/ur_bcr.txt` and `src/adapters/ur/tables.rs` are extracted by
+`scripts/extract_ur_vectors.py`, not typed. BCR files from
+`raw.githubusercontent.com/BlockchainCommons/Research/master/papers/`
+(commit `6657889891d1c3395c19eae61e3e5c0336b91ac6` for bcr-2020-005), test files from
+`raw.githubusercontent.com/BlockchainCommons/URKit/master/Tests/URKitTests/`
+(commit `ebba59b2e1538cb368d98147dd58c452e6d1dc47`, BSD-2-Clause Plus Patent,
+used as data), the CRC page from `learn.microsoft.com` ([MS-ABS] 5.1, the page
+BCR-2020-012 cites):
+
+| Source | SHA-256 |
+|---|---|
+| bcr-2020-005-ur.md | `2087e74f503690cd9c25826dbc24deb2932932d8cbbe6038266e8e86856bd40d` |
+| bcr-2020-012-bytewords.md | `4c5dcb4c0d1a2201819867fb50274e53eb10a4e354b94cb245b4eeb825929f68` |
+| bcr-2024-001-multipart-ur.md | `6a5364bf7b0e12041f7c86a12392070c1f2cf6fabe55b4ed02c90c22c13e509c` |
+| URTests.swift | `c4407d5e84a96946c428b9edc32e9b848e8c1daa3402c6ce045ec8257fe001dd` |
+| BytewordsTests.swift | `248f9c99545206cff1a44a7aa82c40d402974187833e7dfcdb5ef5de8b9cda96` |
+| TestUtils.swift | `42e7ac5c6b87317258cb1607abc2bad20c8d93183a064e4927be79fed8aa813e` |
+| ms-abs-crc32.html | `f6aa2031a98b892629be02a96cbc2c124d86cb358ed767a242ccb49a50630a25` |
+
 ## Tests
 
 - `tests/b1_node_link.rs`: the plan's B1 end state. Wallet node and signer
@@ -105,6 +141,16 @@ mechanically from the BIP texts (each hex string is the text's own).
   and never put the key's bytes in any body.
 - `tests/node_capped.rs`: at the send cap the refused body stays with the
   ferry and the message does not fail.
+- `tests/ur.rs`: all BCR-2024-001 vectors (CRC-32, Xoshiro256**, sampler,
+  degree and fragment choosers, shuffle, partition, part CBOR, encoder,
+  decoder), BCR-2020-012 and URKit bytewords vectors, URKit's UR strings
+  (single part and 20 multipart parts), round trips under loss, duplication
+  and reordering, malformed strings, every one-letter mutation of a part, and
+  fuzzing (proptest) for no panic and decoder memory under 256 KiB.
+- `tests/envelope.rs`: layout, strict refusals, reassembly under any chunking,
+  fuzzing.
+- `tests/e2e_carriers.rs`: wallet, UR parts or envelopes, signer, response,
+  wallet verifies each signature (approve and user reject).
 - `tests/node_ids.rs`: an unbound ferry is refused; a sender that reboots and
   builds a new ferry never reuses an id the receiver already delivered.
 - `tests/node_repair.rs`: after an in-person re-pair a stale ferry never acks
@@ -115,14 +161,20 @@ mechanically from the BIP texts (each hex string is the text's own).
   wallet shows the retransmitted request again and signs only on a fresh
   Confirm of that display; the wallet gets one response.
 
-## Not done (S7b and later)
+## Not done (later)
 
-QR/UR, USB and BLE adapters, the desktop demo apps, multi-carrier simulation.
-Inputs other than P2WPKH, other sighash types, Taproot and Bech32m outputs,
-P2PKH and P2SH outputs, PSBT version 2, BIP-32 derivation (the signer holds
-one key), and a regtest address prefix ("bcrt" is not in a BIP; v1 shows "tb").
+Camera capture, real USB and BLE I/O, the multi-carrier power-loss
+simulation, mainnet or testnet use. Inputs other than P2WPKH, other sighash
+types, Taproot and Bech32m outputs, P2PKH and P2SH outputs, PSBT version 2,
+BIP-32 derivation (the signer holds one key), and a regtest address prefix
+("bcrt" is not in a BIP; v1 shows "tb"). The desktop demo is the crate
+`cairn-wallet-demo` (host only).
 
 ## Dependencies
+
+S7b added none to this crate: UR is written here because the `ur` crate needs
+`bitcoin_hashes` (CC0-1.0), which the licence gate refuses; `sha2` (already
+here) seeds the fountain code's PRNG.
 
 - `cairn-core`, `cairn-primitives`, `cairn-store` (workspace): the node the
   adapter drives, and the `Entropy` and `Medium` traits its type names.

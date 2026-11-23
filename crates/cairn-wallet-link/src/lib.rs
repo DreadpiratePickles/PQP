@@ -14,8 +14,9 @@
 //!   digest for P2WPKH.
 //! - [`address`]: BIP-173 addresses for the signer's screen.
 //! - [`signer`]: the signing device's state machine.
-//! - [`adapters::node`]: drives a ferry over a `cairn-core` node. QR, USB and
-//!   BLE adapters (slice S7b) drive the same carrier-agnostic ferry.
+//! - [`adapters::node`]: drives a ferry over a `cairn-core` node.
+//! - [`adapters::ur`]: frames and ferry bodies as UR parts for animated QR.
+//! - [`adapters::envelope`]: length-prefixed framing for USB serial and BLE.
 
 extern crate alloc;
 
@@ -25,7 +26,4 @@ pub mod protocol;
 pub mod psbt;
 pub mod signer;
 
-pub mod adapters {
-    //! Carrier adapters. Each one moves ferry bodies over one carrier.
-    pub mod node;
-}
+pub mod adapters;

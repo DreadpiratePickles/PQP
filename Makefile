@@ -1,4 +1,4 @@
-.PHONY: verify model model-roles push-check conformance conformance-done conformance-list accept-smoke accept demo
+.PHONY: verify model model-roles push-check conformance conformance-done conformance-list accept-smoke accept demo wallet-demo
 
 # Gate for every task. Every cargo line uses --locked, so a stale Cargo.lock
 # fails instead of being rewritten. The bare-metal line builds the whole
@@ -17,7 +17,7 @@ verify:
 	cargo test -p cairn-primitives --features pairing-frodo --locked
 	cargo test -p cairn-core --features pairing --locked
 	cargo test --manifest-path conformance/Cargo.toml --locked --test spec_reader
-	cargo build --workspace --exclude cairn-sim --exclude cairn-accept --target riscv32imac-unknown-none-elf --locked
+	cargo build --workspace --exclude cairn-sim --exclude cairn-accept --exclude cairn-wallet-demo --target riscv32imac-unknown-none-elf --locked
 	cargo build -p cairn-primitives --features pairing-frodo --target riscv32imac-unknown-none-elf --locked
 	cargo build -p cairn-core --features pairing --target riscv32imac-unknown-none-elf --locked
 	cargo deny --locked --all-features check licenses advisories bans sources
@@ -29,6 +29,23 @@ verify:
 	python3.11 scripts/run_py_tests.py
 	python3.11 scripts/check_spec.py docs/spec
 	python3.11 scripts/check_protected.py --require-core protected.sha256
+	$(MAKE) wallet-demo
+
+# Desktop wallet-link demo (crates/cairn-wallet-demo, host only, TEST KEYS ONLY).
+# Runs both programs non-interactively: the signer waits for the wallet's UR file,
+# auto-confirms and writes its response; the wallet verifies the signature. Exit 0
+# only if both succeed. The binaries are built first and run directly, so the two
+# do not contend for cargo's lock.
+WALLET_DEMO_DIR = target/wallet-demo
+wallet-demo:
+	cargo build -p cairn-wallet-demo --bins --locked
+	rm -rf $(WALLET_DEMO_DIR) && mkdir -p $(WALLET_DEMO_DIR)
+	bin="$${CARGO_TARGET_DIR:-target}/debug"; \
+	"$$bin/wallet-demo" --request $(WALLET_DEMO_DIR)/request.ur --response $(WALLET_DEMO_DIR)/response.ur --wait-secs 120 --qr-max 1 & wpid=$$!; \
+	"$$bin/signer-demo" --request $(WALLET_DEMO_DIR)/request.ur --response $(WALLET_DEMO_DIR)/response.ur --auto-confirm --wait-secs 120; s=$$?; \
+	wait $$wpid; w=$$?; \
+	echo "wallet-demo: signer exit $$s, wallet exit $$w"; \
+	test $$s -eq 0 -a $$w -eq 0
 
 # Symbolic model (Task 3). Not part of `verify`, because ProVerif is not on
 # every machine; see model/README.md for how to install it.
