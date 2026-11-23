@@ -426,3 +426,104 @@ fn a_power_loss_in_create_replacing_leaves_the_old_or_the_new_session() {
         }
     }
 }
+
+/// A device that was R in a replacing pairing holds a Paired row and a
+/// Pending row for one peer, at the given indices. S1 review B1: I's
+/// replacement must leave no older row beside the new one, so that a delayed
+/// frame of the older Pending session cannot promote it over the new one.
+fn paired_then_pending_at(paired: u8, pending: u8) -> Store<MemMedium> {
+    let mut store = fresh();
+    let mut rng = entropy(26);
+    store
+        .create_session(
+            paired,
+            fp(2),
+            SessionStatus::Paired,
+            b"paired",
+            b"c",
+            &mut rng,
+        )
+        .unwrap();
+    store
+        .create_pending_beside(pending, fp(2), b"pending", b"c", &mut rng)
+        .unwrap();
+    store
+}
+
+#[test]
+fn create_replacing_removes_every_row_of_the_peer() {
+    // Paired at 0 and Pending at 1, then Paired at 1 and Pending at 0; `old`
+    // names either row.
+    for (paired, pending) in [(0u8, 1u8), (1, 0)] {
+        for old in [paired, pending] {
+            let mut store = paired_then_pending_at(paired, pending);
+            store
+                .create_replacing(
+                    2,
+                    old,
+                    fp(2),
+                    SessionStatus::Paired,
+                    b"new",
+                    b"c",
+                    &mut entropy(27),
+                )
+                .expect("replace");
+            let want = vec![(2, fp(2), SessionStatus::Paired)];
+            assert_eq!(
+                rows(&store),
+                want,
+                "paired {paired} pending {pending} old {old}"
+            );
+            assert_eq!(store.load_session(paired), Err(StoreError::NoSuchSession));
+            assert_eq!(store.load_session(pending), Err(StoreError::NoSuchSession));
+            let store = boot(store.into_medium(), 28);
+            assert_eq!(rows(&store), want);
+            assert_eq!(store.load_session(2).unwrap().0, b"new");
+        }
+    }
+}
+
+/// Power loss at every mutation of a replacement that removes two rows: after
+/// the reboot both old rows are listed, or only the new one.
+#[test]
+fn a_power_loss_in_a_two_row_replacement_leaves_the_old_rows_or_the_new_one() {
+    let run = |store: &mut Store<MemMedium>| {
+        store.create_replacing(
+            2,
+            0,
+            fp(2),
+            SessionStatus::Paired,
+            b"new",
+            b"c",
+            &mut entropy(29),
+        )
+    };
+    let probe = {
+        let mut store = paired_then_pending_at(0, 1);
+        let before = store.medium().mutations();
+        run(&mut store).unwrap();
+        store.medium().mutations() - before
+    };
+    let before = vec![
+        (0, fp(2), SessionStatus::Paired),
+        (1, fp(2), SessionStatus::Pending),
+    ];
+    let after = vec![(2, fp(2), SessionStatus::Paired)];
+    for k in 0..probe {
+        for torn in [false, true] {
+            let mut store = paired_then_pending_at(0, 1);
+            let at = store.medium().mutations() + k;
+            store.medium_mut().fail_at(at, torn);
+            assert!(run(&mut store).is_err());
+            let store = boot(store.into_medium(), 30);
+            let rows = rows(&store);
+            assert!(
+                rows == before || rows == after,
+                "k {k} torn {torn}: {rows:?}"
+            );
+            for (index, _, _) in rows {
+                assert!(store.load_session(u8::try_from(index).unwrap()).is_ok());
+            }
+        }
+    }
+}

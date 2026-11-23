@@ -471,8 +471,10 @@ impl<M: Medium> Store<M> {
 
     /// I's replacing pairing at Done (§6.4): create a session at the free
     /// index `s` and, in the same global commit, remove the row `old`, which
-    /// must list `fingerprint`; then destroy `old`'s wrapping keys as
-    /// [`Store::delete_session`] does. A power loss leaves either the old row
+    /// must list `fingerprint`, and every other row that lists it (a device
+    /// that was R in a replacement still in progress holds two: S1 review
+    /// B1); then destroy the removed rows' wrapping keys as
+    /// [`Store::delete_session`] does. A power loss leaves either the old rows
     /// or the new one, never both and never neither.
     ///
     /// # Errors
@@ -575,10 +577,18 @@ impl<M: Medium> Store<M> {
             return Err(StoreError::Parse);
         }
         let mut table = self.stored.clone();
-        table.entries[index] = Some((fingerprint, status));
-        if let Create::Replacing(old) = mode {
-            table.entries[old] = None;
+        // Replacing: `old` and every other row of this fingerprint go in the
+        // commit that lists the new row.
+        let mut removed = [false; MAX_SESSIONS];
+        if let Create::Replacing(_) = mode {
+            for (at, row) in table.entries.iter_mut().enumerate() {
+                if row.is_some_and(|(held, _)| held == fingerprint) {
+                    *row = None;
+                    removed[at] = true;
+                }
+            }
         }
+        table.entries[index] = Some((fingerprint, status));
         // Refused before anything is drawn or written: a second row for one
         // fingerprint where neither row is Pending does not encode.
         if !record::fingerprints_ok(&table) {
@@ -652,11 +662,13 @@ impl<M: Medium> Store<M> {
                     cold_key,
                     cold_written: 0,
                 });
-                if let Create::Replacing(old) = mode {
+                for old in (0..MAX_SESSIONS).filter(|at| removed[*at]) {
                     self.sessions[old] = None;
                     self.down[old] = None;
                     self.lost[old] = false;
-                    self.table = shown_table(&self.stored, &self.lost);
+                }
+                self.table = shown_table(&self.stored, &self.lost);
+                for old in (0..MAX_SESSIONS).filter(|at| removed[*at]) {
                     if let Err(error) = destroy_record_keys(&mut self.medium, hot_id(old)) {
                         self.poison = Some(error);
                         return Err(error);
@@ -773,7 +785,8 @@ enum Create {
     Fresh,
     /// Exactly one row: [`Store::create_pending_beside`].
     Beside,
-    /// This row, removed in the same global commit: [`Store::create_replacing`].
+    /// This row and every other row of the fingerprint, removed in the same
+    /// global commit: [`Store::create_replacing`].
     Replacing(usize),
 }
 
