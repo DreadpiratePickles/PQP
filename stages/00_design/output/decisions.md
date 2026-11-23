@@ -409,3 +409,15 @@ Rulings of the controller recorded under task C0 of `docs/superpowers/plans/2026
 ## 2026-11-22: Entropy-site check covers the node's crates, not the host-only harness (controller, under the standing delegation)
 
 `scripts/check_entropy_sites.py` (threat T7) requires exactly one non-test `impl Entropy` under `crates/*/src`. The host-only acceptance harness `crates/cairn-accept` must supply a seeded entropy source to its simulated nodes, because the platform supplies the `Entropy` (`crates/cairn-core/src/node.rs`). So the check excludes the crates that are already excluded from the bare-metal build, `cairn-sim` and `cairn-accept`, through one named list in the script that matches the `Makefile`'s `--exclude` list. A test asserts that the two lists agree, and that a second impl in any other crate still fails. Why: T7 is about randomness entering the node, and those two crates never build for it. Reversal: move the harness's entropy source out of `crates/`.
+
+## 2026-11-22: DELETE_SESSION with two rows for one peer (controller, under the standing delegation)
+
+"When a node holds two rows for one peer (a replacement in progress), DELETE_SESSION for that fingerprint deletes the Pending row only and keeps the Paired one; a second DELETE_SESSION deletes the remaining row. Why: the phone's 10-minute prompt deletes a stale Pending session, and erasing the working session with it would cut a contact the user did not ask to cut; keeping an authenticated, working session is not an unsafe state. Reversal: delete both rows."
+
+## 2026-11-22: The hello also goes by carrier (controller)
+
+"I sends the hello RESYNC on the pairing link while §12 framing is in force there and also returns it as a carrier frame (byte-identical, one seal), as §6.4 says 'over the pairing link while it is still connected and otherwise over the carrier'; sending both is one ciphertext, not a second use of the entry. Why: a link closed early must not leave R Pending. Reversal: carrier only after the link closes."
+
+## 2026-11-22: S1 deviations recorded (controller)
+
+"(1) The pairing role (I scans, R displays) is set by the platform through `Node::set_pairing_role` before PAIR_START, because PAIR_START has no role field and the controller link carries exactly nine messages (§6.1); a PAIR_START with no role set starts nothing and sends RESULT failed. (2) R checks flight 3's optical zero field (P-09) and SAS commitment (P-08) before decapsulation and conf_I (P-07), so that P-08 is reachable from the wire; the outcome (Fail) is the same in every order. (3) Pairing failures without a §13 row are mapped to the nearest row, listed in the cairn-core README; CANCEL and restart report `PairingStopped`. (4) A third pairing with a peer while two rows are held fails at the commit (P-15). (5) N4 of the S1 review is left as it is: a failed key destroy after a durable replacement commit reports RESULT failed with the store stopped (fail closed); boot step 3 completes the destroy; tracked as an issue."
