@@ -146,3 +146,16 @@ Every unit stops at its first `on_event` call with `NotImplemented`; the first f
 **`ORACLE_m4a` = `730e306`** (`730e3062d148718c396363d2c428289d324ca8a8`, "oracle(f0, m3, m4a): frozen after review", 2026-11-23, on `oracle/m3-m4a`), after the Stage C review (FREEZE AFTER FIXES) and its fixes in `4d69432`. `oracle.sha256` holds the 6 paths of `oracle_files.txt`. `shasum -a 256 -c stages/02_build/loop/m4a/oracle.sha256` must pass at every later tip. The same commit re-froze F0 (`ORACLE_f0` = `730e306`, `stages/02_build/loop/f0/progress.md`); M4a Stage D starts from it.
 
 **Re-freeze after merging `main`** (PR #28, `72d08c2`, which carries F0's `ORACLE_f0` = `7bd81dc`). **`ORACLE_m4a` = `9f05b87`** ("oracle(f0, m3, m4a): re-frozen after merging main"), superseding `730e306`. No M4a file changed; the hashes are the same. `oracle.sha256` holds the 6 paths of `oracle_files.txt` and checks clean. `ORACLE_f0` moves to the same commit; the reconciliation is in `stages/02_build/loop/f0/progress.md`.
+
+## Stage D (2026-11-23)
+
+Branch `m4a/build`, cut from `origin/oracle/m3-m4a` at `3ce8599` (`ORACLE_m4a` = `9f05b87`). Only `crates/cairn-core/src/ratchet/machine.rs` changed: `on_event` and `turn_holder` are filled, and the `AbsorbQueue` methods are unchanged. The file is 399 lines. Shared state is read only by shared reference. Entropy is drawn only from the `rng` argument, and only in Turn/SEND with the cadence met, `ctx.rng_ok` set, and c < 2^32 - 1. Secrets come only from the kept `step` and `epoch_keys`. The cadence count 32 is cited to line 725 with the spec's SHA-256.
+
+Results: `make conformance MILESTONE=m4a` passes 37 of 37, and `make conformance-list MILESTONE=m4a` reports pass 37, not-implemented 0, fail 0, missing 0. `make conformance MILESTONE=f0` passes 47 of 47, and `cargo test -p cairn-core` is green. Clippy with `-D clippy::unwrap_used -D clippy::expect_used -D clippy::panic -W clippy::indexing_slicing -W clippy::arithmetic_side_effects` reports nothing in `machine.rs`, and `cargo clippy -p cairn-core --all-targets -- -D warnings` is clean. The riscv32imac build passes. `oracle.sha256` of f0, m3 and m4a checks clean.
+
+Three open points were ruled and appended to `stages/00_design/output/decisions.md` ("M4a Stage D open points"):
+- a stored state missing a field its rows read is `Reject(S02)`;
+- Proposing/RX_P(c+1) emits `Switched { c+1 }` first, in table order;
+- at c = 2^32 - 1, Turn/SEND without LIMIT shows no RNG error.
+
+Nothing is blocked.
