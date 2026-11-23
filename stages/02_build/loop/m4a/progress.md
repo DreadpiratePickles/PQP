@@ -60,6 +60,8 @@ python3.11 -I "$SCRATCH/to_m4a.py" "$SCRATCH/m4.json" > stages/02_build/loop/m4a
 
 M4b's oracle writes `conformance/tests/m4.rs` and `m4/`, with its own checklist in `stages/02_build/loop/m4/`. These units are owed there; none of them is in the M3 or M4a checklists.
 
+(2026-11-23: the M4b oracle uses `conformance/tests/m4b.rs`, `m4b/` and `stages/02_build/loop/m4b/` instead, for the same reason as deviation 1 here. Every item of this list is covered there; see its `progress.md`, "Stage A".)
+
 **A. The 12 rulings Part 3 units moved to M4** (plan 4.2 "Moved to M4", Q-14). They need a classical step. Each keeps its id, and its `rules.tsv` spec column names its ruling and "rulings Part 3, moved to M4":
 1. `m3-cap-liveness-across-step`
 2. `m3-reply-fresh-when-last-report-is-another-epoch`

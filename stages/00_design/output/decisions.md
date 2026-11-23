@@ -635,3 +635,59 @@ These points are not settled by the frozen specification, the rulings, or the M3
 6. **A failed commit of a legacy `take_resync` puts the state back.** The RESYNC was never released, so it is never sent again (finding 6), and the store has stopped. M2 kept the raised lease in RAM; a lower RAM lease can only re-seal under a stopped store, whose commit fails before any release.
 7. **`load` and `poll` also decide rule (c) from stored state** (N10, `m3-rule-c-survives-reboot`). The reference model does not. By this argument the two agree in the states the model reaches: rule (c) can still be due at a boot or a poll there only after a capped sender with no room retransmitted F, and the decision is then the same. `m3-cap-liveness-trace-replay` checks that. `load` releases nothing on a `Retransmit` decision (item 6 of the oracle points). The trace replay accepts that.
 8. **`a_capped_send_is_refused_and_the_node_holds_nothing` (`crates/cairn-core/tests/node.rs`) is adjusted** under the owner's grant of 2026-11-22. The reason is G7 item 1 and G8 (oracle point 6): the capped boot now seals the flagged RESYNC(240), which the node holds and releases alone. The node's boot `WaitingForPeer` came from M2's M-10 refusal and is no longer shown; `node.rs` is not an M3 path. The assertions on the refused message are unchanged. Replacement units: `m3-capped-boot-seals-nothing`, `m3-send-cap`, `m3-capped-send-refused-without-state-change`. Reversal: an M6 node that shows `WaitingForPeer` from `SessionView::capped`.
+
+## 2026-11-23: M4b oracle open points (oracle author, owner-delegated under the standing delegation of 2026-11-22; each reversible)
+
+The M4b oracle (`oracle/m4b`, Stage A and B, not yet reviewed) decides the points below, each fail-closed and each pinned in a unit. The full wording, the unit that pins each one and its reversal are in `stages/02_build/loop/m4b/progress.md` ("Rulings"). The Stage C review may confirm or change them.
+
+1. `send_message` with no RNG source is a failed RNG test (R-04): DATA plus `ShowError(RatchetRngFailed)`, and the proposal stays due.
+2. A halted session's `on_frame` returns `Err(Halted)` with no tags and nothing stored, before and after a reboot (D-15).
+3. At c = 0, a frame for an epoch the session does not have is M-03 and changes nothing; `on_event` at epochs 2^32 - 1 and 2^32 - 2 is `Err(Reject(M03))`, never a panic.
+4. Late retention: a chain becomes retained when the first frame of the next epoch arrives, whenever the next secret was computed, and its retention runs its full course.
+5. A receipt releases no message frame and no notice beyond owed RESYNCs.
+6. Frames under the retained epoch count toward the 64 of line 590 (old keys are held for less time).
+7. The stored retention count is 1 in the commit of the frame that made the epoch current.
+8. The proposer's switch commit writes the cold record exactly once; a reopened kept RESYNC writes nothing.
+9. Turn at LIMIT with the RNG test failed returns `Ok` with no frames and `ShowError(RatchetRngFailed)`, nothing committed.
+10. The boot RESYNC at block 2^19 - 1 is sealed (G3 forbids only blocks 2^19 and above); after a second reboot every send is M-10. The order of Capped and Spent at (2^19, 0) is left unpinned.
+11. A halting receipt writes the hot record only. A body refused for length draws no entropy and changes nothing.
+12. R7-31's bound of 4 blocks counts from the block of the first frame that gets through, with alternating traffic after the loss.
+13. G11's "sending block 2 or more" is checked at acceptance. A chain replacement releases nothing by itself (G14).
+14. Property harness: honest traffic accepts only M-03 and M-04 on receipt; a committed `Sealed` event is one whose frame was released; "state before or after" (B6) is compared on re-encoded records, and a failed commit does not use up the cadence.
+15. `m3-cap-liveness-across-step` scales retention to 4 and searches to depth 6 from 21 start states plus 1,500 walks, not depth 8 (budget). Reversal: depth 8 with a larger budget.
+16. **Legacy code.** `ratchet/legacy.rs` is deleted in M4b, but `establish_ratcheted` and the legacy `send`/`recv` entry points stay, rebuilt on the M4a machine (plan 1.9, Q-4). The F0 halt units, `kept_derivations.rs` and `review_m2.rs` therefore keep their assertions.
+17. **One F0 adjustment, at the M4b freeze.** `f0_full_session_chunk_ack_not_implemented` loses its DATA_RK case (M4b processes DATA_RK at an `establish_full` session) and keeps its CHUNK and ACK cases with every assertion. Replacements: `m4-s9.2-rows-through-session` and M4a's rows 03, 08 and 14 to 16. `ORACLE_f0` is re-hashed in the freeze commit. No safety assertion is weakened.
+
+## 2026-11-23: Stage C review of the M4b oracle (controller, owner-delegated, reversible)
+
+The Stage C review of `oracle/m4b` (head `6e8eb29`) returned FREEZE AFTER FIXES. The controller's rulings below are owner-delegated under the standing delegation of 2026-11-22. Each is reversible. The details are in `stages/02_build/loop/m4b/progress.md` ("Stage C fixes") and `stages/02_build/loop/m3/progress.md` ("M3 erratum").
+
+1. **M3 erratum, liveness search.**
+   - **Defect:** M3's `liveness.rs` shared one seen-set across start states and never expanded a state met at the depth limit. "Depth 8 from each start" therefore did not hold.
+   - **Fix:** each state records the fewest moves at which it was expanded, and a state reached in fewer moves is expanded again. The fix is on `oracle/m3-erratum`.
+2. **M3 erratum, five adjudicated corrections** against the frozen specification (`24c5da1c…`):
+   - `m3-rule-f-reply`: line 605 moves b only when j' > b + 1, so the second flagged RESYNC is at c + 2.
+   - `m3-one-way-link-spends-at-most-rule-c-and-f`: the rule (f) RESYNC reports cap - 1.
+   - `m3-window-bounds`, session part: under G1 and G10, with L = 0, rule (c) fires at b = 256. The unit expects one unflagged RESYNC at block 1 reporting (0, 256).
+   - `m3-power-loss-at-every-mutation`: the unfaulted setup does not deliver Y's reply to X.
+   - The reference model: a seal no longer marks rule (g) as acted (line 602, G6 item 1, G1). `emit` marks it whenever (g) is owed. M4b's copy of the model gets the same fix.
+
+   - Part 3, for `m3-power-loss-at-every-mutation`, raised by the M3 implementer. A reboot of Y owes rule (a) (line 602, G8), and its report raises X's A (line 605). The script's premise that X hears nothing before its cap therefore failed under Y's fault points. Fix: Y's link to X is down until step 3; Y's frames are noted (entries counted), then lost. The holder also reboots after a failed emission commit that returns `Ok` with the store stopped (plan 1.5, B1, Q-16). No assertion and no fault point is removed, and all 417 fault points pass against `m3/build` (`b3aea0a`).
+
+   `ORACLE_m3` = `873bc15`. The M3 implementer on `m3/build` merges `oracle/m3-erratum`.
+3. **M4b liveness.**
+   - Depth 7, with the per-state depth fix.
+   - A separately named depth-8 run, `m3_cap_liveness_across_step_depth8`. It is `#[ignore]` and not in the default gate. Stage E runs it once and records its result as evidence. It needs about 12 GB and a raised state budget of 40,000,000.
+4. **Parity at the codec.**
+   - Path-ownership amendment to plan 5.2: M4b's Stage D may edit `codec.rs` `cross_check` to add the turn-parity check (M4a ruling 11).
+   - The parity unit also covers `Session::reload`, the path `Node` uses.
+5. **`EpochLimit` is final.** At Turn with c = 2^32 - 1, `view()` shows neither `limit` nor `capped`. The send is `Err(EpochLimit)` with no state change, before and after a reboot. The caller stops offering messages.
+6. **Stage E acceptance list.** These must pass unmodified after `ratchet/legacy.rs` is deleted:
+   - the F0 halt units that use the legacy ratchet: five on re-count, where the brief said four;
+   - `kept_derivations::session_proposes_on_the_33rd_frame_and_the_peer_reads_it`;
+   - `review_m2::e9_unknown_tag_frame_changes_no_state`;
+   - the three `m10_*` units of `m2_send_and_state.rs`.
+
+   The legacy `send` and `recv` call the same M4a machine and keep no copy of its decisions.
+7. **F0 adjustment applied.** `f0_full_session_chunk_ack_not_implemented` loses its DATA_RK case, as listed at Stage A (M4b oracle open points, item 17). `ORACLE_f0` is re-hashed in the M4b freeze commit.
+8. **Plan erratum (recorded, the plan is not edited).** Plan line 1169 says DATA is "refused (M-10) in Wait, Turn and Proposing". R7-33 governs: in Turn the SEND that finds LIMIT is the proposal, in Proposing each SEND repeats it, and every other frame that needs an entry is refused.
