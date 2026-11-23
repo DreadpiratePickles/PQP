@@ -876,7 +876,9 @@ impl World {
             q.heard = false;
             q.boot_due = false;
             q.g_pending = false;
-            q.g_block = Some(block);
+            // No `g_block` here (M3 erratum of 2026-11-23): G6 item 1 leaves
+            // rule (g) out of what a seal satisfies, and G1's field is "the
+            // block for which rule (g) has already acted"; `emit` sets it.
         }
         if self.capped(x) {
             self.parts[x].send.period_sealed = true;
@@ -1284,9 +1286,13 @@ impl World {
         let has_g = owed.contains(&ResyncRule::PeerBehind);
         let d = self.decide(m, y, set, DecisionPoint::Reply);
         let served = self.apply(m, y, d, out);
-        if has_g && !served {
+        if has_g {
+            // Rule (g) has acted for this block, served or not (line 602:
+            // at most once per block; M3 erratum of 2026-11-23).
             let q = &mut self.parts[y];
-            q.g_pending = true;
+            if !served {
+                q.g_pending = true;
+            }
             q.g_block = Some(q.send.p);
         }
         true
@@ -1852,9 +1858,11 @@ const FLOORS: Coverage = Coverage {
     resync_under_1: 520,
 };
 
-/// About half the distinct states of the exhaustive part (measured at oracle
-/// time: 374,031 at both headrooms, depth 6 from 21 start states).
-const EXHAUSTIVE_FLOOR: usize = 187_000;
+/// About half the distinct states of the exhaustive part (measured after the
+/// Stage C fixes of 2026-11-23, with the per-state depth and the rule (g)
+/// model fix: 2,034,933 at both headrooms, depth 7 from 21 start states, about
+/// 47 s per search and 4.5 GB resident; 374,031 at depth 6 before them).
+const EXHAUSTIVE_FLOOR: usize = 1_017_000;
 
 fn assert_floors(what: &str, c: &Coverage) {
     let checks = [

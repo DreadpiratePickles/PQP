@@ -631,3 +631,35 @@ The M4b oracle (`oracle/m4b`, Stage A and B, not yet reviewed) decides the point
 15. `m3-cap-liveness-across-step` scales retention to 4 and searches to depth 6 from 21 start states plus 1,500 walks, not depth 8 (budget). Reversal: depth 8 with a larger budget.
 16. **Legacy code.** `ratchet/legacy.rs` is deleted in M4b, but `establish_ratcheted` and the legacy `send`/`recv` entry points stay, rebuilt on the M4a machine (plan 1.9, Q-4). The F0 halt units, `kept_derivations.rs` and `review_m2.rs` therefore keep their assertions.
 17. **One F0 adjustment, at the M4b freeze.** `f0_full_session_chunk_ack_not_implemented` loses its DATA_RK case (M4b processes DATA_RK at an `establish_full` session) and keeps its CHUNK and ACK cases with every assertion. Replacements: `m4-s9.2-rows-through-session` and M4a's rows 03, 08 and 14 to 16. `ORACLE_f0` is re-hashed in the freeze commit. No safety assertion is weakened.
+
+## 2026-11-23: Stage C review of the M4b oracle (controller, owner-delegated, reversible)
+
+The Stage C review of `oracle/m4b` (head `6e8eb29`) returned FREEZE AFTER FIXES. The controller's rulings below are owner-delegated under the standing delegation of 2026-11-22. Each is reversible. The details are in `stages/02_build/loop/m4b/progress.md` ("Stage C fixes") and `stages/02_build/loop/m3/progress.md` ("M3 erratum").
+
+1. **M3 erratum, liveness search.**
+   - **Defect:** M3's `liveness.rs` shared one seen-set across start states and never expanded a state met at the depth limit. "Depth 8 from each start" therefore did not hold.
+   - **Fix:** each state records the fewest moves at which it was expanded, and a state reached in fewer moves is expanded again. The fix is on `oracle/m3-erratum`.
+2. **M3 erratum, five adjudicated corrections** against the frozen specification (`24c5da1c…`):
+   - `m3-rule-f-reply`: line 605 moves b only when j' > b + 1, so the second flagged RESYNC is at c + 2.
+   - `m3-one-way-link-spends-at-most-rule-c-and-f`: the rule (f) RESYNC reports cap - 1.
+   - `m3-window-bounds`, session part: under G1 and G10, with L = 0, rule (c) fires at b = 256. The unit expects one unflagged RESYNC at block 1 reporting (0, 256).
+   - `m3-power-loss-at-every-mutation`: the unfaulted setup does not deliver Y's reply to X.
+   - The reference model: a seal no longer marks rule (g) as acted (line 602, G6 item 1, G1). `emit` marks it whenever (g) is owed. M4b's copy of the model gets the same fix.
+
+   `ORACLE_m3` = `104681b`. The M3 implementer on `m3/build` merges `oracle/m3-erratum`.
+3. **M4b liveness.**
+   - Depth 7, with the per-state depth fix.
+   - A separately named depth-8 run, `m3_cap_liveness_across_step_depth8`. It is `#[ignore]` and not in the default gate. Stage E runs it once and records its result as evidence. It needs about 12 GB and a raised state budget of 40,000,000.
+4. **Parity at the codec.**
+   - Path-ownership amendment to plan 5.2: M4b's Stage D may edit `codec.rs` `cross_check` to add the turn-parity check (M4a ruling 11).
+   - The parity unit also covers `Session::reload`, the path `Node` uses.
+5. **`EpochLimit` is final.** At Turn with c = 2^32 - 1, `view()` shows neither `limit` nor `capped`. The send is `Err(EpochLimit)` with no state change, before and after a reboot. The caller stops offering messages.
+6. **Stage E acceptance list.** These must pass unmodified after `ratchet/legacy.rs` is deleted:
+   - the F0 halt units that use the legacy ratchet: five on re-count, where the brief said four;
+   - `kept_derivations::session_proposes_on_the_33rd_frame_and_the_peer_reads_it`;
+   - `review_m2::e9_unknown_tag_frame_changes_no_state`;
+   - the three `m10_*` units of `m2_send_and_state.rs`.
+
+   The legacy `send` and `recv` call the same M4a machine and keep no copy of its decisions.
+7. **F0 adjustment applied.** `f0_full_session_chunk_ack_not_implemented` loses its DATA_RK case, as listed at Stage A (M4b oracle open points, item 17). `ORACLE_f0` is re-hashed in the M4b freeze commit.
+8. **Plan erratum (recorded, the plan is not edited).** Plan line 1169 says DATA is "refused (M-10) in Wait, Turn and Proposing". R7-33 governs: in Turn the SEND that finds LIMIT is the proposal, in Proposing each SEND repeats it, and every other frame that needs an entry is refused.

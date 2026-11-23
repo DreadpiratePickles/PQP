@@ -1064,7 +1064,11 @@ fn row_12() {
 }
 
 /// Row 13 (line 747, R7-33, R7-12): Turn at LIMIT: the next SEND is the
-/// proposal; at c = 2^32 - 1 it is `Err(EpochLimit)` with no state change.
+/// proposal; at c = 2^32 - 1 it is `Err(EpochLimit)` with no state change,
+/// and again after a reboot. At c = 2^32 - 1 `view()` shows neither `limit`
+/// nor `capped` (1.6.4): `EpochLimit` is final and the caller stops offering
+/// messages (controller's ruling on the Stage C review of `oracle/m4b`,
+/// 2026-11-23).
 fn row_13() {
     let what = "row 13 Turn c=0 LIMIT";
     let mut w = warm();
@@ -1137,6 +1141,11 @@ fn row_13() {
         st.hot.skipped = Skipped::new();
     });
     let _ = must(w.r.reboot(), "load at c = 2^32 - 1");
+    let view = w.r.s.view();
+    assert!(
+        !view.limit && !view.capped,
+        "{what}: view() shows neither limit nor capped (1.6.4; EpochLimit is final): {view:?}"
+    );
     let before = (w.r.records(), w.r.mutations(), w.r.encoded(), w.r.s.view());
     assert_eq!(
         dropped(send(&mut w.r, b"x")),
@@ -1146,6 +1155,22 @@ fn row_13() {
     assert!(
         (w.r.records(), w.r.mutations(), w.r.encoded(), w.r.s.view()) == before,
         "{what}: no state change (R7-12)"
+    );
+    let _ = must(w.r.reboot(), "reload at c = 2^32 - 1");
+    let view = w.r.s.view();
+    assert!(
+        !view.limit && !view.capped,
+        "{what}, after a reboot: view() shows neither limit nor capped: {view:?}"
+    );
+    let before = (w.r.records(), w.r.mutations(), w.r.encoded(), w.r.s.view());
+    assert_eq!(
+        dropped(send(&mut w.r, b"x")),
+        Err(CoreError::EpochLimit),
+        "{what}, after a reboot: EpochLimit again"
+    );
+    assert!(
+        (w.r.records(), w.r.mutations(), w.r.encoded(), w.r.s.view()) == before,
+        "{what}, after a reboot: no state change (R7-12)"
     );
 }
 

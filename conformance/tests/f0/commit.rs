@@ -1008,8 +1008,11 @@ pub fn f0_refused_commit_is_store_error() {
 
 /// Unit `f0-full-session-chunk-ack-not-implemented` (controller's ruling 8
 /// of 2026-11-23, `decisions.md`). At a session made by `establish_full`, a
-/// CHUNK and an ACK return `NotImplemented` like a DATA_RK (the implementer's
-/// ruling 8): before any lookup, so nothing is consumed, written or released.
+/// CHUNK and an ACK return `NotImplemented` (the implementer's ruling 8):
+/// before any lookup, so nothing is consumed, written or released. Its
+/// DATA_RK case is removed at the M4b freeze (M4b processes DATA_RK there,
+/// §9.2 row 03); its replacements are `m4-s9.2-rows-through-session` and
+/// M4a's rows 03, 08 and 14 to 16 (`stages/02_build/loop/m4b/progress.md`).
 pub fn f0_full_session_chunk_ack_not_implemented() {
     let mut p = full_pair();
     let held = tag_of("i2r", 0, 0);
@@ -1031,18 +1034,6 @@ pub fn f0_full_session_chunk_ack_not_implemented() {
             cairn_core::seal_frame(
                 cairn_core::Entry::from_bytes(&entry, false),
                 &cairn_core::Plain::Ack { object_id: 7 },
-            )
-            .unwrap(),
-        ),
-        (
-            "DATA_RK",
-            cairn_core::seal_frame(
-                cairn_core::Entry::from_bytes(&entry, false),
-                &cairn_core::Plain::DataRk {
-                    ratchet_pk: [9u8; 32],
-                    absorb: false,
-                    body: b"rk".to_vec(),
-                },
             )
             .unwrap(),
         ),

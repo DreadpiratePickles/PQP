@@ -590,6 +590,12 @@ fn load(store: &mut St) -> Result<(Session, Released), CoreError> {
     Session::load::<_, Seq>(store, 0, MESHTASTIC, false, &mut NoAudit, None)
 }
 
+/// `Session::reload`, the read path `Node` uses (controller's ruling on the
+/// Stage C review of `oracle/m4b`, 2026-11-23).
+fn reload(store: &St) -> Result<Session, CoreError> {
+    Session::reload(store, 0, MESHTASTIC)
+}
+
 /// Unit `m4-wrong-turn-parity-record-is-s02` (M4a ruling 11 and its Stage C
 /// note, `stages/02_build/loop/m4a/progress.md`; line 701; §13 S-02 "a
 /// record opens but its contents fail to parse"; plan 1.3 strict decoding,
@@ -599,9 +605,10 @@ fn load(store: &mut St) -> Result<(Session, Released), CoreError> {
 /// Wait: the other) decodes and loads in that state (control); the same
 /// record built for the other role (Turn or Proposing with role !=
 /// turn_holder(c), Wait with role == turn_holder(c)) is refused by
-/// `codec::decode_state` with `Reject(S02)` and by `Session::load` with
-/// `Reject(S02)`, which creates no session and writes nothing, at each of two
-/// boots. The machine's own check (ruling 11) cannot be reached through the
+/// `codec::decode_state` with `Reject(S02)`, by `Session::reload` (the path
+/// `Node` uses) with `Reject(S02)`, and by `Session::load` with `Reject(S02)`;
+/// neither creates a session or writes anything, at each of two boots. The
+/// control also reloads in its state. The machine's own check (ruling 11) cannot be reached through the
 /// public API: `Session` keeps its state private, `establish_full` always
 /// sets the parity of line 701, and `load` is the only other way in, so no
 /// live session ever holds such a state and no frame or send can be accepted
@@ -638,6 +645,16 @@ pub fn m4_wrong_turn_parity_record_is_s02() {
                 (Some(state), c),
                 "{what}: control loaded"
             );
+            let (store, _) = booted_with(right, &records);
+            let s = must(
+                reload(&store),
+                &format!("{what}, {right:?} (control): reload"),
+            );
+            assert_eq!(
+                (s.view().ratchet, s.view().cs),
+                (Some(state), c),
+                "{what}: control reloaded"
+            );
 
             let records = parity_records(wrong, state, c);
             match decode_state(&records.0, &records.1) {
@@ -649,6 +666,18 @@ pub fn m4_wrong_turn_parity_record_is_s02() {
             for boot in 0..2 {
                 let held = store.load_session(0).unwrap();
                 let m0 = store.medium().mutations();
+                match reload(&store) {
+                    Err(CoreError::Reject(FailureId::S02)) => {}
+                    other => panic!(
+                        "{what}, {wrong:?}, boot {boot}: reload: expected Err(Reject(S02)), got {:?}",
+                        other.map(|s| s.view())
+                    ),
+                }
+                assert_eq!(
+                    store.medium().mutations(),
+                    m0,
+                    "{what}: reload wrote nothing"
+                );
                 match load(&mut store) {
                     Err(CoreError::Reject(FailureId::S02)) => {}
                     other => panic!(

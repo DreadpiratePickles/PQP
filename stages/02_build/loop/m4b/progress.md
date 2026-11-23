@@ -47,7 +47,7 @@ python3.11 -I "$SCRATCH/to_m4b.py" "$SCRATCH/m4b_gen.json" conformance/tests/m4b
 2. 54 units, not 52: the two added units of the tracking list (B and the S-02 note on M4a ruling 11).
 3. Dependencies on M3 and M4a units (for example `m4-s9.2-ratchet-05`, `m3-rule-f-reply`) are named in the `rules.tsv` spec column, not as `deps`: `loop_state.py` requires every dependency to be in the same checklist. M4b Stage D starts after M3 and M4a are done.
 4. `m4-wrong-turn-parity-record-is-s02` asserts S-02 at `decode_state` and at `load` only. The machine's own S-02 (M4a ruling 11) cannot be reached through the public API: `Session` state is private and `establish_full` always sets the right parity. M4a's `m4-turn-by-parity` covers the machine.
-5. `m3-cap-liveness-across-step` searches every sequence to depth 6 from 21 start states, plus 1,500 seeded walks, not M3's depth 8. Depth 7 measured about 30 s per search; depth 6 keeps the unit near 50 s once green. Coverage floors are about half the reference model's measured values. Controller's call (ruling below).
+5. `m3-cap-liveness-across-step` searches every sequence of at most 7 moves from each of 21 start states, plus 1,500 seeded walks, not M3's depth 8 (controller's ruling on the Stage C review; the Stage A draft used depth 6). The depth-8 search is the separate unit `m3_cap_liveness_across_step_depth8`, `#[ignore]`d and not in the checklist, run once at Stage E as evidence (below).
 
 ## Oracle assumptions (for the reviewer)
 
@@ -93,7 +93,7 @@ Epochs:
 Properties and liveness:
 18. The step model of `liveness.rs`: I goes Turn0, Proposing, Switched; R goes Wait0, Accepted. The sending chain is replaced with `resync::chain_replaced` (A = 0, G14) when R accepts and when I switches on its first epoch-1 frame; replacement clears the old chain's due boot RESYNC (G8) and the rule (g) RAM; rule (d) applies only to I's epoch-0 chain; the ahead chain gets a window when computed; a retained chain loses r, k and its window; the report is (current epoch, b); L counts only when F reports the current epoch; G11 is modelled as ack_block 0. Added check: a step that has begun completes.
 19. Retention 64 is scaled to `S_RETAIN = 4`, as R7-02 scales the skipped keys.
-20. Liveness depth 6 plus 1,500 walks (deviation 5).
+20. Liveness depth 7 plus 1,500 walks, and a separate depth-8 evidence run (deviation 5; controller's ruling, superseding this oracle's depth 6).
 21. Honest traffic accepts only M-03 and M-04 on receipt; any other error, or a halt, fails.
 22. A committed `Sealed` audit event is one whose frame the call released; every released message frame must have one.
 23. After a power loss the holder offers a failed send again, delivers a failed receipt again, and places a key that did not land again; M-03 is accepted only on a redelivery or a RESYNC.
@@ -102,15 +102,15 @@ Properties and liveness:
 Legacy code:
 25. `ratchet/legacy.rs` is deleted in M4b (plan 4.3). `establish_ratcheted` and the legacy `send`/`recv` entry points stay, rebuilt on the M4a machine (plan 1.9, Q-4), so the F0 units that use them keep their assertions. Reversal: delete them too, and adjust the units listed below.
 
-Noted gap for the reviewer (not ruled): `view().limit` is false in Turn at LIMIT with c = 2^32 - 1 by the 1.6.4 definition, while the send is refused with `EpochLimit`. No unit asserts `view().limit` there.
+`view().limit` at c = 2^32 - 1 (the Stage A gap) is ruled by the controller at Stage C: see "Stage C fixes", item 3.
 
 ## Existing tests retired or adjusted
 
-One adjustment, applied at the M4b freeze (it is listed now and not made, because the frozen F0 oracle is not edited before Stage C):
+One adjustment, applied in the M4b freeze commit after the Stage C review (Stage C fixes, item 4):
 
 - `conformance/tests/f0/commit.rs::f0_full_session_chunk_ack_not_implemented`. Its DATA_RK case expects `NotImplemented` from `on_frame` at an `establish_full` session (F0 ruling 8); M4b processes DATA_RK there (Wait/RX_P, row 03). Adjustment: remove the DATA_RK frame and keep the CHUNK and ACK cases with every assertion (they stay valid until M5). Replacements: `m4-s9.2-rows-through-session` (rows 03 and 04 through the session) and M4a's `m4-s9.2-ratchet-03`, `-08`, `-14` to `-16`. `ORACLE_f0` is re-hashed in the same commit. No safety assertion is weakened.
 
-No unit is retired. Under ruling 25 nothing else changes: `Node` uses `establish_as` and no ratchet; the F0 halt units, `crates/cairn-core/tests/kept_derivations.rs` and `review_m2.rs` use `establish_ratcheted` and the legacy entry points, which stay. Only if the owner reverses ruling 25 would these need adjusting: `conformance/tests/f0/halt.rs` (`halted_r()` and `ratcheted_pair()`, 4 units), `kept_derivations.rs::session_proposes_on_the_33rd_frame_and_the_peer_reads_it`, and `review_m2.rs::e9_unknown_tag_frame_changes_no_state`.
+No unit is retired. Under ruling 25 nothing else changes: `Node` uses `establish_as` and no ratchet; the F0 halt units, `crates/cairn-core/tests/kept_derivations.rs` and `review_m2.rs` use `establish_ratcheted` and the legacy entry points, which stay. Only if the owner reverses ruling 25 would these need adjusting: `conformance/tests/f0/halt.rs` (the five units that use `halted_r()` or `ratcheted_pair()`), `kept_derivations.rs::session_proposes_on_the_33rd_frame_and_the_peer_reads_it`, and `review_m2.rs::e9_unknown_tag_frame_changes_no_state`.
 
 ## Notes for the implementer
 
@@ -188,3 +188,53 @@ The first failure line of each unit is below. A message ending in `...` is cut.
 | `m4-reboot-after-step-keeps-session` | not-implemented | `f0/support.rs:178` I sends before the proposal: NotImplemented |
 | `m4-power-loss-at-every-mutation` | not-implemented | `m4b/property.rs:1554` reference: I sends 1: NotImplemented |
 | `m3-cap-liveness-across-step` | fail | `m4b/liveness.rs:2044` assertion `left == right` failed: G14: resync::chain_replaced() is A = 0, no a, no F, m = 0 |
+
+## Stage C fixes (review of `6e8eb29`: FREEZE AFTER FIXES, 2026-11-23)
+
+The controller's rulings, owner-delegated and reversible, are recorded in `stages/00_design/output/decisions.md` ("Stage C review of the M4b oracle").
+
+**M3 erratum first.** The review found that M3's liveness search did not cover "depth 8 from each start": one seen-set was shared across start states, and states met at the depth limit were never expanded. The same review adjudicated five more M3 corrections. All six are on `oracle/m3-erratum` (`ORACLE_m3` = `104681b`, `stages/02_build/loop/m3/progress.md`), merged here.
+
+1. **Liveness.**
+   - `liveness.rs` gets the same per-state depth fix: `seen` maps a state to the fewest moves at which it was expanded, and a state reached in fewer moves is expanded again. It also gets the M3 rule (g) model fix: a seal no longer sets `g_block`, and `emit` sets it whenever rule (g) is owed.
+   - Depth is 7. The reference model reaches 2,034,933 distinct states at both headrooms, in about 47 s per search and 4.5 GB resident. The floor is 1,017,000, about half. The controller's estimate of about 690,000 was made before the rule (g) fix.
+   - All four controls still fail: BootInHeadroom in 22 and 25 moves, FrozenReply in 12, KeptDroppedByAnyFrame in 7, KeepAckedAtSwitch in 2.
+   - The unit's red run is 131.5 s: the reference model and the controls, at two headrooms. Once green, the implementation's two searches add about 100 s.
+   - The depth-8 run is `m3_cap_liveness_across_step_depth8`: `#[ignore]`, not a checklist unit, not in the default gate, state budget 40,000,000. It runs the reference model and then the implementation at both headrooms, with the same floors, since a depth-8 search covers every state of the depth-7 one. Stage E runs it once, with `cargo test --manifest-path conformance/Cargo.toml --locked --test m4b -- --ignored --exact m3_cap_liveness_across_step_depth8 --nocapture`, and records its output as evidence. It needs about 12 GB. Measured on the baseline: DEPTH8_RESULT
+2. **Parity.**
+   - `m4-wrong-turn-parity-record-is-s02` now also covers `Session::reload`, the path `Node` uses. The control record reloads in its state. The wrong-parity record gives `Err(Reject(S02))` from `reload`, writes nothing, and does so at both boots, as `decode_state` and `load` already did.
+   - **Path-ownership amendment to plan 5.2** (controller's ruling): M4b's Stage D may edit `crates/cairn-core/src/codec.rs`, but only `cross_check`, to add the turn-parity check (M4a ruling 11, Stage C note). The rest of the codec stays read-only for M4b, as the 5.2 row says.
+3. **`view().limit` at c = 2^32 - 1.**
+   - Row 13 of `m4-s9.2-rows-through-session` now asserts `!limit && !capped` at Turn with c = 2^32 - 1.
+   - It then asserts `Err(EpochLimit)` with no state change, reboots, asserts `!limit && !capped` again, and asserts `Err(EpochLimit)` again with no state change.
+   - Ruling: `EpochLimit` is final, and the caller stops offering messages. `view()` shows neither LIMIT nor the cap there.
+4. **F0 adjustment applied.**
+   - `conformance/tests/f0/commit.rs::f0_full_session_chunk_ack_not_implemented` loses its DATA_RK frame. The CHUNK and ACK cases keep every assertion. Its replacements are `m4-s9.2-rows-through-session` and M4a's rows 03, 08 and 14 to 16.
+   - `ORACLE_f0` is re-hashed in the M4b freeze commit (`stages/02_build/loop/f0/progress.md`). The unit still passes on the baseline.
+5. **Plan erratum (recorded, not edited).** Plan line 1169 says `m4-limit-refuses-data-chunk-ack` refuses DATA "(M-10) in Wait, Turn and Proposing". R7-33 governs:
+   - in Turn, the SEND that finds LIMIT holding is the proposal (line 747);
+   - in Proposing, each SEND repeats the proposal while entries remain;
+   - every other frame that needs a message entry is refused.
+
+   The unit follows R7-33. The plan text is not changed.
+
+## Stage E acceptance list (controller's ruling, 2026-11-23)
+
+These existing tests must pass unmodified after `ratchet/legacy.rs` is deleted. Under ruling 25, the legacy `send` and `recv` call the same M4a machine as the session and keep no copy of its decisions.
+
+- `conformance/tests/f0/halt.rs`, the units that use `halted_r()` or `ratcheted_pair()`:
+  - `f0_halt_by_frame_stored_in_consuming_commit`
+  - `f0_halt_survives_reboot`
+  - `f0_halting_commit_failure_is_ram_halt`
+  - `f0_halted_session_contributes_no_tags`
+  - `f0_halted_session_sends_and_accepts_nothing`
+
+  The brief said "the 4 units"; a re-count of the file finds five, and all five are listed (fail closed). The rest of the file is unchanged too, since it is part of `ORACLE_f0`.
+- `crates/cairn-core/tests/kept_derivations.rs::session_proposes_on_the_33rd_frame_and_the_peer_reads_it`.
+- `crates/cairn-core/tests/review_m2.rs::e9_unknown_tag_frame_changes_no_state`.
+- `crates/cairn-core/tests/m2_send_and_state.rs`:
+  - `m10_a_spent_chain_refuses_to_send_and_changes_nothing`
+  - `m10_halted_lost_and_pending_refuse_to_send`
+  - `m10_the_chain_stops_at_block_2_pow_19_without_changing`
+
+Stage E checks this with `git diff ORACLE_m4b..<tip> -- <these files>`, which must be empty, and a passing run of each test by name.
