@@ -470,3 +470,7 @@ For `docs/superpowers/plans/2026-11-23-wallet-link-and-registry.md`:
 - Order: the speedrun core S1 to S4, then S5, then Phase C (slice S6: the registry contract and a gossip client, local only). New toolchains and crates pass the licence gate and are recorded as dependency decisions. The contract lives outside the Rust workspace.
 - Phase B (slice S7, wallet-link code) waits for gate G3, the human crypto review, exactly as the owner's plan says.
 - Gates owned by the owner: G3 (a human cryptographer reviews spec v0.3 or v0.4 and the four open questions; the owner finds and pays the reviewer), G5 (an audit of the registry contract by a Solidity security firm, funded and scoped by the owner), G6 (the field demo, satellite plus mesh plus wallet link with no internet, organised by the owner), G7 (public release, the owner's decision).
+
+## 2026-11-23: Wallet-link code may start before G3 (owner, in chat)
+
+The owner instructed on 2026-11-23 to build the main part and both cryptocurrency parts (the S6 key registry and the S7 wallet link) now, per the implementation plan. This reverses, for writing code only, the plan's line "No wallet code is written before this gate opens". What still holds: G3 (human crypto review) and G5 (contract audit) gate any real-funds use, any release and any safety claim; demos use regtest or test keys only; nothing in the wallet link may call a core API whose review is FAIL; every public page says the wallet link is unreviewed and not for real funds. Reversible by the owner.
