@@ -54,6 +54,41 @@ python3.11 -I "$SCRATCH/to_m4a.py" "$SCRATCH/m4.json" > stages/02_build/loop/m4a
 10. **A Halted `RatchetCold.state` returns `Err(CoreError::Halted)` for every event, before any other check.** Why: row 21, and nothing is drawn or computed for a halted session. Reversal: none advised.
 11. **A stored state on the wrong turn parity is impossible and returns `Err(Reject(S02))`.** That is Turn or Proposing with `role != turn_holder(cs)`, or Wait with `role == turn_holder(cs)`. It is checked after the Halted check and before any row. Why: line 701 fixes the turn, so such a state can only come from a damaged or forged record. Fail closed (S-02, R9). Reversal: trust the stored state.
 
+**Stage C note on ruling 11 (2026-11-23, confirmed by the review).** The codec must also refuse a record on the wrong turn parity, at decode, with `Reject(S02)` (S-02: "a record opens but its contents fail to parse"). Today's `cross_check` in `crates/cairn-core/src/codec.rs` checks the sending epoch, the proposed chain and the receive-chain epochs, but not the turn parity. This is for M4b, which owns the codec's ratchet checks: one more cross-record check, and a session-level unit that shows such a record is refused at `decode_state` and at `load` (the session is lost, S-02, nothing delivered). The M4a machine check stays as a second line of defence for a `RatchetCold` built in RAM.
+
+## M4b tracking list (Stage C review of 2026-11-23)
+
+M4b's oracle writes `conformance/tests/m4.rs` and `m4/`, with its own checklist in `stages/02_build/loop/m4/`. These units are owed there; none of them is in the M3 or M4a checklists.
+
+**A. The 12 rulings Part 3 units moved to M4** (plan 4.2 "Moved to M4", Q-14). They need a classical step. Each keeps its id, and its `rules.tsv` spec column names its ruling and "rulings Part 3, moved to M4":
+1. `m3-cap-liveness-across-step`
+2. `m3-reply-fresh-when-last-report-is-another-epoch`
+3. `m3-resync-sealed-under-named-epoch`
+4. `m3-window-per-live-chain`
+5. `m3-retained-chain-has-no-resync-window`
+6. `m3-no-boot-resync-after-chain-replaced`
+7. `m3-a-resets-with-sending-epoch`
+8. `m3-epoch-change-before-ack-fields`
+9. `m3-rule-c-watches-acknowledged-chain`
+10. `m3-rule-c-with-ahead-chain-held`
+11. `m3-rule-g-fires-on-older-ack-epoch`
+12. `m3-new-epoch-loss-is-bounded`
+
+Also from Part 3 (Q-14): `m4-rsk-erased-with-chain`.
+
+**B. Case (vii) of `m3-release-is-reported-to-caller`.** "A frame that halts: no `CapReleased`". It is not reachable with `establish` sessions in M3 (`stages/02_build/loop/m3/progress.md`, "Parked for the owner"). M4b writes it as a frame that halts through R-0x, on a capped session that the frame would otherwise release, with the same assertion: no `CapReleased`, nothing delivered, and the halt committed first. If M4b cannot reach it, the unit goes to M5 (B-0x).
+
+**C. The rulings Part 4 units for M4b** (session level; not in M4a's checklist):
+- Receive chains: `m4-at-most-three-receive-chains`, `m4-receive-chains-within-cs-minus-1-to-plus-1`.
+- Cadence: `m4-cadence-a`, `m4-cadence-a-ignores-resync`, `m4-cadence-count-in-hot-record-zero-at-epoch-change`.
+- Halt: `m4-halt-survives-reboot`, `m4-halting-frame-not-delivered-after-reboot`.
+- LIMIT at session level: `m4-limit-holds-from-stored-position`, `m4-limit-refuses-data-chunk-ack`.
+- Retention: `m4-retained-entries-count-toward-skipped-cap`, `m4-retention-across-epochs`, `m4-retention-count-starts-with-first-frame-and-is-stored`, `m4-retention-ends-at-64-or-next-step`.
+
+The other Part 4 ids are not M4b's. The machine units are in M4a (`m4-epoch-limit-*`, `m4-limit-forces-proposal`, `m4-limit-proposer-still-repeats`, `m4-limit-turn-rng-failed-sends-nothing`, `m4-limit-wait-refuses`, `m4-no-overflow-on-epoch-u32-max`, `m4-r04-emits-show-error`). `m5-due-rng-failed-shows-error` and `m5-slot-rng-failed-shows-error` are in M5. The `m7-*` halt units are tested at session level by F0's halt units, and their ids stay with Task 15 (Q-14).
+
+**D. Also owed in M4b** (plan 4.3, not Part 4): the four §13 R- table units `m4-s13-r-01` to `-04` (Deviations, item 3); the session-level S-02 unit for a wrong-turn-parity record (above); and the rest of 4.3's session units, which the M4b oracle takes from 4.3 directly.
+
 ## Existing tests retired or adjusted
 
 None. M4a fills only `ratchet/machine.rs` (`on_event`, `turn_holder`). No existing test calls `ratchet::on_event` or `turn_holder`, or relies on their placeholders: a search of `crates/cairn-core/tests/*.rs` and `conformance/tests/**` finds only `pairing_e2e.rs`'s unrelated `PairMachine::on_event`, and `f0/scan.rs`, which names `ratchet.rs`'s `on_event` only to check that it takes state by shared reference. That property is unchanged. `kept_derivations.rs` uses only the legacy `Ratchet` through `Session`, which M4b deletes.

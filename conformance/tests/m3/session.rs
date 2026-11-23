@@ -14,8 +14,14 @@
 
 use cairn_conformance::spec;
 use cairn_core::codec::{decode_state, encode_state};
-use cairn_core::resync::{on_resync, RecvResync, ResyncReceipt, WindowHit, WindowTags};
+use cairn_core::resync::{
+    chain_replaced, decide, fresh_block, gate, is_capped, message_sealed, on_message_frame,
+    on_peer_ack, on_resync, on_resync_entry_dropped, sealed, DecisionPoint, MessageGate,
+    RecvResync, Report, ResyncDecision, ResyncParams, ResyncReceipt, ResyncRule, SendResyncRam,
+    SendView, WindowHit, WindowTags,
+};
 use cairn_core::session::SessionState;
+use cairn_core::ReplyLimiter;
 use cairn_core::{
     AuditEvent, CoreError, FailureId, FrameType, Notice, Released, ResyncFields, Session,
     ShowError, MESHTASTIC,
@@ -342,10 +348,20 @@ pub fn m3_rule_d_hello() {
     let polled = must(q.i.poll(), "a fresh I's poll");
     let (j, f, _) = only_resync("i2r", &polled, "the hello by poll");
     assert_eq!((j, f.block, f.capped), (1, 1, false), "RESYNC(1)");
+    // Stage C review fix 4: not capped and nothing owed, 100 polls after the
+    // hello release nothing and write nothing.
+    let quiet = snap(&q.i);
+    for n in 0..100 {
+        let r = must(q.i.poll(), &format!("poll {n} after the hello"));
+        assert!(r.frames.is_empty(), "poll {n}: nothing owed: {r:?}");
+    }
+    assert_unchanged(&q.i, &quiet, "100 polls after the hello");
     let first = must(q.i.send(b"after the hello"), "I's first send");
     only_message("i2r", &first, 1, 0, "no second hello");
+    let r_quiet = snap(&q.r);
     let r_poll = must(q.r.poll(), "a fresh R's poll");
     assert!(r_poll.frames.is_empty(), "R: nothing: {r_poll:?}");
+    assert_unchanged(&q.r, &r_quiet, "a fresh R's poll");
 }
 
 /// Unit `m3-rule-e-capped` (line 602 rule (e), line 603; G7 item 1; G4; I5).
@@ -922,7 +938,8 @@ fn every_mutation(
 
 /// Unit `m3-resync-released-only-after-commit` (§7.3 step 4; G3; plan 1.5;
 /// B6; c2). With `fail_at` on each mutation of a RESYNC seal (boot, rule (b)
-/// with a message, emission commit of a reply), no frame is released,
+/// with a message, emission commit of a reply, and the `poll` paths: rule (e),
+/// the hello, the deferred boot RESYNC after a release), no frame is released,
 /// `encode_state()` is unchanged by the call, and after a reboot the loaded
 /// state is one of the two states of B6.
 pub fn m3_resync_released_only_after_commit() {
@@ -958,6 +975,72 @@ pub fn m3_resync_released_only_after_commit() {
         &|p| p.i.recv(&resync("r2i", fields(cap(), 0, true))),
         true,
     );
+    // The `poll` paths (Stage C review fix 3).
+    every_mutation(
+        "rule (e) at poll",
+        &|| crate::cap::filled_r(0),
+        |p| &mut p.r,
+        &|p| p.r.poll(),
+        true,
+    );
+    every_mutation(
+        "the hello at poll",
+        &pair,
+        |p| &mut p.i,
+        &|p| p.i.poll(),
+        true,
+    );
+    // The deferred boot RESYNC (G8): X = R capped with a capped announcement,
+    // rebooted (the boot RESYNC stays due); Y opens F and replies; X opens the
+    // reply and is released. The boot RESYNC at `send_lease` is sealed by that
+    // call or by the next `poll`; each is run with `fail_at` on every mutation.
+    let deferred = || {
+        let (mut p, _) = crate::cap::capped_r(0);
+        must(p.r.reboot(), "X reboots while capped");
+        assert!(p.r.s.view().capped, "capped after the reboot");
+        p
+    };
+    let release = |p: &mut Pair| {
+        let f = crate::cap::stored_f(&p.r).expect("X's F");
+        let reply = must(p.i.recv(&f), "Y opens F");
+        let reply = reply.frames.first().cloned().expect("Y's rule (f) reply");
+        p.r.recv(&reply)
+    };
+    let lease = deferred().r.stored().hot.send.send_lease();
+    let mut probe = deferred();
+    let at_release = must(release(&mut probe), "X opens Y's reply");
+    let sealed_at_release = crate::cap::resyncs("r2i", &at_release)
+        .iter()
+        .any(|(j, _, _)| *j == lease);
+    every_mutation(
+        "the release that ends the capped period",
+        &deferred,
+        |p| &mut p.r,
+        &release,
+        true,
+    );
+    if !sealed_at_release {
+        let released = || {
+            let mut p = deferred();
+            must(release(&mut p), "X opens Y's reply");
+            p
+        };
+        every_mutation(
+            "the deferred boot RESYNC at poll",
+            &released,
+            |p| &mut p.r,
+            &|p| p.r.poll(),
+            true,
+        );
+        let mut p = released();
+        let polled = must(p.r.poll(), "the deferred boot RESYNC");
+        assert!(
+            crate::cap::resyncs("r2i", &polled)
+                .iter()
+                .any(|(j, _, _)| *j == lease),
+            "G8: the boot RESYNC at send_lease = {lease} is sealed by the poll after the release: {polled:?}"
+        );
+    }
 }
 
 /// Unit `m3-failed-emission-commit-still-delivers-body` (plan 1.5 B1; R7-23
@@ -1128,6 +1211,11 @@ pub fn m3_junk_resync_frame_derives_nothing() {
         "build cost {}",
         w.expands()
     );
+    assert_eq!(
+        w.len(),
+        window() as usize,
+        "G12: blocks 1 ..= 256 at b = r = 0, no kept entry"
+    );
     let before = snap(&p.i);
     let expands = p.i.s.expands();
     p.i.audit.take();
@@ -1182,4 +1270,288 @@ pub fn m3_kept_block_stored_as_number() {
     let before = snap(&p.i);
     must(p.i.recv(&frame), "the kept entry reopens after the reboot");
     assert_unchanged(&p.i, &before, "reopen after the reboot");
+}
+
+/// Run `f`, turning a panic into a test failure that names `what` (R9: no
+/// panic on any input).
+fn no_panic<T>(what: &str, f: impl FnOnce() -> T) -> T {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(v) => v,
+        Err(_) => panic!("{what}: panicked (R9: no panic on any input)"),
+    }
+}
+
+/// Unit `m3-extreme-values-never-panic` (R9; line 560 "j < 2^19"; G2, G3;
+/// line 605; the controller's ruling of 2026-11-23 on the Stage C review: an
+/// out-of-range `ack_block` is M-07 and fails closed). Every `resync::*`
+/// function is called with extreme inputs (`ack_block` = u32::MAX, A near
+/// u32::MAX, b = 2^19, block and lease at and past the counter limit) and
+/// must not panic. The arithmetic is exact, never wrapping: `is_capped` is
+/// `n >= A + cap` over the integers, so `n >= A.wrapping_add(cap)` fails here.
+/// An out-of-range report never raises A (`on_peer_ack`); a RESYNC whose
+/// `ack_block` is 2^19 or more is M-07 at `on_resync`; and at session level an
+/// authenticated RESYNC with such an `ack_block` is M-07: the entry is
+/// consumed (r raised to its block, R7-08 (ii)), nothing else changes, A
+/// stays, and the session still sends.
+pub fn m3_extreme_values_never_panic() {
+    let p = p();
+    let mb = max_block();
+    let c = cap();
+    let epb = entries_per_block();
+    let raw = |block: u32, index: u32, entered: bool, lease: u32| SendView {
+        epoch: 0,
+        block,
+        index,
+        entered,
+        lease,
+    };
+    let views = [
+        at_start(0),
+        at_start(200),
+        at_start(1000),
+        at_start(mb - 1),
+        raw(mb - 1, 5, true, mb),
+        raw(mb - 1, epb, true, mb),
+        raw(mb, 0, false, mb),
+        raw(mb, epb, true, u32::MAX),
+        raw(u32::MAX, u32::MAX, true, u32::MAX),
+        raw(7, epb + 9, true, 8),
+        SendView {
+            epoch: u32::MAX,
+            ..at_start(3)
+        },
+    ];
+    let acks = [
+        0u32,
+        1,
+        mb - 1,
+        mb,
+        u32::MAX - c,
+        u32::MAX - 100,
+        u32::MAX - 1,
+        u32::MAX,
+    ];
+    let lasts = [
+        None,
+        Some(last(mb - 1, 0, mb - 1, true)),
+        Some(last(u32::MAX, u32::MAX, u32::MAX, false)),
+    ];
+    let reports = [
+        report(0),
+        report(mb - 1),
+        report(mb),
+        report(u32::MAX),
+        Report {
+            ack_epoch: u32::MAX,
+            ack_block: u32::MAX,
+        },
+    ];
+    let points = [
+        DecisionPoint::Load,
+        DecisionPoint::BlockStart,
+        DecisionPoint::Reply,
+        DecisionPoint::Poll,
+    ];
+    let all_rules = rules(&[
+        ResyncRule::Boot,
+        ResyncRule::QuietBlock,
+        ResyncRule::ReportStale,
+        ResyncRule::Hello,
+        ResyncRule::Capped,
+        ResyncRule::Reply,
+        ResyncRule::PeerBehind,
+    ]);
+    let ram_max = SendResyncRam {
+        boot_due: true,
+        heard: false,
+        rule_g_block: Some(u32::MAX),
+        rule_g_owed: u32::MAX,
+        reply_owed: u32::MAX,
+    };
+    for v in &views {
+        for &acked in &acks {
+            for l in &lasts {
+                for announced in [0u32, mb - 1, u32::MAX] {
+                    let st = st(announced, *l, true, acked);
+                    let what = format!("{v:?}, {st:?}");
+                    let capped = no_panic(&format!("is_capped {what}"), || is_capped(&p, v, &st));
+                    let g = no_panic(&format!("gate {what}"), || gate(&p, v, &st));
+                    let fb = no_panic(&format!("fresh_block {what}"), || fresh_block(&p, v, &st));
+                    if let Some(j) = fb {
+                        assert!((1..mb).contains(&j), "fresh_block {what}: {j} (G3)");
+                    }
+                    for rep in &reports {
+                        for at in points {
+                            for owed in [NONE, all_rules] {
+                                for ram in [SendResyncRam::default(), ram_max] {
+                                    let d = no_panic(&format!("decide {what} {at:?}"), || {
+                                        decide(&p, v, &st, &ram, *rep, owed, at)
+                                    });
+                                    if let ResyncDecision::Fresh { block, .. } = d {
+                                        assert!(
+                                            (1..mb).contains(&block),
+                                            "decide {what} {at:?}: Fresh({block}) (G3)"
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        let after =
+                            no_panic(&format!("on_peer_ack {what}"), || on_peer_ack(&st, *rep, 0));
+                        if rep.ack_block >= mb {
+                            assert_eq!(
+                                after, st,
+                                "on_peer_ack {what} {rep:?}: an out-of-range report never raises A"
+                            );
+                        }
+                    }
+                    no_panic(&format!("sealed {what}"), || {
+                        sealed(&st, u32::MAX, last(u32::MAX, u32::MAX, u32::MAX, true))
+                    });
+                    no_panic(&format!("message_sealed {what}"), || message_sealed(&st));
+                    // Exact arithmetic at the positions a real chain can hold
+                    // (block < 2^19, next entry a block start): capped iff
+                    // n >= A + cap over the integers (G2).
+                    if v.block < mb && v.index == 0 && v.epoch == 0 {
+                        let n = u64::from(v.block);
+                        let want = n >= u64::from(acked) + u64::from(c);
+                        assert_eq!(
+                            capped, want,
+                            "is_capped {what}: n >= A + cap, never wrapping"
+                        );
+                        if !want {
+                            assert_ne!(g, MessageGate::Capped, "gate {what}: not capped (G2)");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // The counter limit: the last entry of block 2^19 - 1 used is Spent (M-10).
+    let spent = st(0, None, true, mb - 1 - 100);
+    assert_eq!(
+        gate(&p, &raw(mb - 1, epb, true, mb), &spent),
+        MessageGate::Spent,
+        "no entry remains at 2^19 (M-10)"
+    );
+    assert_eq!(
+        fresh_block(&p, &raw(mb - 1, epb, true, mb), &spent),
+        None,
+        "no RESYNC at 2^19 (G3)"
+    );
+    // A report inside the range raises A; one at or past 2^19 does not (above).
+    assert_eq!(
+        on_peer_ack(&st0(), report(mb - 1), 0).acked,
+        mb - 1,
+        "line 605"
+    );
+    no_panic("chain_replaced", chain_replaced);
+
+    // The receiver.
+    let rsk = SecretBytes::new(rsk("r2i"));
+    for b in [0u32, mb - 1, mb, u32::MAX] {
+        for (opened, kept) in [(0u32, 0u32), (mb - 1, mb - 1), (u32::MAX, u32::MAX), (5, 3)] {
+            let st = RecvResync { opened, kept };
+            let what = format!("b = {b}, {st:?}");
+            if let Ok(w) = no_panic(&format!("WindowTags::build {what}"), || {
+                WindowTags::build(&p, &rsk, b, &st)
+            }) {
+                assert!(
+                    w.len() <= window() as usize + 1,
+                    "WindowTags::build {what}: {} tags",
+                    w.len()
+                );
+            }
+            for hit in [
+                WindowHit::Fresh(1),
+                WindowHit::Fresh(mb - 1),
+                WindowHit::Fresh(mb),
+                WindowHit::Fresh(u32::MAX),
+                WindowHit::Kept(u32::MAX),
+            ] {
+                let j = match hit {
+                    WindowHit::Fresh(j) | WindowHit::Kept(j) => j,
+                };
+                for f in [
+                    fields(j, u32::MAX, true),
+                    fields(j, mb, false),
+                    ResyncFields {
+                        epoch: u32::MAX,
+                        ack_epoch: u32::MAX,
+                        ..fields(j, u32::MAX, false)
+                    },
+                ] {
+                    let got = no_panic(&format!("on_resync {what} {hit:?} {f:?}"), || {
+                        on_resync(&p, &st, 0, b, hit, &f)
+                    });
+                    assert_eq!(
+                        got.map(drop),
+                        Err(FailureId::M07),
+                        "on_resync {what} {hit:?} {f:?}: ack_block >= 2^19 is M-07"
+                    );
+                }
+            }
+            no_panic(&format!("on_resync_entry_dropped {what}"), || {
+                on_resync_entry_dropped(&st, u32::MAX)
+            });
+            no_panic(&format!("on_message_frame {what}"), || {
+                on_message_frame(&st, u32::MAX)
+            });
+        }
+    }
+    // A RESYNC whose only fault is its ack_block is M-07; 2^19 - 1 is in range.
+    let none = RecvResync { opened: 0, kept: 0 };
+    for ack in [mb, mb + 1, u32::MAX] {
+        assert_eq!(
+            on_resync(&p, &none, 0, 0, WindowHit::Fresh(5), &fields(5, ack, false)).map(drop),
+            Err(FailureId::M07),
+            "ack_block {ack}: M-07"
+        );
+    }
+    assert!(
+        on_resync(
+            &p,
+            &none,
+            0,
+            0,
+            WindowHit::Fresh(5),
+            &fields(5, mb - 1, false)
+        )
+        .is_ok(),
+        "ack_block 2^19 - 1 is in range"
+    );
+    let mut limiter = ReplyLimiter::new();
+    for t in [u64::MAX, 0, u64::MAX - 1, u64::MAX] {
+        no_panic(&format!("ReplyLimiter::allow({t})"), || limiter.allow(t));
+    }
+    no_panic("ResyncParams::scaled at the extremes", || {
+        let _ = ResyncParams::scaled(u32::MAX, u32::MAX, u32::MAX, u32::MAX, u32::MAX, u32::MAX);
+        let _ = ResyncParams::scaled(0, 0, 0, 0, 0, 0);
+    });
+
+    // Session level: authenticated RESYNCs of R (sealed by the test under R's
+    // resync entries) with an out-of-range ack_block, received by I.
+    for (n, ack) in [u32::MAX, mb].into_iter().enumerate() {
+        for flagged in [false, true] {
+            let what = format!("ack_block {ack}, flagged {flagged}");
+            let mut q = pair();
+            let entry = 5 + n as u32;
+            let before = snap(&q.i);
+            let frame = resync("r2i", fields(entry, ack, flagged));
+            expect_err(q.i.recv(&frame), CoreError::Reject(FailureId::M07), &what);
+            let want = consumed(&before.rec, |s| {
+                s.hot.recv_resync = RecvResync {
+                    opened: entry,
+                    kept: 0,
+                }
+            });
+            assert_eq!(q.i.encoded(), want, "{what}: consumed and nothing else");
+            assert_eq!(q.i.records(), want, "{what}: committed");
+            assert_eq!(q.i.stored().hot.send_resync.acked, 0, "{what}: A unchanged");
+            assert_m03_no_trial(&mut q.i, &frame, &format!("{what}: second copy"));
+            assert!(!q.i.s.view().capped, "{what}: not capped");
+            let sent = must(q.i.send(b"still sends"), &what);
+            assert!(!sent.frames.is_empty(), "{what}: I still sends");
+        }
+    }
 }

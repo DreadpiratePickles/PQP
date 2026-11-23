@@ -302,6 +302,69 @@ pub fn one_frame(released: &Released) -> Vec<u8> {
     released.frames[0].clone()
 }
 
+/// The code of the frame type `name` in the §7.1 "Frame types" table.
+pub fn type_code(name: &str) -> u8 {
+    let rows = spec::table_after("Frame types");
+    let found: Vec<&spec::Row> = rows.iter().filter(|r| r.cells[1] == name).collect();
+    assert_eq!(found.len(), 1, "frame type {name} in the table once");
+    u8::from_str_radix(found[0].cells[0].trim_start_matches("0x"), 16).unwrap()
+}
+
+/// The `type` byte of a frame (§7.1 "Frame: message").
+pub fn frame_type(frame: &[u8]) -> u8 {
+    let (at, len) = field_at("message", "type");
+    assert_eq!(len, 1, "the type field is one byte");
+    frame[at]
+}
+
+pub fn is_resync(frame: &[u8]) -> bool {
+    frame_type(frame) == type_code("RESYNC")
+}
+
+/// The frames a message send released, in sealing order: the message last,
+/// and every frame before it a RESYNC (§7.6 rules (b) and (d), ruling G8).
+pub fn message_frames(released: &Released) -> Vec<Vec<u8>> {
+    let Some((last, before)) = released.frames.split_last() else {
+        panic!("a message send released no frame: {released:?}");
+    };
+    for frame in before {
+        assert!(
+            is_resync(frame),
+            "a frame before the message is a RESYNC: {released:?}"
+        );
+    }
+    assert!(
+        !is_resync(last),
+        "the last frame is the message: {released:?}"
+    );
+    released.frames.clone()
+}
+
+/// Delivers `frames` of one message send in order through `recv`: each
+/// RESYNC delivers no body, and the last frame, the message, delivers `body`
+/// when `body` is given. Returns what the message's receipt released.
+pub fn forward(
+    frames: &[Vec<u8>],
+    body: Option<&[u8]>,
+    what: &str,
+    mut recv: impl FnMut(&[u8]) -> Result<Released, CoreError>,
+) -> Released {
+    let (last, before) = frames.split_last().expect("frames of a send");
+    for frame in before {
+        let got = must(recv(frame), &format!("{what}: RESYNC receipt"));
+        assert_eq!(delivered(&got), None, "{what}: a RESYNC delivers no body");
+    }
+    let got = must(recv(last), &format!("{what}: message receipt"));
+    if let Some(body) = body {
+        assert_eq!(
+            delivered(&got).as_deref(),
+            Some(body),
+            "{what}: the body is delivered"
+        );
+    }
+    got
+}
+
 pub fn delivered(released: &Released) -> Option<Vec<u8>> {
     released
         .deliver
@@ -533,18 +596,17 @@ pub fn reseal_at_later_version(medium: &mut MemMedium, record_id: u16) {
     assert!(resealed > 0, "record {record_id}: no slot opened to reseal");
 }
 
-/// Plain sends and receipts through the new API for an epoch-0 exchange.
+/// Plain sends and receipts through the new API for an epoch-0 exchange:
+/// every frame of the send is forwarded in order (a RESYNC first under rules
+/// (b) and (d)), and the last one delivers the body.
 pub fn deliver(pair_from: (&mut Session, &mut St), pair_to: (&mut Session, &mut St), body: &[u8]) {
-    let frame = one_frame(&must(
+    let frames = message_frames(&must(
         send_msg(pair_from.0, pair_from.1, body),
         "send_message",
     ));
-    let got = must(on_frame(pair_to.0, pair_to.1, &frame), "on_frame");
-    assert_eq!(
-        delivered(&got).as_deref(),
-        Some(body),
-        "the body is delivered"
-    );
+    forward(&frames, Some(body), "deliver", |f| {
+        on_frame(pair_to.0, pair_to.1, f)
+    });
 }
 
 pub fn no_audit() -> NoAudit {

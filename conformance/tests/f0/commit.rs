@@ -11,9 +11,12 @@
 use std::collections::{HashMap, HashSet};
 
 use cairn_conformance::spec;
+use cairn_core::codec::{decode_state, encode_state};
 use cairn_core::{
-    AuditEvent, CoreError, FailureId, Profile, Released, FAST_LINK, MESHCORE, MESHTASTIC, RETICULUM,
+    resync_entry, seal_frame, AuditEvent, CoreError, FailureId, Plain, Profile, Released,
+    ResyncFields, SendChain, Session, FAST_LINK, MESHCORE, MESHTASTIC, RETICULUM,
 };
+use cairn_primitives::SecretBytes;
 use cairn_store::mem::ReadFault;
 
 use crate::support::*;
@@ -52,21 +55,121 @@ fn recv_with(
 }
 
 /// `WARM` exchanges each way through the new API, audited into `audit`.
+/// Every frame a send releases is delivered in order (the RESYNC of rules (b)
+/// and (d) first, M3), and the last one, the message, delivers its body.
 fn warm(p: &mut Pair, audit: &mut Events) {
     for n in 0..WARM {
-        let body = format!("warm i{n}");
-        let f = one_frame(&must(
-            send_with(p, true, body.as_bytes(), audit),
-            "warm send",
-        ));
-        must(recv_with(p, false, &f, audit), "warm receive");
-        let body = format!("warm r{n}");
-        let f = one_frame(&must(
-            send_with(p, false, body.as_bytes(), audit),
-            "warm send",
-        ));
-        must(recv_with(p, true, &f, audit), "warm receive");
+        for from_i in [true, false] {
+            let body = format!("warm {}{n}", if from_i { "i" } else { "r" });
+            let frames = message_frames(&must(
+                send_with(p, from_i, body.as_bytes(), audit),
+                "warm send",
+            ));
+            forward(&frames, Some(body.as_bytes()), "warm receive", |f| {
+                recv_with(p, !from_i, f, audit)
+            });
+        }
     }
+}
+
+/// Unit `f0-ram-equals-store-after-failed-commit` and its neighbours: the
+/// store after `Session::load`, given the decoded records it held before.
+/// If `load` released no frame, the store is unchanged. If it released one,
+/// that frame is a boot RESYNC (ruling G8) at block j = the stored
+/// `send_lease`, and the store differs from before by exactly the G3 seal
+/// committed in one commit: `send_lease = j + 1`, a = j, F = the frame, m = 0,
+/// with the chain at (j, 0); every other field is equal. `dir` names the
+/// sending chain ("i2r" or "r2i") of the epoch-0 sessions these units use.
+fn assert_load_effect(
+    pre: &(Vec<u8>, Vec<u8>),
+    store: &St,
+    released: &Released,
+    dir: &str,
+    what: &str,
+) {
+    let post = records(store, 0);
+    assert_eq!(delivered(released), None, "{what}: load delivers nothing");
+    if released.frames.is_empty() {
+        assert_eq!(
+            &post, pre,
+            "{what}: load released nothing and changed nothing"
+        );
+        return;
+    }
+    assert_eq!(
+        released.frames.len(),
+        1,
+        "{what}: load released one boot RESYNC: {released:?}"
+    );
+    let frame = &released.frames[0];
+    assert!(is_resync(frame), "{what}: load released a RESYNC");
+    let mut want = must(decode_state(&pre.0, &pre.1), what);
+    let got = must(decode_state(&post.0, &post.1), what);
+    let (epoch, _, _) = want.hot.send.position();
+    let j = want.hot.send.send_lease();
+    assert!(j >= 1, "{what}: no RESYNC for block 0 (G3)");
+    // F is the frame released, and it is RESYNC(j) under resync_entry(j)
+    // with the report and flag F records (G3, §7.6).
+    let last = got
+        .hot
+        .send_resync
+        .last
+        .unwrap_or_else(|| panic!("{what}: F stored"));
+    assert_eq!(
+        &last.frame[..],
+        &frame[..],
+        "{what}: F = the frame released"
+    );
+    let own = seal_frame(
+        resync_entry(&want.hot.send_rsk, j),
+        &Plain::Resync(ResyncFields {
+            epoch,
+            block: j,
+            ack_epoch: last.ack_epoch,
+            ack_block: last.ack_block,
+            capped: last.capped,
+        }),
+    )
+    .unwrap();
+    assert_eq!(&own, frame, "{what}: the frame is RESYNC(send_lease)");
+    want.hot.send_resync.announced = j;
+    want.hot.send_resync.last = Some(last);
+    want.hot.send_resync.sealed_since = false;
+    // The chain at (j, 0) as the sealed RESYNC(j) leaves it: block j either
+    // not entered yet (its key held) or entered with all of its entries.
+    let per_block = u8::try_from(entries_per_block()).unwrap();
+    let chain = if got.hot.send.entered() {
+        let entries = (0..per_block)
+            .map(|i| cairn_core::Entry::from_bytes(&spec_entry(dir, j, i), false))
+            .collect();
+        SendChain::restored(
+            epoch,
+            j,
+            0,
+            entries,
+            SecretBytes::new(block_key(dir, j + 1)),
+            true,
+            j + 1,
+        )
+    } else {
+        SendChain::restored(
+            epoch,
+            j,
+            0,
+            Vec::new(),
+            SecretBytes::new(block_key(dir, j)),
+            false,
+            j + 1,
+        )
+    };
+    assert_eq!(epoch, 0, "{what}: the epoch-0 chain of these units");
+    want.hot.send = chain;
+    let (hot, cold) = must(encode_state(&want), what);
+    assert_eq!(
+        post,
+        (hot.to_vec(), cold.to_vec()),
+        "{what}: the store after load = before plus exactly the G3 boot seal"
+    );
 }
 
 const BODY: &[u8] = b"the call under test";
@@ -265,18 +368,28 @@ pub fn f0_ram_equals_store_after_failed_commit() {
             let fresh = new_store(&mut p.rng);
             let taken = std::mem::replace(store, fresh);
             *store = reboot(taken, &mut p.rng);
-            let (loaded, _) = must(load(store, 0, MESHTASTIC), &run.what);
             let want = if run.hot_done {
                 &reference.committed
             } else {
                 &run.before
             };
+            // The store after `Store::boot`, before `Session::load` (which may
+            // commit the G8 boot RESYNC).
+            let stored = records(store, 0);
+            must(decode_state(&stored.0, &stored.1), &run.what);
             assert_eq!(
-                &encoded(&loaded),
-                want,
-                "{}: loads the committed state exactly when step 3 completed ({})",
-                run.what,
-                run.hot_done
+                &stored, want,
+                "{}: the store holds the committed state exactly when step 3 completed ({})",
+                run.what, run.hot_done
+            );
+            let (loaded, released) = must(load(store, 0, MESHTASTIC), &run.what);
+            let dir = if at_i { "i2r" } else { "r2i" };
+            assert_load_effect(want, store, &released, dir, &run.what);
+            assert_eq!(
+                encoded(&loaded),
+                records(store, 0),
+                "{}: RAM equals the store after load",
+                run.what
             );
         }
     }
@@ -315,15 +428,25 @@ pub fn f0_read_error_during_commit_is_failed_commit() {
     assert_eq!(encoded(&i), before, "RAM unchanged");
     drop(i);
     let mut store = reboot(p.si, &mut p.rng);
-    let (loaded, _) = must(load(&mut store, 0, MESHTASTIC), "the session is not lost");
-    assert_eq!(encoded(&loaded), before, "the state before the call");
+    // The stored records before the final `load`, which may commit the G8
+    // boot RESYNC.
+    assert_eq!(records(&store, 0), before, "the state before the call");
+    let (loaded, released) = must(load(&mut store, 0, MESHTASTIC), "the session is not lost");
+    assert_load_effect(&before, &store, &released, "i2r", "final load");
+    assert_eq!(encoded(&loaded), records(&store, 0), "RAM equals the store");
 }
 
+/// The entry digest of every `Sealed` event, message and RESYNC alike.
 fn entry_digest(e: &AuditEvent) -> Option<[u8; 32]> {
     match e {
         AuditEvent::Sealed { entry_digest, .. } => Some(*entry_digest),
         _ => None,
     }
+}
+
+/// A `Sealed` event of a message frame (not a RESYNC).
+fn is_message_seal(e: &AuditEvent) -> bool {
+    matches!(e, AuditEvent::Sealed { resync: false, .. })
 }
 
 /// Unit `f0-audit-events-only-after-commit` (N6).
@@ -346,29 +469,50 @@ pub fn f0_audit_events_only_after_commit() {
         let mut p = run.pair;
         let mut audit = Events::default();
         let mut sealed: Vec<[u8; 32]> = run.warm_events.iter().filter_map(entry_digest).collect();
+        let mut message_seals = run
+            .warm_events
+            .iter()
+            .filter(|e| is_message_seal(e))
+            .count();
+        // `load` is audited too, so a G8 boot RESYNC's entry joins the
+        // uniqueness check below.
         if at_i {
             p.si = reboot(p.si, &mut p.rng);
-            p.i = must(load(&mut p.si, 0, MESHTASTIC), &run.what).0;
+            p.i = must(
+                Session::load::<_, Seq>(&mut p.si, 0, MESHTASTIC, false, &mut audit, None),
+                &run.what,
+            )
+            .0;
             must(send_with(&mut p, true, BODY, &mut audit), &run.what);
         } else {
             p.sr = reboot(p.sr, &mut p.rng);
-            p.r = must(load(&mut p.sr, 0, MESHTASTIC), &run.what).0;
+            p.r = must(
+                Session::load::<_, Seq>(&mut p.sr, 0, MESHTASTIC, false, &mut audit, None),
+                &run.what,
+            )
+            .0;
             let _ = recv_with(&mut p, false, run.frame.as_deref().unwrap(), &mut audit);
             must(send_with(&mut p, false, BODY, &mut audit), &run.what);
         }
-        sealed.extend(audit.take().iter().filter_map(entry_digest));
+        let later = audit.take();
+        sealed.extend(later.iter().filter_map(entry_digest));
+        message_seals += later.iter().filter(|e| is_message_seal(e)).count();
         // `failed_receive` seals BODY before it takes `warm_events`.
-        let warm_sealed = run.warm_events.iter().filter_map(entry_digest).count();
+        let warm_sealed = run
+            .warm_events
+            .iter()
+            .filter(|e| is_message_seal(e))
+            .count();
         let expected_warm = 2 * WARM as usize + usize::from(!at_i);
         assert_eq!(
             warm_sealed, expected_warm,
-            "{}: one Sealed per warm send",
+            "{}: one message Sealed per warm send",
             run.what
         );
         assert_eq!(
-            sealed.len(),
+            message_seals,
             expected_warm + 1,
-            "{}: the resend has exactly one Sealed",
+            "{}: the resend has exactly one message Sealed",
             run.what
         );
         let unique: HashSet<[u8; 32]> = sealed.iter().copied().collect();
@@ -396,8 +540,8 @@ struct Conversation {
     p: Pair,
     fail: Option<(Node, u64, bool)>,
     rebooted: bool,
-    /// (sender, tag) -> frame bytes.
-    sealed: HashMap<(Node, Vec<u8>), Vec<u8>>,
+    /// (sender, RESYNC?, tag) -> frame bytes.
+    sealed: HashMap<(Node, bool, Vec<u8>), Vec<u8>>,
     delivered: HashMap<Node, Vec<Vec<u8>>>,
 }
 
@@ -427,11 +571,59 @@ impl Conversation {
         let fresh = new_store(&mut self.p.rng);
         let taken = std::mem::replace(self.store(n), fresh);
         let mut store = reboot(taken, &mut self.p.rng);
-        let (s, _) = must(load(&mut store, 0, MESHTASTIC), what);
+        let (s, released) = must(load(&mut store, 0, MESHTASTIC), what);
         *self.store(n) = store;
         match n {
             Node::I => self.p.i = s,
             Node::R => self.p.r = s,
+        }
+        // The frames `load` released (the G8 boot RESYNC, M3) reach the peer
+        // before anything else is sent.
+        assert_eq!(delivered(&released), None, "{what}: load delivers nothing");
+        for frame in &released.frames {
+            assert!(is_resync(frame), "{what}: load releases RESYNC frames only");
+            self.note_sealed(n, frame, what);
+        }
+        for frame in &released.frames {
+            self.deliver_control(n, frame, what, 0);
+        }
+    }
+
+    /// Delivers a RESYNC frame from `from` to its peer, which delivers no
+    /// body; whatever the receipt releases goes back the same way. A power
+    /// loss at the receiver reboots it and the frame is offered again.
+    fn deliver_control(&mut self, from: Node, frame: &[u8], what: &str, depth: u32) {
+        assert!(depth < 16, "{what}: RESYNC frames answered without end");
+        let to = peer(from);
+        let released = match self.recv(to, frame) {
+            Ok(released) => released,
+            Err(e) => {
+                self.expect_power_loss(to, e, what);
+                self.reboot_node(to, what);
+                match self.recv(to, frame) {
+                    Ok(released) => released,
+                    Err(_) => return,
+                }
+            }
+        };
+        assert!(
+            !self.note_delivered(to, &released, what),
+            "{what}: a RESYNC delivered a body"
+        );
+        self.answer(to, &released, what, depth + 1);
+    }
+
+    /// The frames a receipt at `at` released, sealed by `at` and sent to its peer.
+    fn answer(&mut self, at: Node, released: &Released, what: &str, depth: u32) {
+        for frame in &released.frames {
+            assert!(
+                is_resync(frame),
+                "{what}: a receipt releases RESYNC frames only"
+            );
+            self.note_sealed(at, frame, what);
+        }
+        for frame in &released.frames {
+            self.deliver_control(at, frame, what, depth);
         }
     }
 
@@ -451,13 +643,16 @@ impl Conversation {
         }
     }
 
+    /// Records a frame `from` sealed, keyed by its sender, its kind (message
+    /// or RESYNC entry) and its tag. A second frame under one key must be the
+    /// same frame (a byte-identical retransmission), never a second plaintext.
     fn note_sealed(&mut self, from: Node, frame: &[u8], what: &str) {
         let (at, len) = frame_tag_at();
-        let key = (from, frame[at..at + len].to_vec());
+        let key = (from, is_resync(frame), frame[at..at + len].to_vec());
         if let Some(old) = self.sealed.get(&key) {
             assert_eq!(
                 old, frame,
-                "{what}: two plaintexts sealed under one message entry"
+                "{what}: two plaintexts sealed under one entry ({key:?})"
             );
         }
         self.sealed.insert(key, frame.to_vec());
@@ -474,36 +669,53 @@ impl Conversation {
         }
     }
 
-    /// One frame from `from` to its peer, with recovery from the armed power loss.
+    /// One message from `from` to its peer, with recovery from the armed power
+    /// loss. Every frame the send releases is forwarded in order: RESYNC
+    /// frames first (rules (b) and (d), M3), the message last.
     fn exchange(&mut self, from: Node, body: &[u8]) {
-        let to = if from == Node::I { Node::R } else { Node::I };
+        let to = peer(from);
         let what = format!("{:?} {from:?} {}", self.fail, String::from_utf8_lossy(body));
-        let frame = match self.send(from, body) {
-            Ok(released) => one_frame(&released),
+        let frames = match self.send(from, body) {
+            Ok(released) => message_frames(&released),
             Err(e) => {
                 self.expect_power_loss(from, e, &what);
                 self.reboot_node(from, &what);
-                one_frame(&must(self.send(from, body), &what))
+                message_frames(&must(self.send(from, body), &what))
             }
         };
-        self.note_sealed(from, &frame, &what);
+        for frame in &frames {
+            self.note_sealed(from, frame, &what);
+        }
         let sent_after_reboot = self.rebooted;
-        match self.recv(to, &frame) {
+        let (frame, control) = frames.split_last().expect("frames of a send");
+        for resync in control {
+            self.deliver_control(from, resync, &what, 0);
+        }
+        match self.recv(to, frame) {
             Ok(released) => {
                 let got = self.note_delivered(to, &released, &what);
                 assert!(
                     got || !sent_after_reboot,
                     "{what}: a body sent after the reboot was not delivered"
                 );
+                self.answer(to, &released, &what, 0);
             }
             Err(e) => {
                 self.expect_power_loss(to, e, &what);
                 self.reboot_node(to, &what);
-                if let Ok(released) = self.recv(to, &frame) {
+                if let Ok(released) = self.recv(to, frame) {
                     self.note_delivered(to, &released, &what);
+                    self.answer(to, &released, &what, 0);
                 }
             }
         }
+    }
+}
+
+fn peer(n: Node) -> Node {
+    match n {
+        Node::I => Node::R,
+        Node::R => Node::I,
     }
 }
 
@@ -532,7 +744,11 @@ fn conversation(fail: Option<(Node, u64, bool)>) -> (u64, u64) {
     )
 }
 
-/// Unit `f0-power-loss-at-every-mutation` (B4: no RESYNC sealed).
+/// Unit `f0-power-loss-at-every-mutation`. B4's "no RESYNC sealed" held on
+/// the F0 baseline only: under M3 a send may release a RESYNC before its
+/// message (rules (b), (d)) and `load` seals the G8 boot RESYNC, so every
+/// released frame is forwarded in order and every RESYNC entry is checked for
+/// single use like a message entry (decisions.md, 2026-11-23, items 1 and 5).
 pub fn f0_power_loss_at_every_mutation() {
     let (mi, mr) = conversation(None);
     assert!(
@@ -548,7 +764,17 @@ pub fn f0_power_loss_at_every_mutation() {
     }
 }
 
-/// Unit `f0-legacy-adapters-equivalent`.
+/// Unit `f0-legacy-adapters-equivalent`. Pair b (new API) delivers every
+/// frame of `send_message`; pair a (legacy) calls `take_resync` before each
+/// `send`, the node's order (item 10), and delivers its frame first. The
+/// frame sequences are compared byte for byte, and the records.
+///
+/// One exception, for the F0 baseline only: there `send_message` applies no
+/// RESYNC rule, while the legacy `take_resync` of a fresh I still fires M2's
+/// rule (b) at block 0 (which G6.1 forbids). So when I's very first
+/// `send_message` releases the message alone, pair a skips that one
+/// `take_resync`. Under M3 the first send carries the rule (d) hello and the
+/// exception never applies; rule (d) itself is `m3-rule-d-hello`.
 pub fn f0_legacy_adapters_equivalent() {
     let mut a = legacy_pair(MESHTASTIC);
     let mut b = legacy_pair(MESHTASTIC);
@@ -556,24 +782,45 @@ pub fn f0_legacy_adapters_equivalent() {
         for from_i in [true, false] {
             let body = format!("{} {n}", if from_i { "i" } else { "r" });
             let what = format!("frame {body}");
-            let (sa, sta, ra, rsta) = if from_i {
-                (&mut a.i, &mut a.si, &mut a.r, &mut a.sr)
-            } else {
-                (&mut a.r, &mut a.sr, &mut a.i, &mut a.si)
-            };
-            let fa = must(
-                sa.send::<_, Seq>(sta, body.as_bytes(), &mut NoAuditSink, None),
-                &what,
-            );
-            let da = must(ra.recv::<_, Seq>(rsta, &fa, &mut NoAuditSink, None), &what);
             let (sb, stb, rb, rstb) = if from_i {
                 (&mut b.i, &mut b.si, &mut b.r, &mut b.sr)
             } else {
                 (&mut b.r, &mut b.sr, &mut b.i, &mut b.si)
             };
-            let fb = one_frame(&must(send_msg(sb, stb, body.as_bytes()), &what));
-            let db = delivered(&must(on_frame(rb, rstb, &fb), &what));
-            assert_eq!(fa, fb, "{what}: byte-identical frames");
+            let fb = message_frames(&must(send_msg(sb, stb, body.as_bytes()), &what));
+            let db = delivered(&forward(&fb, None, &what, |f| on_frame(rb, rstb, f)));
+            let (sa, sta, ra, rsta) = if from_i {
+                (&mut a.i, &mut a.si, &mut a.r, &mut a.sr)
+            } else {
+                (&mut a.r, &mut a.sr, &mut a.i, &mut a.si)
+            };
+            let baseline_first = n == 0 && from_i && fb.len() == 1;
+            // Pair a in the node's order: the RESYNC the rules owe first
+            // (item 10), delivered before the message.
+            let mut fa = Vec::new();
+            let owed = if baseline_first {
+                None
+            } else {
+                must(sa.take_resync::<_, Seq>(sta, &mut NoAuditSink), &what)
+            };
+            if let Some(resync) = owed {
+                let got = must(
+                    ra.recv::<_, Seq>(rsta, &resync, &mut NoAuditSink, None),
+                    &what,
+                );
+                assert_eq!(got, None, "{what}: a RESYNC delivers no body");
+                fa.push(resync);
+            }
+            let message = must(
+                sa.send::<_, Seq>(sta, body.as_bytes(), &mut NoAuditSink, None),
+                &what,
+            );
+            let da = must(
+                ra.recv::<_, Seq>(rsta, &message, &mut NoAuditSink, None),
+                &what,
+            );
+            fa.push(message);
+            assert_eq!(fa, fb, "{what}: byte-identical frame sequences");
             assert_eq!(da, db, "{what}: the same delivery");
             assert_eq!(records(&a.si, 0), records(&b.si, 0), "{what}: I's records");
             assert_eq!(records(&a.sr, 0), records(&b.sr, 0), "{what}: R's records");
@@ -605,10 +852,23 @@ pub fn f0_epoch0_send_body_limit() {
             before,
             "{what}: store unchanged"
         );
-        one_frame(&must(
+        // The message at the limit is the last frame; any frame before it is
+        // a RESYNC (rule (d) for this fresh I, M3).
+        let frames = message_frames(&must(
             send_msg(&mut p.i, &mut p.si, &vec![0x41; limit]),
             what,
         ));
+        let message = frames.last().unwrap();
+        assert_eq!(
+            frame_type(message),
+            type_code("DATA"),
+            "{what}: a DATA frame"
+        );
+        assert_eq!(
+            message.len(),
+            overhead() + limit,
+            "{what}: the message carries the body at the limit"
+        );
         // Legacy `send`.
         let mut p = legacy_pair(profile);
         let mutations = p.si.medium().mutations();

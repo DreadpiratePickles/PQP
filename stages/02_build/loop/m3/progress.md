@@ -7,12 +7,12 @@ Started from the unverified draft `origin/wip/m3-oracle-draft` (`a0b047a`), revi
 
 ## Stage A: what was written
 
-- 70 units: the 69 of 4.2 and `m3-rule-b-at-every-block-start` (below). `conformance/tests/m3.rs` holds one-line wrappers; the bodies are in `conformance/tests/m3/{sender,receiver,limiter,session,boot,cap,liveness,property}.rs`, the reference model in `m3/model.rs` and the fixtures in `m3/support.rs`.
+- 71 units: the 69 of 4.2, `m3-rule-b-at-every-block-start` (below) and `m3-extreme-values-never-panic` (Stage C fix 1). `conformance/tests/m3.rs` holds one-line wrappers; the bodies are in `conformance/tests/m3/{sender,receiver,limiter,session,boot,cap,liveness,property}.rs`, the reference model in `m3/model.rs` and the fixtures in `m3/support.rs`.
 - Pure-machine units (`sender.rs`, `receiver.rs`, the limiter units of `limiter.rs`, the harness of `liveness.rs`) call `cairn_core::resync::{gate, is_capped, fresh_block, decide, sealed, message_sealed, on_peer_ack, chain_replaced, on_resync, on_resync_entry_dropped, on_message_frame}`, `WindowTags` and `ReplyLimiter` directly, with `ResyncParams::spec()` (or `ResyncParams::scaled` in the liveness search). Every machine unit first checks `ResyncParams::spec()` against the specification through `support::p()`.
 - Session-level units use two `Session`s from the legacy `establish` (epoch 0, no ratchet; F0 open point 8 keeps `send_message` on `establish_full` sessions `NotImplemented` until M4), through the new API (`send_message`, `on_frame`, `poll`, `load`, `encode_state`, `view`, `tags`) and `codec::{decode_state, encode_state}`. Far positions (capped senders, a receiver at b = 239) are reached by editing the state through the codec (`Side::edit_stored`: `decode_state`, edit, `encode_state`, `Store::commit_session`), then a power loss, `Store::boot` and `Session::load`. They are never reached by thousands of sends.
 - Constants are never typed in. Every number is read from the frozen text in `m3/support.rs`, by unique anchors: "each block key gives 32", "A + 240", "A + 255", "b + 256", "advanced 64", "j >= A + 2", "j < 2^19", "at most one reply per 60 seconds", and the grant list "at 0, 60, 180, 420, 900 and 1,860 seconds". Others come through `cairn_conformance::spec` (`frame_total`, `frame_fields`, `labels`, `failure_ids`, the "Frame types" table). One hour is 3,600 s by definition. The scaled constants of R7-02 in `liveness.rs` carry a comment naming the ruling.
 - Keys and entries are derived by the test from §7.2, line 595 and §9.1 with the §3 labels; `resync_entry` itself is not used to build expected values.
-- `rules.tsv` has the 69 rule units; the table unit `m3-s13-m-07` comes from the generator. `checklist.json` has 70 units and was generated with `python3.11 scripts/gen_checklist.py m3 --baseline edc4d7d22b36ce319799c3dd980e7945d4ad2e93 --rules stages/02_build/loop/m3/rules.tsv`. M3 is in the generator's `FAILURE_SELECT`, so no script change was needed.
+- `rules.tsv` has the 70 rule units; the table unit `m3-s13-m-07` comes from the generator. `checklist.json` has 71 units and was generated with `python3.11 scripts/gen_checklist.py m3 --baseline edc4d7d22b36ce319799c3dd980e7945d4ad2e93 --rules stages/02_build/loop/m3/rules.tsv`. M3 is in the generator's `FAILURE_SELECT`, so no script change was needed.
 - `oracle_files.txt`. As plan Section 2 item 5 says, it leaves out `checklist.json` and `m2_heap_scan.rs`.
 - The heap-scan test `m3_refused_body_leaves_no_marker` is appended to `conformance/tests/m2_heap_scan.rs` (Q-18; the hygiene clause of `m3-core-holds-no-message-queue`). It holds the file's `SCAN_LOCK` and changes no existing line. The body is a stack array carrying a 16-byte marker. X (R) is set by the codec at block A + 240 with A = 0, then a power cycle and `load`. Five sends refused with `Err(Capped)`, three `poll` calls and dropping the session must free no heap block that holds the marker. The cap is read from the frozen text ("MUST NOT enter a block j >= A + "), and BK_240 is derived from the §3 labels. It passes on the baseline, because F0 already refuses a capped send and holds no queue. It is a gate test that M3's code must keep green; it is not a checklist unit.
 
@@ -42,7 +42,7 @@ Started from the unverified draft `origin/wip/m3-oracle-draft` (`a0b047a`), revi
 
 ## Deviations from 4.2, and why
 
-1. The unit count is 70, not 69: `m3-rule-b-at-every-block-start` is added (above).
+1. The unit count is 71, not 69: `m3-rule-b-at-every-block-start` is added (above), and so is `m3-extreme-values-never-panic` (Stage C fix 1).
 2. `m3-late-frame-does-not-drop-kept-entry` also runs W5's first case at session level: R keeps k = 240, a late DATA from block 1 opens under a skipped key, k stays, and the next retransmission reopens and is answered. So the unit is not met by the skeleton's identity placeholder.
 3. `m3-capped-is-derived-from-stored-state`: the "after a reload" half boots sessions at leases A + cap - 2 to A + cap, and checks `view().capped` and `is_capped` on the stored state.
 4. `m3-release-is-reported-to-caller` differs in three cases:
@@ -57,11 +57,13 @@ Started from the unverified draft `origin/wip/m3-oracle-draft` (`a0b047a`), revi
    - M-07 also checks that a second copy is M-03 with no AEAD trial.
    - `m3-rule-f-reply` checks that an unflagged RESYNC gets no reply.
    - `m3-kept-block-stored-as-number` checks that k survives a reboot.
-10. **Liveness bound (R7-02 "Bound"), for the Stage C reviewer.** The ruling allows a split into an exhaustive search to block 2 x cap and seeded random walks to 5 x cap. `m3-cap-liveness-exhaustive-small` searches the following, at both headroom tops (cap + 2 and cap + 3), with a 400,000-state budget that fails loudly:
-    - Exhaustive part: every move sequence of at most 7 moves, with no sending block above 2 x cap, from each of a set of start states (`prefixes`). These are the fresh pair, and states on the way to and inside a capped period, reached by legal moves with every frame lost.
-    - Random part: 300 seeded walks of up to 400 moves to 5 x cap, with partition and boot phases.
+10. **Liveness bound (R7-02 "Bound"): a deviation from R7-02's literal bound, by the controller's ruling of 2026-11-23** (decisions.md, Stage C entry, item 2). The ruling allows a split into an exhaustive search to block 2 x cap and seeded random walks to 5 x cap. `m3-cap-liveness-exhaustive-small` searches the following at both headroom tops (cap + 2 and cap + 3), with a 3,000,000-state budget that fails loudly:
+    - Exhaustive part: every move sequence of at most 8 moves, with no sending block above 2 x cap, from each of 11 start states (`prefixes`). These are the fresh pair; states on the way to and inside a capped period; states just after a release (the capped party's RESYNC and the peer's reply delivered); and states inside a second capped period. Each is reached by legal moves, with every message frame lost except the last two of each party.
+    - Random part: 600 seeded walks of up to 400 moves to 5 x cap, with partition and boot phases.
+    - Coverage floors, at about half of what the reference model reaches. Exhaustive part: at least 490,000 distinct states (979,963 measured at both tops). Walks: at least 23,000 distinct states (47,926 and 47,237), and at least 300 walks each that cap a party, release it, enter a second capped period, reboot it while capped, and pass block 2 x cap (measured 592 to 600 of 600).
+    - The run prints every figure. The test runs at `opt-level = 2` (`conformance/Cargo.toml`, N25). On this machine the reference model takes about 21 s per headroom top, and the reference model and the three controls together about 72 s; with the implementation part, the whole unit is expected to take about 2 minutes.
 
-    This is narrower than "all sequences to 2 x cap", which the draft measured as out of reach (about 2.4 times more states per move; 257,000 states after 12 moves). The reviewer decides whether it meets R7-02. The run prints the number of distinct states.
+    A full fixpoint search to 2 x cap needs a bounded-network abstraction. That is an owner question (Parked).
 11. `m3-cap-liveness-trace-replay` replays the shortest failing trace of each control and 1,000 seeded random traces of 16 moves at the real constants. Half of the random traces start from both parties booted at block 239, so the capped paths are reached without 7,680 sends.
 
 ## Oracle assumptions (for the reviewer)
@@ -93,7 +95,7 @@ These are recorded as rulings in `stages/00_design/output/decisions.md`, 2026-11
 
 ## Needs an F0 change (not made; for the controller)
 
-- **`SessionView::capped` doc.** The protected doc in `session/state.rs` says "`send_lease >= A + 240`, from stored state". A proposed one-line clarification: "authoritative cap level (R7-37, G2): the next message entry is the first entry of a block n >= A + 240; from stored state; right after `load` this is `send_lease >= A + 240`". The units follow G2 (decisions.md item 2).
+- **`SessionView::capped` doc. Done** by the controller's ruling of 2026-11-23 (Stage C entry, item 4): the doc in `session/state.rs` now states G2, with the at-load form. It is covered by the F0 re-hash.
 - **No public read of the G1 RAM fields.** A `Session` exposes neither the G1 RAM fields (boot due, heard, the rule (g) block and owed counts, the owed reply, the limiter's reference reading) nor `WindowTags::expands`. This limits three units:
   - `m3-capped-send-refused-without-state-change` checks these fields only through behaviour.
   - `m3-resync-state-stored-and-restored` cannot observe that "heard" and the rule (g) block restart at boot.
@@ -103,6 +105,8 @@ These are recorded as rulings in `stages/00_design/output/decisions.md`, 2026-11
 - **`RuleSet` bit order.** A one-line doc on `RuleSet` in `resync.rs` would make decisions.md item 3 explicit.
 
 ## Parked for the owner
+
+- **A bounded-network abstraction for the liveness search** (Stage C fix 5). R7-02's literal bound, every move sequence to block 2 x cap, is out of reach for the explicit-state search, because the network of frames in flight is unbounded. A full fixpoint search would need an abstraction that bounds the frames kept in flight (for example, only the latest RESYNC of each party and the last two message frames, with a proof that older frames cannot change acceptance). Until the owner rules on it, the controller's deviation (Deviations, item 10) stands.
 
 - `m3-release-is-reported-to-caller` case (vii), "a frame that halts: no `CapReleased`". No frame halts an `establish` session in M3, which has no ratchet and no Braid, and `test_halt_now` is not a frame. Proposed home: an M4b unit (a frame that halts through R-0x) or an M5 unit (B-0x), with the same assertion.
 
@@ -117,9 +121,9 @@ The owner's standing grant of 2026-11-22 applies. No change weakens a safety ass
 | `crates/cairn-core/tests/review_m2_fix.rs::v08_message_and_resync_candidates_share_four_trials` | `m3-rule-b-not-at-block-zero`, `m3-never-announces-block-zero` (the rule); the test itself is kept | The original took RESYNC(1) from a fresh I's `take_resync` as rule (b) at block 0, which G6.1 forbids. I now fills block 0 first, so rule (b) owes RESYNC(1) at block 1. The assertions are unchanged (item 8). |
 | `crates/cairn-core/tests/rule_b.rs::a_reopened_kept_resync_is_not_heard` | as above | The same G6.1 conflict for a fresh R, which has no hello. R now fills block 0 first. The assertions are unchanged (item 8). |
 
-**B. F0 conformance units that M3 behaviour breaks. Not edited here.**
+**B. F0 conformance units that M3 behaviour breaks. Adjusted on this branch** (Stage C, controller's ruling of 2026-11-23, item 5), with `ORACLE_f0` re-hashed. The reason for each unit, and what was changed, are in `stages/02_build/loop/f0/progress.md` ("Second oracle correction and re-freeze"). Each adjusted unit passes on the baseline and is written to hold under M3.
 
-These are F0 oracle files, hashed under `ORACLE_f0` (`stages/02_build/loop/f0/oracle_files.txt`). The controller adjusts them and re-hashes before M3 Stage D, otherwise Stage D stops on them. Two M3 behaviours cause every break:
+These are F0 oracle files, hashed under `ORACLE_f0` (`stages/02_build/loop/f0/oracle_files.txt`). Two M3 behaviours cause every break:
 - **Rule (d):** `send_message` on a fresh I releases `[RESYNC(1), DATA(1, 0)]`. F0's `support::one_frame` requires exactly one frame.
 - **G8, item 1:** `Session::load` of a chain that sealed anything commits a boot RESYNC. So `encode_state()` after `load` no longer equals the records from before the reboot.
 
@@ -164,18 +168,52 @@ Each can be adjusted by re-basing I's positions by one block, or by sending from
 
 **M4a.** None (its progress.md).
 
-## Stage B results (2026-11-23)
+## Stage C fixes (review of `d505c6b`: FREEZE AFTER FIXES, 2026-11-23)
 
-`cargo test --manifest-path conformance/Cargo.toml --test m3` on the baseline plus this oracle: 1 passed, 69 failed, 0 ignored. The wall time was 217.6 s (a second run after the rule (d) change; 220.6 s before it), and the slowest unit is `m3-cap-liveness-exhaustive-small` (N25 budget: 20 minutes). `-- --list` prints 70 tests, equal to the checklist. The build has no warnings, and `cargo fmt --check` is clean on the new files.
+The review confirmed four rulings: Q-17 (item 10), the hello at `poll` (item 5), `load` at `send_lease` (item 1) and M4a item 11. The controller's rulings are in `decisions.md`, in the entry "Stage C review of the M3 and M4a oracles (controller, owner-delegated, reversible)".
 
-Totals: pass 1, not-implemented 5, fail 64, missing 0. (`not-implemented` means the output names `NotImplemented`, as `make conformance-list` counts it.)
+Blocking fixes:
+1. **New unit `m3-extreme-values-never-panic`** (`session.rs`; dependency `m3-s13-m-07`).
+   - It calls every `resync::*` function with extreme inputs: `ack_block` = u32::MAX, A near u32::MAX, b = 2^19, block and lease at and past the limit, and epoch u32::MAX. Each call must return without a panic.
+   - `fresh_block` and `decide` never give a block of 0 or of 2^19 or more.
+   - `is_capped` must equal `n >= A + cap` computed in u64. A wrapping `n >= A.wrapping_add(cap)` fails, at A = u32::MAX - 100 and n = 200.
+   - `on_peer_ack` never raises A from a report at or past 2^19.
+   - `on_resync` returns M-07 for any `ack_block` of 2^19 or more, and accepts 2^19 - 1.
+   - At session level, an authenticated RESYNC with `ack_block` u32::MAX or 2^19 (flagged and not) is `Reject(M07)`. The entry is consumed (r = its block) and nothing else changes; A stays 0; a second copy is M-03 with no trial; the session still sends.
+   - Ruling: decisions.md Stage C entry, item 1.
+2. **The RAM clause of `m3-capped-send-refused-without-state-change`** (`cap.rs`, run 3). The run boots a capped session that already has a capped announcement, so the boot RESYNC stays due in RAM (G8). It refuses three sends, each with everything observable unchanged. Then Y opens F and replies, and X is released. RESYNC(`send_lease`) must go out before X's first message, and that message must be entry (`send_lease`, 0). A refused send that cleared "boot RESYNC due" fails here.
+3. **`every_mutation` covers the `poll` paths** (`m3-resync-released-only-after-commit`), with `fail_at` on every mutation and the property "commit fails, nothing released; after a reboot the store holds one of the two states". There are three new cases:
+   - Rule (e) at `poll`, after block A + cap - 1 is filled.
+   - The hello at `poll` on a fresh I.
+   - The deferred boot RESYNC. The release call itself (X opens Y's reply) is run under `fail_at`. If that call does not seal the boot RESYNC, the next `poll`, which must seal it, is run under `fail_at` too.
+4. **An uncapped `poll` with nothing owed seals nothing.**
+   - Machine: `decide(Poll, NONE)` is `Nothing` for 14 states that are not capped, in `m3-capped-fresh-only-c-e-f-with-news`. They cover no announcement, F current with m = 0, m = 1, and A + cap - 1.
+   - Session: in `m3-rule-d-hello`, 100 polls after the hello release nothing and write nothing (`encode_state`, records and mutation count unchanged), and a fresh R's `poll` writes nothing.
+5. **Liveness** (Deviations, item 10). The changes:
+   - Depth 8.
+   - Four new start states: two just after a release, and two inside a second capped period.
+   - 600 walks, with coverage floors.
+   - `opt-level = 2` in `conformance/Cargo.toml`.
+   - The bounded-network abstraction is parked for the owner.
+
+Non-blocking fixes:
+- `m3-junk-resync-frame-derives-nothing` asserts `w.len() == window` (256 tags at b = r = 0, no kept entry).
+- The `SessionView::capped` doc (Needs an F0 change).
+- The ten F0 adjustments (Existing tests, B), with `ORACLE_f0` re-hashed.
+- The M4b tracking list, in `stages/02_build/loop/m4a/progress.md`.
+
+## Stage B results (2026-11-23, rerun after the Stage C fixes)
+
+`cargo test --manifest-path conformance/Cargo.toml --locked --test m3` on the baseline plus this oracle, at `opt-level = 2`: 1 passed, 70 failed, 0 ignored. Wall time 72.9 s (217.6 s before, in the debug profile at depth 7). The slowest unit is `m3-cap-liveness-exhaustive-small`: its reference-model and control part takes about 72 s, and it then stops at `ResyncParams::scaled` (N25 budget: 20 minutes). `-- --list` prints 71 tests, equal to the checklist. The build has no warnings, and `cargo fmt --check` is clean.
+
+Totals: pass 1, not-implemented 5, fail 65, missing 0. (`not-implemented` means the output names `NotImplemented`, as `make conformance-list` counts it.)
 - The one `pass` is `m3-limiter-schedule`, which F0 legitimately satisfies (see "Changes from the draft").
 - Every `fail` fails for the right reason: the skeleton's behaviour is missing, not the test. Most of the machine units stop at `support::p()` (the placeholder `ResyncParams::spec()` is all zeros). The session units stop at the first frame M3 must release: the boot RESYNC at `load` (G8), the hello (rule (d)), rule (b) at a block start, or a reply (rule (f)). Others stop where F0's legacy window or limiter differs from the M3 ruling: R7-24, R7-29, G12, and M-05 under a resync entry.
 - The first failure line of each unit is below. A message ending in `...` is cut.
 
 | Unit | Stage B | First failure (file:line, message) |
 |---|---|---|
-| `m3-s13-m-07` | fail | `session.rs:220:9` assertion `left == right` failed: epoch not live: consumed and nothing else |
+| `m3-s13-m-07` | fail | `session.rs:226:9` assertion `left == right` failed: epoch not live: consumed and nothing else |
 | `m3-never-announces-block-zero` | fail | `support.rs:110:5` assertion `left == right` failed: ResyncParams::spec() equals lines 53, 560, 602 to 604 |
 | `m3-mid-block-skips-to-next` | fail | `support.rs:110:5` assertion `left == right` failed: ResyncParams::spec() equals lines 53, 560, 602 to 604 |
 | `m3-fresh-resync-at-announced-block-moves-on` | fail | `support.rs:110:5` assertion `left == right` failed: ResyncParams::spec() equals lines 53, 560, 602 to 604 |
@@ -187,7 +225,7 @@ Totals: pass 1, not-implemented 5, fail 64, missing 0. (`not-implemented` means 
 | `m3-no-resync-at-2-pow-19` | fail | `support.rs:110:5` assertion `left == right` failed: ResyncParams::spec() equals lines 53, 560, 602 to 604 |
 | `m3-one-resync-serves-several-rules` | fail | `support.rs:110:5` assertion `left == right` failed: ResyncParams::spec() equals lines 53, 560, 602 to 604 |
 | `m3-rule-b-not-at-block-zero` | fail | `support.rs:110:5` assertion `left == right` failed: ResyncParams::spec() equals lines 53, 560, 602 to 604 |
-| `m3-on-receipt-raises-a-only-for-current-epoch` | fail | `sender.rs:666:9` assertion `left == right` failed: Report { ack_epoch: 0, ack_block: 9 } at sending epoch 0 |
+| `m3-on-receipt-raises-a-only-for-current-epoch` | fail | `sender.rs:712:9` assertion `left == right` failed: Report { ack_epoch: 0, ack_block: 9 } at sending epoch 0 |
 | `m3-rule-b-at-every-block-start` | fail | `support.rs:110:5` assertion `left == right` failed: ResyncParams::spec() equals lines 53, 560, 602 to 604 |
 | `m3-entry-derivation` | fail | `support.rs:110:5` assertion `left == right` failed: ResyncParams::spec() equals lines 53, 560, 602 to 604 |
 | `m3-window-bounds` | fail | `support.rs:110:5` assertion `left == right` failed: ResyncParams::spec() equals lines 53, 560, 602 to 604 |
@@ -197,53 +235,54 @@ Totals: pass 1, not-implemented 5, fail 64, missing 0. (`not-implemented` means 
 | `m3-jump-walk-bound` | fail | `support.rs:110:5` assertion `left == right` failed: ResyncParams::spec() equals lines 53, 560, 602 to 604 |
 | `m3-late-frame-does-not-drop-kept-entry` | fail | `receiver.rs:295:5` assertion `left == right` failed: the rule (f) reply |
 | `m3-kept-entry-dropped-by-frame-at-or-after-its-block` | fail | `receiver.rs:316:9` assertion `left == right` failed: frame from block 240 >= k |
-| `m3-limiter-schedule` | pass | ``  |
+| `m3-limiter-schedule` | pass |  |
 | `m3-timer-anomalies` | fail | `limiter.rs:134:5` at most one current interval after it |
 | `m3-timer-two-backward-steps` | fail | `limiter.rs:178:5` measured from the reference set by the first step |
 | `m3-limiter-resets-on-other-frame` | fail | `limiter.rs:215:5` assertion `left == right` failed: a fresh flagged RESYNC is answered at once |
 | `m3-limiter-ram-only` | fail | `limiter.rs:284:5` assertion `left == right` failed: granted at 10 s and 70 s |
-| `m3-rule-a-boot` | fail | `session.rs:86:5` assertion `left == right` failed: load: one frame: Released { frames: [], deliver: None, notices: [] } |
-| `m3-rule-b-quiet-block` | fail | `session.rs:258:9` assertion `left == right` failed: block 1: RESYNC then message |
-| `m3-rule-c-report-stale` | fail | `session.rs:86:5` assertion `left == right` failed: R's boot RESYNC: one frame: Released { frames: [], deliver: None, notices... |
-| `m3-rule-d-hello` | fail | `session.rs:326:5` assertion `left == right` failed: RESYNC then message |
-| `m3-rule-e-capped` | fail | `session.rs:86:5` assertion `left == right` failed: boot RESYNC(239): one frame: Released { frames: [], deliver: None, notice... |
-| `m3-rule-f-reply` | fail | `session.rs:86:5` assertion `left == right` failed: reply to the first: one frame: Released { frames: [], deliver: None, noti... |
-| `m3-rule-g-peer-behind` | fail | `session.rs:428:9` assertion `left == right` failed: block 1: rule (b) |
-| `m3-rule-g-at-announced-block-retransmits` | fail | `session.rs:86:5` assertion `left == right` failed: boot RESYNC(5): one frame: Released { frames: [], deliver: None, notices:... |
-| `m3-rule-g-retransmits-once-per-peer-resync` | fail | `session.rs:86:5` assertion `left == right` failed: boot RESYNC(5): one frame: Released { frames: [], deliver: None, notices:... |
-| `m3-send-cap` | fail | `cap.rs:125:5` assertion `left == right` failed: G8: the boot RESYNC at load: Released { frames: [], deliver: None, notice... |
-| `m3-capped-flag-on-every-resync-while-capped` | fail | `cap.rs:125:5` assertion `left == right` failed: G8: the boot RESYNC at load: Released { frames: [], deliver: None, notice... |
-| `m3-capped-retransmits-latest-byte-identical` | fail | `cap.rs:125:5` assertion `left == right` failed: G8: the boot RESYNC at load: Released { frames: [], deliver: None, notice... |
-| `m3-kept-entry-reopens-and-changes-nothing` | fail | `session.rs:86:5` assertion `left == right` failed: reply: one frame: Released { frames: [], deliver: None, notices: [] } |
+| `m3-rule-a-boot` | fail | `session.rs:92:5` assertion `left == right` failed: load: one frame: Released { frames: [], deliver: None, notices: [] } |
+| `m3-rule-b-quiet-block` | fail | `session.rs:264:9` assertion `left == right` failed: block 1: RESYNC then message |
+| `m3-rule-c-report-stale` | fail | `session.rs:92:5` assertion `left == right` failed: R's boot RESYNC: one frame: Released { frames: [], deliver: None, notices: [ ... |
+| `m3-rule-d-hello` | fail | `session.rs:332:5` assertion `left == right` failed: RESYNC then message |
+| `m3-rule-e-capped` | fail | `session.rs:92:5` assertion `left == right` failed: boot RESYNC(239): one frame: Released { frames: [], deliver: None, notices: ... |
+| `m3-rule-f-reply` | fail | `session.rs:92:5` assertion `left == right` failed: reply to the first: one frame: Released { frames: [], deliver: None, notices ... |
+| `m3-rule-g-peer-behind` | fail | `session.rs:444:9` assertion `left == right` failed: block 1: rule (b) |
+| `m3-rule-g-at-announced-block-retransmits` | fail | `session.rs:92:5` assertion `left == right` failed: boot RESYNC(5): one frame: Released { frames: [], deliver: None, notices: [] ... |
+| `m3-rule-g-retransmits-once-per-peer-resync` | fail | `session.rs:92:5` assertion `left == right` failed: boot RESYNC(5): one frame: Released { frames: [], deliver: None, notices: [] ... |
+| `m3-send-cap` | fail | `cap.rs:125:5` assertion `left == right` failed: G8: the boot RESYNC at load: Released { frames: [], deliver: None, notices: ... |
+| `m3-capped-flag-on-every-resync-while-capped` | fail | `cap.rs:125:5` assertion `left == right` failed: G8: the boot RESYNC at load: Released { frames: [], deliver: None, notices: ... |
+| `m3-capped-retransmits-latest-byte-identical` | fail | `cap.rs:125:5` assertion `left == right` failed: G8: the boot RESYNC at load: Released { frames: [], deliver: None, notices: ... |
+| `m3-kept-entry-reopens-and-changes-nothing` | fail | `session.rs:92:5` assertion `left == right` failed: reply: one frame: Released { frames: [], deliver: None, notices: [] } |
 | `m3-on-receipt-jump-and-skipped` | fail | `support.rs:110:5` assertion `left == right` failed: ResyncParams::spec() equals lines 53, 560, 602 to 604 |
 | `m3-older-resync-finds-no-tag` | fail | `support.rs:110:5` assertion `left == right` failed: ResyncParams::spec() equals lines 53, 560, 602 to 604 |
-| `m3-reply-fresh-or-retransmit` | fail | `session.rs:86:5` assertion `left == right` failed: first reply: one frame: Released { frames: [], deliver: None, notices: [] } |
-| `m3-reply-after-message-frame-is-fresh` | fail | `session.rs:86:5` assertion `left == right` failed: capped R's load: one frame: Released { frames: [], deliver: None, notices... |
-| `m3-reply-fresh-when-flag-state-changed` | fail | `session.rs:86:5` assertion `left == right` failed: unflagged F: one frame: Released { frames: [], deliver: None, notices: [] } |
-| `m3-resync-seal-commits-lease-announced-and-frame` | fail | `session.rs:86:5` assertion `left == right` failed: boot RESYNC: one frame: Released { frames: [], deliver: None, notices: [] } |
-| `m3-identical-retransmission-is-same-bytes` | fail | `session.rs:86:5` assertion `left == right` failed: capped R's load: one frame: Released { frames: [], deliver: None, notices... |
-| `m3-boot-resync-sealed-at-load` | fail | `boot.rs:53:5` assertion `left == right` failed: load releases the boot RESYNC alone: Released { frames: [], deliver: None... |
+| `m3-reply-fresh-or-retransmit` | fail | `session.rs:92:5` assertion `left == right` failed: first reply: one frame: Released { frames: [], deliver: None, notices: [] } |
+| `m3-reply-after-message-frame-is-fresh` | fail | `session.rs:92:5` assertion `left == right` failed: capped R's load: one frame: Released { frames: [], deliver: None, notices: [ ... |
+| `m3-reply-fresh-when-flag-state-changed` | fail | `session.rs:92:5` assertion `left == right` failed: unflagged F: one frame: Released { frames: [], deliver: None, notices: [] } |
+| `m3-resync-seal-commits-lease-announced-and-frame` | fail | `session.rs:92:5` assertion `left == right` failed: boot RESYNC: one frame: Released { frames: [], deliver: None, notices: [] } |
+| `m3-identical-retransmission-is-same-bytes` | fail | `session.rs:92:5` assertion `left == right` failed: capped R's load: one frame: Released { frames: [], deliver: None, notices: [ ... |
+| `m3-boot-resync-sealed-at-load` | fail | `boot.rs:53:5` assertion `left == right` failed: load releases the boot RESYNC alone: Released { frames: [], deliver: None, n ... |
 | `m3-boot-resync-only-for-a-chain-sealed-in-before-boot` | fail | `boot.rs:111:5` assertion `left == right` failed: I: the hello: [Message { ty: Data, j: 0, i: 0 }] |
 | `m3-capped-boot-seals-nothing` | fail | `boot.rs:145:9` assertion `left == right` failed: boot 0: one RESYNC |
 | `m3-deferred-boot-resync-sealed-on-release` | not-implemented | `support.rs:598:23` rule (e): NotImplemented |
-| `m3-resync-state-stored-and-restored` | fail | `cap.rs:102:5` assertion `left == right` failed: G7 item 1, G8: one fresh RESYNC at the capped boot: Released { frames: []... |
-| `m3-kept-block-stored-as-number` | fail | `session.rs:1162:5` assertion `left == right` failed: k = 77 |
-| `m3-dropped-resync-consumes-its-entry` | fail | `session.rs:54:19` assertion `left == right` failed: M-05: DATA under a resync entry |
-| `m3-capped-send-refused-without-state-change` | fail | `cap.rs:102:5` assertion `left == right` failed: G7 item 1, G8: one fresh RESYNC at the capped boot: Released { frames: []... |
-| `m3-core-holds-no-message-queue` | fail | `cap.rs:102:5` assertion `left == right` failed: G7 item 1, G8: one fresh RESYNC at the capped boot: Released { frames: []... |
-| `m3-release-is-reported-to-caller` | fail | `cap.rs:102:5` assertion `left == right` failed: G7 item 1, G8: one fresh RESYNC at the capped boot: Released { frames: []... |
+| `m3-resync-state-stored-and-restored` | fail | `cap.rs:102:5` assertion `left == right` failed: G7 item 1, G8: one fresh RESYNC at the capped boot: Released { frames: [], d ... |
+| `m3-kept-block-stored-as-number` | fail | `session.rs:1250:5` assertion `left == right` failed: k = 77 |
+| `m3-dropped-resync-consumes-its-entry` | fail | `session.rs:60:19` assertion `left == right` failed: M-05: DATA under a resync entry |
+| `m3-capped-send-refused-without-state-change` | fail | `cap.rs:102:5` assertion `left == right` failed: G7 item 1, G8: one fresh RESYNC at the capped boot: Released { frames: [], d ... |
+| `m3-core-holds-no-message-queue` | fail | `cap.rs:102:5` assertion `left == right` failed: G7 item 1, G8: one fresh RESYNC at the capped boot: Released { frames: [], d ... |
+| `m3-release-is-reported-to-caller` | fail | `cap.rs:102:5` assertion `left == right` failed: G7 item 1, G8: one fresh RESYNC at the capped boot: Released { frames: [], d ... |
 | `m3-capped-state-reported-at-boot` | fail | `boot.rs:470:5` assertion `left == right` failed |
-| `m3-resync-released-only-after-commit` | fail | `session.rs:874:5` boot RESYNC: the seal commits |
-| `m3-failed-emission-commit-still-delivers-body` | fail | `session.rs:86:5` assertion `left == right` failed: rule (c): one frame: Released { frames: [], deliver: Some(Body(4 bytes)),... |
-| `m3-resync-seal-and-open-audited` | fail | `session.rs:1064:5` assertion `left == right` failed: Opened, resync, not kept |
-| `m3-rule-c-survives-reboot` | fail | `boot.rs:397:9` assertion `left == right` failed: rule (c) RESYNC in the reference run: Released { frames: [], deliver: Non... |
+| `m3-resync-released-only-after-commit` | fail | `session.rs:890:5` boot RESYNC: the seal commits |
+| `m3-failed-emission-commit-still-delivers-body` | fail | `session.rs:92:5` assertion `left == right` failed: rule (c): one frame: Released { frames: [], deliver: Some(Body(4 bytes)), no ... |
+| `m3-resync-seal-and-open-audited` | fail | `session.rs:1147:5` assertion `left == right` failed: Opened, resync, not kept |
+| `m3-rule-c-survives-reboot` | fail | `boot.rs:397:9` assertion `left == right` failed: rule (c) RESYNC in the reference run: Released { frames: [], deliver: None, ... |
 | `m3-junk-resync-frame-derives-nothing` | fail | `support.rs:110:5` assertion `left == right` failed: ResyncParams::spec() equals lines 53, 560, 602 to 604 |
 | `m3-cap-liveness-exhaustive-small` | not-implemented | `support.rs:598:23` ResyncParams::scaled: NotImplemented |
-| `m3-cap-liveness-trace-replay` | fail | `liveness.rs:526:13` assertion `left == right` failed: control trace 0 (near cap false), move 0 Send(0): party 0's frames agains... |
+| `m3-cap-liveness-trace-replay` | fail | `liveness.rs:668:13` assertion `left == right` failed: control trace 0 (near cap false), move 0 Send(0): party 0's frames against t ... |
 | `m3-both-capped-many-boots-then-contact-recovers` | fail | `property.rs:105:9` assertion `left == right` failed: party 0: one RESYNC at the capped boot |
 | `m3-one-way-link-spends-at-most-rule-c-and-f` | fail | `property.rs:201:5` assertion `left == right` failed: X's rule (e) RESYNC at load |
 | `m3-resync-entry-single-use` | not-implemented | `property.rs:36:43` run 0: NotImplemented |
 | `m3-claim-1-assertion` | not-implemented | `property.rs:36:43` loss model 0, seed 0: NotImplemented |
 | `m3-power-loss-at-every-mutation` | not-implemented | `property.rs:680:47` power loss None: poll NotImplemented |
+| `m3-extreme-values-never-panic` | fail | `support.rs:110:5` assertion `left == right` failed: ResyncParams::spec() equals lines 53, 560, 602 to 604 |
 
 The heap-scan target: `cargo test --manifest-path conformance/Cargo.toml --test m2_heap_scan` gives 3 passed (`m2_no_message_key_in_a_freed_heap_block`, `f0_staged_path_leaves_no_secret`, `m3_refused_body_leaves_no_marker`). The two adjusted M2 tests (`v08_message_and_resync_candidates_share_four_trials`, and `rule_b.rs` with all six tests) pass on the baseline. They must still pass after M3 (Stage D check 9, N21).

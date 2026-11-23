@@ -2,7 +2,8 @@
 //! The M3 units (resync, §7.6, rulings Part 3) of the Phase 1 rebuild plan of
 //! 2026-11-21, Section 4.2: the 69 units listed there plus
 //! `m3-rule-b-at-every-block-start` (the S1 finding, `origin/s1/rule-b`
-//! 1bacee9). Each test is a one-line wrapper so `--exact <name>` selects it
+//! 1bacee9) and `m3-extreme-values-never-panic` (the Stage C review of
+//! 2026-11-23, fix 1). Each test is a one-line wrapper so `--exact <name>` selects it
 //! (`conformance/README.md`); the bodies are in `m3/*.rs`. Not in `make
 //! verify`: the units are red until F0 and M3 Stage D.
 //!
@@ -274,6 +275,11 @@ fn m3_resync_seal_and_open_audited() {
 #[test]
 fn m3_junk_resync_frame_derives_nothing() {
     session::m3_junk_resync_frame_derives_nothing()
+}
+
+#[test]
+fn m3_extreme_values_never_panic() {
+    session::m3_extreme_values_never_panic()
 }
 
 #[test]

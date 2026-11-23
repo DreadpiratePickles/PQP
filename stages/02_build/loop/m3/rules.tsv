@@ -1,5 +1,6 @@
 # M3 units of docs/superpowers/plans/2026-11-21-cairn-phase1-rebuild.md, Section 4.2,
-# plus m3-rule-b-at-every-block-start (the S1 finding, origin/s1/rule-b 1bacee9).
+# plus m3-rule-b-at-every-block-start (the S1 finding, origin/s1/rule-b 1bacee9)
+# and m3-extreme-values-never-panic (Stage C review of 2026-11-23, fix 1).
 # The table unit m3-s13-m-07 comes from the generator (§13 M-07).
 # id<TAB>spec reference<TAB>deps (comma separated). Tests: conformance/tests/m3.rs.
 m3-never-announces-block-zero	§7.6 line 600; G3, G5 (R7-01)
@@ -71,3 +72,4 @@ m3-one-way-link-spends-at-most-rule-c-and-f	G7 (R7-02); W2	m3-capped-fresh-only-
 m3-resync-entry-single-use	§7.6 line 600; I3 (R7-01); c1	m3-resync-seal-commits-lease-announced-and-frame
 m3-claim-1-assertion	§7.6 line 607 claim (1); I2 (R7-02)	m3-fresh-resync-headroom
 m3-power-loss-at-every-mutation	§7.3, §7.4, §8; plan 1.5 RESYNC paths	m3-resync-released-only-after-commit
+m3-extreme-values-never-panic	R9; §7.2 line 560; §7.6 lines 603 to 605; G2, G3; controller's ruling of 2026-11-23 (ack_block out of range is M-07)	m3-s13-m-07

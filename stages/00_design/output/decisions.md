@@ -524,3 +524,22 @@ Decided as a defence-systems engineer would: fail closed, the simplest auditable
 9. The guards are checked in the order R-06, then R-02, then R-03.
 10. A Halted `RatchetCold.state` returns `Err(Halted)` for every event, before any other check.
 11. A stored state on the wrong turn parity (line 701) is `Err(Reject(S02))`. This is checked after the Halted check.
+
+## 2026-11-23: Stage C review of the M3 and M4a oracles (controller, owner-delegated, reversible)
+
+The Stage C review of `oracle/m3-m4a` (head `d505c6b`) returned FREEZE AFTER FIXES. It confirmed four of the oracle author's rulings above: M3 item 10 (Q-17), item 5 (the hello at `poll`), item 1 (`load` resumes at `send_lease`) and M4a item 11. The controller's rulings below are owner-delegated under the standing delegation of 2026-11-22. Each is reversible by the owner. The units that pin them are named in `stages/02_build/loop/m3/progress.md` ("Stage C fixes").
+
+1. **An out-of-range `ack_block` is M-07 and fails closed.** A RESYNC whose `ack_block` is 2^19 or more is dropped as M-07, and its entry is consumed (r is raised to the entry's block, R7-08 (ii)). Nothing else changes, and A is not raised. Line 605 lists only the epoch and block checks, but no chain can report a block at or past 2^19 (line 560). So such a report is a forgery or damage, and it must never reach the cap arithmetic. All `resync::*` arithmetic is exact: `is_capped` is `n >= A + 240` over the integers, so a wrapping form such as `n >= A.wrapping_add(240)` is a defect. `on_peer_ack` never raises A from an out-of-range report. Unit: `m3-extreme-values-never-panic`. Reversal: accept the report and clamp A. That would let one forged frame cap or release a sender.
+2. **Liveness bound: a deviation from R7-02's literal bound.** R7-02 asks for every move sequence to block 2 x cap. That needs a bounded-network abstraction, which is an owner question (listed in M3 `progress.md`). `m3-cap-liveness-exhaustive-small` therefore searches:
+   - every sequence of at most 8 moves, with no sending block above 2 x cap, from 11 start states, which include states just after a release and inside a second capped period;
+   - 600 seeded random walks to 5 x cap.
+
+   The walks have coverage floors at about half of what the reference model reaches, so a search that stops looking fails. Reversal: the full fixpoint search, once the abstraction is ruled on.
+3. **`opt-level = 2` for the conformance tests (N25).** `conformance/Cargo.toml` gains `[profile.test.package."*"] opt-level = 2`, as N25 names it. It also gains the same setting for `cairn-conformance` itself, because `"*"` covers dependencies only. Overflow checks and debug assertions stay on. The target is about 1.5 minutes per run of the liveness unit. This is a manifest change to an F0 oracle file, covered by the F0 re-hash. Reversal: remove both sections and narrow the search.
+4. **The protected doc of `SessionView::capped` follows G2.** `crates/cairn-core/src/session/state.rs` now says the level is G2's: the next message entry is the first entry of a block n >= A + 240, and right after `load` that is `send_lease >= A + 240`. This settles M3 item 2. `state.rs` is an F0 oracle file (`stages/02_build/loop/f0/oracle_files.txt`), not one of `protected.sha256`'s paths, so the F0 re-hash covers it. Reversal: restore the old wording. The units assert G2 either way.
+5. **The ten F0 units that M3 behaviour breaks are adjusted now**, under the owner's grant of 2026-11-22, and `ORACLE_f0` is re-hashed. The reason for each unit is in `stages/02_build/loop/f0/progress.md` ("Second oracle correction"). Each adjusted unit passes on the current code and is written to hold under M3 (rule (d), G8). Two strengthenings are the review's:
+   - `f0-power-loss-at-every-mutation` also forwards the frames that `load` releases in `reboot_node`.
+   - `f0-ram-equals-store-after-failed-commit` also asserts that the store after `load` equals the expected state plus exactly the G3 boot seal.
+
+   No safety assertion is weakened.
+6. **M4b tracking.** The 12 rulings Part 3 units moved to M4, case (vii) of `m3-release-is-reported-to-caller`, the Part 4 units for M4b, and the codec's S-02 check of turn parity (M4a item 11) are listed in `stages/02_build/loop/m4a/progress.md` ("M4b tracking list").

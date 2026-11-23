@@ -167,9 +167,11 @@ pub fn m3_send_cap() {
         }
         for n in 0..3 {
             let released = must(p.r.poll(), "poll while capped");
-            for (_, j, _) in messages("r2i", &released) {
-                panic!("A = {acked}, poll {n}: a message frame at block {j} while capped");
-            }
+            let sent = messages("r2i", &released);
+            assert!(
+                sent.is_empty(),
+                "A = {acked}, poll {n}: message frames {sent:?} while capped"
+            );
         }
         let (mut q, _) = capped_r(acked);
         assert_refused_unchanged(
@@ -316,8 +318,11 @@ pub fn m3_capped_retransmits_latest_byte_identical() {
 /// is parked in progress.md): the refused send sealed no rule (e) RESYNC and
 /// left no owed state behind: in run 1 the next `poll` returns F unchanged
 /// and commits nothing; in run 2 the next `poll` seals exactly one fresh
-/// flagged RESYNC at A + cap and the one after retransmits it.
-/// Precedence: halted or lost `Halted`, Pending `Pending`, an empty or a
+/// flagged RESYNC at A + cap and the one after retransmits it. Run 3 (the
+/// RAM clause "boot RESYNC due"): a capped boot with a capped announcement
+/// stored keeps the boot RESYNC due (G8); after refused sends and the
+/// release, RESYNC(`send_lease`) goes out before the first message, entry
+/// (`send_lease`, 0). Precedence: halted or lost `Halted`, Pending `Pending`, an empty or a
 /// too-long body `BodyEmpty` or `BodyTooLong`, each before `Capped`, each
 /// with nothing changed.
 pub fn m3_capped_send_refused_without_state_change() {
@@ -366,6 +371,49 @@ pub fn m3_capped_send_refused_without_state_change() {
         snap(&p.r),
         before,
         "run 2: the retransmission commits nothing"
+    );
+
+    // Run 3 (the RAM clause, Stage C review fix 2): a capped boot with a
+    // capped announcement already stored, so the boot RESYNC stays due in RAM
+    // (G8). Refused sends must leave it due: once X is released, RESYNC at
+    // `send_lease` goes out before X's first message. A refused send that
+    // cleared "boot RESYNC due" fails here.
+    let (mut p, f) = capped_r(0);
+    let at_boot = must(p.r.reboot(), "run 3: reboot while capped");
+    for frame in &at_boot.frames {
+        assert_eq!(*frame, f, "run 3: the capped boot seals nothing fresh (G8)");
+    }
+    assert!(p.r.s.view().capped, "run 3: capped after the boot");
+    let lease = p.r.stored().hot.send.send_lease();
+    for n in 0..3 {
+        assert_refused_unchanged(&mut p.r, b"held by the caller", &format!("run 3, send {n}"));
+    }
+    let reply = must(p.i.recv(&f), "run 3: Y opens F");
+    let mut out = Vec::new();
+    for frame in &reply.frames {
+        out.extend(must(p.r.recv(frame), "run 3: X opens Y's reply").frames);
+    }
+    assert!(!p.r.s.view().capped, "run 3: X released by Y's report");
+    out.extend(must(p.r.send(b"first after the release"), "run 3: X sends").frames);
+    let seen: Vec<Seen> = out.iter().map(|f| seen("r2i", f)).collect();
+    let first_message = seen
+        .iter()
+        .position(|s| matches!(s, Seen::Message { .. }))
+        .unwrap_or_else(|| panic!("run 3: X's message: {seen:?}"));
+    assert!(
+        seen[..first_message]
+            .iter()
+            .any(|s| matches!(s, Seen::Resync { j, .. } if *j == lease)),
+        "run 3: RESYNC(send_lease = {lease}) before the first message (G8): {seen:?}"
+    );
+    assert_eq!(
+        seen[first_message],
+        Seen::Message {
+            ty: FrameType::Data,
+            j: lease,
+            i: 0
+        },
+        "run 3: the first message is entry (send_lease, 0)"
     );
 
     // Precedence, each on its own capped session.

@@ -404,6 +404,8 @@ pub fn m3_fresh_resync_headroom() {
 /// RESYNC "only for rule (c) or rule (f), only when there is news, and only if
 /// its block (G5) is at most A + 255"; "In every other case nothing is sealed.
 /// The sender retransmits F"; line 603's closed list "(rules (c), (e) and (f))".
+/// The uncapped counterpart (Stage C review fix 4): with nothing owed, `Poll`
+/// on a sender that is not capped decides `Nothing`.
 pub fn m3_capped_fresh_only_c_e_f_with_news() {
     let c = cap();
     let acked = 3u32;
@@ -444,6 +446,50 @@ pub fn m3_capped_fresh_only_c_e_f_with_news() {
                 ResyncDecision::Retransmit,
                 "capped, nothing owed: F at the carrier's pacing"
             );
+        }
+    }
+    // Not capped, nothing owed: `Poll` seals and retransmits nothing (Stage C
+    // review fix 4; G7 applies only while capped, line 603).
+    let top = acked + c - 1;
+    let cases: [(SendResync, Vec<SendView>, &str); 5] = [
+        (
+            crate::support::st(0, None, false, acked),
+            vec![at_start(0), at_start(6), mid(6, 3), full(6)],
+            "no announcement",
+        ),
+        (
+            st_after(5, 4, false, acked),
+            announced_start(5).to_vec(),
+            "F current at 5, m = 0",
+        ),
+        (
+            st_after(5, 4, true, acked),
+            vec![mid(5, 3), full(5), at_start(6), mid(6, 3)],
+            "F at 5, m = 1",
+        ),
+        (
+            st_after(top, 4, false, acked),
+            announced_start(top).to_vec(),
+            "F at A + cap - 1, m = 0",
+        ),
+        (
+            st_after(top, 4, true, acked),
+            vec![mid(top, 3)],
+            "F at A + cap - 1, m = 1",
+        ),
+    ];
+    for (st, views, what) in cases {
+        for v in views {
+            assert!(!is_capped(&p(), &v, &st), "{what}, {v:?}: not capped");
+            for heard in [false, true] {
+                for rep in [report(4), report(9)] {
+                    assert_eq!(
+                        decide_with(&v, &st, NONE, heard, rep, Poll),
+                        ResyncDecision::Nothing,
+                        "{what}, {v:?}, heard {heard}, {rep:?}: an uncapped poll with nothing owed seals nothing"
+                    );
+                }
+            }
         }
     }
 }

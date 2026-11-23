@@ -810,6 +810,18 @@
       "spec_line": 0,
       "status": "pending",
       "test": "m3_power_loss_at_every_mutation"
+    },
+    {
+      "deps": [
+        "m3-s13-m-07"
+      ],
+      "id": "m3-extreme-values-never-panic",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R9; \u00a77.2 line 560; \u00a77.6 lines 603 to 605; G2, G3; controller's ruling of 2026-11-23 (ack_block out of range is M-07)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m3_extreme_values_never_panic"
     }
   ]
 }
