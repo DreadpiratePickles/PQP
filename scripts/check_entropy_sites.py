@@ -23,8 +23,17 @@ It checks:
 
 A file counts as test code only if it is reached through a `mod` declaration that carries
 `#[cfg(test)]` (and then everything it declares). A file merely named `tests.rs` or kept in
-a `src/tests/` directory is scanned like any other. A `#[path = ...]` attribute is a
-finding (module files cannot be resolved reliably through it).
+a `src/tests/` directory is scanned like any other.
+
+A `#[path = "..."]` attribute is followed only in one form: an outer attribute at the top
+level of a file (not inside a block), on a `mod name;` declaration, with a plain string
+whose target, taken relative to the declaring file's directory, resolves inside the same
+crate's `src/` to one of the scanned files (decision of 2026-11-23 in
+`stages/00_design/output/decisions.md`). The target is then scanned like any module, and
+always as non-test code, even under `#[cfg(test)]`: a path can name a file that is also a
+production module, so it never exempts a file. A `#[path]` target that itself declares a
+file module (`mod x;`) is a finding, because its children resolve differently. Any other
+`#[path]` (another form, a target outside the crate's `src/`, a missing target) is a finding.
 
 Fails closed: a missing `crates` directory, no source files, an unreadable or non-UTF-8
 file, an unbalanced `#[cfg(test)]` block or an unsupported `cfg(... test ...)` form is a
@@ -35,8 +44,9 @@ What a text check cannot see, and this one does not claim to:
   - procedural macros and `build.rs` output that generate an `impl Entropy for`;
   - implementations in dependencies, or in directories other than `crates/*/src`
     (examples, benches, integration tests);
-  - a type that reaches the trait through a path this script cannot read (`#[path]` is
-    refused, but `include!` of a generated file is not followed);
+  - a type that reaches the trait through a path this script cannot read (a `#[path]` is
+    followed only inside the crate's `src/` and refused otherwise, but `include!` of a
+    generated file is not followed);
   - `macro` (declarative macros 2.0) definitions, and any construct that is not literally
     `impl ... Entropy for ...` after comments and strings are removed.
 Review a new dependency or procedural macro by hand; this gate is a tripwire, not a proof.
@@ -52,6 +62,10 @@ ALIAS_RE = re.compile(r"(?<![\w$])Entropy\s+as\s+\w+")
 MACRO_START_RE = re.compile(r"\bmacro_rules\s*!\s*\w+\s*(?=[{(\[])")
 MACRO_IMPL_RE = re.compile(r"(?<![\w$])Entropy\s+for\b|\bimpl\b[^{};]*?\$[A-Za-z_]\w*\s+for\b")
 PATH_ATTR_RE = re.compile(r"#\s*!?\s*\[\s*path\s*=")
+OUTER_PATH_RE = re.compile(r"#\s*\[\s*path\s*=")
+CFG_ATTR_PATH_RE = re.compile(r"#\s*!?\s*\[\s*cfg_attr\s*\([^\]]*\bpath\s*=")
+ATTR_START_RE = re.compile(r"\s*#\s*\[")
+PATH_MOD_RE = re.compile(r"\s*(?:pub\s*(?:\([^()]*\))?\s*)?mod\s+([A-Za-z_]\w*)\s*;")
 MOD_DECL_RE = re.compile(r"\bmod\s+([A-Za-z_]\w*)\s*;")
 RAW_STRING_RE = re.compile(r'(?:br|cr|r)(#*)"')
 CALL_RE = re.compile(r"\bCheckedEntropy\s*(?:::\s*<[^>]*>\s*)?::\s*new\s*\(")
@@ -224,19 +238,123 @@ def resolve_module(parent: pathlib.Path, name: str, known: set[pathlib.Path]) ->
     return None
 
 
+def skip_attribute(clean: str, start: int) -> int:
+    """The index just after the attribute whose `#` is at `start` (strings already blanked)."""
+    depth, j = 0, clean.index("[", start)
+    while j < len(clean):
+        depth += clean[j] == "["
+        depth -= clean[j] == "]"
+        j += 1
+        if depth == 0:
+            return j
+    raise ScanError("unterminated attribute")
+
+
+def path_modules(src: str, clean: str) -> tuple[str, list[tuple[str, str]]]:
+    """Find every `#[path]` attribute in one file.
+
+    `src` is the file and `clean` the same text with comments and strings blanked (the two
+    are aligned character for character). Returns `clean` with the `mod name` of each
+    `#[path]` declaration blanked (its `;` kept, so a `#[cfg(test)]` before it still ends
+    there), so that the declaration is never resolved by its name; and, per attribute, the
+    path string, or a finding prefixed with "!" when the form is not supported.
+    """
+    out = list(clean)
+    found: list[tuple[str, str]] = []
+    for m in PATH_ATTR_RE.finditer(clean):
+        start = m.start()
+        outer = OUTER_PATH_RE.match(clean, start)
+        if outer is None:
+            found.append(("!", "an inner #![path] attribute is not supported"))
+            continue
+        depth = clean.count("{", 0, start) - clean.count("}", 0, start)
+        if depth != 0:
+            found.append(("!", "a #[path] attribute inside a block is not supported"))
+            continue
+        quote = outer.end()
+        while quote < len(src) and src[quote].isspace():
+            quote += 1
+        close = src.find('"', quote + 1)
+        value = src[quote + 1:close] if src[quote:quote + 1] == '"' and close > quote else None
+        if value is None or "\\" in value or "\n" in value or not value:
+            found.append(("!", "a #[path] value must be a plain, non-empty string"))
+            continue
+        end = skip_attribute(clean, start)
+        if clean[close + 1:end - 1].strip():
+            found.append(("!", "a #[path] attribute must hold one string and nothing else"))
+            continue
+        while (attr := ATTR_START_RE.match(clean, end)) is not None:
+            end = skip_attribute(clean, attr.end() - 1)
+        decl = PATH_MOD_RE.match(clean, end)
+        if decl is None:
+            found.append(("!", "a #[path] attribute is supported only on a `mod name;` declaration"))
+            continue
+        semicolon = decl.end() - 1
+        for k in range(end, semicolon):
+            if out[k] != "\n":
+                out[k] = " "
+        found.append((value, ""))
+    if CFG_ATTR_PATH_RE.search(clean):
+        found.append(("!", "a path set through #[cfg_attr] is not supported"))
+    return "".join(out), found
+
+
+def resolve_path_target(root: pathlib.Path, declaring: pathlib.Path, value: str,
+                        known: dict[pathlib.Path, pathlib.Path]) -> tuple[pathlib.Path | None, str]:
+    """The scanned file a `#[path = value]` in `declaring` names, or a reason it is refused."""
+    if value.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", value):
+        return None, f"a #[path] target is absolute: {value}"
+    crate_src = (root / "crates" / declaring.relative_to(root / "crates").parts[0] / "src").resolve()
+    try:
+        target = (declaring.parent / value).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None, f"a #[path] target cannot be resolved: {value}"
+    if not target.is_relative_to(crate_src):
+        return None, f"a #[path] target is outside the crate's src/: {value}"
+    if not target.is_file():
+        return None, f"a #[path] target does not exist: {value}"
+    if target not in known:
+        return None, f"a #[path] target is not a scanned .rs file: {value}"
+    return known[target], ""
+
+
 def check(root: pathlib.Path) -> list[str]:
     findings: list[str] = []
     impls: list[tuple[str, str]] = []
     calls: list[str] = []
     files = source_files(root)
     known = set(files)
+    by_resolved: dict[pathlib.Path, pathlib.Path] = {}
+    for path in files:
+        try:
+            by_resolved.setdefault(path.resolve(), path)
+        except (OSError, RuntimeError):
+            pass
     blanked: dict[pathlib.Path, str] = {}
+    path_targets: set[pathlib.Path] = set()
     for path in files:
         rel = path.relative_to(root).as_posix()
         try:
-            blanked[path] = blank_noise(path.read_text(encoding="utf-8"))
+            src = path.read_text(encoding="utf-8")
+            blanked[path], attrs = path_modules(src, blank_noise(src))
         except (OSError, UnicodeDecodeError, ScanError) as error:
             findings.append(f"{rel}: cannot analyse: {error}")
+            continue
+        for value, problem in attrs:
+            if value == "!":
+                findings.append(f"{rel}: cannot analyse: {problem}")
+                continue
+            target, problem = resolve_path_target(root, path, value, by_resolved)
+            if target is None:
+                findings.append(f"{rel}: cannot analyse: {problem}")
+            else:
+                path_targets.add(target)
+    # A `#[path]` target's own `mod x;` children would resolve from its directory, not as
+    # `resolve_module` assumes: refused rather than guessed.
+    for target in sorted(path_targets):
+        if MOD_DECL_RE.search(blanked.get(target, "")):
+            findings.append(f"{target.relative_to(root).as_posix()}: cannot analyse: "
+                            "a #[path] target declares a file module")
     # Which files are test code: reached through a `#[cfg(test)] mod x;`, and what those declare.
     code: dict[pathlib.Path, str] = {}
     cfg_mods: dict[pathlib.Path, list[str]] = {}
@@ -264,13 +382,13 @@ def check(root: pathlib.Path) -> list[str]:
             if target is not None and target not in test_files:
                 test_files.add(target)
                 queue.append(target)
+    # A `#[path]` target is never test code, whatever else declares it.
+    test_files -= path_targets
     for path in files:
         if path in test_files or path not in code:
             continue
         rel = path.relative_to(root).as_posix()
         text = code[path]
-        if PATH_ATTR_RE.search(text):
-            findings.append(f"{rel}: cannot analyse: a #[path] attribute is not supported")
         impls += [(rel, " ".join(m.group(1).split())) for m in IMPL_RE.finditer(text)]
         calls += [rel for _ in CALL_RE.finditer(text)]
         if ALIAS_RE.search(text):
