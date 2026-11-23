@@ -609,3 +609,25 @@ The Stage C review of `oracle/m3-m4a` (head `d505c6b`) returned FREEZE AFTER FIX
    No safety assertion is weakened.
 6. **M4b tracking.** The 12 rulings Part 3 units moved to M4, case (vii) of `m3-release-is-reported-to-caller`, the Part 4 units for M4b, and the codec's S-02 check of turn parity (M4a item 11) are listed in `stages/02_build/loop/m4a/progress.md` ("M4b tracking list").
 7. **Reconciliation with F0's final oracle (`7bd81dc`, PR #28).** The coordinator asked for it on the merge of `main`. The ten M3-driven adjustments and the seven Stage E units are both kept. One new unit breaks under M3: `f0-resync-entry-never-seals-two-plaintexts`. Under G8, `load` seals the boot RESYNC itself, and rule (b) adds RESYNCs to R's sends. It is adjusted under the owner's grant of 2026-11-22: `load`'s seals are recorded, a reboot's RESYNCs are those of `load` plus `take_resync`, and every frame is forwarded. The property is unchanged, and the unit now records more seals. Its M3 successor, over M3's resync paths, is `m3-resync-entry-single-use`. That unit now reads every committed `Sealed` event of both parties and runs the review's reboot sequence through M3's API. Reasons, one per unit, are in `stages/02_build/loop/f0/progress.md` ("Reconciliation with `main`").
+
+## 2026-11-23: M4b oracle open points (oracle author, owner-delegated under the standing delegation of 2026-11-22; each reversible)
+
+The M4b oracle (`oracle/m4b`, Stage A and B, not yet reviewed) decides the points below, each fail-closed and each pinned in a unit. The full wording, the unit that pins each one and its reversal are in `stages/02_build/loop/m4b/progress.md` ("Rulings"). The Stage C review may confirm or change them.
+
+1. `send_message` with no RNG source is a failed RNG test (R-04): DATA plus `ShowError(RatchetRngFailed)`, and the proposal stays due.
+2. A halted session's `on_frame` returns `Err(Halted)` with no tags and nothing stored, before and after a reboot (D-15).
+3. At c = 0, a frame for an epoch the session does not have is M-03 and changes nothing; `on_event` at epochs 2^32 - 1 and 2^32 - 2 is `Err(Reject(M03))`, never a panic.
+4. Late retention: a chain becomes retained when the first frame of the next epoch arrives, whenever the next secret was computed, and its retention runs its full course.
+5. A receipt releases no message frame and no notice beyond owed RESYNCs.
+6. Frames under the retained epoch count toward the 64 of line 590 (old keys are held for less time).
+7. The stored retention count is 1 in the commit of the frame that made the epoch current.
+8. The proposer's switch commit writes the cold record exactly once; a reopened kept RESYNC writes nothing.
+9. Turn at LIMIT with the RNG test failed returns `Ok` with no frames and `ShowError(RatchetRngFailed)`, nothing committed.
+10. The boot RESYNC at block 2^19 - 1 is sealed (G3 forbids only blocks 2^19 and above); after a second reboot every send is M-10. The order of Capped and Spent at (2^19, 0) is left unpinned.
+11. A halting receipt writes the hot record only. A body refused for length draws no entropy and changes nothing.
+12. R7-31's bound of 4 blocks counts from the block of the first frame that gets through, with alternating traffic after the loss.
+13. G11's "sending block 2 or more" is checked at acceptance. A chain replacement releases nothing by itself (G14).
+14. Property harness: honest traffic accepts only M-03 and M-04 on receipt; a committed `Sealed` event is one whose frame was released; "state before or after" (B6) is compared on re-encoded records, and a failed commit does not use up the cadence.
+15. `m3-cap-liveness-across-step` scales retention to 4 and searches to depth 6 from 21 start states plus 1,500 walks, not depth 8 (budget). Reversal: depth 8 with a larger budget.
+16. **Legacy code.** `ratchet/legacy.rs` is deleted in M4b, but `establish_ratcheted` and the legacy `send`/`recv` entry points stay, rebuilt on the M4a machine (plan 1.9, Q-4). The F0 halt units, `kept_derivations.rs` and `review_m2.rs` therefore keep their assertions.
+17. **One F0 adjustment, at the M4b freeze.** `f0_full_session_chunk_ack_not_implemented` loses its DATA_RK case (M4b processes DATA_RK at an `establish_full` session) and keeps its CHUNK and ACK cases with every assertion. Replacements: `m4-s9.2-rows-through-session` and M4a's rows 03, 08 and 14 to 16. `ORACLE_f0` is re-hashed in the freeze commit. No safety assertion is weakened.
