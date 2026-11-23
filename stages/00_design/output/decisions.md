@@ -646,7 +646,9 @@ The Stage C review of `oracle/m4b` (head `6e8eb29`) returned FREEZE AFTER FIXES.
    - `m3-power-loss-at-every-mutation`: the unfaulted setup does not deliver Y's reply to X.
    - The reference model: a seal no longer marks rule (g) as acted (line 602, G6 item 1, G1). `emit` marks it whenever (g) is owed. M4b's copy of the model gets the same fix.
 
-   `ORACLE_m3` = `104681b`. The M3 implementer on `m3/build` merges `oracle/m3-erratum`.
+   - Part 3, for `m3-power-loss-at-every-mutation`, raised by the M3 implementer. A reboot of Y owes rule (a) (line 602, G8), and its report raises X's A (line 605). The script's premise that X hears nothing before its cap therefore failed under Y's fault points. Fix: Y's link to X is down until step 3; Y's frames are noted (entries counted), then lost. The holder also reboots after a failed emission commit that returns `Ok` with the store stopped (plan 1.5, B1, Q-16). No assertion and no fault point is removed, and all 417 fault points pass against `m3/build` (`b3aea0a`).
+
+   `ORACLE_m3` = `873bc15`. The M3 implementer on `m3/build` merges `oracle/m3-erratum`.
 3. **M4b liveness.**
    - Depth 7, with the per-state depth fix.
    - A separately named depth-8 run, `m3_cap_liveness_across_step_depth8`. It is `#[ignore]` and not in the default gate. Stage E runs it once and records its result as evidence. It needs about 12 GB and a raised state budget of 40,000,000.

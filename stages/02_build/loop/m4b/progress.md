@@ -120,9 +120,9 @@ No unit is retired. Under ruling 25 nothing else changes: `Node` uses `establish
 - `m4-limit-holds-from-stored-position` and `m4-limit-ends-only-by-chain-replacement-read-from-view` fail on `Capped` today because the baseline's cap reads RAM A, not the stored A (G2). M3 fixes that.
 - `resync::chain_replaced` is a placeholder (`acked: u32::MAX`); G14 needs A = 0, no a, no F, m = 0.
 
-## Stage B results (2026-11-23)
+## Stage B results (2026-11-23, rerun after the Stage C fixes)
 
-`cargo test --manifest-path conformance/Cargo.toml --locked --test m4b --no-fail-fast` on the baseline plus this oracle: 0 passed, 54 failed, 0 ignored. Wall time 29.3 s, almost all in `m3-cap-liveness-across-step` (its reference model and four controls). `-- --list` prints 54 tests, equal to the checklist. `make conformance-list MILESTONE=m4b`: pass 0, not-implemented 49, fail 5, missing 0. The build has no warnings, `cargo fmt --check` is clean, and clippy reports nothing in `tests/m4b*` (it still reports three `type_complexity` findings in the frozen `tests/m3/support.rs` and one in `src/record_bounds.rs`, neither touched here).
+`cargo test --manifest-path conformance/Cargo.toml --locked --test m4b --no-fail-fast` on the baseline plus this oracle, with the M3 erratum merged: 0 passed, 54 failed, 1 ignored (the depth-8 run). Wall time 137.3 s, almost all in `m3-cap-liveness-across-step` (its reference model and four controls at depth 7). `-- --list` prints the 54 checklist tests and the ignored depth-8 run. `make conformance-list MILESTONE=m4b`: pass 0, not-implemented 49, fail 5, missing 0. The build has no warnings, `cargo fmt --check` is clean, and clippy reports nothing in `tests/m4b*` (it still reports three `type_complexity` findings in the frozen `tests/m3/support.rs` and one in `src/record_bounds.rs`, neither touched here). The Stage A run (29.3 s at depth 6) gave the same statuses.
 
 Every unit is red for the right reason: the behaviour is missing, not the test.
 - 49 stop at the first `send_message` or `on_frame` on an `establish_full` session, which returns `NotImplemented` (F0 ruling 8).
@@ -170,7 +170,7 @@ The first failure line of each unit is below. A message ending in `...` is cut.
 | `m4-halt-survives-reboot` | not-implemented | `m4b/halt.rs:165` assertion `left == right` failed: R01: the halting call's own result |
 | `m4-halting-frame-not-delivered-after-reboot` | not-implemented | `m4b/halt.rs:293` assertion `left == right` failed: (a) R01 |
 | `m4-release-not-reported-for-halting-frame` | not-implemented | `m3/support.rs:598` (a) control: Wait/RX_P(0) with the guards passing: NotImplemented |
-| `m4-wrong-turn-parity-record-is-s02` | fail | `m4b/halt.rs:646` c = 0, Wait, I: the wrong turn parity decoded (ruling 11) |
+| `m4-wrong-turn-parity-record-is-s02` | fail | `m4b/halt.rs:663` c = 0, Wait, I: the wrong turn parity decoded (ruling 11) |
 | `m3-reply-fresh-when-last-report-is-another-epoch` | not-implemented | `m3/support.rs:598` I's send before its proposal: NotImplemented |
 | `m3-resync-sealed-under-named-epoch` | not-implemented | `m3/support.rs:598` R's first send, under epoch 0: NotImplemented |
 | `m3-window-per-live-chain` | not-implemented | `m3/support.rs:598` I's send before its proposal: NotImplemented |
@@ -187,20 +187,20 @@ The first failure line of each unit is below. A message ending in `...` is cut.
 | `m4-proposal-released-only-after-commit` | not-implemented | `f0/support.rs:178` hello exchange: I sends: NotImplemented |
 | `m4-reboot-after-step-keeps-session` | not-implemented | `f0/support.rs:178` I sends before the proposal: NotImplemented |
 | `m4-power-loss-at-every-mutation` | not-implemented | `m4b/property.rs:1554` reference: I sends 1: NotImplemented |
-| `m3-cap-liveness-across-step` | fail | `m4b/liveness.rs:2044` assertion `left == right` failed: G14: resync::chain_replaced() is A = 0, no a, no F, m = 0 |
+| `m3-cap-liveness-across-step` | fail | `m4b/liveness.rs:2075` assertion `left == right` failed: G14: resync::chain_replaced() is A = 0, no a, no F, m = 0 |
 
 ## Stage C fixes (review of `6e8eb29`: FREEZE AFTER FIXES, 2026-11-23)
 
 The controller's rulings, owner-delegated and reversible, are recorded in `stages/00_design/output/decisions.md` ("Stage C review of the M4b oracle").
 
-**M3 erratum first.** The review found that M3's liveness search did not cover "depth 8 from each start": one seen-set was shared across start states, and states met at the depth limit were never expanded. The same review adjudicated five more M3 corrections. All six are on `oracle/m3-erratum` (`ORACLE_m3` = `104681b`, `stages/02_build/loop/m3/progress.md`), merged here.
+**M3 erratum first.** The review found that M3's liveness search did not cover "depth 8 from each start": one seen-set was shared across start states, and states met at the depth limit were never expanded. The same review adjudicated five more M3 corrections. A third part fixed the script of `m3-power-loss-at-every-mutation`, which a reboot of Y broke. All of these are on `oracle/m3-erratum` (`ORACLE_m3` = `873bc15`, `stages/02_build/loop/m3/progress.md`), merged here.
 
 1. **Liveness.**
    - `liveness.rs` gets the same per-state depth fix: `seen` maps a state to the fewest moves at which it was expanded, and a state reached in fewer moves is expanded again. It also gets the M3 rule (g) model fix: a seal no longer sets `g_block`, and `emit` sets it whenever rule (g) is owed.
    - Depth is 7. The reference model reaches 2,034,933 distinct states at both headrooms, in about 47 s per search and 4.5 GB resident. The floor is 1,017,000, about half. The controller's estimate of about 690,000 was made before the rule (g) fix.
    - All four controls still fail: BootInHeadroom in 22 and 25 moves, FrozenReply in 12, KeptDroppedByAnyFrame in 7, KeepAckedAtSwitch in 2.
    - The unit's red run is 131.5 s: the reference model and the controls, at two headrooms. Once green, the implementation's two searches add about 100 s.
-   - The depth-8 run is `m3_cap_liveness_across_step_depth8`: `#[ignore]`, not a checklist unit, not in the default gate, state budget 40,000,000. It runs the reference model and then the implementation at both headrooms, with the same floors, since a depth-8 search covers every state of the depth-7 one. Stage E runs it once, with `cargo test --manifest-path conformance/Cargo.toml --locked --test m4b -- --ignored --exact m3_cap_liveness_across_step_depth8 --nocapture`, and records its output as evidence. It needs about 12 GB. Measured on the baseline: DEPTH8_RESULT
+   - The depth-8 run is `m3_cap_liveness_across_step_depth8`: `#[ignore]`, not a checklist unit, not in the default gate, state budget 40,000,000. It runs the reference model and then the implementation at both headrooms, with the same floors, since a depth-8 search covers every state of the depth-7 one. Stage E runs it once, with `cargo test --manifest-path conformance/Cargo.toml --locked --test m4b -- --ignored --exact m3_cap_liveness_across_step_depth8 --nocapture`, and records its output as evidence. It needs about 12 GB. Measured on the baseline (2026-11-23): the reference model reaches 7,598,312 distinct states at both headrooms, in about 186 to 191 s per search; the walk coverage equals the depth-7 run; the run then stops at the `resync::chain_replaced` placeholder (red for the right reason). Total 382 s, 13.7 GB resident.
 2. **Parity.**
    - `m4-wrong-turn-parity-record-is-s02` now also covers `Session::reload`, the path `Node` uses. The control record reloads in its state. The wrong-parity record gives `Err(Reject(S02))` from `reload`, writes nothing, and does so at both boots, as `decode_state` and `load` already did.
    - **Path-ownership amendment to plan 5.2** (controller's ruling): M4b's Stage D may edit `crates/cairn-core/src/codec.rs`, but only `cross_check`, to add the turn-parity check (M4a ruling 11, Stage C note). The rest of the codec stays read-only for M4b, as the 5.2 row says.
