@@ -541,7 +541,16 @@ impl Session {
             return Ok(None);
         };
         let current = if at_start { next_block } else { block };
-        let announce = resync::block_to_announce(current, at_start);
+        // A block this boot has not entered may be one an earlier boot
+        // entered and announced: blocks below the stored lease may hold a
+        // RESYNC sealed under their deterministic entry, and a second one
+        // with other fields would reuse that entry's nonce (ruling 6 as
+        // amended, unit `f0-resync-entry-never-seals-two-plaintexts`). So the
+        // announced block is at least the lease, as M2's reload skipped to it.
+        let mut announce = resync::block_to_announce(current, at_start);
+        if !self.state.hot.send.entered() {
+            announce = announce.max(self.state.hot.send.send_lease());
+        }
         while self.state.hot.send.position().1 < announce {
             self.state.hot.send.skip_to_next_block()?;
         }
@@ -586,9 +595,11 @@ impl Session {
             });
         }
         self.resync_sent = Some((epoch, announce));
+        self.legacy_commit::<M, E>(store, None, FailureId::M08)?;
+        // Kept for retransmission only once committed: a frame whose commit
+        // failed is never sent again (finding 6).
         self.control
             .note_sent(rule, self.state.hot.recv.current_block(), frame.clone());
-        self.legacy_commit::<M, E>(store, None, FailureId::M08)?;
         Ok(Some(frame))
     }
 
@@ -1044,8 +1055,11 @@ impl Session {
         let Some(ty) = frame.first().copied().and_then(FrameType::from_code) else {
             return Err(CoreError::Reject(FailureId::M02));
         };
-        // A proposal at a session of `establish_full` is M4's ratchet row.
-        if ty == FrameType::DataRk && self.is_full() {
+        // At a session of `establish_full`, a proposal is M4's ratchet row
+        // and CHUNK and ACK are M5's (controller ruling 8 of 2026-11-23):
+        // refused before the lookup, so no entry is consumed.
+        let later_milestone = matches!(ty, FrameType::DataRk | FrameType::Chunk | FrameType::Ack);
+        if later_milestone && self.is_full() {
             return Err(CoreError::NotImplemented);
         }
         audit.event(AuditEvent::TagLookup);

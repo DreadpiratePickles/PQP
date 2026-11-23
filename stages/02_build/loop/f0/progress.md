@@ -240,3 +240,7 @@ Result (`cargo test --manifest-path conformance/Cargo.toml --locked --test f0`, 
 - `f0-full-session-chunk-ack-not-implemented`: a CHUNK is opened, consumes its entry and returns `Reject(M06)`.
 
 Green, and checked to kill their mutation (each source edit applied locally, then reverted): `f0-refused-commit-is-store-error` (a refusal mapped to `Reject(on_fail)`), `f0-cold-braid-parity` (the parity check at `codec/cold.rs:277` deleted), `f0-cold-v2-strict` (cold version 1 accepted at `cold.rs:338`), `f0-halt-hook-commit-failure-is-ram-halt` (the RAM halt at `session/commit.rs:132-134` dropped). `f0-failed-resync-commit-is-never-retransmitted` is green and has no mutation to kill yet. The capped retransmission (`session.rs`, `control.retransmit()`) cannot be reached in F0, because nothing calls `ResyncSend::mark_capped` (cairn-core README, M2-F3). The unit guards the path once M3 caps the sender.
+
+## Stage D after the second re-freeze (2026-11-23, `ORACLE_f0` = `7bd81dc`)
+
+- Merged `origin/f0/oracle-fix-2`. Finding 1: `take_resync` announces at least `send_lease` when the current block is not entered (ruling 6 amended in `decisions.md`). Ruling 8: CHUNK and ACK at an `establish_full` session return `NotImplemented` before the tag lookup, as DATA_RK does. Finding 6: the RESYNC frame is kept for retransmission only after its commit succeeds.
