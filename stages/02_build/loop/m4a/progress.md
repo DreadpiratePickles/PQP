@@ -1,0 +1,107 @@
+# M4a (classical ratchet, the pure machine, §9): oracle progress
+
+Plan: `docs/superpowers/plans/2026-11-21-cairn-phase1-rebuild.md` (1.6.2, 1.7, Section 2 A and B, 4.3 "Split" and "M4a units").
+Branch `oracle/m3-m4a`, cut from `origin/f0/build` at `edc4d7d22b36ce319799c3dd980e7945d4ad2e93` (F0 Stage D on `ORACLE_f0` = `e58c717`); that commit is the checklist baseline.
+Specification read: `docs/spec/cairn-wire-v0.3.md`, SHA-256 `24c5da1cfc63bf0143a427385de54cbe8d01ad7e75f95f7a19009cc9de11a894` (lines 701, 706 to 727, 735 to 757, 560, 1031 to 1039).
+No existing test, `tests/vectors/` file, frozen spec, `conformance/src/` file or `crates/` file is edited. This oracle adds files only.
+
+## Stage A: what was written
+
+- 37 units, exactly the "M4a units" of 4.3: the 21 `m4-s9.2-ratchet-NN` rows (ids from the generator, lines 735 to 755) and 16 rule units. `conformance/tests/m4a.rs` holds one-line wrappers; the bodies are in `conformance/tests/m4a/{rows,rules,limit}.rs`, fixtures in `m4a/support.rs`.
+- Every unit is machine level: it calls `cairn_core::ratchet::on_event` (and `turn_holder` in `m4-turn-by-parity`) and never `Session`. Where a 4.3 line names a session result, the test asserts the `RatchetEffect` or `RatchetOutcome` field (`Refuse(WaitingForPeer)` for `Err(Reject(M10))`, `Refuse(RePairInPerson)` for `Err(EpochLimit)`, `Halt(cause)` for `HaltedBy(cause)`, `ShowError(RatchetRngFailed)` for the R-04 notice).
+- Expected values are the test's own: `S_(c+1)` from `cairn_core::combine` with the label, suite byte and component names parsed from the §9.1 block (lines 706 to 711) and checked against the §3 registry (`spec::labels`); the five epoch values from HKDF-Expand with the labels of lines 714 to 718; dh from `cairn_primitives::x25519` on the peer's side (the test holds the peer's secret), so a proposal is checked without knowing the drawn `x_(c+1)`. The cadence count 32 is parsed from line 725; the turn parity from line 701 (`holder(c)` checks the sentence, then computes `c % 2`). `u32::MAX` is 2^32 - 1 (R7-12, line 696: c is a u32). The all-zero-output X25519 points are not a list from memory: `support::zero_dh_points` asserts its premise (`x25519::dh` refuses them as all zero) before use.
+- Inputs are arbitrary (`marker32`, seeded `Counted` entropy, `keypair`), not vectors. Entropy draws are counted, so "nothing drawn" is checked in every row except Turn/SEND with the cadence met.
+- `rules.tsv` (16 rule units), `checklist.json` (37 units), `oracle_files.txt`.
+
+Checklist commands (run from the repository root; the post-processing script lives in the session scratchpad and is not committed):
+
+```sh
+python3.11 scripts/gen_checklist.py m4 --baseline edc4d7d22b36ce319799c3dd980e7945d4ad2e93 \
+  --rules stages/02_build/loop/m4a/rules.tsv > "$SCRATCH/m4.json"
+python3.11 -I "$SCRATCH/to_m4a.py" "$SCRATCH/m4.json" > stages/02_build/loop/m4a/checklist.json
+```
+
+`to_m4a.py` loads the JSON, drops the four units whose id starts `m4-s13-r-` (M4b, session level), sets `"milestone": "m4a"`, asserts every dependency id is present and that 37 units remain, and prints with `indent=2, sort_keys=True`, the generator's own format. `scripts/loop_state.py`'s `load_checklist` accepts the result (milestone `m4a`, 37 units).
+
+## Deviations from the plan, and why
+
+1. Target `conformance/tests/m4a.rs` and bodies in `conformance/tests/m4a/` (plan 4.3: `m4.rs` and `m4/{rows,rules,limit}.rs`), and state in `stages/02_build/loop/m4a/` (plan: one M4 checklist). `scripts/conformance_done.py` requires a checklist's `milestone` to equal its folder and runs `--test <milestone>`, so the M4a folder needs the `m4a` target. M4b's oracle writes `m4.rs` and `m4/` with the other 52 units; the two checklists together are the 89 of 4.3.
+2. `scripts/gen_checklist.py` accepts `m4`, not `m4a`; the checklist is the generator's `m4` output post-processed (above). No script was changed.
+3. The four §13 R- units of the generator (`m4-s13-r-01` to `-04`) are not in this checklist: they are session-level (Halted survives a reboot, `Notice::ShowError`) and are M4b's. Their machine half is covered here by rows 04, 05, 11, 12, 19 (R-01 to R-03) and `m4-r04-emits-show-error`.
+4. Extra checks beyond the 4.3 lines, each fail-closed and each a ruling below: an event under an epoch without a row is `Reject(M03)` (rows 02, 09, 15); guard order R-02 before R-03 (row 04); R-06 before R-02 and R-03 (`m4-epoch-limit-proposal-halts`); a stored state on the wrong turn parity is `Reject(S02)` (`m4-turn-by-parity`); Halted is `Err(Halted)` for every event (row 21); at c = 2^32 - 1 LIMIT refuses with "re-pair in person" without the R-04 error (`m4-limit-turn-rng-failed-sends-nothing`).
+
+## Oracle assumptions (for the reviewer)
+
+- `RatchetCold` as the tests build it: Wait at cs = c holds `own = x_c` (its last proposal, or `x_0` for R at c = 0) and no `peer_x`; Turn at c holds `peer_x = X_c` with its absorb (I at c = 0 holds `X_0`) and no `own`; Proposing at c holds `own = x_(c+1)`, `rk = RK_(c+1)` and `peer_x = X_c`. `rk` is the RK of the newest computed epoch (1.6.2).
+- The proposer's `x_(c+1)` and `X_(c+1)` are read from the outcome (`own: Some(Some(_))`, `SendProposal { x }`); the test checks `public_key(x) == X` and recomputes `S_(c+1)` from the peer's `x_c`.
+- `Proposing/RX_P(c+1)` (row 16) may emit an intermediate `Switched { cs: c + 1 }`; the last `Switched` must be c + 2, and `outcome.cs == Some(c + 2)`.
+- LIMIT is `ctx.limit` with entries remaining. "No entry remains" is not visible to the machine; it is the session's `resync::gate` (`Spent`), tested in M4b (`m4-limit-holds-from-stored-position`, `m4-limit-level-allows-proposal-sends`).
+- Effects are compared as a multiset (`assert_kinds_set`) except where a row allows exactly one effect.
+- `m4-turn-by-parity` drives two machines through four steps with the test's own `apply` (test code that moves each outcome field into the next `RatchetCold`, and pops the queue when `pop` is set).
+- For Stage D: `f0-machines-are-pure` (`conformance/tests/f0/scan.rs`) scans `ratchet/machine.rs`; the machine draws only from the `rng` argument and never calls `CheckedEntropy::new`.
+
+## Rulings (owner-delegated, reversible; to be copied into `decisions.md`)
+
+1. **A halt is an `Ok` outcome.** A halting row returns `Ok(RatchetOutcome)` whose only effect is `Halt(cause)`. Every change field is `None` and `pop` is false: no `Deliver`, `Stepped`, `Switched` or `Popped`, and no state change (`state` stays `None`; Halted is the session's hot flag, R7-26). Why: plan 1.7 step 5 reads `Halt` as an effect, and an outcome that carries nothing else cannot leak a half-applied step. Reversal: return `Err(HaltedBy(cause))` from the machine.
+2. **Fields left unchanged are `None`.** This follows the frozen doc of `RatchetOutcome`. A row that "stays" in its state returns `state: None`, not `Some(current)`. Why: one encoding of "no change" keeps the session's apply step auditable. Reversal: accept `Some(current)`.
+3. **An accepted frame carries exactly one `Deliver`.** This holds for RX_D, accepted RX_P and the echo rows; the session decides per frame type what it delivers. Why: one signal per accepted frame; a halting or refused event never carries it. Reversal: `Deliver` only for frames with a body.
+4. **`Popped { braid_epoch }` is present if and only if `pop` is true, on both sides.** It names the oldest queued key's epoch. Why: one source of truth for the pop and its epoch. Reversal: emit `Popped` on the acceptor only.
+5. **Acceptance switches.** Wait/RX_P with guards passing emits `Switched { cs: c + 1 }` and `cs: Some(c + 1)`, because the acceptor's sending chain is replaced (line 737; R7-37 release R2 (i)). A SEND never switches (N11).
+6. **The RNG test has failed** when `ctx.rng_ok` is false, or `rng` is `None`, or the checked source refuses the draw. Each case gives R-04: `SendData` plus `ShowError(RatchetRngFailed)` and no change. With `rng_ok` false nothing is drawn. Why: fail closed when the two signals disagree. Reversal: trust `rng_ok` alone.
+7. **LIMIT in Turn.** When the RNG test has failed, Turn at LIMIT returns only `ShowError(RatchetRngFailed)` (R7-33 re-review). At c = 2^32 - 1, Turn at LIMIT returns `Refuse(RePairInPerson)` and no RNG error, because no proposal is due there (R7-12). Proposing at LIMIT repeats `SendProposal`; Wait at LIMIT returns `Refuse(WaitingForPeer)`.
+8. **An event under an epoch that has no row of the state returns `Err(Reject(M03))`.** These epochs are: Wait and Turn at c + 1 or below c - 1, Proposing at c + 2 or below c - 1, any c - 1 at c = 0, and any c + 1 at c = 2^32 - 1. Why: line 757 says such frames have no tags. The machine refuses rather than guesses, and the arithmetic cannot wrap. Reversal: a halt (R-01).
+9. **Guard order.** R-06 (c = 2^32 - 1) is checked first (R7-12: "before any other effect of the row"), then R-02 (a = 1 with an empty queue), then R-03 (all-zero dh), in the order of line 737. Why: a deterministic cause, and no dh is computed at the epoch limit. Reversal: report any failing guard.
+10. **A Halted `RatchetCold.state` returns `Err(CoreError::Halted)` for every event, before any other check.** Why: row 21, and nothing is drawn or computed for a halted session. Reversal: none advised.
+11. **A stored state on the wrong turn parity is impossible and returns `Err(Reject(S02))`.** That is Turn or Proposing with `role != turn_holder(cs)`, or Wait with `role == turn_holder(cs)`. It is checked after the Halted check and before any row. Why: line 701 fixes the turn, so such a state can only come from a damaged or forged record. Fail closed (S-02, R9). Reversal: trust the stored state.
+
+## Existing tests retired or adjusted
+
+None. M4a fills only `ratchet/machine.rs` (`on_event`, `turn_holder`). No existing test calls `ratchet::on_event` or `turn_holder`, or relies on their placeholders: a search of `crates/cairn-core/tests/*.rs` and `conformance/tests/**` finds only `pairing_e2e.rs`'s unrelated `PairMachine::on_event`, and `f0/scan.rs`, which names `ratchet.rs`'s `on_event` only to check that it takes state by shared reference. That property is unchanged. `kept_derivations.rs` uses only the legacy `Ratchet` through `Session`, which M4b deletes.
+
+## Stage B results (2026-11-23)
+
+`cargo test --manifest-path conformance/Cargo.toml --locked --test m4a --no-fail-fast`: 0 passed, 37 failed. `-- --list` prints 37 tests, equal to the checklist. `make conformance-list MILESTONE=m4a`: pass 0, not-implemented 37, fail 0, missing 0. Wall time: `make conformance MILESTONE=m4a` 0.97 s with the target built (the test binary itself 0.01 s). The build compiles with no warnings, and clippy reports nothing in `tests/m4a`.
+
+The test premises were checked once before this table, with a temporary test that is no longer in the file. They hold: the cadence parse gives 32; the five Expand lines and three components parse; both zero-output points are refused by `x25519::dh` for every fixture secret; `own_step` equals the kept `step` and `five` equals `epoch_keys`; `CheckedEntropy<Stuck>` refuses `x25519::keygen`.
+
+Every unit stops at its first `on_event` call with `NotImplemented`; the first failure line of each is in the table.
+
+| Unit | Result | First failure line |
+|---|---|---|
+| m4-s9.2-ratchet-01 | not-implemented | `Wait c=0 frames=0 oldest confirmed=false: NotImplemented` |
+| m4-s9.2-ratchet-02 | not-implemented | `Wait c=6 RX_D(6): NotImplemented` |
+| m4-s9.2-ratchet-03 | not-implemented | `Wait c=0 RX_P(c, X, false): NotImplemented` |
+| m4-s9.2-ratchet-04 | not-implemented | `Wait c=0 RX_P(c, X, 1), empty queue: NotImplemented` |
+| m4-s9.2-ratchet-05 | not-implemented | `Wait c=6 RX_P(c-1, X, false): NotImplemented` |
+| m4-s9.2-ratchet-06 | not-implemented | `Wait c=0 LIMIT frames=0: NotImplemented` |
+| m4-s9.2-ratchet-07 | not-implemented | `Turn c=0 frames=0 queued=false: NotImplemented` |
+| m4-s9.2-ratchet-08 | not-implemented | `Turn c=0 cadence (a): NotImplemented` |
+| m4-s9.2-ratchet-09 | not-implemented | `Turn c=6 RX_D(6): NotImplemented` |
+| m4-s9.2-ratchet-10 | not-implemented | `Turn c=6 echo RX_P(c-1, X_c, false): NotImplemented` |
+| m4-s9.2-ratchet-11 | not-implemented | `Turn c=6 RX_P(c-1) other X, stored absorb false: NotImplemented` |
+| m4-s9.2-ratchet-12 | not-implemented | `Turn c=0 RX_P(c, X, false): NotImplemented` |
+| m4-s9.2-ratchet-13 | not-implemented | `Turn c=0 LIMIT, cadence not met: NotImplemented` |
+| m4-s9.2-ratchet-14 | not-implemented | `Proposing c=0 absorb=false frames=0: NotImplemented` |
+| m4-s9.2-ratchet-15 | not-implemented | `Proposing c=0 RX_D(c+1): NotImplemented` |
+| m4-s9.2-ratchet-16 | not-implemented | `Proposing c=0 RX_P(c+1, X, false): NotImplemented` |
+| m4-s9.2-ratchet-17 | not-implemented | `Proposing c=6 RX_D(6): NotImplemented` |
+| m4-s9.2-ratchet-18 | not-implemented | `Proposing c=6 echo RX_P(c-1, X_c, false): NotImplemented` |
+| m4-s9.2-ratchet-19 | not-implemented | `Proposing c=6 RX_P(c) with the stored X, stored absorb false: NotImplemented` |
+| m4-s9.2-ratchet-20 | not-implemented | `Proposing c=0 LIMIT absorb=false: NotImplemented` |
+| m4-s9.2-ratchet-21 | not-implemented | `Halted Send RatchetCtx { .. }: NotImplemented` (the `err` helper refuses `NotImplemented` as the expected error) |
+| m4-step-context-and-components | not-implemented | `receiver c=0xa0b0c0d absorb=false: NotImplemented` |
+| m4-turn-by-parity | not-implemented | `step 1: waiting party SEND: NotImplemented` (the `turn_holder` placeholder, always `Role::I`, would fail the parity grid next) |
+| m4-zero-dh-rejects | not-implemented | `Wait c=0 zero X absorb=false: NotImplemented` |
+| m4-absorb-oldest-only-when-confirmed | not-implemented | `second confirmed only: NotImplemented` |
+| m4-pops-at-same-step-both-sides | not-implemented | `proposal: NotImplemented` |
+| m4-cadence-b | not-implemented | `c=0 frames=0 oldest confirmed: NotImplemented` |
+| m4-proposal-repeats-until-answered | not-implemented | `first proposal: NotImplemented` |
+| m4-limit-forces-proposal | not-implemented | `Turn c=0 LIMIT frames=0 queue=0: NotImplemented` |
+| m4-epoch-limit-no-proposal | not-implemented | `Turn c=2^32-1 frames=32 oldest confirmed=false: NotImplemented` |
+| m4-epoch-limit-proposal-halts | not-implemented | `Wait c=2^32-1 RX_P absorb=false queued=false: NotImplemented` |
+| m4-no-overflow-on-epoch-u32-max | not-implemented | `Turn c=2^32-1 SEND: NotImplemented` |
+| m4-r04-emits-show-error | not-implemented | `c=0 cadence (a), rng_ok false, no source: NotImplemented` |
+| m4-limit-proposer-still-repeats | not-implemented | `Proposing c=0 LIMIT absorb=false send 0: NotImplemented` |
+| m4-limit-wait-refuses | not-implemented | `Wait c=0 LIMIT frames=0 queued=false rng_ok=true: NotImplemented` |
+| m4-limit-turn-rng-failed-sends-nothing | not-implemented | `Turn c=0 LIMIT frames=0 rng_ok false: NotImplemented` |
+| m4-send-never-switches | not-implemented | `Wait c=0 queue=0 limit=false frames=0 rng_ok=false: NotImplemented` |

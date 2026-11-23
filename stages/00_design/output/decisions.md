@@ -484,3 +484,37 @@ Decided as a defence-systems engineer would: fail closed, the simplest auditable
 7. **A stepped legacy-ratcheted session does not reload.** `establish_ratcheted` stores the epoch-0 ratchet in the cold record (1.9). M2's RAM ratchet never rewrites the record, so once it steps, the hot epochs disagree with the cold `cs` and `load`/`reload` refuse the records with S-02 (fail closed). No product path makes such a session: `Node` uses `establish`, and M4 replaces the legacy ratchet.
 8. **What F0 returns where the new ratchet is needed.** `send_message` on a session made by `establish_full` returns `NotImplemented` (every SEND is a row of M4's ratchet, plan 4.1's allowed list), and so does a DATA_RK at such a session, before any lookup. `on_frame` returns `Reject(M06)` after the commit that consumes the entry of an invalid plaintext, which matches the D-15 return rule that every refusal is an `Err`. `on_slot` and `poll` return `Halted` on a halted session and `NotImplemented` otherwise.
 9. **The Q-18 heap-scan lock.** `conformance/tests/m2_heap_scan.rs` serialises its two tests with a mutex, because the allocator's needle state is process-wide. This was recorded at the append (`stages/02_build/loop/f0/retirements.md`).
+
+## 2026-11-23: M3 and M4a oracle open points (oracle author, owner-delegated under the standing delegation of 2026-11-22; each reversible)
+
+Decided as a defence-systems engineer would: fail closed, the simplest auditable option. The Stage C reviewer of each oracle may reverse any of them before the freeze. The units that pin each point are named in `stages/02_build/loop/m3/progress.md` and `stages/02_build/loop/m4a/progress.md`.
+
+**M3 (resync, §7.6, rulings Part 3).**
+
+1. **From M3 on, `load` resumes a sending chain at `(send_lease, 0)`.** This applies to a chain that sealed any frame before the boot (line 589: "On boot, a sender resumes at block `send_lease` ... skipping the rest of the block it was in"; G8). If the sender is not capped, the boot RESYNC at `send_lease` is sealed and committed by `load`, and that commit writes the move. If the sender is capped, nothing is committed, the move is held in RAM, and the next commit writes it. No entry the store still holds is ever used after the boot. This supersedes F0 open point 6, which was right for F0 because F0 seals no RESYNC (B4). Reversal: keep the stored position. That would break line 589 and make `CappedAtLoad` (`send_lease >= A + 240`) disagree with G2 at load.
+2. **`SessionView.capped` follows G2.** The session is capped when its next message entry is the first entry of a block n >= A + 240. G2 is read on the state as committed. Right after `load` the next entry is `(send_lease, 0)` (point 1), so `capped` then equals the formula `send_lease >= A + 240` in the protected doc of `session/state.rs`. On a running session the two can differ: after RESYNC(A + 239) the chain stands at `(A + 239, 0)` with `send_lease = A + 240`, and it is not capped (4.2 `m3-capped-state-reported-at-boot`). The units assert G2. The doc's formula is read as its at-load form. A one-line doc clarification in the protected file is left to the controller. Reversal: the formula everywhere, which would refuse a send that G2 allows.
+3. **`RuleSet` bit n is the n-th `ResyncRule` variant in declaration order (`1 << (rule as u8)`).** Plan 1.6.1 says only "one bit per ResyncRule".
+4. **`decide` receives each owed rule twice:** as a `RuleSet` bit and in the matching `SendResyncRam` field (`boot_due`, `reply_owed`, `rule_g_owed`, and `heard` as the session holds it). This means either reading of the interface sees the rule. `decide` ignores rule (b) at block 0 even when the bit is passed (G6 item 1, G6.1).
+5. **Decision points.** Rule (a) is decided at `Load`. Rules (b), (d) and (g) are decided at `BlockStart`. Rules (c) and (f) are decided at `Reply`. Rule (e) and the capped retransmission are decided at `Poll`. Rule (e), on filling block A + 239, is sealed by the next `poll` or the next emission commit, not inside the commit of the 32nd send.
+6. **A capped boot.** When the sender has no capped announcement yet, `load` releases exactly one fresh frame: the flagged RESYNC at `send_lease` (rule (e)), which also discharges rule (a) (W3, G8). When the sender already has a capped announcement, `load` releases nothing fresh and commits nothing; it returns at most F, byte-identical.
+7. **Rejects and drops are `Err(Reject(id))`, M-03 included.** This is as in F0. A drop of a frame opened by a resync entry commits exactly the consumed state: the floor r is raised to the entry's block (R7-08 (ii)), and nothing else changes.
+8. **`v08_message_and_resync_candidates_share_four_trials` is adjusted to G6.1** under the standing grant of 2026-11-22. A fresh I owes no RESYNC before it sends, so the test takes I's hello RESYNC(1) (rule (d)) from `take_resync` after one legacy `send` (plan Q-17). Its assertions are unchanged. The adjusted test fails on F0's legacy behaviour and passes only once M3's `send` keeps the hello for `take_resync`. It is part of what M3 Stage D must turn green.
+9. **The Q-18 heap-scan test `m3_refused_body_leaves_no_marker`** is in `conformance/tests/m2_heap_scan.rs` and holds the file's `SCAN_LOCK`. Its body is on the stack. Five sends that are refused with `Err(Capped)`, three polls and dropping the session must free no heap block that holds the 16-byte marker. It passes on F0 (F0 already refuses and holds no queue), and it guards M3 against adding one.
+
+**M4a (classical ratchet machine, §9.2).** These are the eleven rulings of `stages/02_build/loop/m4a/progress.md` ("Rulings"), in short:
+
+1. A halting row is `Ok(RatchetOutcome)` whose only effect is `Halt(cause)`. Every change field is `None` and `pop` is false.
+2. Fields left unchanged are `None`, including `state` for a row that stays in its state.
+3. Every accepted frame (RX_D, accepted RX_P, the echo rows) carries exactly one `Deliver`.
+4. `Popped { braid_epoch }` is present if and only if `pop` is true, on both sides. It names the oldest queued key's epoch.
+5. An accepted proposal emits `Switched { cs: c + 1 }` with `cs: Some(c + 1)`. A SEND never switches.
+6. The RNG test has failed when `rng_ok` is false, when `rng` is `None`, or when the checked source refuses. Each case gives R-04 (`SendData` plus `ShowError(RatchetRngFailed)`, no change). With `rng_ok` false nothing is drawn.
+7. LIMIT in each state:
+   - Turn at LIMIT with the RNG test failed gives only `ShowError`.
+   - Turn at LIMIT at c = 2^32 - 1 gives `Refuse(RePairInPerson)`.
+   - Proposing at LIMIT repeats `SendProposal`.
+   - Wait at LIMIT gives `Refuse(WaitingForPeer)`.
+8. An event under an epoch that has no row of the state is `Err(Reject(M03))` (line 757).
+9. The guards are checked in the order R-06, then R-02, then R-03.
+10. A Halted `RatchetCold.state` returns `Err(Halted)` for every event, before any other check.
+11. A stored state on the wrong turn parity (line 701) is `Err(Reject(S02))`. This is checked after the Halted check.

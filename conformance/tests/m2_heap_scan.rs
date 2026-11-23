@@ -380,3 +380,87 @@ fn f0_staged_path_leaves_no_secret() {
         }
     }
 }
+
+// ---- Appended by M3 (plan 2026-11-21, 4.2 `m3-core-holds-no-message-queue`;
+// R7-37 as reviewed; Q-18, owner-approved 2026-11-22).
+
+/// The frozen specification, read for the send cap (never typed from memory).
+const SPEC: &str = include_str!("../../docs/spec/cairn-wire-v0.3.md");
+
+/// The number right after the one occurrence of `anchor` in the specification.
+fn spec_number_after(anchor: &str) -> u32 {
+    let hits: Vec<usize> = SPEC.match_indices(anchor).map(|(i, _)| i).collect();
+    assert_eq!(hits.len(), 1, "one \"{anchor}\" in the specification");
+    let digits: String = SPEC[hits[0] + anchor.len()..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().unwrap()
+}
+
+/// R7-37 (plan 4.2, hygiene clause of `m3-core-holds-no-message-queue`): the
+/// core holds no message queue, so a body refused with `Err(Capped)` leaves no
+/// copy behind. X (R, sending r2i) stands at block A + 240 with A = 0 (§7.6
+/// "MUST NOT enter a block j >= A + 240"); five refused sends, three polls and
+/// dropping the session free no heap block holding the body's 16-byte marker.
+/// The body itself is on the stack, so only a copy the core made can be found.
+#[test]
+fn m3_refused_body_leaves_no_marker() {
+    use cairn_core::codec::{decode_state, encode_state};
+    use cairn_core::{CoreError, SendChain};
+
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    const MARKER: [u8; NEEDLE_LEN] = *b"m3-refused-body!";
+    let cap = spec_number_after("MUST NOT enter a block j >= A + ");
+    let chain = label("/chain/r2i");
+    let next = label("/chain/next");
+    // BK_cap of the r2i chain of epoch 0 (§7.2: BK_0 = CK, BK_(j+1) =
+    // Expand(BK_j, chain/next, 32)).
+    let mut bk = [0u8; 32];
+    hkdf_expand_sha256(&SecretBytes::new(SECRET), chain.as_bytes(), &mut bk).unwrap();
+    for _ in 0..cap {
+        let mut out = [0u8; 32];
+        hkdf_expand_sha256(&SecretBytes::new(bk), next.as_bytes(), &mut out).unwrap();
+        bk = out;
+    }
+    let mut rng = CheckedEntropy::new(SeqEntropy { next: 1 });
+    let mut sx = Store::format_keeping(MemMedium::new(4, 8), &mut rng).unwrap();
+    drop(Session::establish(&mut sx, 0, [1; 32], seed(Role::R), MESHTASTIC, &mut rng).unwrap());
+    // The stored sending chain at the start of block A + 240, lease A + 240,
+    // A = 0, through the codec; then a power cycle and `load`.
+    let (hot, cold) = sx.load_session(0).unwrap();
+    let mut state = decode_state(&hot, &cold).unwrap();
+    state.hot.send = SendChain::restored(0, cap, 0, vec![], SecretBytes::new(bk), false, cap);
+    state.hot.send_resync.acked = 0;
+    let (hot, cold) = encode_state(&state).unwrap();
+    drop(state);
+    sx.commit_session::<SeqEntropy>(0, &hot, Some(&cold), None)
+        .unwrap();
+    let mut sx = Store::boot(sx.into_medium().reboot(), &mut rng).unwrap().0;
+    let mut x = Session::load::<_, SeqEntropy>(&mut sx, 0, MESHTASTIC, false, &mut NoAudit, None)
+        .unwrap()
+        .0;
+    assert!(x.view().capped, "X is capped at block A + 240");
+    let mut body = [0x2eu8; 48];
+    body[16..32].copy_from_slice(&MARKER);
+    let (results, sizes) = freed_blocks_holding(&MARKER, || {
+        (0..5u64)
+            .map(|n| {
+                x.send_message::<_, SeqEntropy>(&mut sx, &body, n, &mut NoAudit, None)
+                    .map(drop)
+            })
+            .collect::<Vec<Result<(), CoreError>>>()
+    });
+    assert_eq!(results, vec![Err(CoreError::Capped); 5], "five refusals");
+    assert_eq!(sizes, NONE, "the refused sends freed the marker");
+    let (_, sizes) = freed_blocks_holding(&MARKER, || {
+        for n in 5..8u64 {
+            let _ = x.poll::<_, SeqEntropy>(&mut sx, n, &mut NoAudit, None);
+        }
+    });
+    assert_eq!(sizes, NONE, "the polls freed the marker");
+    let (_, sizes) = freed_blocks_holding(&MARKER, || drop(x));
+    assert_eq!(sizes, NONE, "dropping the session freed the marker");
+}
