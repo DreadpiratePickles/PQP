@@ -402,7 +402,11 @@ pub fn m3_rule_e_capped() {
 
 /// Unit `m3-rule-f-reply` (line 606; G9; R7-03). Each accepted flagged RESYNC
 /// owes one reply; two accepted flagged frames give two replies; an unflagged
-/// one gives none.
+/// one gives none. The second flagged frame names block c + 2, not c + 1:
+/// line 605 moves b only when j' > b + 1 ("otherwise change no position"),
+/// so after RESYNC(c) a RESYNC(c + 1) leaves the report unchanged (rulings
+/// Part 3: "a test must not assert b = 241 for both orders"; M3 erratum of
+/// 2026-11-23).
 pub fn m3_rule_f_reply() {
     let c = cap();
     let mut p = pair();
@@ -413,19 +417,19 @@ pub fn m3_rule_f_reply() {
     let (_, f1, _) = only_resync("i2r", &one, "reply to the first");
     assert_eq!((f1.ack_epoch, f1.ack_block, f1.capped), (0, c, false));
     let two = must(
-        p.i.recv(&resync("r2i", fields(c + 1, 0, true))),
-        "flagged RESYNC(241)",
+        p.i.recv(&resync("r2i", fields(c + 2, 0, true))),
+        "flagged RESYNC(242)",
     );
     let (_, f2, _) = only_resync("i2r", &two, "reply to the second");
     assert_eq!(
         (f2.ack_block, f2.capped),
-        (c + 1, false),
+        (c + 2, false),
         "fresh: the report changed"
     );
     let i_block = p.i.stored().hot.send_resync.announced;
     let three = must(
-        p.i.recv(&resync("r2i", fields(c + 2, i_block, false))),
-        "unflagged RESYNC(242)",
+        p.i.recv(&resync("r2i", fields(c + 3, i_block, false))),
+        "unflagged RESYNC(243)",
     );
     assert!(
         three.frames.is_empty(),

@@ -120,7 +120,17 @@ pub fn m3_window_bounds() {
         pr.r.recv(&resync(DIR, fields(top, 0, false))),
         "RESYNC at b + 256",
     );
-    assert!(res.frames.is_empty() && res.deliver.is_none());
+    // G1: no F is stored, so L = 0, and under G10 rule (c) fires at b = 256
+    // (M3 erratum of 2026-11-23): one RESYNC of R at block 1, reporting
+    // (0, 256), unflagged; nothing delivered.
+    assert!(res.deliver.is_none(), "a RESYNC delivers nothing");
+    assert_eq!(res.frames.len(), 1, "rule (c): one frame: {res:?}");
+    let (j, f) = as_resync("r2i", &res.frames[0], "rule (c)");
+    assert_eq!(
+        (j, f.ack_epoch, f.ack_block, f.capped),
+        (1, 0, top, false),
+        "rule (c): R's RESYNC at block 1 reports (0, 256), unflagged"
+    );
     assert_eq!(
         pr.r.stored().hot.recv.current_block(),
         top,
