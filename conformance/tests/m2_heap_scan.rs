@@ -196,6 +196,9 @@ const NONE: Vec<usize> = Vec::new();
 
 #[test]
 fn m2_no_message_key_in_a_freed_heap_block() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     assert_eq!(spec::frame_total("message entry"), 48);
     assert_eq!(
         spec::frame_fields("message entry")[0],
@@ -296,4 +299,84 @@ fn m2_no_message_key_in_a_freed_heap_block() {
     assert_eq!(sizes, NONE, "reload freed skipped key (0,31)");
     let (_, sizes) = freed_blocks_holding(&key(0, 5), || drop(r));
     assert_eq!(sizes, NONE, "dropping the session freed key (0,5)");
+}
+
+// ---- Appended by F0 (plan 2026-11-21, 4.1, N5; Q-18, owner-approved 2026-11-22).
+
+/// The needle, the armed flag and the hit count are process-wide, and the test
+/// harness runs test functions on parallel threads, so every test of this file
+/// holds this lock for its whole run.
+static SCAN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// N5 (plan 2026-11-21, 4.1): no heap block freed during a successful commit,
+/// a failed commit (`fail_at`) or a block advance on receive holds the first
+/// 16 bytes of a chain key, block key, entry key or RSK of the session.
+#[test]
+fn f0_staged_path_leaves_no_secret() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let chain = label("/chain/i2r");
+    let next = label("/chain/next");
+    let msg = label("/msg");
+    let resync = label("/resync/i2r");
+    let expand32 = |key: &[u8; 32], info: &[u8]| {
+        let mut out = [0u8; 32];
+        hkdf_expand_sha256(&SecretBytes::new(*key), info, &mut out).unwrap();
+        out
+    };
+    let ck = expand32(&SECRET, chain.as_bytes());
+    let rsk = expand32(&SECRET, resync.as_bytes());
+    let bk1 = expand32(&ck, next.as_bytes());
+    let prefix = |bytes: &[u8; 32]| -> [u8; 16] { bytes[..16].try_into().unwrap() };
+    let mut needles = vec![
+        ("CK_i2r", prefix(&ck)),
+        ("RSK_i2r", prefix(&rsk)),
+        ("BK_1", prefix(&bk1)),
+    ];
+    for (j, i) in [(0u32, 1u8), (0, 31), (1, 0), (1, 1)] {
+        needles.push(("entry", key_prefix(&chain, &next, &msg, j, i)));
+    }
+    for (what, needle) in needles {
+        let mut rng = CheckedEntropy::new(SeqEntropy { next: 1 });
+        let mut si = Store::format_keeping(MemMedium::new(4, 8), &mut rng).unwrap();
+        let mut sr = Store::format_keeping(MemMedium::new(4, 8), &mut rng).unwrap();
+        let mut i =
+            Session::establish(&mut si, 0, [2; 32], seed(Role::I), MESHTASTIC, &mut rng).unwrap();
+        let mut r =
+            Session::establish(&mut sr, 0, [1; 32], seed(Role::R), MESHTASTIC, &mut rng).unwrap();
+        // Successful commits: 34 sends (block 0 into block 1) and their receipts
+        // (the receiver's block advance).
+        let (frames, sizes) = freed_blocks_holding(&needle, || {
+            (0..34u8)
+                .map(|n| {
+                    let released = i
+                        .send_message::<_, SeqEntropy>(&mut si, &[n + 1], 0, &mut NoAudit, None)
+                        .unwrap();
+                    released.frames[0].clone()
+                })
+                .collect::<Vec<Vec<u8>>>()
+        });
+        assert_eq!(sizes, NONE, "{what}: successful send commits");
+        let (_, sizes) = freed_blocks_holding(&needle, || {
+            for f in &frames {
+                r.on_frame::<_, SeqEntropy>(&mut sr, f, 0, &mut NoAudit, None)
+                    .unwrap();
+            }
+        });
+        assert_eq!(sizes, NONE, "{what}: receipts and the block advance");
+        // A failed commit, at each mutation of one send.
+        for k in 0..3u64 {
+            let at = si.medium().mutations() + k;
+            si.medium_mut().fail_at(at, false);
+            let (_, sizes) = freed_blocks_holding(&needle, || {
+                let _ = i.send_message::<_, SeqEntropy>(&mut si, b"x", 0, &mut NoAudit, None);
+            });
+            assert_eq!(sizes, NONE, "{what}: failed commit at mutation {k}");
+            si = Store::boot(si.into_medium().reboot(), &mut rng).unwrap().0;
+            i = Session::load::<_, SeqEntropy>(&mut si, 0, MESHTASTIC, false, &mut NoAudit, None)
+                .unwrap()
+                .0;
+        }
+    }
 }

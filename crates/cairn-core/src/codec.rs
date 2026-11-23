@@ -1,45 +1,118 @@
-//! Hot and cold bytes for the epoch-0 session. Version byte first, no serde.
+//! Hot and cold bytes of a session, version 2 (plan 2026-11-21, 1.1 to 1.3).
+//! Version byte first, no serde.
 //!
-//! The hot record stores the sending chain, the stored half of the receive
-//! chain, and skipped entries. Look-ahead entries are derived again on load.
+//! The hot record holds every field a frame sent or accepted can change; the
+//! cold record the fields only a ratchet step, an absorb-queue change, a Braid
+//! transition or session creation changes (1.1). Look-ahead entries are
+//! derived again on load.
 //!
 //! Encoding writes into one buffer whose exact size is reserved first and
 //! which is wiped when dropped: the buffer never grows, so no partial copy of
-//! a key is freed along the way. Decoding is strict: an unknown version, a
-//! flag that is not 0 or 1, an impossible count or position, or one byte past
-//! the end is a record that does not parse (§13 S-02). A later milestone that
-//! adds fields raises the version byte; this decoder then refuses the record
-//! instead of misreading it.
+//! a key is freed along the way. Decoding is strict (1.3): an unknown version
+//! (1 included: there is no migration), a flag that is not 0 or 1, an
+//! impossible count, position or combination, or one byte short or past the
+//! end is a record that does not parse (§13 S-02).
 
 use alloc::vec::Vec;
 use cairn_primitives::SecretBytes;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::chain::{RecvChain, SendChain, ENTRIES_PER_BLOCK, MAX_BLOCK};
+use crate::chain::ENTRIES_PER_BLOCK;
 use crate::error::{CoreError, FailureId};
 use crate::frame::{Entry, ENTRY_LEN};
-use crate::skipped::{Skipped, SKIPPED_CAP};
-use crate::{Fingerprint, Role};
+use crate::ratchet::RatchetState;
+use crate::session::{ColdState, HotState, SessionState};
+use crate::skipped::SKIPPED_CAP;
 
-pub const HOT_VERSION: u8 = 1;
-pub const COLD_VERSION: u8 = 1;
+mod cold;
+mod hot;
+
+/// The hot and the cold plaintext of one session, each wiped on drop.
+pub type Records = (Zeroizing<Vec<u8>>, Zeroizing<Vec<u8>>);
+
+/// The decoded hot record. Its `send`, `recv` and `skipped` fields are the
+/// current chains and the skipped rows, the fields M2's `HotParts` had (1.3).
+pub type HotParts = HotState;
+/// The decoded cold record (1.3).
+pub type ColdParts = ColdState;
+
+/// The full version-2 encoder (1.3): the hot and the cold record of `state`.
+/// Total over the types except for the combinations that have no encoding
+/// (`RatchetState::Halted` in the cold record; an ahead chain without its
+/// resync part or a retained chain with one): the strictness is the decoder's.
+pub fn encode_state(state: &SessionState) -> Result<Records, CoreError> {
+    Ok((hot::encode(&state.hot)?, cold::encode(&state.cold)?))
+}
+
+/// The full version-2 decoder with the cross-record checks of 1.3.
+pub fn decode_state(hot: &[u8], cold: &[u8]) -> Result<SessionState, CoreError> {
+    let state = SessionState {
+        hot: hot::decode(hot)?,
+        cold: cold::decode(cold)?,
+    };
+    cross_check(&state)?;
+    Ok(state)
+}
+
+/// The fullest version-2 hot record's length, computed from the layout of 1.1.
+pub fn hot_bound() -> usize {
+    hot::bound()
+}
+
+/// The hot record of `state` alone (a hot-only commit, §8 commit step 2).
+pub(crate) fn encode_hot(state: &HotState) -> Result<Zeroizing<Vec<u8>>, CoreError> {
+    hot::encode(state)
+}
+
+/// The cold record of `state` alone.
+pub(crate) fn encode_cold(state: &ColdState) -> Result<Zeroizing<Vec<u8>>, CoreError> {
+    cold::encode(state)
+}
+
+/// The strict decoder of a version-2 hot record alone.
+pub fn decode_hot(bytes: &[u8]) -> Result<HotParts, CoreError> {
+    hot::decode(bytes)
+}
+
+/// The strict decoder of a version-2 cold record alone.
+pub fn decode_cold(bytes: &[u8]) -> Result<ColdParts, CoreError> {
+    cold::decode(bytes)
+}
+
+/// The cross-record checks of 1.3: the current sending chain's epoch is
+/// `cs`; a proposed chain is present exactly in Proposing; every receive
+/// chain's epoch lies in `cs - 1` to `cs + 1` (R7-07). A legacy session
+/// without a ratchet (1.9) is at `cs` 0 and holds no proposed chain.
+fn cross_check(state: &SessionState) -> Result<(), CoreError> {
+    let s02 = Err(CoreError::Reject(FailureId::S02));
+    let (cs, proposing) = match &state.cold.ratchet {
+        Some(r) => (r.cs, r.state == RatchetState::Proposing),
+        None => (0, false),
+    };
+    let hot = &state.hot;
+    if hot.send.position().0 != cs || hot.proposed.is_some() != proposing {
+        return s02;
+    }
+    let low = u64::from(cs).saturating_sub(1);
+    let high = u64::from(cs) + 1;
+    let epochs =
+        core::iter::once(hot.recv.epoch()).chain(hot.others.iter().map(|o| o.chain.epoch()));
+    for epoch in epochs {
+        if !(low..=high).contains(&u64::from(epoch)) {
+            return s02;
+        }
+    }
+    Ok(())
+}
+
+pub const HOT_VERSION: u8 = 2;
+pub const COLD_VERSION: u8 = 2;
 pub const ENTRY_WIRE: usize = ENTRY_LEN;
 /// epoch u32, counter u32, entry. The §8 "56-byte" skipped term.
 pub const SKIPPED_WIRE: usize = 8 + ENTRY_WIRE;
-/// One stored receive entry: its index in the block, then the entry.
-const STORED_WIRE: usize = 1 + ENTRY_WIRE;
-/// Sending chain without its entries: epoch, block, index, entered, lease,
-/// block key, entry count.
-const SEND_FIXED: usize = 4 + 4 + 1 + 1 + 4 + 32 + 1;
-/// Receive chain without its entries: epoch, block, block key, entry count.
-const RECV_FIXED: usize = 4 + 4 + 32 + 1;
-/// Version byte, the two chain headers and the skipped count.
-const HOT_FIXED: usize = 1 + SEND_FIXED + RECV_FIXED + 1;
-/// Version, role, `th`, two fingerprints, `RK`, two resync keys.
-const COLD_LEN: usize = 1 + 1 + 32 * 6;
 
-/// Upper bound of the hot plaintext this milestone writes: two blocks of
-/// entries, the skipped window, and the fixed headers.
+/// Upper bound of the epoch-0 hot plaintext M2 wrote: two blocks of entries,
+/// the skipped window, and the fixed headers (kept for an M2 test, 1.3).
 pub fn epoch0_hot_bound() -> usize {
     80 + usize::from(ENTRIES_PER_BLOCK) * ENTRY_WIRE * 2 + SKIPPED_CAP * SKIPPED_WIRE
 }
@@ -183,176 +256,4 @@ impl<'a> In<'a> {
         wire.zeroize();
         Ok(entry)
     }
-}
-
-/// The cold record: `RK` and both resync keys. Wiped when dropped.
-pub(crate) fn encode_cold(
-    role: Role,
-    th: &[u8; 32],
-    fp_i: &Fingerprint,
-    fp_r: &Fingerprint,
-    rk: &SecretBytes<32>,
-    rsk_i2r: &SecretBytes<32>,
-    rsk_r2i: &SecretBytes<32>,
-) -> Result<Zeroizing<Vec<u8>>, CoreError> {
-    let mut out = Out::new(COLD_LEN);
-    out.u8(COLD_VERSION)?;
-    out.u8(match role {
-        Role::I => 0,
-        Role::R => 1,
-    })?;
-    out.put(th)?;
-    out.put(fp_i)?;
-    out.put(fp_r)?;
-    out.put(rk.expose())?;
-    out.put(rsk_i2r.expose())?;
-    out.put(rsk_r2i.expose())?;
-    out.finish()
-}
-
-pub struct ColdParts {
-    pub role: Role,
-    pub th: [u8; 32],
-    pub fp_i: Fingerprint,
-    pub fp_r: Fingerprint,
-    pub rk: SecretBytes<32>,
-    pub rsk_i2r: SecretBytes<32>,
-    pub rsk_r2i: SecretBytes<32>,
-}
-
-pub fn decode_cold(bytes: &[u8]) -> Result<ColdParts, CoreError> {
-    let mut input = In::new(bytes);
-    if input.u8()? != COLD_VERSION {
-        return Err(CoreError::Reject(FailureId::S02));
-    }
-    let role = match input.u8()? {
-        0 => Role::I,
-        1 => Role::R,
-        _ => return Err(CoreError::Reject(FailureId::S02)),
-    };
-    let parts = ColdParts {
-        role,
-        th: input.arr()?,
-        fp_i: input.arr()?,
-        fp_r: input.arr()?,
-        rk: input.secret()?,
-        rsk_i2r: input.secret()?,
-        rsk_r2i: input.secret()?,
-    };
-    input.end()?;
-    Ok(parts)
-}
-
-/// The hot record. `lease_override` is the lease written before a block is
-/// entered (§7.3 step 2). Wiped when dropped.
-pub(crate) fn encode_hot(
-    send: &SendChain,
-    recv: &RecvChain,
-    skipped: &Skipped,
-    lease_override: Option<u32>,
-) -> Result<Zeroizing<Vec<u8>>, CoreError> {
-    let unused = send.unused();
-    let (stored, indexes, bk) = recv.stored_parts();
-    if stored.len() != indexes.len() {
-        return Err(CoreError::Reject(FailureId::S02));
-    }
-    let size = HOT_FIXED
-        + unused.len() * ENTRY_WIRE
-        + stored.len() * STORED_WIRE
-        + skipped.len() * SKIPPED_WIRE;
-    let mut out = Out::new(size);
-    out.u8(HOT_VERSION)?;
-    let (epoch, block, index) = send.position();
-    out.u32(epoch)?;
-    out.u32(block)?;
-    out.u8(index)?;
-    out.u8(u8::from(send.entered()))?;
-    out.u32(lease_override.unwrap_or_else(|| send.send_lease()))?;
-    out.put(send.pending_key().expose())?;
-    out.count(unused.len())?;
-    for entry in unused {
-        out.entry(entry)?;
-    }
-    out.u32(recv.epoch())?;
-    out.u32(recv.current_block())?;
-    out.put(bk.expose())?;
-    out.count(stored.len())?;
-    for (index, entry) in indexes.iter().zip(stored.iter()) {
-        out.u8(*index)?;
-        out.entry(entry)?;
-    }
-    out.count(skipped.len())?;
-    for (epoch, counter, entry) in skipped.held() {
-        out.u32(epoch)?;
-        out.u32(counter)?;
-        out.entry(entry)?;
-    }
-    out.finish()
-}
-
-pub struct HotParts {
-    pub send: SendChain,
-    pub recv: RecvChain,
-    pub skipped: Skipped,
-}
-
-pub fn decode_hot(bytes: &[u8]) -> Result<HotParts, CoreError> {
-    let mut input = In::new(bytes);
-    if input.u8()? != HOT_VERSION {
-        return Err(CoreError::Reject(FailureId::S02));
-    }
-    let per_block = usize::from(ENTRIES_PER_BLOCK);
-    let epoch = input.u32()?;
-    let block = input.u32()?;
-    let index = input.u8()?;
-    let entered = input.flag()?;
-    let lease = input.u32()?;
-    let pending = input.secret()?;
-    let n = input.count(per_block)?;
-    // A block that is not entered holds no entry and has used none. An entered
-    // block holds exactly the entries it has not used. `block == MAX_BLOCK` is
-    // a spent chain (§7.2), which sends nothing more.
-    let consistent = if entered {
-        block < MAX_BLOCK && usize::from(index) + n == per_block
-    } else {
-        block <= MAX_BLOCK && index == 0 && n == 0
-    };
-    if !consistent || lease > MAX_BLOCK {
-        return Err(CoreError::Reject(FailureId::S02));
-    }
-    let mut entries = Vec::with_capacity(n);
-    for _ in 0..n {
-        entries.push(input.entry()?);
-    }
-    let send = SendChain::restored(epoch, block, index, entries, pending, entered, lease);
-    let recv_epoch = input.u32()?;
-    let b = input.u32()?;
-    let bk = input.secret()?;
-    let stored_n = input.count(per_block)?;
-    let mut stored = Vec::with_capacity(stored_n);
-    let mut stored_index = Vec::with_capacity(stored_n);
-    for _ in 0..stored_n {
-        stored_index.push(input.u8()?);
-        stored.push(input.entry()?);
-    }
-    let recv = RecvChain::restored(recv_epoch, b, stored, stored_index, bk)?;
-    let skip_n = input.count(SKIPPED_CAP)?;
-    let mut skipped = Skipped::new();
-    for _ in 0..skip_n {
-        let skip_epoch = input.u32()?;
-        let counter = input.u32()?;
-        // The counter maximum is 2^24 - 1 (§7.2); one position is held once.
-        if counter >= MAX_BLOCK * u32::from(ENTRIES_PER_BLOCK)
-            || skipped.contains(skip_epoch, counter)
-        {
-            return Err(CoreError::Reject(FailureId::S02));
-        }
-        skipped.push(skip_epoch, counter, input.entry()?);
-    }
-    input.end()?;
-    Ok(HotParts {
-        send,
-        recv,
-        skipped,
-    })
 }

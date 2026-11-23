@@ -175,5 +175,30 @@ pub enum CoreError {
     UnknownPeer,
     Halted,
     Pending,
+    /// R7-37, M-10 at the cap: returned by `send_message` only after the status checks
+    /// (`Halted`, `Pending`) and the body checks (`BodyEmpty`, `BodyTooLong`), with no
+    /// change to the store or to any RAM field. Shown "waiting for peer"; the level is
+    /// `SessionView.capped`. No message is held anywhere in the core.
     Capped,
+    /// The halting event's own result (D-14); every later call gets `Halted`.
+    HaltedBy(HaltCause),
+    /// R7-12: the turn holder's SEND at c = 2^32 - 1 that cannot be sent; no state change.
+    EpochLimit,
+}
+
+/// Ruled failure rows that the frozen §13 table does not hold (plan
+/// 2026-11-21, 1.6.5; Q-6): R-05 (decision of 2026-11-20, a third queued
+/// Braid key) and R-06 (R7-12). They move into [`FailureId`] when a
+/// specification revision adds the rows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RuledFailure {
+    R05,
+    R06,
+}
+
+/// Why a session halted (R7-26): a §13 row or a ruled row.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HaltCause {
+    Table(FailureId),
+    Ruled(RuledFailure),
 }

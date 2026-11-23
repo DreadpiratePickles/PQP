@@ -10,6 +10,7 @@ You are the standing maintainer and orchestrator of this repository (Cairn, repo
 
 1. `CLAUDE.md` (binding rules).
 2. The latest status block: the end of `docs/sessions/2026-11-22-speedrun.md` ("Status block (pause 2026-11-23)"). It lists every branch, its state and the next steps in order. Start from those next steps.
+   - **Since the pause (2026-11-23):** that block is stale where it says #23, S6 and F0 are open. On `main` now: #23 (S1), #25 (S6, registry), #26 and #27 (S7a, wallet-link core), #28 (F0 foundation) and #30 (faster CI). Still open: M3 (in progress), M4, M5, S5 and spec v0.4, S7b, the 10,000-per-cell acceptance run, the section 16 vectors and the held-out suite. Trust `git log origin/main` and `docs/status.md` over the block.
 3. `docs/superpowers/plans/2026-11-22-speedrun.md`: the execution plan, slices S0 to S7.
 4. `docs/superpowers/plans/2026-11-23-wallet-link-and-registry.md`: the owner's feature plan (wallet link and key registry), with corrections against the repo.
 5. Only when a slice needs them: `stages/00_design/output/revision7_rulings.md`, `stages/00_design/output/decisions.md`, `docs/superpowers/plans/2026-11-21-cairn-phase1-rebuild.md` (unit lists F0, M3, M4a/b, M5a/b).

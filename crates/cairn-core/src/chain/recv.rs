@@ -172,7 +172,10 @@ impl RecvChain {
     }
 
     /// Move every stored entry of `block` to the skipped window, wiping each
-    /// slot it leaves. Highest index first, as the window is filled.
+    /// slot it leaves, lowest index first: the record lists skipped rows in
+    /// counter order (unit `f0-hot-prefix-is-m2-layout`). Eviction takes the
+    /// lowest counter of the oldest epoch by search (§7.5), so the order of
+    /// insertion does not change which keys are kept.
     fn park_block(
         epoch: u32,
         block: u32,
@@ -180,7 +183,7 @@ impl RecvChain {
         indexes: &mut Vec<u8>,
         skipped: &mut Skipped,
     ) {
-        for (index, entry) in indexes.iter().zip(entries.iter_mut()).rev() {
+        for (index, entry) in indexes.iter().zip(entries.iter_mut()) {
             skipped.push(epoch, counter_at(block, *index), entry.move_out());
         }
         entries.clear();

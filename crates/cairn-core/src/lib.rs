@@ -12,7 +12,6 @@ extern crate alloc;
 
 pub mod audit;
 pub mod braid;
-pub mod braid_machine;
 pub mod cert;
 pub mod chain;
 pub mod codec;
@@ -32,10 +31,10 @@ pub mod session;
 pub mod skipped;
 
 pub use audit::{Audit, AuditEvent, NoAudit};
-pub use braid::{kdf_ok, lossless_epoch, Authenticator};
+pub use braid::{kdf_ok, Authenticator};
 pub use chain::{EntryRef, RecvChain, SendChain};
 pub use combine::{combine, Component};
-pub use error::{CoreError, FailureId};
+pub use error::{CoreError, FailureId, HaltCause, RuledFailure};
 pub use fastlink::{fast_link_record, next_fast_link, split_fast_link, FAST_LINK_BATCH};
 pub use frame::{
     open_frame, seal_frame, source_fits, Entry, FrameType, Plain, ResyncFields, MAX_CANDIDATES,
@@ -44,14 +43,11 @@ pub use labels::{
     all as all_labels, LABEL_CHAIN_I2R, LABEL_CHAIN_NEXT, LABEL_CHAIN_R2I, LABEL_MSG,
 };
 pub use profile::{Profile, FAST_LINK, MESHCORE, MESHTASTIC, RETICULUM};
-pub use ratchet::{
-    epoch_keys, step, AbsorbQueue, EpochKeys, Ratchet, RatchetEffect, RatchetEvent, RatchetState,
+pub use ratchet::{epoch_keys, step, AbsorbQueue, EpochKeys, RatchetState};
+pub use resync::{block_to_announce, resync_entry, ReplyLimiter, ResyncRule};
+pub use session::{
+    Body, Diagnostics, FullSeed, Notice, Released, Session, SessionSeed, SessionView, ShowError,
 };
-pub use resync::{
-    block_to_announce, resync_entry, ReplyLimiter, ResyncAccept, ResyncRule, ResyncSend,
-    ResyncWindow,
-};
-pub use session::{Diagnostics, Session, SessionSeed};
 pub use skipped::Skipped;
 
 /// Device fingerprint, 32 bytes (§5).

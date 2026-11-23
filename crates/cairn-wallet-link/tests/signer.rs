@@ -52,10 +52,10 @@ impl Wire {
         for _ in 0..50 {
             self.now += 1_000;
             for o in self.wallet.poll(self.now) {
-                outs.extend(s.on_body(&o.body, self.now));
+                outs.extend(s.on_body(&o.body, None, self.now));
             }
             for o in s.poll(self.now) {
-                if let Ok(Some(m)) = self.wallet.on_body(&o.body, self.now) {
+                if let Ok(Some(m)) = self.wallet.on_body(&o.body, None, self.now) {
                     got.push(Message::decode(&m).unwrap());
                 }
             }
@@ -430,7 +430,7 @@ fn inject(s: &mut Signer, first_id: u64, m: &Message, now: u64) -> Vec<SignerOut
     wallet.submit(&m.encode().unwrap()).unwrap();
     let mut outs = Vec::new();
     for o in wallet.poll(now) {
-        outs.extend(s.on_body(&o.body, now));
+        outs.extend(s.on_body(&o.body, None, now));
     }
     let _ = s.poll(now);
     outs
@@ -637,14 +637,14 @@ fn fuzz_round(seed: u64) -> u64 {
             1 => {
                 let len = rng.below(BODY as u64 + 20) as usize;
                 let body = rng.bytes(len);
-                let _ = s.on_body(&body, now);
+                let _ = s.on_body(&body, None, now);
             }
             2 | 3 => {
                 for o in wallet.poll(now) {
                     if rng.below(5) == 0 {
                         continue;
                     }
-                    for out in s.on_body(&o.body, now) {
+                    for out in s.on_body(&o.body, None, now) {
                         if let SignerOutput::Display(sm) = out {
                             summaries.push(sm);
                         }
@@ -657,7 +657,7 @@ fn fuzz_round(seed: u64) -> u64 {
                     if rng.below(5) == 0 {
                         continue;
                     }
-                    if let Ok(Some(m)) = wallet.on_body(&o.body, now) {
+                    if let Ok(Some(m)) = wallet.on_body(&o.body, None, now) {
                         assert!(!m.windows(32).any(|w| w == key), "key in a message");
                         if let Ok(Message::SpendResponse {
                             decision: Decision::Approve(signed),

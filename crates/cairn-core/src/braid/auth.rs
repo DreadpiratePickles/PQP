@@ -1,4 +1,11 @@
-//! ML-KEM Braid authenticator and one lossless epoch (specification §10).
+//! ML-KEM Braid authenticator (specification §10).
+//!
+//! M2's `braid.rs`, moved here by `git mv` in F0 Stage A (plan 2026-11-21,
+//! 1.6.3); the arithmetic is unchanged. Added by the F0 oracle author:
+//! `Authenticator::updated` (a clone followed by the kept `update`, so that
+//! `f0-pin-authenticator` passes at Stage B) and the two `pub(crate)` key
+//! accessors the version-2 cold codec needs. M2's test helper
+//! `lossless_epoch` was removed with its tests (task C0, M5-F18, M5-F19).
 //!
 //! `KDF_AUTH`, `KDF_OK`, `MacHdr` and `MacCt` are the functions in Signal's
 //! ML-KEM Braid specification, section 2.4, fetched 2026-11-20 from
@@ -7,11 +14,8 @@
 //! as Cairn §10.1 requires. Signal's source code is not used.
 
 use alloc::vec::Vec;
-use cairn_primitives::mlkem768_inc::{
-    self, DecapsKey, CT1_LEN, CT2_LEN, ENCAPS_SEED_LEN, KEYGEN_SEED_LEN,
-};
 use cairn_primitives::{
-    hkdf_expand_sha256, hkdf_extract_sha256, hmac_sha256, hmac_sha256_verify, Entropy, SecretBytes,
+    hkdf_expand_sha256, hkdf_extract_sha256, hmac_sha256, hmac_sha256_verify, SecretBytes,
 };
 use zeroize::Zeroize;
 
@@ -44,6 +48,25 @@ impl Authenticator {
         self.root = root;
         self.mac = mac;
         Ok(())
+    }
+
+    /// `update` into a temporary: `self` is unchanged (deviation 5 of §10).
+    pub fn updated(&self, epoch: u64, key: &SecretBytes<32>) -> Result<Authenticator, CoreError> {
+        let mut next = self.clone_keys()?;
+        next.update(epoch, key)?;
+        Ok(next)
+    }
+
+    /// The root key and the MAC key, for the cold record (F0 codec).
+    #[allow(dead_code)] // skeleton: the F0 Stage D codec is the caller
+    pub(crate) fn keys(&self) -> (&SecretBytes<32>, &SecretBytes<32>) {
+        (&self.root, &self.mac)
+    }
+
+    /// An authenticator rebuilt from the cold record (F0 codec).
+    #[allow(dead_code)] // skeleton: the F0 Stage D codec is the caller
+    pub(crate) fn from_keys(root: SecretBytes<32>, mac: SecretBytes<32>) -> Self {
+        Self { root, mac }
     }
 
     pub fn mac_hdr(&self, epoch: u64, header: &[u8]) -> Result<[u8; 32], CoreError> {
@@ -127,56 +150,6 @@ fn verify_msg(
     hmac_sha256_verify(mac_key.expose(), &msg, tag).map_err(|_| CoreError::Reject(fail))
 }
 
-fn draw<E: Entropy, const N: usize>(rng: &mut E) -> Result<SecretBytes<N>, CoreError> {
-    let mut raw = [0u8; N];
-    rng.fill(&mut raw).map_err(CoreError::Prim)?;
-    let secret = SecretBytes::new(raw);
-    raw.zeroize();
-    Ok(secret)
-}
-
-/// One lossless epoch at `epoch`, both parties starting from `b_init`.
-/// Returns the output key each side derived. A bad header MAC is `B02`.
-pub fn lossless_epoch<E: Entropy>(
-    b_init: &SecretBytes<32>,
-    epoch: u64,
-    alice_rng: &mut E,
-    bob_rng: &mut E,
-) -> Result<(SecretBytes<32>, SecretBytes<32>), CoreError> {
-    let mut alice = Authenticator::init(epoch, b_init)?;
-    let mut bob = Authenticator::init(epoch, b_init)?;
-    let seed: SecretBytes<KEYGEN_SEED_LEN> = draw(alice_rng)?;
-    let (dk, header, vector) = mlkem768_inc::keygen_derand(&seed).map_err(CoreError::Prim)?;
-    let mac = alice.mac_hdr(epoch, &header)?;
-    bob.verify_hdr(epoch, &header, &mac)
-        .map_err(|_| CoreError::Reject(FailureId::B02))?;
-    let m: SecretBytes<ENCAPS_SEED_LEN> = draw(bob_rng)?;
-    let (ct1, state, ss_bob) =
-        mlkem768_inc::encaps1_derand(&header, &m).map_err(CoreError::Prim)?;
-    let key_bob = kdf_ok(&ss_bob, epoch)?;
-    bob.update(epoch, &key_bob)?;
-    if mlkem768_inc::validate_ek(&header, &vector).is_err() {
-        return Err(CoreError::Reject(FailureId::B03));
-    }
-    let ct2 = mlkem768_inc::encaps2(&state, &header, &vector)
-        .map_err(|_| CoreError::Reject(FailureId::B03))?;
-    let mut ct = Vec::with_capacity(CT1_LEN + CT2_LEN);
-    ct.extend_from_slice(&ct1);
-    ct.extend_from_slice(&ct2);
-    let mac_ct = bob.mac_ct(epoch, &ct)?;
-    let ss_alice = decaps(&dk, &ct1, &ct2);
-    let key_alice = kdf_ok(&ss_alice, epoch)?;
-    let mut updated = alice.clone_keys()?;
-    updated.update(epoch, &key_alice)?;
-    updated
-        .verify_ct(epoch, &ct, &mac_ct)
-        .map_err(|_| CoreError::Reject(FailureId::B04))?;
-    alice = updated;
-    let _ = alice;
-    let _ = (state, header, vector);
-    Ok((key_alice, key_bob))
-}
-
 impl Authenticator {
     pub(crate) fn clone_keys(&self) -> Result<Self, CoreError> {
         Ok(Self {
@@ -184,8 +157,4 @@ impl Authenticator {
             mac: SecretBytes::new(*self.mac.expose()),
         })
     }
-}
-
-fn decaps(dk: &DecapsKey, ct1: &[u8; CT1_LEN], ct2: &[u8; CT2_LEN]) -> SecretBytes<32> {
-    mlkem768_inc::decaps(dk, ct1, ct2)
 }

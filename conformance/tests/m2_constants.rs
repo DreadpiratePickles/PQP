@@ -9,7 +9,7 @@ use cairn_core::chain::{ENTRIES_PER_BLOCK, MAX_BLOCK, MAX_JUMP};
 use cairn_core::skipped::SKIPPED_CAP;
 use cairn_core::{
     combine, open_frame, seal_frame, source_fits, Component, CoreError, Entry, FailureId,
-    FrameType, Plain, Profile, RecvChain, ResyncFields, ResyncSend, SendChain, Skipped, FAST_LINK,
+    FrameType, Plain, Profile, RecvChain, ResyncFields, SendChain, Skipped, FAST_LINK,
     MAX_CANDIDATES, MESHCORE, MESHTASTIC, RETICULUM,
 };
 use cairn_primitives::{aead, hkdf_expand_sha256, SecretBytes};
@@ -358,11 +358,6 @@ fn m2_window_and_cap_constants_equal_the_specification() {
         !skipped.contains(0, 0) && skipped.contains(0, 1),
         "the lowest counter went"
     );
-
-    // §7.6 Send cap: "MUST NOT enter a block j >= A + 240" for a user frame.
-    let cap = u32::try_from(number_after("MUST NOT enter a block j >= A + ")).unwrap();
-    let send = ResyncSend::new();
-    assert!(send.may_enter(cap - 1, false) && !send.may_enter(cap, false));
 
     // §7.6 Receiver window: resync tags "for j from w to b + 256".
     let reach = u32::try_from(number_after("for j from w to b + ")).unwrap();
