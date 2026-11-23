@@ -28,17 +28,16 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Python 3.11 from the runner's tool cache (actions/setup-python), not
+      # the deadsnakes PPA: the PPA returned 503 on 2026-11-23 and failed CI
+      # for a reason unrelated to the code.
       - name: Install Python 3.11
-        run: |
-          set -eux
-          if ! command -v python3.11 >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y software-properties-common
-            sudo add-apt-repository -y ppa:deadsnakes/ppa
-            sudo apt-get update
-            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y python3.11
-          fi
-          python3.11 --version
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Check python3.11 is on PATH
+        run: python3.11 --version
 
       - name: Install Rust 1.99.1
         run: |
