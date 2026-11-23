@@ -424,3 +424,13 @@ The owner (Bobby), through the supervisor session, approved all five parked item
 5. the reading that tests of an unmerged slice may be corrected by that slice before it merges.
 
 **Standing grant.** Agents may retire or adjust existing tests, protected test files included, when a named replacement test exists or a recorded ruling changes the expected behaviour. Every change is listed with a one-line reason in the pull request, and the slice review sees the diff. A change never weakens a safety assertion: no counter, entry or key reuse, nothing delivered twice, commit before release, R9 deliver-nothing. Vector files and the frozen specification stay owner-only. `CLAUDE.md`'s test-protection rule was updated to match. Under this grant the controller also unparks the G6.1 conflict: `crates/cairn-core/tests/review_m2_fix.rs` `v08` may be adjusted to ruling G6.1 (no rule (b) RESYNC at block 0), in M3 or in the slice that changes that behaviour.
+
+## 2026-11-22: Wallet link and key registry, delegated rulings (owner, relayed by the supervisor)
+
+For `docs/superpowers/plans/2026-11-23-wallet-link-and-registry.md`:
+- Keep FrodoKEM. It already builds `no_std` through the vendored crate behind the `pairing` feature, so the plan's FrodoKEM gate is closed.
+- v1 pairing is in-person only. Remote SAS pairing is deferred to spec v0.4.
+- The registry contract is EVM-generic and the chain choice is deferred. It is tested on a local anvil chain only and never deployed.
+- Order: the speedrun core S1 to S4, then S5, then Phase C (slice S6: the registry contract and a gossip client, local only). New toolchains and crates pass the licence gate and are recorded as dependency decisions. The contract lives outside the Rust workspace.
+- Phase B (slice S7, wallet-link code) waits for gate G3, the human crypto review, exactly as the owner's plan says.
+- Gates owned by the owner: G3 (a human cryptographer reviews spec v0.3 or v0.4 and the four open questions; the owner finds and pays the reviewer), G5 (an audit of the registry contract by a Solidity security firm, funded and scoped by the owner), G6 (the field demo, satellite plus mesh plus wallet link with no internet, organised by the owner), G7 (public release, the owner's decision).
