@@ -7,7 +7,8 @@ pub enum RegistryError {
     /// The configuration is unusable (for example fewer than two confirming sources).
     InvalidConfig,
     /// Two checkpoints with the same count and different heads were seen: a split
-    /// view. Sticky: the client refuses everything afterwards and must be replaced.
+    /// view. Active until [`crate::Client::forget_source`] drops a source it involves;
+    /// until then the client refuses everything.
     Conflict,
     /// Fewer distinct sources than the configured minimum report the local checkpoint.
     NotConfirmed,
@@ -24,8 +25,8 @@ pub enum RegistryError {
     InvalidIdentityKey,
     /// The identity is not in the client's watch list, so its entries were not kept.
     NotWatched,
-    /// Valid entries for this identity contradict each other (two different entries for
-    /// one version, a version gap, or version 0). Only the key holder can produce this.
+    /// Two valid entries for one version of this identity carry different bundle
+    /// hashes. Producing them needs the identity's signing keys.
     IdentityConflict,
     /// No valid entry exists for this identity.
     NotRegistered,

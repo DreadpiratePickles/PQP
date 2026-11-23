@@ -15,10 +15,10 @@ and `registry/README.md`.
 | `IdentityKey::parse` | Parses the spec §5 identity public key frame (version 0x01, suite 0x01, Ed25519 key, ML-DSA-65 key; 1,986 bytes) and computes `identity_fp = SHA-256("cairn/v1/fp/identity" \|\| frame)`. The registry identity is that fingerprint. |
 | `entry_message` | The signed message: `"cairn/registry/v1/entry" \|\| chain_id(32) \|\| address(20) \|\| identity(32) \|\| version(u64 BE) \|\| bundle_hash(32)`. Binding chain id and address stops an entry being replayed into another deployment. |
 | `verify_entry` | True only if the entry names the key's identity, the signature field is exactly `sig_ed25519 \|\| sig_mldsa65`, and both verify (cairn-primitives `ed25519_verify` strict, `mldsa65_verify` empty context). |
-| `resolve` | The latest valid entry of an identity, in log order: invalid entries ignored; version `last + 1` accepted; a replay of an accepted (version, hash) ignored; any other valid entry (second entry for a version, a gap, version 0) is `IdentityConflict`; a tombstone (hash 0) is terminal (`Revoked`). No valid entry is `NotRegistered`. |
+| `resolve` | The status of an identity, by version and independent of log order: invalid entries and version 0 ignored; two valid entries with one version and different hashes are `IdentityConflict`; else a valid tombstone (hash 0) at any version is `Revoked` (terminal, even while lower versions are missing); else the top of the contiguous valid prefix `1..=k` is `Current`, and versions above `k` are pending. No valid version 1 is `NotRegistered`. |
 | `next_head`, `Checkpoint` | `head' = SHA-256("cairn/registry/v1/head" \|\| head \|\| identity \|\| version \|\| bundle_hash \|\| signature)`, the contract's rule; the genesis head is 32 zero bytes. |
 | `bundle_hash` | `SHA3-256("cairn/registry/v1/bundle" \|\| bundle)`. |
-| `Client` | `ingest` the log in order (keeps heads for all entries, bodies of watched identities only); `observe(source, checkpoint)` from any number of sources; `confirmed` and `lookup` answer only when no conflict was ever seen, no source is ahead of the local log (`Stale`), and at least `min_sources` (at least 2) distinct sources report exactly the local checkpoint (`NotConfirmed` otherwise). One count with two heads, from any pair of the local log and observations, is `Conflict`: sticky, every later call refuses, and `conflict()` returns the evidence. |
+| `Client` | `new` takes the watched identity keys (at most `max_watched`). `ingest` the log in order: heads for all entries, and only valid, distinct entries of watched identities are kept (at most `max_kept`). `observe(source, checkpoint)`: one latest report per source (at most `max_sources` sources), replaced by its next report; an earlier report still ahead of the local log is kept until the log reaches and checks it. `confirmed` and `lookup` answer only when no conflict is active, no source's latest report is ahead of the local log (`Stale`), and at least `min_sources` (at least 2) distinct sources report exactly the local checkpoint (`NotConfirmed` otherwise). One count with two heads, between the local log and a report or between two reports, is `Conflict`: active until `forget_source` drops a source it involves; every record stays in `conflict_history`. |
 
 Every error is a refusal with no partial result (R9). Bounds: `max_entries`,
 `max_observations`, and the contract's 4,096-byte signature bound; entries the
@@ -51,9 +51,15 @@ spec lines.
   conflict; the operator alone never confirms.
 - `tests/resolve.rs`: forged entries in every form (junk, another key, truncated,
   overlong, other deployment, tampered field, only one of the two signatures valid)
-  never block or replace the holder; equivocation, gaps and version 0 fail closed;
-  replays are ignored; revocation is terminal and works after key theft.
-- `tests/client.rs`: ordering, bounds, confirmation rules, sticky conflict.
+  never block or replace the holder; equivocation fails closed; gaps and very high
+  versions are pending; version 0 is ignored; replays are ignored; revocation is
+  terminal and works after key theft.
+- `tests/client.rs`: ordering, bounds, confirmation rules, conflict.
+- `tests/review_fixes.rs`: the S6 review findings: reorder by a third party (any log
+  order gives the same result; a pending tombstone revokes), a client living through
+  many rounds, older ahead-of-log reports still checked, replaceable and forgettable
+  sources with auditable evidence, kept entries limited to valid distinct ones, bounds
+  on kept entries, sources and watched identities.
 - `tests/props.rs`: random junk interleaved with the holder's entries never changes
   the result and never panics the client; random checkpoints never confirm a head
   other than the real one.
@@ -62,8 +68,12 @@ spec lines.
 
 ## What this does not claim
 
-Not audited; not a security claim. The independence of sources is the caller's
-duty (the client counts distinct `SourceId`s). A log spammed past `max_entries`
+Not audited; not a security claim. Sources must be authenticated channels, and their
+independence is the caller's duty: the client counts distinct `SourceId`s and trusts
+the caller's labels. An unauthenticated source can make the client refuse (a false
+head is a conflict, a huge count makes it stale) until that source reports again or
+`forget_source` drops it; forgetting a source is a trust decision for policy or a
+human, never an automatic retry. A log spammed past `max_entries`
 makes clients refuse (availability, at the spammer's gas cost). A client that only
 ever hears one source never confirms. The identity public key reaches the client
 off chain (plan C3); the registry does not distribute it.

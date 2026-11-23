@@ -3,18 +3,20 @@
 mod common;
 
 use cairn_registry::{
-    Checkpoint, Client, Config, KeyStatus, LogEntry, RegistryError, SourceId, GENESIS_HEAD,
-    MAX_SIGNATURE_BYTES,
+    Checkpoint, Client, Config, IdentityKey, KeyStatus, LogEntry, RegistryError, SourceId,
+    GENESIS_HEAD, MAX_SIGNATURE_BYTES,
 };
 use common::{bundle, Chain, Holder, REGISTRY};
 
 const CFG: Config = Config {
     min_sources: 2,
     max_entries: 64,
-    max_observations: 16,
+    max_sources: 16,
+    max_watched: 4,
+    max_kept: 64,
 };
 
-fn synced(chain: &Chain, watched: &[[u8; 32]]) -> Client {
+fn synced(chain: &Chain, watched: &[IdentityKey]) -> Client {
     let mut c = Client::new(REGISTRY, CFG, watched).unwrap();
     for e in &chain.entries {
         c.ingest(e.clone()).unwrap();
@@ -38,7 +40,7 @@ fn config_is_validated() {
             ..CFG
         },
         Config {
-            max_observations: 1,
+            max_sources: 1,
             ..CFG
         },
     ] {
@@ -145,7 +147,7 @@ fn lookup_needs_min_sources_exactly_at_local_checkpoint() {
     let h = Holder::new(1);
     let mut chain = Chain::default();
     chain.append(h.publish(1, bundle(1)));
-    let mut c = synced(&chain, &[h.identity()]);
+    let mut c = synced(&chain, &[h.key()]);
     assert_eq!(c.lookup(h.frame()), Err(RegistryError::NotConfirmed));
     c.observe(SourceId(0), chain.checkpoint()).unwrap();
     assert_eq!(c.lookup(h.frame()), Err(RegistryError::NotConfirmed));
@@ -179,7 +181,7 @@ fn a_source_ahead_makes_the_client_stale_until_it_syncs() {
     chain.append(h.publish(1, bundle(1)));
     let prefix = chain.clone();
     chain.append(h.revoke(2));
-    let mut c = synced(&prefix, &[h.identity()]);
+    let mut c = synced(&prefix, &[h.key()]);
     c.observe(SourceId(0), prefix.checkpoint()).unwrap();
     c.observe(SourceId(1), prefix.checkpoint()).unwrap();
     assert!(c.lookup(h.frame()).is_ok());
@@ -198,7 +200,7 @@ fn unwatched_and_malformed_keys_are_refused() {
     let mut chain = Chain::default();
     chain.append(a.publish(1, bundle(1)));
     chain.append(b.publish(1, bundle(2)));
-    let mut c = synced(&chain, &[a.identity()]);
+    let mut c = synced(&chain, &[a.key()]);
     c.observe(SourceId(0), chain.checkpoint()).unwrap();
     c.observe(SourceId(1), chain.checkpoint()).unwrap();
     assert_eq!(c.lookup(b.frame()), Err(RegistryError::NotWatched));
@@ -214,7 +216,7 @@ fn observation_capacity_is_enforced() {
     let mut c = Client::new(
         REGISTRY,
         Config {
-            max_observations: 2,
+            max_sources: 2,
             ..CFG
         },
         &[],
@@ -223,7 +225,7 @@ fn observation_capacity_is_enforced() {
     let cp = c.checkpoint();
     c.observe(SourceId(0), cp).unwrap();
     c.observe(SourceId(1), cp).unwrap();
-    c.observe(SourceId(1), cp).unwrap(); // duplicate, not a new observation
+    c.observe(SourceId(1), cp).unwrap(); // a known source, not a new one
     assert_eq!(
         c.observe(SourceId(2), cp),
         Err(RegistryError::CapacityExceeded)
@@ -235,7 +237,7 @@ fn conflict_against_local_head_is_sticky() {
     let h = Holder::new(1);
     let mut chain = Chain::default();
     chain.append(h.publish(1, bundle(1)));
-    let mut c = synced(&chain, &[h.identity()]);
+    let mut c = synced(&chain, &[h.key()]);
     let lie = Checkpoint {
         count: 1,
         head: [9; 32],
@@ -304,7 +306,7 @@ fn an_observation_ahead_is_checked_when_the_log_reaches_it() {
     let h = Holder::new(1);
     let mut chain = Chain::default();
     chain.append(h.publish(1, bundle(1)));
-    let mut c = Client::new(REGISTRY, CFG, &[h.identity()]).unwrap();
+    let mut c = Client::new(REGISTRY, CFG, &[h.key()]).unwrap();
     c.observe(
         SourceId(0),
         Checkpoint {

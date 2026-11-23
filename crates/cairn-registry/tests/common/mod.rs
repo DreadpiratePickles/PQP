@@ -40,6 +40,10 @@ impl Holder {
         &self.frame
     }
 
+    pub fn key(&self) -> IdentityKey {
+        IdentityKey::parse(&self.frame).expect("frame")
+    }
+
     pub fn identity(&self) -> [u8; 32] {
         IdentityKey::parse(&self.frame).expect("frame").identity()
     }

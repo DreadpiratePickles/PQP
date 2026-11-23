@@ -8,19 +8,21 @@
 
 mod common;
 
-use cairn_registry::{Checkpoint, Client, Config, KeyStatus, RegistryError, SourceId};
+use cairn_registry::{Checkpoint, Client, Config, IdentityKey, KeyStatus, RegistryError, SourceId};
 use common::{bundle, junk, Chain, Holder, REGISTRY};
 
 const CFG: Config = Config {
     min_sources: 2,
     max_entries: 64,
-    max_observations: 16,
+    max_sources: 16,
+    max_watched: 4,
+    max_kept: 64,
 };
 const OPERATOR: SourceId = SourceId(0);
 const PEER: SourceId = SourceId(1);
 const RELAY: SourceId = SourceId(2);
 
-fn client_on(view: &Chain, watched: [u8; 32]) -> Client {
+fn client_on(view: &Chain, watched: IdentityKey) -> Client {
     let mut c = Client::new(REGISTRY, CFG, &[watched]).unwrap();
     for e in &view.entries {
         c.ingest(e.clone()).unwrap();
@@ -74,9 +76,9 @@ fn without_gossip_the_forked_view_would_mislead() {
 #[test]
 fn honest_views_confirm_and_answer() {
     let w = world();
-    let id = w.victim.identity();
-    let mut alice = client_on(&w.honest, id);
-    let mut bob = client_on(&w.honest, id);
+    let id = w.victim.key();
+    let mut alice = client_on(&w.honest, id.clone());
+    let mut bob = client_on(&w.honest, id.clone());
     alice.observe(OPERATOR, w.honest.checkpoint()).unwrap();
     bob.observe(OPERATOR, w.honest.checkpoint()).unwrap();
     alice.observe(PEER, bob.checkpoint()).unwrap();
@@ -92,9 +94,9 @@ fn honest_views_confirm_and_answer() {
 #[test]
 fn same_count_split_view_is_detected_by_both_sides() {
     let w = world();
-    let id = w.victim.identity();
-    let mut alice = client_on(&w.honest, id);
-    let mut bob = client_on(&w.forked, id);
+    let id = w.victim.key();
+    let mut alice = client_on(&w.honest, id.clone());
+    let mut bob = client_on(&w.forked, id.clone());
     // Each sees the operator's view as self-consistent.
     alice.observe(OPERATOR, w.honest.checkpoint()).unwrap();
     bob.observe(OPERATOR, w.forked.checkpoint()).unwrap();
@@ -114,7 +116,7 @@ fn same_count_split_view_is_detected_by_both_sides() {
 #[test]
 fn split_view_is_detected_through_an_independent_relay() {
     let w = world();
-    let mut bob = client_on(&w.forked, w.victim.identity());
+    let mut bob = client_on(&w.forked, w.victim.key());
     bob.observe(OPERATOR, w.forked.checkpoint()).unwrap();
     assert_eq!(
         bob.observe(RELAY, w.honest.checkpoint()),
@@ -128,7 +130,7 @@ fn operator_alone_never_confirms() {
     // Bob hears only the operator. One source never confirms (min_sources is at least
     // 2); that distinct source ids are independent is the caller's duty.
     let w = world();
-    let mut bob = client_on(&w.forked, w.victim.identity());
+    let mut bob = client_on(&w.forked, w.victim.key());
     bob.observe(OPERATOR, w.forked.checkpoint()).unwrap();
     assert_eq!(
         bob.lookup(w.victim.frame()),
@@ -140,9 +142,9 @@ fn operator_alone_never_confirms() {
 fn withheld_suffix_makes_the_victim_client_stale() {
     // The operator serves Bob a log without the rotation (shorter, consistent prefix).
     let w = world();
-    let id = w.victim.identity();
-    let mut alice = client_on(&w.honest, id);
-    let mut bob = client_on(&w.prefix, id);
+    let id = w.victim.key();
+    let mut alice = client_on(&w.honest, id.clone());
+    let mut bob = client_on(&w.prefix, id.clone());
     bob.observe(OPERATOR, w.prefix.checkpoint()).unwrap();
     alice.observe(OPERATOR, w.honest.checkpoint()).unwrap();
     // Bob learns Alice is ahead: he refuses until he has synced the missing entries.
@@ -172,7 +174,7 @@ fn withheld_suffix_makes_the_victim_client_stale() {
 fn a_lying_peer_cannot_be_told_apart_so_the_client_refuses() {
     // Fail closed: a conflict is a refusal even when the local view is the honest one.
     let w = world();
-    let mut alice = client_on(&w.honest, w.victim.identity());
+    let mut alice = client_on(&w.honest, w.victim.key());
     alice.observe(OPERATOR, w.honest.checkpoint()).unwrap();
     alice.observe(RELAY, w.honest.checkpoint()).unwrap();
     assert!(alice.lookup(w.victim.frame()).is_ok());

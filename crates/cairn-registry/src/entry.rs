@@ -196,20 +196,26 @@ pub enum KeyStatus {
     },
 }
 
-/// Computes the latest valid entry of `key`'s identity from `entries`, in log order.
+/// Computes the latest valid entry of `key`'s identity from `entries`, by version and
+/// independent of log order (a sequencer reorder, or a third party copying a later entry's
+/// calldata so that it lands first, changes nothing).
 ///
-/// Rules (decision of 2026-11-23, `stages/00_design/output/decisions.md`):
+/// Rules (decision of 2026-11-23, amended after the S6 review,
+/// `stages/00_design/output/decisions.md`):
 /// - an entry that does not verify ([`verify_entry`]) is ignored, so forged or junk
-///   entries can neither block nor replace the key holder's entries;
-/// - a valid entry with version `last + 1` is accepted; a tombstone ends the scan;
-/// - a valid entry equal (version and bundle hash) to an accepted one is a replay and
-///   is ignored;
-/// - any other valid entry (a second entry for an accepted version, a gap, version 0)
-///   is [`RegistryError::IdentityConflict`]: fail closed.
+///   entries can neither block nor replace the key holder's entries; version 0 is
+///   ignored too (the contract refuses it);
+/// - two valid entries with one version and different bundle hashes are
+///   [`RegistryError::IdentityConflict`] (fail closed; only someone with the identity's
+///   signing keys can make them); identical replays are one entry;
+/// - otherwise a valid tombstone at any version is [`KeyStatus::Revoked`], terminal,
+///   even while lower versions are missing (a signed revocation is never pending);
+/// - otherwise the result is the top of the contiguous valid prefix `1..=k`; versions
+///   above `k` are pending until the versions below them land.
 ///
 /// # Errors
 /// [`RegistryError::IdentityConflict`] as above; [`RegistryError::NotRegistered`] when
-/// no valid entry exists.
+/// version 1 has no valid entry.
 pub fn resolve<'a, I>(
     registry: &RegistryId,
     key: &IdentityKey,
@@ -218,35 +224,35 @@ pub fn resolve<'a, I>(
 where
     I: IntoIterator<Item = &'a LogEntry>,
 {
-    let mut accepted: Vec<[u8; 32]> = Vec::new();
+    // Distinct valid (version, bundle hash) pairs, kept sorted by version.
+    let mut seen: Vec<(u64, [u8; 32])> = Vec::new();
     for entry in entries {
-        if !verify_entry(registry, key, entry) {
+        if entry.version == 0 || !verify_entry(registry, key, entry) {
             continue;
         }
-        let last = u64::try_from(accepted.len()).map_err(|_| RegistryError::CapacityExceeded)?;
-        if entry.version >= 1 && entry.version <= last {
-            let earlier = usize::try_from(entry.version - 1)
-                .ok()
-                .and_then(|i| accepted.get(i));
-            if earlier == Some(&entry.bundle_hash) {
-                continue;
+        match seen.binary_search_by_key(&entry.version, |(v, _)| *v) {
+            Ok(i) => {
+                if seen.get(i).map(|(_, h)| h) != Some(&entry.bundle_hash) {
+                    return Err(RegistryError::IdentityConflict);
+                }
             }
-            return Err(RegistryError::IdentityConflict);
+            Err(i) => seen.insert(i, (entry.version, entry.bundle_hash)),
         }
-        if Some(entry.version) != last.checked_add(1) {
-            return Err(RegistryError::IdentityConflict);
-        }
-        if entry.bundle_hash == TOMBSTONE {
-            return Ok(KeyStatus::Revoked {
-                version: entry.version,
-            });
-        }
-        accepted.push(entry.bundle_hash);
     }
-    match accepted.last() {
-        Some(hash) => Ok(KeyStatus::Current {
-            version: u64::try_from(accepted.len()).map_err(|_| RegistryError::CapacityExceeded)?,
-            bundle_hash: *hash,
+    if let Some((version, _)) = seen.iter().find(|(_, h)| *h == TOMBSTONE) {
+        return Ok(KeyStatus::Revoked { version: *version });
+    }
+    let mut top: Option<(u64, [u8; 32])> = None;
+    for (expected, (version, hash)) in (1u64..).zip(seen.iter()) {
+        if *version != expected {
+            break;
+        }
+        top = Some((*version, *hash));
+    }
+    match top {
+        Some((version, bundle_hash)) => Ok(KeyStatus::Current {
+            version,
+            bundle_hash,
         }),
         None => Err(RegistryError::NotRegistered),
     }

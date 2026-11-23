@@ -10,10 +10,12 @@
 //! - an identity is `identity_fp` of spec §5, a hash of its two public keys;
 //! - every entry carries `sig_ed25519 || sig_mldsa65` over a message bound to the
 //!   deployment, and [`resolve`] ignores every entry that does not verify, then takes
-//!   the latest valid version (strictly sequential versions, tombstone terminal);
+//!   the top of the contiguous valid versions in any log order (tombstone terminal,
+//!   two hashes for one version refused);
 //! - the contract keeps `head = SHA-256(label || head || entry)` and a count; the client
-//!   recomputes it, compares checkpoints from independent sources, and refuses
-//!   everything after it sees one count with two heads ([`RegistryError::Conflict`]).
+//!   recomputes it, compares checkpoints from independent, authenticated sources, and
+//!   refuses everything once it sees one count with two heads
+//!   ([`RegistryError::Conflict`]).
 //!
 //! Every failure is an error with no partial result. Nothing here is a security claim.
 
@@ -23,7 +25,7 @@ mod client;
 mod entry;
 mod error;
 
-pub use client::{Client, Config, ConflictEvidence, SourceId};
+pub use client::{Client, Config, ConflictEvidence, SourceId, MAX_CONFLICT_HISTORY};
 pub use entry::{
     bundle_hash, entry_message, next_head, resolve, verify_entry, Checkpoint, IdentityKey,
     KeyStatus, LogEntry, RegistryId, GENESIS_HEAD, IDENTITY_PK_LEN, IDENTITY_SUITE,

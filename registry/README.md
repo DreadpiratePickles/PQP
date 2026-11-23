@@ -23,10 +23,12 @@ corrections). No chain is chosen. The client that reads it is the Rust crate
   `EntryAppended` event. Clients ignore every entry that does not verify.
 - **Nothing per identity is enforced on chain, so nothing can be squatted.** The
   contract keeps no per-identity version: anyone may append anything for any
-  identity, and junk is ignored by clients. Versions are monotonic *in the client's
-  rule*: the latest valid version wins only if versions are strictly sequential (1, 2,
-  3, ...); a second valid entry for one version, or a gap, refuses the identity (fail
-  closed). Only the key holder can cause that.
+  identity, and junk is ignored by clients. Versions are resolved by the client, by
+  version and in any log order (so copying a later entry and landing it first changes
+  nothing): the top of the contiguous valid run 1, 2, 3, ... wins, higher versions are
+  pending, a valid tombstone at any version revokes for good, and two valid entries
+  with one version and different hashes refuse the identity (fail closed; that needs
+  the identity's signing keys).
 - **Append-only.** No function modifies or deletes an entry. No owner, no admin, no
   upgrade, no payable function, no fallback.
 - **Checkpoint = count + rolling head.** `head = sha256("cairn/registry/v1/head" ||

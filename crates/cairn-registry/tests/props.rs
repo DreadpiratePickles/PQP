@@ -53,8 +53,8 @@ proptest! {
             Ok(KeyStatus::Current { version: 2, bundle_hash: bundle(2) })
         );
         // The client never panics on the same log; malformed entries are refused.
-        let cfg = Config { min_sources: 2, max_entries: 64, max_observations: 8 };
-        let mut c = Client::new(REGISTRY, cfg, &[id]).unwrap();
+        let cfg = Config { min_sources: 2, max_entries: 64, max_sources: 8, max_watched: 1, max_kept: 64 };
+        let mut c = Client::new(REGISTRY, cfg, &[h.key()]).unwrap();
         let mut index = 0u64;
         for e in &chain.entries {
             match c.ingest(LogEntry { index, ..e.clone() }) {
@@ -74,8 +74,8 @@ proptest! {
         let mut chain = Chain::default();
         chain.append(h.publish(1, bundle(1)));
         chain.append(h.publish(2, bundle(2)));
-        let cfg = Config { min_sources: 2, max_entries: 64, max_observations: 8 };
-        let mut c = Client::new(REGISTRY, cfg, &[h.identity()]).unwrap();
+        let cfg = Config { min_sources: 2, max_entries: 64, max_sources: 8, max_watched: 1, max_kept: 64 };
+        let mut c = Client::new(REGISTRY, cfg, &[h.key()]).unwrap();
         for e in &chain.entries { c.ingest(e.clone()).unwrap(); }
         let real = chain.checkpoint();
         c.observe(SourceId(source), real).unwrap();

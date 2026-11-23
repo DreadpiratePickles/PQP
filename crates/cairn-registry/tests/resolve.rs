@@ -208,33 +208,58 @@ fn equivocation_fails_closed() {
     assert_eq!(status(&c, &h), Err(RegistryError::IdentityConflict));
 }
 
+// Adjusted after the S6 review (amended ruling 3): a gap is pending, not a conflict,
+// so a third party landing a later version first cannot brick the identity.
 #[test]
-fn gap_fails_closed() {
+fn gap_is_pending() {
     let h = Holder::new(1);
     let mut c = Chain::default();
     c.append(h.publish(1, bundle(1)));
     c.append(h.publish(3, bundle(3)));
-    assert_eq!(status(&c, &h), Err(RegistryError::IdentityConflict));
+    assert_eq!(
+        status(&c, &h),
+        Ok(KeyStatus::Current {
+            version: 1,
+            bundle_hash: bundle(1)
+        })
+    );
     let mut c = Chain::default();
     c.append(h.publish(2, bundle(2)));
-    assert_eq!(status(&c, &h), Err(RegistryError::IdentityConflict));
+    assert_eq!(status(&c, &h), Err(RegistryError::NotRegistered));
 }
 
+// Adjusted after the S6 review: version 0 is ignored (the contract refuses it and the
+// client refuses it at ingest), not a conflict.
 #[test]
-fn version_zero_from_holder_fails_closed() {
+fn version_zero_from_holder_is_ignored() {
     let h = Holder::new(1);
     let mut c = Chain::default();
     c.append(h.publish(0, bundle(1)));
-    assert_eq!(status(&c, &h), Err(RegistryError::IdentityConflict));
+    assert_eq!(status(&c, &h), Err(RegistryError::NotRegistered));
+    c.append(h.publish(1, bundle(2)));
+    assert_eq!(
+        status(&c, &h),
+        Ok(KeyStatus::Current {
+            version: 1,
+            bundle_hash: bundle(2)
+        })
+    );
 }
 
+// Adjusted after the S6 review: u64::MAX is a pending version, and nothing overflows.
 #[test]
-fn version_max_is_a_gap_not_an_overflow() {
+fn version_max_is_pending_not_an_overflow() {
     let h = Holder::new(1);
     let mut c = Chain::default();
     c.append(h.publish(1, bundle(1)));
     c.append(h.publish(u64::MAX, bundle(2)));
-    assert_eq!(status(&c, &h), Err(RegistryError::IdentityConflict));
+    assert_eq!(
+        status(&c, &h),
+        Ok(KeyStatus::Current {
+            version: 1,
+            bundle_hash: bundle(1)
+        })
+    );
 }
 
 #[test]
