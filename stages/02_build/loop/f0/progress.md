@@ -217,3 +217,7 @@ Changed tests, one line each:
 Result against the unchanged store and core: all three units pass (`cargo test --manifest-path conformance/Cargo.toml --locked --test f0 -- f0_load_out_of_service_session_is_refused_alone f0_read_error_during_commit_is_failed_commit f0_halt_without_frame_committed_first`). The `#[path]` finding is gone; the entropy-site check now fails only on `NoReseed` (`crates/cairn-core/src/session/commit.rs`).
 
 For the implementer: thread `test_halt_now`'s entropy argument through `halt_commit` (and give `push_queued_key`/`test_push_queued_key` a concrete `E` the same way; no frozen test calls that hook), then delete `NoReseed`. The script has no allow-list.
+
+## Stage D after the re-freeze (2026-11-23, `ORACLE_f0` = `e58c717`)
+
+- Merged `origin/f0/oracle-fix`. `halt_commit` and `push_queued_key` take the entropy type `E` from the hook's argument (`test_halt_now`, `test_push_queued_key`) and from `send_message`; they commit with no reseed, so nothing is drawn. `NoReseed` is deleted; `scripts/check_entropy_sites.py` finds one implementation. `BLOCKED.md` is removed: every item was resolved by the corrections.

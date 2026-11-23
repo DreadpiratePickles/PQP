@@ -13,7 +13,7 @@
 //! in F0 (decision of 2026-11-23, decisions.md); M3 to M5 may give it fields.
 
 use alloc::vec::Vec;
-use cairn_primitives::{CheckedEntropy, Entropy, PrimError, SecretBytes};
+use cairn_primitives::{CheckedEntropy, Entropy, SecretBytes};
 use cairn_store::{Medium, SessionStatus, Store, StoreError};
 use zeroize::Zeroizing;
 
@@ -56,16 +56,6 @@ pub(crate) struct CreateHow {
     pub(crate) peer: Fingerprint,
     pub(crate) status: SessionStatus,
     pub(crate) how: CreateAs,
-}
-
-/// The entropy type of a commit that never reseeds (a halt of its own): it
-/// has no value, so no draw can happen.
-pub(crate) enum NoReseed {}
-
-impl Entropy for NoReseed {
-    fn fill(&mut self, _out: &mut [u8]) -> Result<(), PrimError> {
-        match *self {}
-    }
 }
 
 /// The creation commit (§8 Session creation) of `hot` and `cold`.
@@ -163,9 +153,10 @@ impl Session {
     }
 
     /// R7-26 (ii): a commit of its own storing Halted, before any other
-    /// action; hot only. On failure the hot state is put back and, if the
+    /// action; hot only. It never reseeds: `E` is the type of the node's one
+    /// entropy source (threat T7), named by the caller, and nothing is drawn. On failure the hot state is put back and, if the
     /// store stopped, the session is halted in RAM (`Reject(M08)`).
-    pub(crate) fn halt_commit<M: Medium>(
+    pub(crate) fn halt_commit<M: Medium, E: Entropy>(
         &mut self,
         store: &mut Store<M>,
         _cause: HaltCause,
@@ -175,7 +166,7 @@ impl Session {
         let result = self
             .stage_hot(Vec::new(), Vec::new(), true)
             .and_then(|staged| {
-                self.commit_and_release::<M, NoReseed>(
+                self.commit_and_release::<M, E>(
                     store,
                     staged,
                     None,
@@ -198,7 +189,7 @@ impl Session {
     /// R7-16 (conformance hook): `key` into the absorb queue by a commit of
     /// the hot and the cold record. A third key is R-05, a halt of its own.
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // only the conformance hook calls it
-    pub(crate) fn push_queued_key<M: Medium>(
+    pub(crate) fn push_queued_key<M: Medium, E: Entropy>(
         &mut self,
         store: &mut Store<M>,
         epoch: u64,
@@ -208,14 +199,14 @@ impl Session {
         let before = codec::encode_cold(&self.state.cold)?;
         if self.state.cold.queue.push(epoch, key, confirmed).is_err() {
             let cause = HaltCause::Ruled(RuledFailure::R05);
-            self.halt_commit(store, cause)?;
+            self.halt_commit::<M, E>(store, cause)?;
             return Err(CoreError::HaltedBy(cause));
         }
         let result = self
             .stage_hot(Vec::new(), Vec::new(), false)
             .and_then(|mut staged| {
                 staged.cold = Some(codec::encode_cold(&self.state.cold)?);
-                self.commit_and_release::<M, NoReseed>(
+                self.commit_and_release::<M, E>(
                     store,
                     staged,
                     None,

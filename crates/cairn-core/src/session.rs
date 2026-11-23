@@ -967,7 +967,7 @@ impl Session {
                 return match halt {
                     Some(id) => {
                         let cause = HaltCause::Table(id);
-                        self.halt_commit(store, cause)?;
+                        self.halt_commit::<M, E>(store, cause)?;
                         Err(CoreError::HaltedBy(cause))
                     }
                     None => Err(error),
@@ -1156,24 +1156,27 @@ impl Session {
         if self.refuses_all() {
             return Err(CoreError::Halted);
         }
-        self.halt_commit(store, cause)
+        self.halt_commit::<M, E>(store, cause)
     }
 
     /// Conformance only; never enabled by a product crate.
     /// R7-16: place a key in the absorb queue through a normal commit (no
     /// input reaches a third key). A third key is R-05: the halt is committed
-    /// on its own and `HaltedBy(Ruled(R05))` returned.
-    pub fn test_push_queued_key<M: Medium>(
+    /// on its own and `HaltedBy(Ruled(R05))` returned. The last argument is
+    /// the node's entropy source, as for `test_halt_now`: it names `E`, and
+    /// the commit does not reseed, so nothing is drawn.
+    pub fn test_push_queued_key<M: Medium, E: Entropy>(
         &mut self,
         store: &mut Store<M>,
         epoch: u64,
         key: [u8; 32],
         confirmed: bool,
+        _rng: Option<&mut CheckedEntropy<E>>,
     ) -> Result<(), CoreError> {
         if self.refuses_all() {
             return Err(CoreError::Halted);
         }
-        self.push_queued_key(store, epoch, SecretBytes::new(key), confirmed)
+        self.push_queued_key::<M, E>(store, epoch, SecretBytes::new(key), confirmed)
     }
 }
 
