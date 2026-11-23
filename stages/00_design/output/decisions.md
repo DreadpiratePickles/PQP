@@ -471,6 +471,7 @@ For `docs/superpowers/plans/2026-11-23-wallet-link-and-registry.md`:
 - Phase B (slice S7, wallet-link code) waits for gate G3, the human crypto review, exactly as the owner's plan says.
 - Gates owned by the owner: G3 (a human cryptographer reviews spec v0.3 or v0.4 and the four open questions; the owner finds and pays the reviewer), G5 (an audit of the registry contract by a Solidity security firm, funded and scoped by the owner), G6 (the field demo, satellite plus mesh plus wallet link with no internet, organised by the owner), G7 (public release, the owner's decision).
 
+
 ## 2026-11-23: S6 key registry design, gas and toolchain (owner-delegated, reversible)
 
 Made under the standing delegation of 2026-11-22 (decide, fail closed, prefer the simpler and more auditable option). Each point can be reversed by the owner; none is a security claim, and gate G5 (a contract audit, the owner's) stands before any deployment.
@@ -488,6 +489,18 @@ Made under the standing delegation of 2026-11-22 (decide, fail closed, prefer th
 ## 2026-11-23: Wallet-link code may start before G3 (owner, in chat)
 
 The owner instructed on 2026-11-23 to build the main part and both cryptocurrency parts (the S6 key registry and the S7 wallet link) now, per the implementation plan. This reverses, for writing code only, the plan's line "No wallet code is written before this gate opens". What still holds: G3 (human crypto review) and G5 (contract audit) gate any real-funds use, any release and any safety claim; demos use regtest or test keys only; nothing in the wallet link may call a core API whose review is FAIL; every public page says the wallet link is unreviewed and not for real funds. Reversible by the owner.
+
+## 2026-11-23: solc (GPL-3.0) as a build tool for `registry/` (controller, owner-delegated)
+
+R12's licence list governs dependencies: code linked into or shipped with Cairn. solc is a compiler run at build time; its output (the contract bytecode) is not a derivative of the compiler, and no solc code ships. Ruling: solc may be used as a build tool for `registry/`. It must never be vendored or linked. Reversible by the owner.
+
+## 2026-11-23: two F0 oracle units are corrected by a non-implementer (controller, owner-delegated)
+
+The F0 implementer reported two frozen F0 units that cannot pass for reasons in the test, not the code (`BLOCKED.md` on `f0/build`). (1) `f0-read-error-during-commit-is-failed-commit` injects a read fault into the hot record, which the commit never reads; the unit's intent (a read error during commit fails the commit) is kept by injecting the fault into a key slot the commit does read. The commit is not changed to read more. (2) `f0-load-out-of-service-session-is-refused-alone`, the later-version case, edits the version byte, which is under the record's integrity check, so the store correctly reports loss; the case is corrected to use a record genuinely written with a later version. Both corrections are made by an agent other than the implementer, keep every safety assertion, and re-freeze the oracle. Under the owner's standing test grant of 2026-11-22.
+
+## 2026-11-23: F0 entropy-site gate failures (controller, owner-delegated)
+
+`scripts/check_entropy_sites.py` failed on `f0/build` for two reasons. (1) `#[path]` in `session.rs`, inherited from the frozen F0 skeleton: the script is changed to follow a `#[path]` whose target resolves inside the same crate's `src/` and scan it, and to refuse any other target. That is stricter than refusing the attribute outright, since the target is still scanned. (2) `NoReseed`, an extra entropy type the implementer added because the frozen `test_halt_now` hook took no entropy argument: the oracle is corrected so that the hook receives the node's single entropy source, and `NoReseed` is removed. The script gains no allow-list. Both corrections are made by a non-implementer, under the owner's standing test grant. Reversible by the owner.
 
 ## 2026-11-23: S7a wallet-link core, design rulings (S7a build agent, owner-delegated, reversible)
 
