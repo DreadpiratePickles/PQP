@@ -140,3 +140,7 @@ Every unit stops at its first `on_event` call with `NotImplemented`; the first f
 | m4-limit-wait-refuses | not-implemented | `Wait c=0 LIMIT frames=0 queued=false rng_ok=true: NotImplemented` |
 | m4-limit-turn-rng-failed-sends-nothing | not-implemented | `Turn c=0 LIMIT frames=0 rng_ok false: NotImplemented` |
 | m4-send-never-switches | not-implemented | `Wait c=0 queue=0 limit=false frames=0 rng_ok=false: NotImplemented` |
+
+## Freeze
+
+**`ORACLE_m4a` = `730e306`** (`730e3062d148718c396363d2c428289d324ca8a8`, "oracle(f0, m3, m4a): frozen after review", 2026-11-23, on `oracle/m3-m4a`), after the Stage C review (FREEZE AFTER FIXES) and its fixes in `4d69432`. `oracle.sha256` holds the 6 paths of `oracle_files.txt`. `shasum -a 256 -c stages/02_build/loop/m4a/oracle.sha256` must pass at every later tip. The same commit re-froze F0 (`ORACLE_f0` = `730e306`, `stages/02_build/loop/f0/progress.md`); M4a Stage D starts from it.

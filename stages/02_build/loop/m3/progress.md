@@ -286,3 +286,7 @@ Totals: pass 1, not-implemented 5, fail 65, missing 0. (`not-implemented` means 
 | `m3-extreme-values-never-panic` | fail | `support.rs:110:5` assertion `left == right` failed: ResyncParams::spec() equals lines 53, 560, 602 to 604 |
 
 The heap-scan target: `cargo test --manifest-path conformance/Cargo.toml --test m2_heap_scan` gives 3 passed (`m2_no_message_key_in_a_freed_heap_block`, `f0_staged_path_leaves_no_secret`, `m3_refused_body_leaves_no_marker`). The two adjusted M2 tests (`v08_message_and_resync_candidates_share_four_trials`, and `rule_b.rs` with all six tests) pass on the baseline. They must still pass after M3 (Stage D check 9, N21).
+
+## Freeze
+
+**`ORACLE_m3` = `730e306`** (`730e3062d148718c396363d2c428289d324ca8a8`, "oracle(f0, m3, m4a): frozen after review", 2026-11-23, on `oracle/m3-m4a`), after the Stage C review (FREEZE AFTER FIXES) and its fixes in `4d69432`. `oracle.sha256` holds the 12 paths of `oracle_files.txt`. `shasum -a 256 -c stages/02_build/loop/m3/oracle.sha256` must pass at every later tip. The same commit re-froze F0 (`ORACLE_f0` = `730e306`, `stages/02_build/loop/f0/progress.md`); M3 Stage D starts from it.

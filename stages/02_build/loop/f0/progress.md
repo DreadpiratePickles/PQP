@@ -258,4 +258,4 @@ Result on the current code: `cargo test --manifest-path conformance/Cargo.toml -
 
 Not exercised yet: the boot-RESYNC branch of `assert_load_effect` never runs on today's code, because F0's `load` seals nothing. It runs from M3 Stage D on. Its frame and chain construction was checked once against the legacy `take_resync`, in a temporary test that has since been removed.
 
-**`ORACLE_f0` = `F0_SHA`** ("oracle(f0, m3, m4a): frozen after review"), superseding `e58c717`. `shasum -a 256 -c stages/02_build/loop/f0/oracle.sha256` passes.
+**`ORACLE_f0` = `730e306`** ("oracle(f0, m3, m4a): frozen after review"), superseding `e58c717` (full sha `730e3062d148718c396363d2c428289d324ca8a8`, branch `oracle/m3-m4a`). `shasum -a 256 -c stages/02_build/loop/f0/oracle.sha256` passes.
