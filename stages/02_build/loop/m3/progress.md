@@ -204,7 +204,7 @@ Non-blocking fixes:
 
 ## Stage B results (2026-11-23, rerun after the Stage C fixes)
 
-`cargo test --manifest-path conformance/Cargo.toml --locked --test m3` on the baseline plus this oracle, at `opt-level = 2`: 1 passed, 70 failed, 0 ignored. Wall time 72.9 s (217.6 s before, in the debug profile at depth 7). The slowest unit is `m3-cap-liveness-exhaustive-small`: its reference-model and control part takes about 72 s, and it then stops at `ResyncParams::scaled` (N25 budget: 20 minutes). `-- --list` prints 71 tests, equal to the checklist. The build has no warnings, and `cargo fmt --check` is clean.
+`cargo test --manifest-path conformance/Cargo.toml --locked --test m3` on the baseline plus this oracle, at `opt-level = 2`: 1 passed, 70 failed, 0 ignored. Wall time 74.0 s (217.6 s before, in the debug profile at depth 7). The slowest unit is `m3-cap-liveness-exhaustive-small`: its reference-model and control part takes about 72 s, and it then stops at `ResyncParams::scaled` (N25 budget: 20 minutes). `-- --list` prints 71 tests, equal to the checklist. The build has no warnings, and `cargo fmt --check` is clean.
 
 Totals: pass 1, not-implemented 5, fail 65, missing 0. (`not-implemented` means the output names `NotImplemented`, as `make conformance-list` counts it.)
 - The one `pass` is `m3-limiter-schedule`, which F0 legitimately satisfies (see "Changes from the draft").
@@ -280,9 +280,9 @@ Totals: pass 1, not-implemented 5, fail 65, missing 0. (`not-implemented` means 
 | `m3-cap-liveness-trace-replay` | fail | `liveness.rs:668:13` assertion `left == right` failed: control trace 0 (near cap false), move 0 Send(0): party 0's frames against t ... |
 | `m3-both-capped-many-boots-then-contact-recovers` | fail | `property.rs:105:9` assertion `left == right` failed: party 0: one RESYNC at the capped boot |
 | `m3-one-way-link-spends-at-most-rule-c-and-f` | fail | `property.rs:201:5` assertion `left == right` failed: X's rule (e) RESYNC at load |
-| `m3-resync-entry-single-use` | not-implemented | `property.rs:36:43` run 0: NotImplemented |
+| `m3-resync-entry-single-use` | not-implemented | `property.rs:36:43` review sequence: NotImplemented |
 | `m3-claim-1-assertion` | not-implemented | `property.rs:36:43` loss model 0, seed 0: NotImplemented |
-| `m3-power-loss-at-every-mutation` | not-implemented | `property.rs:680:47` power loss None: poll NotImplemented |
+| `m3-power-loss-at-every-mutation` | not-implemented | `property.rs:802:47` power loss None: poll NotImplemented |
 | `m3-extreme-values-never-panic` | fail | `support.rs:110:5` assertion `left == right` failed: ResyncParams::spec() equals lines 53, 560, 602 to 604 |
 
 The heap-scan target: `cargo test --manifest-path conformance/Cargo.toml --test m2_heap_scan` gives 3 passed (`m2_no_message_key_in_a_freed_heap_block`, `f0_staged_path_leaves_no_secret`, `m3_refused_body_leaves_no_marker`). The two adjusted M2 tests (`v08_message_and_resync_candidates_share_four_trials`, and `rule_b.rs` with all six tests) pass on the baseline. They must still pass after M3 (Stage D check 9, N21).
@@ -290,3 +290,5 @@ The heap-scan target: `cargo test --manifest-path conformance/Cargo.toml --test 
 ## Freeze
 
 **`ORACLE_m3` = `730e306`** (`730e3062d148718c396363d2c428289d324ca8a8`, "oracle(f0, m3, m4a): frozen after review", 2026-11-23, on `oracle/m3-m4a`), after the Stage C review (FREEZE AFTER FIXES) and its fixes in `4d69432`. `oracle.sha256` holds the 12 paths of `oracle_files.txt`. `shasum -a 256 -c stages/02_build/loop/m3/oracle.sha256` must pass at every later tip. The same commit re-froze F0 (`ORACLE_f0` = `730e306`, `stages/02_build/loop/f0/progress.md`); M3 Stage D starts from it.
+
+**Re-freeze after merging `main`** (PR #28, `72d08c2`, which carries F0's `ORACLE_f0` = `7bd81dc`). **`ORACLE_m3` = `SHA_PENDING`** ("oracle(f0, m3, m4a): re-frozen after merging main"), superseding `730e306`. `conformance/tests/m3/property.rs` changed: `m3-resync-entry-single-use` now also checks every committed `Sealed` event (entry digest to frame digest) of both parties, including `load`'s. It first runs the reboot sequence of F0's new `f0-resync-entry-never-seals-two-plaintexts` through M3's API, so that unit's no-reuse property carries into M3 over M3's resync paths (the RESYNC at `poll`, at `load`, at block starts, at receipts, and capped). `oracle.sha256` holds the 12 paths of `oracle_files.txt` and checks clean. `ORACLE_f0` moves to the same commit; the reconciliation is in `stages/02_build/loop/f0/progress.md`.

@@ -352,3 +352,67 @@ pub fn f0_halted_session_sends_and_accepts_nothing() {
     let mut p = halted_r();
     assert_all_refused(&mut p.r, &mut p.sr, "halted in this run");
 }
+
+/// Unit `f0-halt-hook-commit-failure-is-ram-halt` (plan mutation 5; Stage E
+/// review of PR #28). R7-26 (iii) on the path of a halt that no frame caused:
+/// `test_halt_now` whose own commit fails at any mutation, refused or torn,
+/// returns `Reject(M08)`, stops the store and leaves the session halted in
+/// RAM (`view().halted`, no tags, every entry point refused), although the
+/// hot state it staged is put back. After the reboot the session loads
+/// halted exactly when commit step 3 completed.
+pub fn f0_halt_hook_commit_failure_is_ram_halt() {
+    use cairn_core::RuledFailure;
+    let cause = HaltCause::Ruled(RuledFailure::R05);
+    let mutations = {
+        let mut p = legacy_pair(MESHTASTIC);
+        let m0 = p.si.medium().mutations();
+        must(
+            p.i.test_halt_now(&mut p.si, cause, Some(&mut p.rng)),
+            "the reference halt",
+        );
+        p.si.medium().mutations() - m0
+    };
+    assert!(mutations > 0, "the halt commits");
+    for k in 0..mutations {
+        for torn in [false, true] {
+            let what = format!("mutation {k}, torn {torn}");
+            let mut p = legacy_pair(MESHTASTIC);
+            assert!(!p.i.tags().is_empty(), "{what}: tags before the halt");
+            let m0 = p.si.medium().mutations();
+            let mark = p.si.medium().op_log().len();
+            p.si.medium_mut().fail_at(m0 + k, torn);
+            let result = p.i.test_halt_now(&mut p.si, cause, Some(&mut p.rng));
+            assert_eq!(
+                result,
+                Err(CoreError::Reject(FailureId::M08)),
+                "{what}: the failed halting commit"
+            );
+            assert!(p.si.poisoned().is_some(), "{what}: the store is stopped");
+            assert!(p.i.view().halted, "{what}: halted in RAM");
+            assert!(
+                p.i.tags().is_empty(),
+                "{what}: a RAM-halted session holds no tags"
+            );
+            let frame = data_under(&spec_entry("r2i", 0, 0), b"after");
+            assert_eq!(
+                on_frame(&mut p.i, &mut p.si, &frame).map(drop),
+                Err(CoreError::Halted),
+                "{what}: on_frame after the RAM halt"
+            );
+            assert_eq!(
+                send_msg(&mut p.i, &mut p.si, b"x").map(drop),
+                Err(CoreError::Halted),
+                "{what}: send_message after the RAM halt"
+            );
+            let hot_done = hot_written(&p.si.medium().op_log()[mark..], hot_id(0));
+            drop(p.i);
+            let mut store = reboot(p.si, &mut p.rng);
+            let (s, _) = must(load(&mut store, 0, MESHTASTIC), &what);
+            assert_eq!(
+                s.view().halted,
+                hot_done,
+                "{what}: loads halted exactly when step 3 completed"
+            );
+        }
+    }
+}

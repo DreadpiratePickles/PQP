@@ -378,6 +378,51 @@ pub fn f0_cold_v2_strict() {
     let mut longer = cold.clone();
     longer.push(0);
     assert_s02(&hot, &longer, "cold one byte past the end");
+    // The version byte: only 2 (1.3), as for the hot record. Stage E review
+    // of PR #28: accepting version 1 survived without these cases.
+    for version in [0u8, 1, 3] {
+        patch_cold(&|c| c[0] = version, &format!("cold version {version}"));
+    }
+}
+
+/// Unit `f0-cold-braid-parity` (Stage E review of PR #28; implementer's
+/// ruling 4 of 2026-11-23, §10.3: the ek sender is I in odd epochs). A Braid
+/// state must belong to the role's side of its epoch: every state, for both
+/// roles, moved to an epoch of the other parity is S-02. The case named by
+/// the review is role I, epoch 2, KeysSampled.
+pub fn f0_cold_braid_parity() {
+    for role in [Role::I, Role::R] {
+        for braid in ALL_BRAID {
+            let shape = Shape {
+                role,
+                braid,
+                ..Shape::fullest()
+            };
+            let what = format!("{role:?}, {braid:?}");
+            let (hot, cold) = enc(&state::state(&shape));
+            must(decode_state(&hot, &cold), &what);
+            let epoch_at = find_once(&cold, &marker("queued 2"), "second queued key") + 33 + 2;
+            let epoch = shape.braid_epoch();
+            assert_eq!(
+                u64::from_be_bytes(cold[epoch_at..epoch_at + 8].try_into().unwrap()),
+                epoch,
+                "{what}: layout: Braid epoch"
+            );
+            // 1 <-> 2 flips the parity and keeps epoch >= 1, so only the
+            // parity rule refuses it.
+            let other = 3 - epoch;
+            let mut c = cold.clone();
+            c[epoch_at..epoch_at + 8].copy_from_slice(&other.to_be_bytes());
+            assert_s02(&hot, &c, &format!("{what} in epoch {other}"));
+        }
+    }
+    // The review's case, spelled out.
+    let shape = Shape {
+        role: Role::I,
+        braid: BraidState::KeysSampled,
+        ..Shape::fullest()
+    };
+    assert_eq!(shape.braid_epoch(), 1, "I samples keys in odd epochs");
 }
 
 fn store_records(hot: &[u8], cold: &[u8]) -> (Rng, Store<MemMedium>) {

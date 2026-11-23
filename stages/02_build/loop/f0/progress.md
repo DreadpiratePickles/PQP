@@ -222,7 +222,30 @@ For the implementer: thread `test_halt_now`'s entropy argument through `halt_com
 
 - Merged `origin/f0/oracle-fix`. `halt_commit` and `push_queued_key` take the entropy type `E` from the hook's argument (`test_halt_now`, `test_push_queued_key`) and from `send_message`; they commit with no reseed, so nothing is drawn. `NoReseed` is deleted; `scripts/check_entropy_sites.py` finds one implementation. `BLOCKED.md` is removed: every item was resolved by the corrections.
 
-## Second oracle correction and re-freeze (2026-11-23, branch `oracle/m3-m4a`, by the M3 oracle author)
+## Second re-freeze after the Stage E review of PR #28 (2026-11-23, branch `f0/oracle-fix-2`, by a non-implementer)
+
+**`ORACLE_f0` = `7bd81dc`** ("oracle(f0): re-frozen after the Stage E review of PR #28"), superseding `e58c717`. Cut from `origin/f0/build` at `edc4d7d` with `origin/main` merged (`ddc72b7`: `decisions.md` keeps both sides; main's `Session::next_send_position` reads the send chain at its F0 place, `state.hot.send`, so the merge compiles). `oracle_files.txt` gains `conformance/tests/f0/resync.rs` (23 paths); `oracle.sha256` was regenerated and checks clean. `protected.sha256` is unchanged. `checklist.json` (47 units) equals `scripts/gen_checklist.py f0 --rules rules.tsv --baseline 5576a3a`. No fix is implemented.
+
+Added or changed units, one line each:
+- `f0-resync-entry-never-seals-two-plaintexts` (new, `f0/resync.rs`, BLOCKING): across the review's reboot sequence and a sweep of reboots, every fresh seal of one entry (audit `Sealed` entry digest) has one frame digest; AEAD with the entry's fixed nonce must never seal two plaintexts.
+- `f0-refused-commit-is-store-error` (new, `f0/commit.rs`, plan mutation 13): a commit refused without writing (the row deleted while the `Session` is held: `NoSuchSession`, store not stopped) is `Err(Store(NoSuchSession))` on the send and the receive path, with no write, RAM unchanged and no post-commit event.
+- `f0-cold-braid-parity` (new, `f0/codec.rs`): every Braid state, for both roles, moved to an epoch of the other parity (1 and 2 swapped) is S-02; this includes role I, epoch 2, KeysSampled.
+- `f0-cold-v2-strict` (changed, `f0/codec.rs`): adds cold versions 0, 1 and 3 as S-02, as `f0-hot-v2-strict` has for the hot record.
+- `f0-halt-hook-commit-failure-is-ram-halt` (new, `f0/halt.rs`, plan mutation 5): `test_halt_now` failing at each mutation, refused or torn, returns `Reject(M08)`, stops the store, and leaves `view().halted` set, `tags()` empty and every entry point `Halted`; it loads halted exactly when step 3 completed.
+- `f0-failed-resync-commit-is-never-retransmitted` (new, `f0/resync.rs`, commit before release): after a `take_resync` whose commit failed at any mutation, no later `take_resync` returns the frame that call sealed.
+- `f0-full-session-chunk-ack-not-implemented` (new, `f0/commit.rs`, controller's ruling 8 of 2026-11-23 in `decisions.md`): a CHUNK, an ACK and a DATA_RK at an `establish_full` session return `NotImplemented` with nothing written, consumed or opened.
+
+Result (`cargo test --manifest-path conformance/Cargo.toml --locked --test f0`, 821 s): 45 of 47 pass. Red against the current code:
+- `f0-resync-entry-never-seals-two-plaintexts`: the boot RESYNC after the second reboot announces block 1 again under the same entry, with different bytes (the `ack_block` changed), so one entry seals two plaintexts.
+- `f0-full-session-chunk-ack-not-implemented`: a CHUNK is opened, consumes its entry and returns `Reject(M06)`.
+
+Green, and checked to kill their mutation (each source edit applied locally, then reverted): `f0-refused-commit-is-store-error` (a refusal mapped to `Reject(on_fail)`), `f0-cold-braid-parity` (the parity check at `codec/cold.rs:277` deleted), `f0-cold-v2-strict` (cold version 1 accepted at `cold.rs:338`), `f0-halt-hook-commit-failure-is-ram-halt` (the RAM halt at `session/commit.rs:132-134` dropped). `f0-failed-resync-commit-is-never-retransmitted` is green and has no mutation to kill yet. The capped retransmission (`session.rs`, `control.retransmit()`) cannot be reached in F0, because nothing calls `ResyncSend::mark_capped` (cairn-core README, M2-F3). The unit guards the path once M3 caps the sender.
+
+## Stage D after the second re-freeze (2026-11-23, `ORACLE_f0` = `7bd81dc`)
+
+- Merged `origin/f0/oracle-fix-2`. Finding 1: `take_resync` announces at least `send_lease` when the current block is not entered (ruling 6 amended in `decisions.md`). Ruling 8: CHUNK and ACK at an `establish_full` session return `NotImplemented` before the tag lookup, as DATA_RK does. Finding 6: the RESYNC frame is kept for retransmission only after its commit succeeds.
+
+## Third oracle correction and re-freeze: the M3-driven adjustments (2026-11-23, branch `oracle/m3-m4a`, by the M3 oracle author)
 
 This correction comes from the Stage C review of the M3 and M4a oracles (FREEZE AFTER FIXES). The ruling is the 2026-11-23 entry "Stage C review of the M3 and M4a oracles (controller, owner-delegated, reversible)", items 3 to 5, in `stages/00_design/output/decisions.md`, under the owner's grant of 2026-11-22.
 
@@ -230,7 +253,7 @@ Two M3 behaviours break ten F0 units:
 - **Rule (d):** a fresh I's first `send_message` releases `[RESYNC(1), DATA(1, 0)]`.
 - **G8:** `load` commits a boot RESYNC for a chain that sealed before the boot.
 
-Each adjusted unit passes on the current code and is written to hold under M3. No safety assertion is weakened: no counter, entry or key reuse; nothing delivered twice; commit before release; R9 deliver-nothing. `oracle_files.txt` is unchanged (22 paths), and `oracle.sha256` is regenerated from it. `protected.sha256` lists none of the changed files and is unchanged.
+Each adjusted unit passes on the current code and is written to hold under M3. No safety assertion is weakened: no counter, entry or key reuse; nothing delivered twice; commit before release; R9 deliver-nothing. `oracle_files.txt` is unchanged by this correction (23 paths after the merge of `origin/main`, below), and `oracle.sha256` is regenerated from it. `protected.sha256` lists none of the changed files and is unchanged.
 
 Changed tests, one line each:
 - `f0-no-release-before-commit-send` and `f0-no-release-before-commit-receive` (`commit.rs`, `warm`): `warm` delivers every released frame in order. Every frame before the last must be a RESYNC and deliver nothing, and the last must deliver the body. Reason: rule (d).
@@ -258,4 +281,31 @@ Result on the current code: `cargo test --manifest-path conformance/Cargo.toml -
 
 Not exercised yet: the boot-RESYNC branch of `assert_load_effect` never runs on today's code, because F0's `load` seals nothing. It runs from M3 Stage D on. Its frame and chain construction was checked once against the legacy `take_resync`, in a temporary test that has since been removed.
 
-**`ORACLE_f0` = `730e306`** ("oracle(f0, m3, m4a): frozen after review"), superseding `e58c717` (full sha `730e3062d148718c396363d2c428289d324ca8a8`, branch `oracle/m3-m4a`). `shasum -a 256 -c stages/02_build/loop/f0/oracle.sha256` passes.
+A first freeze on this branch, `730e306` ("oracle(f0, m3, m4a): frozen after review"), was made before F0's second re-freeze (`7bd81dc`, above) reached `main`. It is superseded by the reconciliation below.
+
+### Reconciliation with `main` (PR #28, `72d08c2`; `ORACLE_f0` `7bd81dc`)
+
+`origin/main` was merged into `oracle/m3-m4a`. Both sides of `decisions.md` and of this file are kept. The ten M3-driven adjustments above and the seven units of the Stage E review are all kept. The adjustments merged cleanly with main's changes to `commit.rs` and `codec.rs`, including main's `take_resync`, which announces at least `send_lease` when the current block is not entered.
+
+Each new unit was checked against M3 behaviour (rule (d), G8, rule (b), item 10):
+- `f0-resync-entry-never-seals-two-plaintexts` (`f0/resync.rs`): adjusted. Under M3 it breaks in three ways:
+  - `load` seals the boot RESYNC itself (G8), so a following `take_resync` may return nothing, and `.expect("a RESYNC is due")` fails.
+  - R's 33rd send releases `[RESYNC(1), DATA]` (rule (b)), which `one_frame` refuses.
+  - `load` used `NoAudit`, so its seals would escape the check.
+
+  Now:
+  - `load` runs with the unit's audit sink, so its seals are recorded.
+  - A reboot's RESYNCs are the ones `load` released plus the one `take_resync` returns, and there must be at least one.
+  - The tag check compares every pair across the two reboots.
+  - Every frame of a send is forwarded with `message_frames` and `forward`, and the seals of R's sends and of I's receipts are recorded too.
+  - In the sweep, the boot RESYNCs are offered to R before I's message. R may refuse a stale one, but none delivers a body.
+
+  The property is unchanged and covers more seals. The M3 successor of this property, over M3's resync paths, is `m3-resync-entry-single-use`. It now also reads every committed `Sealed` event (entry digest to frame digest) of both parties, including those of `load`. It first runs this unit's review sequence through M3's API: the hello by `poll`, the reboot, 40 of R's frames, the reboot, then the 0/40/1/31/32/64/0/40 sweep with polls, sends and reboots.
+- `f0-failed-resync-commit-is-never-retransmitted`: holds under M3, unchanged. A fresh I has sealed nothing, so `load` seals nothing. `take_resync` then seals the hello (item 5), which the unit's `fail_at` covers.
+- `f0-refused-commit-is-store-error`: unchanged. After `warm`, I's next send is mid-block (no hello, no rule (b)), so `one_frame` holds.
+- `f0-halt-hook-commit-failure-is-ram-halt`: unchanged. The pair never sealed, so `load` seals nothing; a halted session seals nothing (G8).
+- `f0-cold-braid-parity`, `f0-cold-v2-strict` (versions 0, 1, 3) and `f0-full-session-chunk-ack-not-implemented`: unchanged. These are codec and `establish_full` paths, which M3 does not change.
+
+Result on the merged code: `cargo test --manifest-path conformance/Cargo.toml --locked --test f0` gives 47 passed, 0 failed, in 77 s; `m2_heap_scan` 3 passed; `cargo test` of `cairn-core` all green No unit fails, so no F0 failure needs to be listed as one that M3 behaviour changes.
+
+**`ORACLE_f0` = `F0_SHA2`** ("oracle(f0, m3, m4a): re-frozen after merging main"), superseding `7bd81dc` and `730e306`. `shasum -a 256 -c stages/02_build/loop/f0/oracle.sha256` passes (23 paths).

@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use cairn_core::{CoreError, Released, Role, Session, MESHTASTIC};
+use cairn_core::{AuditEvent, CoreError, Released, Role, Session, MESHTASTIC};
 use cairn_sim::{Channel, ChannelConfig, LossModel, BURSTY_20, BURSTY_40};
 use cairn_store::Store;
 
@@ -342,18 +342,139 @@ fn reboot_until_loaded(s: &mut Side, what: &str) -> Vec<Vec<u8>> {
     panic!("{what}: load fails after four reboots");
 }
 
+/// Every committed seal of either party, read from the `Sealed` audit events
+/// (the core emits one per fresh seal, after its commit): by party and entry
+/// digest, the frame digest sealed. The property of F0's
+/// `f0-resync-entry-never-seals-two-plaintexts` (Stage E review of PR #28):
+/// no entry seals two different plaintexts, also for seals whose frame was
+/// never released or seen by the test.
+#[derive(Default)]
+struct Seals(HashMap<(usize, [u8; 32]), ([u8; 32], String)>);
+
+impl Seals {
+    fn take(&mut self, p: &mut Pair, when: &str) {
+        for x in 0..2 {
+            for event in side(p, x).audit.take() {
+                if let AuditEvent::Sealed {
+                    entry_digest,
+                    frame_digest,
+                    resync,
+                    ..
+                } = event
+                {
+                    let here = format!("{when} (party {x}, resync {resync})");
+                    match self.0.get(&(x, entry_digest)) {
+                        Some((seen, first)) => assert_eq!(
+                            *seen, frame_digest,
+                            "one entry sealed over two different plaintexts: first at {first}, again at {here}"
+                        ),
+                        None => {
+                            self.0.insert((x, entry_digest), (frame_digest, here));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Deliver `frames` from `from` to the other party, noting every frame either
+/// party releases (`limit` deliveries at most).
+fn deliver_all(
+    p: &mut Pair,
+    from: usize,
+    frames: Vec<Vec<u8>>,
+    entries: &mut Entries,
+    step: &mut u64,
+    what: &str,
+) {
+    let mut q: VecDeque<(usize, Vec<u8>)> = VecDeque::new();
+    for f in frames {
+        entries.note(from, &f, what);
+        q.push_back((from, f));
+    }
+    let mut n = 0;
+    while let Some((from, frame)) = q.pop_front() {
+        n += 1;
+        assert!(n <= 400, "{what}: a reply storm");
+        *step += 1;
+        let to = 1 - from;
+        for f in frames_of(side(p, to).recv_at(&frame, ms(*step)), what) {
+            entries.note(to, &f, what);
+            q.push_back((to, f));
+        }
+    }
+}
+
+/// The review's sequence of F0's `f0-resync-entry-never-seals-two-plaintexts`
+/// over M3's paths: I's hello by `poll`; a reboot (boot RESYNC at
+/// `send_lease`, G8); 40 of R's frames received; a second reboot; then rounds
+/// in which I receives 0, 40, 1, 31, 32, 64, 0 and 40 of R's frames, polls,
+/// sends one message and reboots. Every frame released is checked by
+/// `Entries`, and every committed seal by `Seals`.
+fn review_sequence_m3() {
+    let what = "review sequence";
+    let mut p = pair();
+    let mut entries = Entries::default();
+    let mut seals = Seals::default();
+    let mut step = 0u64;
+    let hello = frames_of(p.i.poll_at(ms(step)), what);
+    assert!(!hello.is_empty(), "{what}: I's hello (rule (d))");
+    for f in &hello {
+        entries.note(0, f, what);
+    }
+    seals.take(&mut p, "the hello");
+    let boot = reboot_until_loaded(&mut p.i, what);
+    for f in &boot {
+        entries.note(0, f, what);
+    }
+    seals.take(&mut p, "the first reboot");
+    for round in 0..9usize {
+        let n = [40usize, 0, 40, 1, 31, 32, 64, 0, 40][round];
+        let when = format!("{what}, round {round}");
+        for k in 0..n {
+            step += 1;
+            let body = format!("{when} r{k}").into_bytes();
+            let got = frames_of(p.r.send_at(&body, ms(step)), &when);
+            deliver_all(&mut p, 1, got, &mut entries, &mut step, &when);
+        }
+        seals.take(&mut p, &format!("{when}, R's frames"));
+        if round > 0 {
+            step += 1;
+            let polled = frames_of(p.i.poll_at(ms(step)), &when);
+            deliver_all(&mut p, 0, polled, &mut entries, &mut step, &when);
+            step += 1;
+            let sent = frames_of(p.i.send_at(when.as_bytes(), ms(step)), &when);
+            assert!(!sent.is_empty(), "{when}: I sends");
+            deliver_all(&mut p, 0, sent, &mut entries, &mut step, &when);
+            seals.take(&mut p, &format!("{when}, I's frames"));
+        }
+        let boot = reboot_until_loaded(&mut p.i, &when);
+        for f in &boot {
+            entries.note(0, f, &when);
+        }
+        seals.take(&mut p, &format!("{when}, reboot"));
+    }
+}
+
 /// `m3-resync-entry-single-use` (R7-01, G3, I3; reviewer's experiment c1 and
 /// e14): over 1,000 seeded runs with loss, reordering, reboots and power loss
 /// at random medium mutations (`MemMedium::fail_at`, torn and not), no
 /// resync entry of either direction and no message entry seals two different
 /// plaintexts. Half of the runs start from both parties booted two blocks
-/// below the cap, so capped announcements and replies are sealed too.
+/// below the cap, so capped announcements and replies are sealed too. The
+/// check reads both the frames released (`Entries`) and every committed seal
+/// from the `Sealed` audit events (`Seals`), and first runs the Stage E
+/// review's reboot sequence of F0's `f0-resync-entry-never-seals-two-plaintexts`
+/// over M3's paths (the M3 successor of that unit's property).
 pub fn m3_resync_entry_single_use() {
+    review_sequence_m3();
     let mut rnd = Walk::new(0xC1);
     for run in 0..1_000u64 {
         let what = format!("run {run}");
         let mut p = pair();
         let mut entries = Entries::default();
+        let mut seals = Seals::default();
         let mut air: Vec<(usize, Vec<u8>)> = Vec::new();
         let mut step = 0u64;
         if run % 2 == 1 {
@@ -425,6 +546,7 @@ pub fn m3_resync_entry_single_use() {
                     air.push((from, f));
                 }
             }
+            seals.take(&mut p, &format!("{what}, step {step}, {act:?}"));
         }
     }
 }

@@ -1,0 +1,18 @@
+[package]
+name = "cairn-registry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Sans-I/O checkpoint-gossip client for the Cairn key registry (unaudited, local only)"
+
+[lints]
+workspace = true
+
+[dependencies]
+cairn-primitives = { path = "../cairn-primitives", version = "=0.0.0" }
+
+[dev-dependencies]
+# Test-only signers: the same pinned versions cairn-sim already uses; no new crate.
+ed25519-dalek = { version = "=3.0.0", default-features = false }
+ml-dsa = { version = "=0.1.2", default-features = false }
+proptest = "=1.12.0"

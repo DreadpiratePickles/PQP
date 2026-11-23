@@ -144,3 +144,5 @@ Every unit stops at its first `on_event` call with `NotImplemented`; the first f
 ## Freeze
 
 **`ORACLE_m4a` = `730e306`** (`730e3062d148718c396363d2c428289d324ca8a8`, "oracle(f0, m3, m4a): frozen after review", 2026-11-23, on `oracle/m3-m4a`), after the Stage C review (FREEZE AFTER FIXES) and its fixes in `4d69432`. `oracle.sha256` holds the 6 paths of `oracle_files.txt`. `shasum -a 256 -c stages/02_build/loop/m4a/oracle.sha256` must pass at every later tip. The same commit re-froze F0 (`ORACLE_f0` = `730e306`, `stages/02_build/loop/f0/progress.md`); M4a Stage D starts from it.
+
+**Re-freeze after merging `main`** (PR #28, `72d08c2`, which carries F0's `ORACLE_f0` = `7bd81dc`). **`ORACLE_m4a` = `SHA_PENDING`** ("oracle(f0, m3, m4a): re-frozen after merging main"), superseding `730e306`. No M4a file changed; the hashes are the same. `oracle.sha256` holds the 6 paths of `oracle_files.txt` and checks clean. `ORACLE_f0` moves to the same commit; the reconciliation is in `stages/02_build/loop/f0/progress.md`.

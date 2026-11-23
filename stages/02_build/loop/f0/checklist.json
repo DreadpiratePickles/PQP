@@ -460,6 +460,72 @@
       "spec_line": 0,
       "status": "pending",
       "test": "f0_halted_never_cleared"
+    },
+    {
+      "deps": [
+        "f0-cold-v2-round-trip"
+      ],
+      "id": "f0-cold-braid-parity",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.3; \u00a710.3 ek sender I in odd epochs; implementer's ruling 4 (2026-11-23); Stage E review PR #28",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_cold_braid_parity"
+    },
+    {
+      "deps": [],
+      "id": "f0-refused-commit-is-store-error",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.4a, mutation 13; Stage E review PR #28",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_refused_commit_is_store_error"
+    },
+    {
+      "deps": [
+        "f0-establish-full-writes-every-section"
+      ],
+      "id": "f0-full-session-chunk-ack-not-implemented",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "controller's ruling 8 (2026-11-23); plan 4.1 allowed list; Stage E review PR #28",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_full_session_chunk_ack_not_implemented"
+    },
+    {
+      "deps": [
+        "f0-halt-without-frame-committed-first"
+      ],
+      "id": "f0-halt-hook-commit-failure-is-ram-halt",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.7, mutation 5; R7-26 (ii), (iii); Stage E review PR #28",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_halt_hook_commit_failure_is_ram_halt"
+    },
+    {
+      "deps": [],
+      "id": "f0-resync-entry-never-seals-two-plaintexts",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 resync entry; \u00a77.2 entry nonce; plan 1.4a; Stage E review PR #28 (BLOCKING)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_resync_entry_never_seals_two_plaintexts"
+    },
+    {
+      "deps": [],
+      "id": "f0-failed-resync-commit-is-never-retransmitted",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.4a commit before release; \u00a77.6 rule (e) retransmission; Stage E review PR #28",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "f0_failed_resync_commit_is_never_retransmitted"
     }
   ]
 }

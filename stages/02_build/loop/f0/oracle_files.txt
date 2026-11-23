@@ -3,6 +3,7 @@ conformance/tests/f0/codec.rs
 conformance/tests/f0/commit.rs
 conformance/tests/f0/halt.rs
 conformance/tests/f0/pins.rs
+conformance/tests/f0/resync.rs
 conformance/tests/f0/scan.rs
 conformance/tests/f0/state.rs
 conformance/tests/f0/support.rs
