@@ -1,0 +1,23 @@
+[package]
+name = "cairn-wallet-link"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Wallet link over Cairn sessions: protocol, ferry, PSBT checks and a test-key signer (unreviewed, not for real funds)"
+
+[lints]
+workspace = true
+
+[dependencies]
+cairn-core = { path = "../cairn-core", version = "=0.0.0" }
+cairn-primitives = { path = "../cairn-primitives", version = "=0.0.0" }
+cairn-store = { path = "../cairn-store", version = "=0.0.0" }
+ecdsa = { version = "=0.17.0", default-features = false, features = ["der"] }
+k256 ={ version = "=0.14.0", default-features = false, features = ["ecdsa"] }
+ripemd = { version = "=0.2.0", default-features = false }
+sha2 = { version = "=0.11.1", default-features = false }
+
+[dev-dependencies]
+cairn-sim = { path = "../cairn-sim", version = "=0.0.0" }
+cairn-store = { path = "../cairn-store", version = "=0.0.0", features = ["test-util"] }
+proptest = "=1.12.0"
