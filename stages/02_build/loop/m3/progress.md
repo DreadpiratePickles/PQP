@@ -292,3 +292,28 @@ The heap-scan target: `cargo test --manifest-path conformance/Cargo.toml --test 
 **`ORACLE_m3` = `730e306`** (`730e3062d148718c396363d2c428289d324ca8a8`, "oracle(f0, m3, m4a): frozen after review", 2026-11-23, on `oracle/m3-m4a`), after the Stage C review (FREEZE AFTER FIXES) and its fixes in `4d69432`. `oracle.sha256` holds the 12 paths of `oracle_files.txt`. `shasum -a 256 -c stages/02_build/loop/m3/oracle.sha256` must pass at every later tip. The same commit re-froze F0 (`ORACLE_f0` = `730e306`, `stages/02_build/loop/f0/progress.md`); M3 Stage D starts from it.
 
 **Re-freeze after merging `main`** (PR #28, `72d08c2`, which carries F0's `ORACLE_f0` = `7bd81dc`). **`ORACLE_m3` = `9f05b87`** ("oracle(f0, m3, m4a): re-frozen after merging main"), superseding `730e306`. `conformance/tests/m3/property.rs` changed: `m3-resync-entry-single-use` now also checks every committed `Sealed` event (entry digest to frame digest) of both parties, including `load`'s. It first runs the reboot sequence of F0's new `f0-resync-entry-never-seals-two-plaintexts` through M3's API, so that unit's no-reuse property carries into M3 over M3's resync paths (the RESYNC at `poll`, at `load`, at block starts, at receipts, and capped). `oracle.sha256` holds the 12 paths of `oracle_files.txt` and checks clean. `ORACLE_f0` moves to the same commit; the reconciliation is in `stages/02_build/loop/f0/progress.md`.
+
+## Stage D (2026-11-23): blocked, 66 of 71
+
+Branch `m3/build`, cut from `origin/oracle/m3-m4a` at `3ce8599` (`ORACLE_m3` = `9f05b87`), with M4a's `6572b84` fast-forwarded in. Changed paths (plan 5.2):
+- `resync/sender.rs` and `resync/receiver.rs`: the pure machine, checked against the reference model function by function, with exact `u64` arithmetic;
+- `session.rs`;
+- `session/{receive,send,compose}.rs`, and the new `session/sync.rs` (machine glue and the G3 seal) and `session/window.rs` (frames under a resync entry);
+- `resync/legacy.rs` is deleted.
+
+No oracle, vector or spec file is edited. One M2 test is adjusted (below). Rulings are in `decisions.md` ("M3 Stage D open points", items 1 to 8).
+
+Results:
+- `make conformance MILESTONE=m3`: 66 passed, 5 failed. `m3-cap-liveness-trace-replay` and `m3-cap-liveness-exhaustive-small` both pass.
+- `make conformance MILESTONE=f0`: 47 of 47. `make conformance MILESTONE=m4a`: 37 of 37.
+- `cargo test -p cairn-core`: green.
+- The five ignored tests M3 was to turn green (`e14`, `v09`, `v10`, `v11`, `an_unauthenticated_resync_type_frame_costs_no_hashing`) pass with `--ignored --exact`. Their `#[ignore]` lines are left for Stage F.
+- Heap scan: 3 of 3.
+- Clippy with the Stage D lint set reports nothing in `resync/` or `session/`.
+
+**Blocked: needs a human.** Five frozen units expect behaviour that contradicts other frozen units and the reference model, which the trace replay compares the sessions against. `BLOCKED.md` at the branch root gives each one's command, first error line, a concrete sequence and the choice to make:
+- `m3-rule-f-reply` and `m3-one-way-link-spends-at-most-rule-c-and-f`: RESYNC(b + 1) is expected to move b, against line 605 and `m3-deferred-boot-resync-sealed-on-release`.
+- `m3-window-bounds` (session part) and `m3-power-loss-at-every-mutation`: rule (c) is expected not to fire at L = 0, against G1, G10, `m3-rule-c-report-stale` and the trace replay.
+- `m3-rule-g-peer-behind`: rule (g) is expected after a RESYNC sealed earlier in the same block, against the reference model. The unit's reading was tried, and the trace replay then fails.
+
+**Existing test adjusted** (owner's grant of 2026-11-22; decisions.md, M3 Stage D item 8): `crates/cairn-core/tests/node.rs::a_capped_send_is_refused_and_the_node_holds_nothing`. The reason is G7 item 1: the capped boot now seals and releases the flagged RESYNC(240), so the M-10-driven `WaitingForPeer` at boot is gone. Replacement units: `m3-capped-boot-seals-nothing`, `m3-send-cap`, `m3-capped-send-refused-without-state-change`. The assertions on the refused message are unchanged.
