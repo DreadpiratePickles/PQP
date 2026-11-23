@@ -43,7 +43,7 @@
 //! - One more control (required to fail): A kept across the switch (plan
 //!   4.3 mutation 16).
 
-use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
 use cairn_core::resync::{
@@ -77,18 +77,17 @@ const S_RETAIN: u32 = 4;
 
 /// Search bounds. M3's exhaustive part (`conformance/tests/m3/liveness.rs`:
 /// depth 8 from each of 11 start states, blocks to 2 x cap) and walks (600
-/// to 5 x cap), resized so that this unit (reference model and four controls
-/// at two headrooms, then the implementation at two headrooms) stays within
-/// about two minutes at `opt-level = 2` (plan 4.3 for this unit): depth 6
-/// from each of 21 start states (M3's 11 and 10 around the step; the
-/// proposal adds a move at every state, and depth 7 measured 30 s per search,
-/// 1,395,004 states) and 1,500 walks. Measured at oracle time: 7.7 s for the
-/// exhaustive part and 2.6 s for the walks per search; the whole unit with
-/// the reference model and the controls 29 s before the implementation's
-/// search (open-point ruling of this oracle; reversal: depth 8 with a longer
-/// budget).
+/// to 5 x cap), resized for this unit: depth 7 from each of 21 start states
+/// (M3's 11 and 10 around the step; the proposal adds a move at every state)
+/// and 1,500 walks (controller's ruling on the Stage C review of
+/// `oracle/m4b`, 2026-11-23). The depth-8 search is the separate unit
+/// [`m3_cap_liveness_across_step_depth8`], outside the default gate; Stage E
+/// runs it once and records its result as evidence.
 const EXHAUSTIVE_BLOCKS: u32 = 2 * S_CAP;
-const DEPTH: usize = 6;
+const DEPTH: usize = 7;
+/// The depth of [`m3_cap_liveness_across_step_depth8`], and its state budget.
+const DEPTH_8: usize = 8;
+const STATE_BUDGET_8: usize = 40_000_000;
 const WALK_BLOCKS: u32 = 5 * S_CAP;
 const WALKS: u64 = 1_500;
 const WALK_DEPTH: usize = 400;
@@ -1733,14 +1732,21 @@ fn prefixes(m: &dyn Machine, p: ResyncParams, skip: usize) -> Vec<Vec<Move>> {
     ]
 }
 
-/// Exhaustive breadth-first search from each start state (M3's, at `DEPTH`).
+/// Exhaustive breadth-first search from each start state, every sequence of
+/// at most `depth` moves from each (M3's, with the M3 erratum of 2026-11-23):
+/// `seen` maps a state to the fewest moves from a start at which it was
+/// expanded, and a state reached again in fewer moves (from a later start) is
+/// expanded again. The checks at a state run once, the first time it is
+/// seen. Returns the distinct states seen.
 fn exhaustive(
     m: &dyn Machine,
     p: ResyncParams,
     skip: usize,
     budget_fails: bool,
+    depth: usize,
+    budget: usize,
 ) -> Result<usize, Failure> {
-    let mut seen = HashSet::new();
+    let mut seen: HashMap<_, usize> = HashMap::new();
     for prefix in prefixes(m, p, skip) {
         let mut start = run(m, p, skip, &prefix);
         for x in 0..2 {
@@ -1757,15 +1763,20 @@ fn exhaustive(
         if let Some(why) = start.bad.clone() {
             return Err(Failure { why, trace: prefix });
         }
-        if seen.insert(start.key()) {
-            if let Err(why) = start.live(m) {
-                return Err(Failure { why, trace: prefix });
+        match seen.get(&start.key()) {
+            Some(&0) => continue,
+            Some(_) => {}
+            None => {
+                if let Err(why) = start.live(m) {
+                    return Err(Failure { why, trace: prefix });
+                }
             }
         }
+        seen.insert(start.key(), 0);
         let mut queue = VecDeque::new();
         queue.push_back((start, prefix.clone()));
         while let Some((w, trace)) = queue.pop_front() {
-            if trace.len() >= prefix.len() + DEPTH {
+            if trace.len() >= prefix.len() + depth {
                 continue;
             }
             for mv in moves(&w) {
@@ -1779,17 +1790,19 @@ fn exhaustive(
                 if next.max_block() > EXHAUSTIVE_BLOCKS {
                     continue;
                 }
-                if !seen.insert(next.key()) {
-                    continue;
+                let d = t.len() - prefix.len();
+                match seen.get(&next.key()) {
+                    Some(&e) if e <= d => continue,
+                    Some(_) => {}
+                    None => {
+                        if let Err(why) = next.live(m) {
+                            return Err(Failure { why, trace: t });
+                        }
+                    }
                 }
-                if let Err(why) = next.live(m) {
-                    return Err(Failure { why, trace: t });
-                }
-                if seen.len() > STATE_BUDGET {
-                    assert!(
-                        !budget_fails,
-                        "exhaustive search exceeded {STATE_BUDGET} states"
-                    );
+                seen.insert(next.key(), d);
+                if seen.len() > budget {
+                    assert!(!budget_fails, "exhaustive search exceeded {budget} states");
                     return Ok(seen.len());
                 }
                 queue.push_back((next, t));
@@ -1972,12 +1985,22 @@ fn walks(m: &dyn Machine, p: ResyncParams, skip: usize, seed: u64) -> Result<Cov
 }
 
 fn search(m: &dyn Machine, p: ResyncParams, what: &str) -> Result<(usize, Coverage), Failure> {
+    search_to(m, p, what, DEPTH, STATE_BUDGET)
+}
+
+fn search_to(
+    m: &dyn Machine,
+    p: ResyncParams,
+    what: &str,
+    depth: usize,
+    budget: usize,
+) -> Result<(usize, Coverage), Failure> {
     let t = Instant::now();
-    let exhaustive_states = exhaustive(m, p, S_SKIP, true)?;
+    let exhaustive_states = exhaustive(m, p, S_SKIP, true, depth, budget)?;
     let t1 = t.elapsed();
     let cov = walks(m, p, S_SKIP, 0x57E9_0000 ^ u64::from(p.headroom_top))?;
     println!(
-        "{what}: headroom top {}: {exhaustive_states} distinct states exhaustive ({DEPTH} moves from each start, blocks to {EXHAUSTIVE_BLOCKS}, {t1:?}), \
+        "{what}: headroom top {}: {exhaustive_states} distinct states exhaustive ({depth} moves from each start, blocks to {EXHAUSTIVE_BLOCKS}, {t1:?}), \
          {WALKS} walks to block {WALK_BLOCKS}: {cov:?}, {:?}",
         p.headroom_top,
         t.elapsed()
@@ -1994,7 +2017,7 @@ fn control_failure(control: Control, p: ResyncParams) -> Failure {
     let m = Model {
         control: Some(control),
     };
-    let found = exhaustive(&m, p, S_SKIP, false)
+    let found = exhaustive(&m, p, S_SKIP, false, DEPTH, STATE_BUDGET)
         .err()
         .or_else(|| walks(&m, p, S_SKIP, 0xC0_4722).err())
         .unwrap_or_else(|| {
@@ -2051,6 +2074,48 @@ pub fn m3_cap_liveness_across_step() {
         if let Err(f) = search(&Impl, p, "implementation") {
             panic!(
                 "liveness or safety violation across the step at headroom top {}: {} after the moves {:?}",
+                p.headroom_top, f.why, f.trace
+            );
+        }
+    }
+}
+
+/// The depth-8 run of `m3-cap-liveness-across-step` (controller's ruling on
+/// the Stage C review of `oracle/m4b`, 2026-11-23): the same search, at M3's
+/// depth 8 from each of the 21 start states, for the reference model and the
+/// implementation at both headrooms, with the state budget raised to
+/// `STATE_BUDGET_8`. Not a checklist unit and not in the default gate (the
+/// wrapper is `#[ignore]`; it needs about 12 GB). Stage E runs it once,
+/// `cargo test --manifest-path conformance/Cargo.toml --locked --test m4b --
+/// --ignored --exact m3_cap_liveness_across_step_depth8 --nocapture`, and
+/// records its output as evidence. A depth-8 search covers every state of the
+/// depth-7 one, so the same floors hold.
+pub fn m3_cap_liveness_across_step_depth8() {
+    for extra in S_TOP_EXTRA {
+        let p = scaled_value(extra);
+        if let Err(f) = search_to(
+            &Model { control: None },
+            p,
+            "reference model, depth 8",
+            DEPTH_8,
+            STATE_BUDGET_8,
+        ) {
+            panic!(
+                "the reference model fails at depth 8, headroom {}: {} after {:?}",
+                p.headroom_top, f.why, f.trace
+            );
+        }
+    }
+    assert_eq!(
+        resync::chain_replaced(),
+        st0(),
+        "G14: resync::chain_replaced() is A = 0, no a, no F, m = 0"
+    );
+    for extra in S_TOP_EXTRA {
+        let p = scaled_impl(extra);
+        if let Err(f) = search_to(&Impl, p, "implementation, depth 8", DEPTH_8, STATE_BUDGET_8) {
+            panic!(
+                "liveness or safety violation across the step at depth 8, headroom top {}: {} after the moves {:?}",
                 p.headroom_top, f.why, f.trace
             );
         }

@@ -305,3 +305,11 @@ fn m4_power_loss_at_every_mutation() {
 fn m3_cap_liveness_across_step() {
     liveness::m3_cap_liveness_across_step()
 }
+
+/// The depth-8 run of `m3-cap-liveness-across-step`: not a checklist unit and
+/// not in the default gate (about 12 GB). Stage E runs it with `--ignored`.
+#[test]
+#[ignore = "depth-8 evidence run for Stage E; about 12 GB"]
+fn m3_cap_liveness_across_step_depth8() {
+    liveness::m3_cap_liveness_across_step_depth8()
+}
