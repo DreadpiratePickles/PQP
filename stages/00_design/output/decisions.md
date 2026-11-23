@@ -474,3 +474,11 @@ For `docs/superpowers/plans/2026-11-23-wallet-link-and-registry.md`:
 ## 2026-11-23: Wallet-link code may start before G3 (owner, in chat)
 
 The owner instructed on 2026-11-23 to build the main part and both cryptocurrency parts (the S6 key registry and the S7 wallet link) now, per the implementation plan. This reverses, for writing code only, the plan's line "No wallet code is written before this gate opens". What still holds: G3 (human crypto review) and G5 (contract audit) gate any real-funds use, any release and any safety claim; demos use regtest or test keys only; nothing in the wallet link may call a core API whose review is FAIL; every public page says the wallet link is unreviewed and not for real funds. Reversible by the owner.
+
+## 2026-11-23: solc (GPL-3.0) as a build tool for `registry/` (controller, owner-delegated)
+
+R12's licence list governs dependencies: code linked into or shipped with Cairn. solc is a compiler run at build time; its output (the contract bytecode) is not a derivative of the compiler, and no solc code ships. Ruling: solc may be used as a build tool for `registry/`. It must never be vendored or linked. Reversible by the owner.
+
+## 2026-11-23: two F0 oracle units are corrected by a non-implementer (controller, owner-delegated)
+
+The F0 implementer reported two frozen F0 units that cannot pass for reasons in the test, not the code (`BLOCKED.md` on `f0/build`). (1) `f0-read-error-during-commit-is-failed-commit` injects a read fault into the hot record, which the commit never reads; the unit's intent (a read error during commit fails the commit) is kept by injecting the fault into a key slot the commit does read. The commit is not changed to read more. (2) `f0-load-out-of-service-session-is-refused-alone`, the later-version case, edits the version byte, which is under the record's integrity check, so the store correctly reports loss; the case is corrected to use a record genuinely written with a later version. Both corrections are made by an agent other than the implementer, keep every safety assertion, and re-freeze the oracle. Under the owner's standing test grant of 2026-11-22.
