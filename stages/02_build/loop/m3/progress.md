@@ -340,3 +340,5 @@ The Stage C reviewer of `oracle/m4b` ruled on these against the frozen specifica
 - The reference model reaches 1,593,477 distinct states at both headrooms, in 34 s each, and passes. The floor is raised to 796,000, about half.
 - The three controls still fail, with the same shortest traces: BootInHeadroom in 22 and 24 moves, FrozenReply in 8, KeptDroppedByAnyFrame in 7. The trace replay therefore replays the same control traces.
 - The walk floors hold.
+
+**Erratum part 2 re-freeze: `ORACLE_m3` = `104681b`** (`104681b1a2fd206ee1620dbdad4289297aeff6ba`, "oracle(m3): erratum part 2, five adjudicated corrections", on `oracle/m3-erratum`). It supersedes `0ed9ef9`. `oracle.sha256` covers the same 12 paths and checks clean. `ORACLE_f0` and `ORACLE_m4a` are unchanged at `9f05b87`.
