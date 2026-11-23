@@ -221,3 +221,22 @@ For the implementer: thread `test_halt_now`'s entropy argument through `halt_com
 ## Stage D after the re-freeze (2026-11-23, `ORACLE_f0` = `e58c717`)
 
 - Merged `origin/f0/oracle-fix`. `halt_commit` and `push_queued_key` take the entropy type `E` from the hook's argument (`test_halt_now`, `test_push_queued_key`) and from `send_message`; they commit with no reseed, so nothing is drawn. `NoReseed` is deleted; `scripts/check_entropy_sites.py` finds one implementation. `BLOCKED.md` is removed: every item was resolved by the corrections.
+
+## Second re-freeze after the Stage E review of PR #28 (2026-11-23, branch `f0/oracle-fix-2`, by a non-implementer)
+
+**`ORACLE_f0` = `7bd81dc`** ("oracle(f0): re-frozen after the Stage E review of PR #28"), superseding `e58c717`. Cut from `origin/f0/build` at `edc4d7d` with `origin/main` merged (`ddc72b7`: `decisions.md` keeps both sides; main's `Session::next_send_position` reads the send chain at its F0 place, `state.hot.send`, so the merge compiles). `oracle_files.txt` gains `conformance/tests/f0/resync.rs` (23 paths); `oracle.sha256` was regenerated and checks clean. `protected.sha256` is unchanged. `checklist.json` (47 units) equals `scripts/gen_checklist.py f0 --rules rules.tsv --baseline 5576a3a`. No fix is implemented.
+
+Added or changed units, one line each:
+- `f0-resync-entry-never-seals-two-plaintexts` (new, `f0/resync.rs`, BLOCKING): across the review's reboot sequence and a sweep of reboots, every fresh seal of one entry (audit `Sealed` entry digest) has one frame digest; AEAD with the entry's fixed nonce must never seal two plaintexts.
+- `f0-refused-commit-is-store-error` (new, `f0/commit.rs`, plan mutation 13): a commit refused without writing (the row deleted while the `Session` is held: `NoSuchSession`, store not stopped) is `Err(Store(NoSuchSession))` on the send and the receive path, with no write, RAM unchanged and no post-commit event.
+- `f0-cold-braid-parity` (new, `f0/codec.rs`): every Braid state, for both roles, moved to an epoch of the other parity (1 and 2 swapped) is S-02; this includes role I, epoch 2, KeysSampled.
+- `f0-cold-v2-strict` (changed, `f0/codec.rs`): adds cold versions 0, 1 and 3 as S-02, as `f0-hot-v2-strict` has for the hot record.
+- `f0-halt-hook-commit-failure-is-ram-halt` (new, `f0/halt.rs`, plan mutation 5): `test_halt_now` failing at each mutation, refused or torn, returns `Reject(M08)`, stops the store, and leaves `view().halted` set, `tags()` empty and every entry point `Halted`; it loads halted exactly when step 3 completed.
+- `f0-failed-resync-commit-is-never-retransmitted` (new, `f0/resync.rs`, commit before release): after a `take_resync` whose commit failed at any mutation, no later `take_resync` returns the frame that call sealed.
+- `f0-full-session-chunk-ack-not-implemented` (new, `f0/commit.rs`, controller's ruling 8 of 2026-11-23 in `decisions.md`): a CHUNK, an ACK and a DATA_RK at an `establish_full` session return `NotImplemented` with nothing written, consumed or opened.
+
+Result (`cargo test --manifest-path conformance/Cargo.toml --locked --test f0`, 821 s): 45 of 47 pass. Red against the current code:
+- `f0-resync-entry-never-seals-two-plaintexts`: the boot RESYNC after the second reboot announces block 1 again under the same entry, with different bytes (the `ack_block` changed), so one entry seals two plaintexts.
+- `f0-full-session-chunk-ack-not-implemented`: a CHUNK is opened, consumes its entry and returns `Reject(M06)`.
+
+Green, and checked to kill their mutation (each source edit applied locally, then reverted): `f0-refused-commit-is-store-error` (a refusal mapped to `Reject(on_fail)`), `f0-cold-braid-parity` (the parity check at `codec/cold.rs:277` deleted), `f0-cold-v2-strict` (cold version 1 accepted at `cold.rs:338`), `f0-halt-hook-commit-failure-is-ram-halt` (the RAM halt at `session/commit.rs:132-134` dropped). `f0-failed-resync-commit-is-never-retransmitted` is green and has no mutation to kill yet. The capped retransmission (`session.rs`, `control.retransmit()`) cannot be reached in F0, because nothing calls `ResyncSend::mark_capped` (cairn-core README, M2-F3). The unit guards the path once M3 caps the sender.
