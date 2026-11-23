@@ -307,3 +307,5 @@ The heap-scan target: `cargo test --manifest-path conformance/Cargo.toml --test 
 - It is still red at `ResyncParams::scaled`, the right reason, and the other 70 M3 units are unaffected.
 
 **Freeze.** `oracle.sha256` is re-hashed: only `liveness.rs` changed. `ORACLE_m3` moves to the erratum commit on `oracle/m3-erratum`, recorded below. The M3 implementer on `m3/build` merges it.
+
+**Erratum re-freeze: `ORACLE_m3` = `0ed9ef9`** (`0ed9ef979ef6502b14430487dffba09956b0c4f9`, "oracle(m3): erratum, liveness search covers depth 8 from every start", on `oracle/m3-erratum`). It supersedes `9f05b87`. `shasum -a 256 -c stages/02_build/loop/m3/oracle.sha256` passes. `ORACLE_f0` and `ORACLE_m4a` are unchanged at `9f05b87`.
