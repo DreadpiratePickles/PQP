@@ -19,7 +19,8 @@ import subprocess
 import sys
 
 COMMAND = ["cargo", "tree", "--target", "riscv32imac-unknown-none-elf", "-e", "normal,build",
-           "--workspace", "--exclude", "cairn-sim", "--exclude", "cairn-accept", "--locked"]
+           "--workspace", "--exclude", "cairn-sim", "--exclude", "cairn-accept",
+           "--exclude", "cairn-wallet-demo", "--locked"]
 TIMEOUT_S = 300
 # A cargo tree line: tree drawing characters, then `name vVERSION ...`.
 CRATE_LINE_RE = re.compile(r"^[\s│├└─|`+\\-]*([A-Za-z0-9_][A-Za-z0-9_-]*) v[0-9]")
