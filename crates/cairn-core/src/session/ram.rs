@@ -28,7 +28,8 @@ pub(crate) struct SessionRam {
 }
 
 /// RAM-only changes of one call, applied only after its commit succeeded (1.5).
-#[allow(dead_code)] // skeleton: F0 Stage D builds it
+/// F0 uses `halted`, `limiter_reset` and the two counts; M3 the rest.
+#[allow(dead_code)] // send_resync and rebuild_windows: M3
 pub(crate) struct RamDelta {
     pub(crate) halted: bool,
     pub(crate) send_resync: Option<SendResyncRam>,
@@ -36,4 +37,18 @@ pub(crate) struct RamDelta {
     pub(crate) limiter_reset: bool,
     pub(crate) aead_failures: u32,
     pub(crate) invalid_plaintexts: u32,
+}
+
+impl RamDelta {
+    /// No RAM change.
+    pub(crate) fn none() -> Self {
+        Self {
+            halted: false,
+            send_resync: None,
+            rebuild_windows: false,
+            limiter_reset: false,
+            aead_failures: 0,
+            invalid_plaintexts: 0,
+        }
+    }
 }

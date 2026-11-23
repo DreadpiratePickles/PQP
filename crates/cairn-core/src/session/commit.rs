@@ -1,28 +1,39 @@
 //! The single commit, then release (plan 2026-11-21, 1.4, 1.4a, 1.5).
 //!
 //! With `node.rs`, this is the only file of `cairn-core` that calls the store
-//! (D-1; unit `f0-store-touched-only-in-commit-and-node`). F0 Stage D fills it;
-//! the bodies below are the skeleton's `NotImplemented`.
+//! (D-1; unit `f0-store-touched-only-in-commit-and-node`): session creation,
+//! `read_records` (the only caller of `load_session`), `commit_and_release`
+//! (every commit of the new API), `halt_commit`, and M2's commit of the
+//! legacy adapters.
+//!
+//! F0 stages a commit by changing `self.state` in place after the caller took
+//! a zeroizing copy of the encoded hot record; on any failure the caller
+//! decodes that copy back, so `encode_state()` is unchanged (unit
+//! `f0-ram-equals-store-after-failed-commit`). `StateDelta` is therefore empty
+//! in F0 (decision of 2026-11-23, decisions.md); M3 to M5 may give it fields.
 
 use alloc::vec::Vec;
-use cairn_primitives::{CheckedEntropy, Entropy};
-use cairn_store::{Medium, Store};
+use cairn_primitives::{CheckedEntropy, Entropy, PrimError, SecretBytes};
+use cairn_store::{Medium, SessionStatus, Store, StoreError};
 use zeroize::Zeroizing;
 
 use super::notice::Released;
 use super::ram::RamDelta;
-use super::Session;
-use crate::audit::AuditEvent;
-use crate::error::{CoreError, FailureId, HaltCause};
+use super::{CreateAs, Session};
+use crate::audit::{Audit, AuditEvent};
+use crate::codec;
+use crate::error::{CoreError, FailureId, HaltCause, RuledFailure};
+use crate::Fingerprint;
 
 /// One path's next records and what it releases (1.5).
-#[allow(dead_code)] // skeleton: F0 Stage D builds it
 pub(crate) struct Staged {
     /// The encoded hot record after the event.
     pub(crate) hot: Zeroizing<Vec<u8>>,
     /// The encoded cold record, only when it changes (§8 commit step 2).
     pub(crate) cold: Option<Zeroizing<Vec<u8>>>,
-    /// Typed changes to apply to `self.state` after the commit.
+    /// Typed changes to apply to `self.state` after the commit (empty in F0:
+    /// the state is changed in place, see the module comment).
+    #[allow(dead_code)] // F0 stages in place; M3 to M5 may carry typed changes here
     pub(crate) delta: StateDelta,
     /// RAM-only changes, applied only on success.
     pub(crate) ram: RamDelta,
@@ -36,45 +47,227 @@ pub(crate) struct Staged {
     pub(crate) audit: Vec<AuditEvent>,
 }
 
-/// Typed changes to `SessionState` (1.5, N5): entries erased, chains advanced
-/// or replaced, counters, and the machines' outcomes, which own their new
-/// secrets by value. F0 Stage D defines its fields; this file stays mutable.
-#[allow(dead_code)] // skeleton: F0 Stage D builds it
+/// Typed changes to `SessionState` (1.5, N5). Empty in F0 (module comment).
 pub(crate) struct StateDelta {}
 
+/// Where a new session's records go (§8 Session creation, §6.4).
+pub(crate) struct CreateHow {
+    pub(crate) index: u8,
+    pub(crate) peer: Fingerprint,
+    pub(crate) status: SessionStatus,
+    pub(crate) how: CreateAs,
+}
+
+/// The entropy type of a commit that never reseeds (a halt of its own): it
+/// has no value, so no draw can happen.
+pub(crate) enum NoReseed {}
+
+impl Entropy for NoReseed {
+    fn fill(&mut self, _out: &mut [u8]) -> Result<(), PrimError> {
+        match *self {}
+    }
+}
+
+/// The creation commit (§8 Session creation) of `hot` and `cold`.
+pub(crate) fn create_records<M: Medium, E: Entropy>(
+    store: &mut Store<M>,
+    create: &CreateHow,
+    hot: &[u8],
+    cold: &[u8],
+    rng: &mut CheckedEntropy<E>,
+) -> Result<(), CoreError> {
+    let CreateHow {
+        index,
+        peer,
+        status,
+        how,
+    } = *create;
+    match how {
+        CreateAs::Fresh => store.create_session(index, peer, status, hot, cold, rng),
+        CreateAs::Beside if status == SessionStatus::Pending => {
+            store.create_pending_beside(index, peer, hot, cold, rng)
+        }
+        CreateAs::Beside => Err(StoreError::Parse),
+        CreateAs::Replacing(old) => {
+            store.create_replacing(index, old, peer, status, hot, cold, rng)
+        }
+    }
+    .map_err(CoreError::Store)
+}
+
 impl Session {
-    /// The only function of cairn-core outside node.rs that writes the store.
-    /// On Ok: store committed, then `delta` applied to `self.state` by moves,
-    /// RAM delta applied, audit events emitted, `release` returned.
-    /// On Err: `self.state` unchanged; see 1.5 and 1.4a for the error mapping.
-    #[allow(dead_code)] // skeleton: F0 Stage D wires every path through it
+    /// The only function of cairn-core outside node.rs that commits for the
+    /// new API. On Ok: store committed, RAM delta applied, audit events
+    /// emitted, `release` returned. On Err nothing is released and no event
+    /// is emitted, and the caller puts the state back (module comment):
+    ///
+    /// - a store already stopped: `Store(e)` without trying (1.4a);
+    /// - a commit that stopped the store (it may have written): `Reject(on_fail)`
+    ///   (M-08 on a send path, M-09 on a receive path), and `self` is halted
+    ///   in RAM if the commit was halting (R7-26 (iii));
+    /// - a refusal that wrote nothing: `Store(e)`.
     pub(crate) fn commit_and_release<M: Medium, E: Entropy>(
         &mut self,
-        _store: &mut Store<M>,
-        _staged: Staged,
-        _rng: Option<&mut CheckedEntropy<E>>,
-        _on_fail: FailureId,
+        store: &mut Store<M>,
+        staged: Staged,
+        rng: Option<&mut CheckedEntropy<E>>,
+        on_fail: FailureId,
+        audit: &mut dyn Audit,
     ) -> Result<Released, CoreError> {
-        Err(CoreError::NotImplemented)
+        let Staged {
+            hot,
+            cold,
+            delta: _,
+            ram,
+            reseed,
+            halts,
+            release,
+            audit: events,
+        } = staged;
+        if let Some(stopped) = store.poisoned() {
+            return Err(CoreError::Store(stopped));
+        }
+        let rng = if reseed { rng } else { None };
+        let cold = cold.as_ref().map(|bytes| bytes.as_slice());
+        match store.commit_session::<E>(self.index, &hot, cold, rng) {
+            Ok(()) => {
+                self.apply_ram(ram);
+                for event in events {
+                    audit.event(event);
+                }
+                Ok(release)
+            }
+            Err(error) => {
+                if store.poisoned().is_some() {
+                    if halts {
+                        self.ram_halt = true;
+                    }
+                    Err(CoreError::Reject(on_fail))
+                } else {
+                    Err(CoreError::Store(error))
+                }
+            }
+        }
     }
 
-    /// R7-26 (ii): a commit of its own storing Halted, before any other action.
-    #[allow(dead_code)] // skeleton: F0 Stage D wires it
+    fn apply_ram(&mut self, ram: RamDelta) {
+        if ram.halted {
+            self.ram_halt = true;
+        }
+        if ram.limiter_reset {
+            self.limiter.reset();
+        }
+        let d = &mut self.diagnostics;
+        d.aead_failures = d.aead_failures.saturating_add(ram.aead_failures);
+        d.invalid_plaintexts = d.invalid_plaintexts.saturating_add(ram.invalid_plaintexts);
+    }
+
+    /// R7-26 (ii): a commit of its own storing Halted, before any other
+    /// action; hot only. On failure the hot state is put back and, if the
+    /// store stopped, the session is halted in RAM (`Reject(M08)`).
     pub(crate) fn halt_commit<M: Medium>(
         &mut self,
-        _store: &mut Store<M>,
+        store: &mut Store<M>,
         _cause: HaltCause,
     ) -> Result<(), CoreError> {
-        Err(CoreError::NotImplemented)
+        let before = self.snapshot()?;
+        self.state.hot.counters.halted = true;
+        let result = self
+            .stage_hot(Vec::new(), Vec::new(), true)
+            .and_then(|staged| {
+                self.commit_and_release::<M, NoReseed>(
+                    store,
+                    staged,
+                    None,
+                    FailureId::M08,
+                    &mut crate::audit::NoAudit,
+                )
+            });
+        match result {
+            Ok(_) => {
+                self.status = SessionStatus::Halted;
+                Ok(())
+            }
+            Err(error) => {
+                self.restore(&before);
+                Err(error)
+            }
+        }
+    }
+
+    /// R7-16 (conformance hook): `key` into the absorb queue by a commit of
+    /// the hot and the cold record. A third key is R-05, a halt of its own.
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))] // only the conformance hook calls it
+    pub(crate) fn push_queued_key<M: Medium>(
+        &mut self,
+        store: &mut Store<M>,
+        epoch: u64,
+        key: SecretBytes<32>,
+        confirmed: bool,
+    ) -> Result<(), CoreError> {
+        let before = codec::encode_cold(&self.state.cold)?;
+        if self.state.cold.queue.push(epoch, key, confirmed).is_err() {
+            let cause = HaltCause::Ruled(RuledFailure::R05);
+            self.halt_commit(store, cause)?;
+            return Err(CoreError::HaltedBy(cause));
+        }
+        let result = self
+            .stage_hot(Vec::new(), Vec::new(), false)
+            .and_then(|mut staged| {
+                staged.cold = Some(codec::encode_cold(&self.state.cold)?);
+                self.commit_and_release::<M, NoReseed>(
+                    store,
+                    staged,
+                    None,
+                    FailureId::M08,
+                    &mut crate::audit::NoAudit,
+                )
+            });
+        match result {
+            Ok(_) => Ok(()),
+            Err(error) => {
+                match codec::decode_cold(&before) {
+                    Ok(cold) => self.state.cold = cold,
+                    Err(_) => self.ram_halt = true,
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// M2's commit of the hot record (legacy adapters, 1.9). `lease`, when
+    /// given, raises the chain's lease in RAM before the record is encoded,
+    /// so this commit and every later one writes it: no later commit writes
+    /// an older lease back (ruling G3, invariant I3). The lease is raised
+    /// even when the commit then fails, because the store may hold it; a
+    /// higher lease only skips entries. M2's error mapping: a medium error
+    /// is `Reject(on_medium)`, any other `Store(e)`.
+    pub(super) fn legacy_commit<M: Medium, E: Entropy>(
+        &mut self,
+        store: &mut Store<M>,
+        lease: Option<u32>,
+        on_medium: FailureId,
+    ) -> Result<(), CoreError> {
+        if let Some(lease) = lease {
+            self.state.hot.send.raise_lease(lease);
+        }
+        let hot = codec::encode_hot(&self.state.hot)?;
+        store
+            .commit_session::<E>(self.index, &hot, None, None)
+            .map_err(|error| match error {
+                StoreError::Medium(_) => CoreError::Reject(on_medium),
+                other => CoreError::Store(other),
+            })
     }
 }
 
 /// The only caller of `Store::load_session` (1.4a). Maps every `StoreError`
-/// to `CoreError::Store(e)` unchanged.
-#[allow(dead_code)] // skeleton: F0 Stage D wires `Session::load` through it
+/// to `CoreError::Store(e)` unchanged. Both plaintexts hold keys and are
+/// wiped when dropped.
 pub(crate) fn read_records<M: Medium>(
-    _store: &Store<M>,
-    _index: u8,
-) -> Result<crate::codec::Records, CoreError> {
-    Err(CoreError::NotImplemented)
+    store: &Store<M>,
+    index: u8,
+) -> Result<codec::Records, CoreError> {
+    let (hot, cold) = store.load_session(index).map_err(CoreError::Store)?;
+    Ok((Zeroizing::new(hot), Zeroizing::new(cold)))
 }

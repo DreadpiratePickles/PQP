@@ -106,6 +106,40 @@ impl Ratchet {
         })
     }
 
+    /// A ratchet rebuilt from a session's cold record (F0 `Session::load`,
+    /// 1.9): its stored state, `cs`, `RK`, the peer's public (for R in Wait,
+    /// its own `X_0`, as `start` keeps it) and its own secret. Nothing of a
+    /// pending proposal is stored by a legacy session, whose cold record is
+    /// the one written at creation.
+    #[allow(clippy::too_many_arguments)] // every field the cold record holds
+    pub fn from_cold(
+        role: Role,
+        state: RatchetState,
+        cs: u32,
+        rk: SecretBytes<32>,
+        peer_public: [u8; 32],
+        own_secret: Option<SecretBytes<32>>,
+        fp_i: Fingerprint,
+        fp_r: Fingerprint,
+        th: [u8; 32],
+    ) -> Self {
+        Self {
+            role,
+            state,
+            cs,
+            frames_sent: 0,
+            force_cadence: false,
+            peer_public,
+            own_secret,
+            pending: None,
+            sent: None,
+            rk,
+            fp_i,
+            fp_r,
+            th,
+        }
+    }
+
     pub fn state(&self) -> RatchetState {
         self.state
     }

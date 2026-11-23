@@ -191,3 +191,13 @@ Existing tests: `cargo test --workspace` passes (also clippy with `--features te
 ## Freeze
 
 **`ORACLE_f0` = `1baf722`** ("oracle(f0): frozen after review", 2026-11-23, on `f0/build`). `oracle.sha256` holds the 22 paths of `oracle_files.txt`; `shasum -a 256 -c stages/02_build/loop/f0/oracle.sha256` must pass at every later tip.
+
+## Stage D (2026-11-23, branch `f0/build`)
+
+Checkpoint (N18) and status in one entry, because the codec, pin and session units were built in one pass: the codec units cannot be checked without `load`, `establish_full` and `send_message`.
+
+- Red baseline: 8 of 41 passing. Now **39 of 41** pass (`cargo test --manifest-path conformance/Cargo.toml --locked --test f0`, debug, about 13.5 minutes on this machine, within the 20-minute budget of N25). `m2_heap_scan` passes 2 of 2, including `f0_staged_path_leaves_no_secret`. `cargo test -p cairn-core` passes.
+- Blocked (see `BLOCKED.md`): `f0-read-error-during-commit-is-failed-commit` (the landed store's commit reads no record slot, so `ReadFault::Record` is never hit) and the `LaterVersion` case of `f0-load-out-of-service-session-is-refused-alone` (an edited version byte fails the AEAD, so the store correctly says Lost, not Unavailable). Each needs an oracle or store change, outside F0 Stage D's paths.
+- Built: codec version 2 (`codec.rs`, `codec/hot.rs`, `codec/cold.rs`); `Session` over a boxed `SessionState`; every store call in `session/commit.rs`; `commit_and_release`, `halt_commit`, `read_records`; `establish_full`, `load`, `send_message`, `on_frame`, `view`, `tags`, `encode_state`, both test hooks; `braid::init`; `Ratchet::from_cold` in `ratchet/legacy.rs` (wiring); skipped rows parked in ascending order (`chain/recv.rs`).
+- Rulings 1 to 9 in `stages/00_design/output/decisions.md` (2026-11-23 entry).
+- For the gaming checks: check 7's `indexing_slicing` and `arithmetic_side_effects` lines that remain under the F0 paths are M2 code carried over unchanged (`codec.rs` `Out`/`In`, `session/receive.rs`, `chain.rs`, `chain/recv.rs`, `ratchet/legacy.rs`, `session.rs` lines 498 and 687). Lines F0 wrote are clean.

@@ -5,7 +5,10 @@
 
 use cairn_primitives::{CheckedEntropy, Entropy, SecretBytes};
 
-use super::{BraidCold, BraidEvent, BraidHot, BraidOutcome, BraidParams, BraidRam, BraidState};
+use super::{
+    Authenticator, BraidCold, BraidEvent, BraidHot, BraidOutcome, BraidParams, BraidRam,
+    BraidSlots, BraidState,
+};
 use crate::error::CoreError;
 use crate::profile::Profile;
 use crate::Role;
@@ -64,7 +67,24 @@ pub(super) fn due(_hot: &BraidHot, _ram: &BraidRam, _p: &BraidParams, _st: &Brai
 
 /// Epoch 1, I's state KeysUnsampled and R's NoHeaderReceived, with the
 /// authenticator of `Authenticator::init(1, B_init)`; `B_init` is erased.
-/// F0 Stage D fills it.
-pub(super) fn init(_role: Role, _b_init: SecretBytes<32>) -> Result<BraidCold, CoreError> {
-    Err(CoreError::NotImplemented)
+pub(super) fn init(role: Role, b_init: SecretBytes<32>) -> Result<BraidCold, CoreError> {
+    let auth = Authenticator::init(1, &b_init)?;
+    drop(b_init);
+    let state = match role {
+        Role::I => BraidState::KeysUnsampled,
+        Role::R => BraidState::NoHeaderReceived,
+    };
+    Ok(BraidCold {
+        state,
+        epoch: 1,
+        auth,
+        slots: BraidSlots {
+            dk: None,
+            hdr: None,
+            ek: None,
+            ct1: None,
+            ct2: None,
+            encaps: None,
+        },
+    })
 }
