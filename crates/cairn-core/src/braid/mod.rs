@@ -20,7 +20,7 @@ mod receiver;
 mod sender;
 pub mod transport;
 
-pub use auth::{kdf_ok, lossless_epoch, Authenticator};
+pub use auth::{kdf_ok, Authenticator};
 pub use cairn_primitives::mlkem768_inc::EK_VECTOR_LEN;
 
 /// Bytes of a MAC in the HDR and CT2 objects (§10.2: `mac`, 32).

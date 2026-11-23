@@ -8,7 +8,7 @@
 //! `view`, `tags`, `encode_state`) is declared below with `NotImplemented`
 //! bodies or documented placeholders; F0 Stage D rewrites this file over
 //! `SessionState` and `commit_and_release`. The M2 code here reaches the moved
-//! resync and ratchet types through `resync::legacy` and `ratchet::legacy`.
+//! resync and ratchet types through `resync_legacy` and `ratchet_legacy`.
 
 use alloc::vec::Vec;
 use cairn_primitives::hash::sha256;
@@ -27,12 +27,23 @@ use crate::labels::{
     LABEL_CHAIN_I2R, LABEL_CHAIN_R2I, LABEL_RATCHET_ROOT, LABEL_RESYNC_I2R, LABEL_RESYNC_R2I,
 };
 use crate::profile::Profile;
-use crate::ratchet::legacy::{Ratchet, RatchetEffect, RatchetEvent};
 use crate::ratchet::{AbsorbQueue, RatchetState};
-use crate::resync::legacy::{ResyncSend, ResyncWindow};
 use crate::resync::{self, ReplyLimiter, ResyncRule};
 use crate::skipped::Skipped;
 use crate::{Dir, Fingerprint, Role};
+use ratchet_legacy::{Ratchet, RatchetEffect, RatchetEvent};
+use resync_legacy::{ResyncAccept, ResyncSend, ResyncWindow};
+
+/// M2's ratchet types (B4), declared here so that M4 deletes them without
+/// touching the protected `ratchet.rs`.
+#[path = "ratchet/legacy.rs"]
+#[allow(dead_code)] // moved verbatim (B4): items retired tests used, until M4
+pub(crate) mod ratchet_legacy;
+/// M2's resync types (plan 2026-11-21, 1.6 "The legacy move", B4), declared
+/// here so that M3 deletes them without touching the protected `resync.rs`.
+#[path = "resync/legacy.rs"]
+#[allow(dead_code)] // moved verbatim (B4): items retired tests used, until M3
+pub(crate) mod resync_legacy;
 
 mod commit;
 mod compose;
@@ -693,20 +704,20 @@ impl Session {
             fields.ack_epoch == sending_epoch,
         );
         // Ruling G1: a reopened kept RESYNC is not "heard" for rule (b).
-        if kind == crate::resync::ResyncAccept::Fresh {
+        if kind == ResyncAccept::Fresh {
             self.heard_this_block = true;
         }
         if fields.capped {
-            let reply = kind != crate::resync::ResyncAccept::RetransmissionOfKept
-                || self.limiter.allow(self.now_ms);
+            let reply =
+                kind != ResyncAccept::RetransmissionOfKept || self.limiter.allow(self.now_ms);
             if reply {
                 self.control.mark_reply();
             }
         }
-        if kind != crate::resync::ResyncAccept::RetransmissionOfKept {
+        if kind != ResyncAccept::RetransmissionOfKept {
             self.commit::<M, E>(store, None, FailureId::M09)?;
         }
-        if kind != crate::resync::ResyncAccept::Unknown {
+        if kind != ResyncAccept::Unknown {
             outcome.accepted = true;
             outcome.promoted = self.promote();
         }

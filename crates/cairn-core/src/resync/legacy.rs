@@ -3,37 +3,35 @@
 //! legacy move", B4).
 //!
 //! Not an oracle file: F0 Stage D may change it only to wire it. M3 deletes it.
-//! The items stay `pub` and re-exported at the crate root (not `pub(crate)` as
-//! the plan says), because `crates/cairn-core/tests/resync.rs`,
-//! `review_m2_fix.rs` and `conformance/tests/m2_constants.rs` on `main` still
-//! import `ResyncSend`, `ResyncWindow` and `ResyncAccept` from the root and
-//! their retirement (task C0) is parked for the owner. `ResyncRule` is not
+//! The items are `pub(crate)` and no longer re-exported (task C0 retired the
+//! tests that imported them); the module is declared from `session.rs`, a
+//! mutable file, so its deletion touches no oracle file (Stage C B8). `ResyncRule` is not
 //! here: the new `resync::ResyncRule` has the same seven variants.
 
 use alloc::vec::Vec;
 use cairn_primitives::SecretBytes;
 
-use super::{resync_entry, ResyncRule};
 use crate::chain::MAX_BLOCK;
 use crate::frame::Entry;
+use crate::resync::{resync_entry, ResyncRule};
 
 /// User traffic must not enter block `j >= A + 240`.
-pub const USER_AHEAD: u32 = 239;
+pub(crate) const USER_AHEAD: u32 = 239;
 /// A fresh RESYNC while capped may announce up to `A + 255`.
-pub const RESYNC_AHEAD: u32 = 255;
+pub(crate) const RESYNC_AHEAD: u32 = 255;
 /// Rule (c): the peer's receive block is this far past our last report.
-pub const STALE_BLOCKS: u32 = 64;
+pub(crate) const STALE_BLOCKS: u32 = 64;
 /// Tags are held from the floor through `b + 256`.
-pub const WINDOW_REACH: u32 = 256;
+pub(crate) const WINDOW_REACH: u32 = 256;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ResyncAccept {
+pub(crate) enum ResyncAccept {
     Fresh,
     RetransmissionOfKept,
     Unknown,
 }
 
-pub struct ResyncSend {
+pub(crate) struct ResyncSend {
     /// Largest `ack_block` whose `ack_epoch` is our sending epoch. 0 at epoch start.
     a: u32,
     /// `ack_block` of the last RESYNC we sent. 0 until the first one.
@@ -188,7 +186,7 @@ impl Default for ResyncSend {
     }
 }
 
-pub struct ResyncWindow {
+pub(crate) struct ResyncWindow {
     b: u32,
     floor: u32,
     last_accepted: Option<u32>,

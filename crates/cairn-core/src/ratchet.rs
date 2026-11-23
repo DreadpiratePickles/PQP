@@ -3,8 +3,9 @@
 //! This file holds the kept M2 derivations (`epoch_keys`, `step`, unchanged)
 //! and the type definitions of the rebuild (plan 2026-11-21, 1.6.2). It is
 //! protected from the F0 Stage C commit on. Behaviour is in `ratchet/machine.rs`;
-//! M2's `Ratchet` and its event and effect types are in `ratchet/legacy.rs`
-//! until M4 deletes them.
+//! M2's `Ratchet` and its event and effect types are in `ratchet/legacy.rs`,
+//! a `pub(crate)` module declared from the mutable `session.rs` (so that this
+//! file needs no change when M4 deletes it).
 //!
 //! The absorb queue holds at most two keys. A third key is refused (R-05).
 
@@ -22,7 +23,6 @@ use crate::labels::{
 use crate::session::ShowError;
 use crate::{Fingerprint, Role};
 
-pub(crate) mod legacy;
 mod machine;
 
 /// `Halted` is reported, never stored in [`RatchetCold`] (R7-26: hot).
@@ -149,7 +149,7 @@ pub struct QueuedKey {
 }
 
 /// What the ratchet machine is told (1.6.2). Named like M2's event; M2's own
-/// type is `ratchet::legacy::RatchetEvent`, re-exported at the crate root.
+/// type, crate-private, is in `ratchet/legacy.rs` until M4 deletes it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RatchetEvent<'a> {
     /// A message frame is about to be sealed (SEND).

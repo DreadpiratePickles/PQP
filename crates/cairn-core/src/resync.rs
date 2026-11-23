@@ -3,8 +3,9 @@
 //!
 //! This file is protected from the F0 Stage C commit on. Behaviour is in
 //! `resync/sender.rs` and `resync/receiver.rs` (delegation rule of 1.6). M2's
-//! `ResyncSend`, `ResyncWindow` and `ResyncAccept` are in `resync/legacy.rs`
-//! until M3 deletes them. A RESYNC announces the block it starts and never
+//! `ResyncSend`, `ResyncWindow` and `ResyncAccept` are in `resync/legacy.rs`,
+//! a `pub(crate)` module declared from the mutable `session.rs` (so that this
+//! file needs no change when M3 deletes it). A RESYNC announces the block it starts and never
 //! announces block 0. `u32` values inside the KDF info are big-endian, the same
 //! order as every other integer in the specification.
 
@@ -16,14 +17,11 @@ use crate::error::FailureId;
 use crate::frame::{Entry, ResyncFields, FRAME_OVERHEAD};
 use crate::labels::LABEL_RESYNC_MSG;
 
-pub(crate) mod legacy;
 mod receiver;
 mod sender;
 
-pub use legacy::{ResyncAccept, ResyncSend, ResyncWindow};
-
 /// Rules (a) to (g) of §7.6, the Phase 1 plan's names. M2's resync sender
-/// (`legacy::ResyncSend`) uses the same type.
+/// (`resync/legacy.rs`) uses the same type.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ResyncRule {
     Boot,

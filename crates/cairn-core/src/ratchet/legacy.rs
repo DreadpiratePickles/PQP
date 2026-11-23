@@ -2,10 +2,9 @@
 //! oracle author (rebuild plan 2026-11-21, 1.6 "The legacy move", B4).
 //!
 //! Not an oracle file: F0 Stage D may change it only to wire it. M4 deletes it.
-//! The items stay `pub` and re-exported at the crate root (not `pub(crate)` as
-//! the plan says), because `crates/cairn-core/tests/ratchet.rs` on `main`
-//! still imports `Ratchet`, `RatchetEffect` and `RatchetEvent` from the root and
-//! its retirement (task C0) is parked for the owner. The old `AbsorbQueue` and
+//! The items are `pub(crate)` and no longer re-exported (task C0 retired the
+//! tests that imported them); the module is declared from `session.rs`, a
+//! mutable file, so its deletion touches no oracle file (Stage C B8). The old `AbsorbQueue` and
 //! `RatchetState` are not here: both have the same public API as the new types
 //! of `ratchet.rs`, which this code now uses.
 
@@ -14,13 +13,13 @@ use alloc::vec::Vec;
 
 use cairn_primitives::{x25519, Entropy, SecretBytes};
 
-use super::{epoch_keys, step, AbsorbQueue, EpochKeys, RatchetState};
 use crate::error::{CoreError, FailureId};
+use crate::ratchet::{epoch_keys, step, AbsorbQueue, EpochKeys, RatchetState};
 use crate::{Fingerprint, Role};
 
 const CADENCE_FRAMES: u32 = 32;
 
-pub enum RatchetEvent<'a> {
+pub(crate) enum RatchetEvent<'a> {
     Send,
     RxData {
         epoch: u32,
@@ -33,7 +32,7 @@ pub enum RatchetEvent<'a> {
     Limit,
 }
 
-pub enum RatchetEffect {
+pub(crate) enum RatchetEffect {
     SendData {
         epoch: u32,
     },
@@ -53,7 +52,7 @@ struct Sent {
     absorb: bool,
 }
 
-pub struct Ratchet {
+pub(crate) struct Ratchet {
     role: Role,
     state: RatchetState,
     cs: u32,
