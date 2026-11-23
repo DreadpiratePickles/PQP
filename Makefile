@@ -63,6 +63,29 @@ model-phase1:
 	@command -v "$(PROVERIF)" >/dev/null 2>&1 || { echo "model-phase1: ProVerif not found ('$(PROVERIF)'); see model/README.md"; exit 1; }
 	python3.11 scripts/check_model.py run --proverif "$(PROVERIF)" --timeout-s $(MODEL_PHASE1_TIMEOUT_S) --log target/model/phase1/run.log --results model/results_phase1.txt model/expected_phase1.json $(PHASE1_MODELS)
 
+# Key registry contract (registry/, a Foundry project outside the Rust workspace;
+# slice S6). Not part of `verify`, because Foundry is not on every machine, as with
+# `model` and ProVerif; CI runs it in its own job with Foundry pinned. Install:
+# registry/README.md. Local only: no target here reaches any network RPC.
+# Order: formatting, all tests (fuzz and invariant) with the gas report, in which
+# each call is metered as its own transaction (isolation, Foundry's default); then the
+# real-size publish again with isolation off and a 100,000 execution-gas ceiling.
+# That the shared fixture (registry/test/fixtures/entries.json) matches the Rust
+# client is checked by `verify` (crates/cairn-registry/tests/fixture.rs).
+FORGE ?= forge
+
+.PHONY: registry registry-anvil
+registry:
+	@command -v "$(FORGE)" >/dev/null 2>&1 || { echo "registry: Foundry not found ('$(FORGE)'); install it as registry/README.md says"; exit 1; }
+	$(FORGE) fmt --root registry --check
+	$(FORGE) test --root registry --gas-report
+	CAIRN_GAS_CEILING=100000 FOUNDRY_ISOLATE=false $(FORGE) test --root registry --match-test test_gasPerPublishRealSize -vv
+
+# Starts a private anvil on the loopback interface, deploys there, appends the fixture
+# log, prints receipt gas and checks the checkpoint. Never any other chain.
+registry-anvil:
+	sh registry/script/anvil_demo.sh
+
 # Gate for every push: `make push-check && git push ...`. The scan's own exit
 # status decides; never pipe it through another command (a pipe hid two
 # findings on 2026-11-18 and the push went out; both were false positives).
