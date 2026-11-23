@@ -367,3 +367,5 @@ Raised by the M3 implementer (`BLOCKED.md` on `m3/build` at `b3aea0a`). The coor
 - On the baseline the unit is still red for the right reason: `poll` returns `NotImplemented` in step 3.
 - Against the implementation at `origin/m3/build` (`b3aea0a`), with only this file replaced and in a detached checkout that was not committed: all 417 fault points pass (207 of Y and 210 of X; before the fix, 295 failed).
 - `--test m3` passes 71 of 71.
+
+**Erratum part 3 re-freeze: `ORACLE_m3` = `873bc15`** (`873bc158c6812c524c57618f7484c4c0c62a4d91`, "oracle(m3): erratum part 3, power-loss script under a reboot of Y", on `oracle/m3-erratum`). It supersedes `104681b`. `oracle.sha256` covers 12 paths and checks clean. `ORACLE_f0` and `ORACLE_m4a` are unchanged at `9f05b87`.
