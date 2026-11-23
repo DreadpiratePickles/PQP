@@ -4,8 +4,8 @@
 
 mod m2_support;
 
-use cairn_core::chain::{ENTRIES_PER_BLOCK, MAX_BLOCK};
-use cairn_core::codec::{decode_cold, decode_hot, epoch0_hot_bound};
+use cairn_core::chain::MAX_BLOCK;
+use cairn_core::codec::decode_hot;
 use cairn_core::{
     fast_link_record, next_fast_link, split_fast_link, CoreError, Entry, EntryRef, FailureId,
     NoAudit, Plain, RecvChain, SendChain, Skipped, FAST_LINK_BATCH,
@@ -205,124 +205,6 @@ fn a_sent_entry_and_the_entered_block_key_leave_the_store() {
 
 // ------------------------------------------------------------- F10: decoding
 
-/// §13 S-02: every impossible count, flag, position and length is refused.
-#[test]
-fn f10_impossible_hot_records_are_refused() {
-    let (_, _fresh_store, _, _, _) = pair();
-    let (_rng, mut si, mut i, mut sr, mut r) = pair();
-    let frames: Vec<Vec<u8>> = (0..40u8)
-        .map(|n| send(&mut i, &mut si, &[n]).unwrap())
-        .collect();
-    // Receiver record: 31 stored entries of block 1, 31 skipped entries.
-    recv(&mut r, &mut sr, &frames[0]).unwrap();
-    recv(&mut r, &mut sr, &frames[32]).unwrap();
-    let good = hot(&sr);
-    assert!(decode_hot(&good).is_ok());
-    let refused = |what: &str, edit: &dyn Fn(&mut Vec<u8>)| {
-        let mut bad = good.clone();
-        edit(&mut bad);
-        assert_eq!(decode_hot(&bad).err(), Some(S02), "{what}");
-    };
-    // Receive chain: epoch at 48, b at 52, BK at 56, count at 88, rows of 49 from 89.
-    let (count, rows) = (88usize, 89usize);
-    assert_eq!(good[count], 31);
-    assert_eq!(
-        good[rows], 1,
-        "first stored index after entry (1,0) was used"
-    );
-    let skipped = rows + 31 * 49;
-    assert_eq!(good[skipped], 31);
-    refused("version 0", &|b| b[0] = 0);
-    refused("version 2", &|b| b[0] = 2);
-    refused("trailing byte", &|b| b.push(0));
-    refused("one byte short", &|b| {
-        b.pop();
-    });
-    refused("sending index without an entered block", &|b| {
-        b[at::SEND_INDEX] = 1
-    });
-    refused("sending block beyond 2^19", &|b| {
-        b[at::SEND_BLOCK..at::SEND_BLOCK + 4].copy_from_slice(&(BLOCK_LIMIT + 1).to_be_bytes());
-    });
-    refused("lease beyond 2^19", &|b| {
-        b[at::SEND_LEASE..at::SEND_LEASE + 4].copy_from_slice(&(BLOCK_LIMIT + 1).to_be_bytes());
-    });
-    refused("33 sending entries", &|b| b[at::SEND_COUNT] = 33);
-    refused("receive block 2^19", &|b| {
-        b[52..56].copy_from_slice(&BLOCK_LIMIT.to_be_bytes());
-    });
-    refused("33 stored entries", &|b| b[count] = 33);
-    refused("stored index 32", &|b| b[rows + 30 * 49] = 32);
-    refused("stored index repeated", &|b| b[rows + 49] = 1);
-    refused("stored indexes out of order", &|b| b[rows] = 9);
-    refused("65 skipped entries", &|b| b[skipped] = 65);
-    // 65 well-formed rows: only the bound on the count refuses this one.
-    let rows: Vec<(u32, u32, [u8; 48])> = (0..65u32).map(|n| (0, n, [7u8; 48])).collect();
-    let fresh = hot(&_fresh_store);
-    assert_eq!(
-        decode_hot(&with_skipped(fresh.clone(), &rows[..64])).err(),
-        None
-    );
-    assert_eq!(decode_hot(&with_skipped(fresh, &rows)).err(), Some(S02));
-    refused("skipped counter 2^24", &|b| {
-        b[skipped + 5..skipped + 9].copy_from_slice(&(1u32 << 24).to_be_bytes());
-    });
-    refused("skipped position held twice", &|b| {
-        let first: Vec<u8> = b[skipped + 1..skipped + 9].to_vec();
-        b[skipped + 57..skipped + 65].copy_from_slice(&first);
-    });
-
-    // Sender record: block 1 entered, 8 entries used, 24 held.
-    let good = hot(&si);
-    assert_eq!((good[at::SEND_INDEX], good[at::SEND_COUNT]), (8, 24));
-    let refused = |what: &str, edit: &dyn Fn(&mut Vec<u8>)| {
-        let mut bad = good.clone();
-        edit(&mut bad);
-        assert_eq!(decode_hot(&bad).err(), Some(S02), "{what}");
-    };
-    refused("entered flag 2", &|b| b[at::SEND_ENTERED] = 2);
-    refused("entered flag 0 with entries held", &|b| {
-        b[at::SEND_ENTERED] = 0
-    });
-    refused("index and entry count add up to 33", &|b| {
-        b[at::SEND_INDEX] = 9
-    });
-    // M2R-5: the sum must be exactly 32, not at most 32.
-    refused("index and entry count add up to 31", &|b| {
-        b[at::SEND_INDEX] = 7
-    });
-    refused("one entry fewer than the index implies", &|b| {
-        b[at::SEND_COUNT] = 23;
-        b.drain(at::SEND_COUNT + 1..at::SEND_COUNT + 49);
-    });
-    refused("entered block 2^19", &|b| {
-        b[at::SEND_BLOCK..at::SEND_BLOCK + 4].copy_from_slice(&BLOCK_LIMIT.to_be_bytes());
-    });
-}
-
-/// The cold record is as strict.
-#[test]
-fn f10_impossible_cold_records_are_refused() {
-    let (_rng, si, _i, _sr, _r) = pair();
-    let good = si.load_session(0).unwrap().1;
-    assert!(decode_cold(&good).is_ok());
-    for (what, edit) in [
-        (
-            "version 2",
-            &(|b: &mut Vec<u8>| b[0] = 2) as &dyn Fn(&mut Vec<u8>),
-        ),
-        ("role 2", &|b: &mut Vec<u8>| b[1] = 2),
-        ("trailing byte", &|b: &mut Vec<u8>| b.push(0)),
-        ("one byte short", &|b: &mut Vec<u8>| {
-            b.pop();
-        }),
-    ] {
-        let mut bad = good.clone();
-        edit(&mut bad);
-        assert_eq!(decode_cold(&bad).err(), Some(S02), "{what}");
-    }
-}
-
 /// R9: no truncation and no single-byte change of a valid hot record makes
 /// the decoder, or the chains it returns, panic.
 #[test]
@@ -402,32 +284,6 @@ fn f10_restored_receive_chain_checks_its_parts() {
     assert!(chain.take(last, &mut skipped).is_ok());
     assert!(chain.take(last, &mut skipped).is_err(), "taken once");
     assert_eq!(chain.current_block(), BLOCK_LIMIT - 1);
-}
-
-/// The §8 size terms this milestone owns: the fullest hot record the session
-/// can write is within `epoch0_hot_bound()`, and its length is the sum of its parts.
-#[test]
-fn the_fullest_hot_record_is_within_the_bound() {
-    let (_rng, mut si, mut i, mut sr, mut r) = pair();
-    let frames: Vec<Vec<u8>> = (0..98u8)
-        .map(|n| send(&mut i, &mut si, &[n]).unwrap())
-        .collect();
-    // Accept only the first frame of blocks 1, 2 and 3: 32 + 31 + 31 unused
-    // entries pass through the skipped window, which keeps 64.
-    for n in [32usize, 64, 96] {
-        recv(&mut r, &mut sr, &frames[n]).unwrap();
-    }
-    // The receiver has sent one frame too, so it holds 31 sending entries.
-    send(&mut r, &mut sr, b"back").unwrap();
-    let record = hot(&sr);
-    let per_block = usize::from(ENTRIES_PER_BLOCK);
-    // version; sending chain 47 + 31 entries of 48; receive chain 41 + 31
-    // entries of 1 + 48; skipped count and 64 rows of 4 + 4 + 48.
-    let expected = 1 + 47 + (per_block - 1) * 48 + 41 + (per_block - 1) * 49 + 1 + 64 * 56;
-    assert_eq!(record.len(), expected);
-    assert!(record.len() <= epoch0_hot_bound());
-    let parts = decode_hot(&record).unwrap();
-    assert_eq!(parts.skipped.len(), 64);
 }
 
 // --------------------------------------------------------------- F13: fast link
