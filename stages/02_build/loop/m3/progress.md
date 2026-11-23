@@ -370,9 +370,9 @@ Raised by the M3 implementer (`BLOCKED.md` on `m3/build` at `b3aea0a`). The coor
 
 **Erratum part 3 re-freeze: `ORACLE_m3` = `873bc15`** (`873bc158c6812c524c57618f7484c4c0c62a4d91`, "oracle(m3): erratum part 3, power-loss script under a reboot of Y", on `oracle/m3-erratum`). It supersedes `104681b`. `oracle.sha256` covers 12 paths and checks clean. `ORACLE_f0` and `ORACLE_m4a` are unchanged at `9f05b87`.
 
-## Stage D (2026-11-23): blocked, 70 of 71
+## Stage D (2026-11-23): done, 71 of 71
 
-Branch `m3/build`, cut from `origin/oracle/m3-m4a` at `3ce8599`, with M4a's `6572b84` fast-forwarded in. It has `oracle/m3-erratum` merged, parts 1 and 2 (`ORACLE_m3` = `104681b`). Changed paths (plan 5.2):
+Branch `m3/build`, cut from `origin/oracle/m3-m4a` at `3ce8599`, with M4a's `6572b84` fast-forwarded in. It has `oracle/m3-erratum` merged, parts 1 to 3 (`ORACLE_m3` = `873bc15`). Changed paths (plan 5.2):
 - `resync/sender.rs` and `resync/receiver.rs`: the pure machine, checked against the reference model function by function, with exact `u64` arithmetic;
 - `session.rs`;
 - `session/{receive,send,compose}.rs`, and the new `session/sync.rs` (machine glue and the G3 seal) and `session/window.rs` (frames under a resync entry);
@@ -381,7 +381,7 @@ Branch `m3/build`, cut from `origin/oracle/m3-m4a` at `3ce8599`, with M4a's `657
 No oracle, vector or spec file is edited. One M2 test is adjusted (below). Rulings are in `decisions.md` ("M3 Stage D open points", items 1 to 8). Item 2 was reversed on the coordinator's adjudication: the rule (g) marker is set only when rule (g) acts.
 
 Results on the erratum oracle:
-- `make conformance MILESTONE=m3`: 70 passed, 1 failed. `m3-cap-liveness-exhaustive-small` (with the corrected seen-set) and `m3-cap-liveness-trace-replay` (with the corrected model) both pass.
+- `make conformance MILESTONE=m3`: 71 of 71. `m3-cap-liveness-exhaustive-small` (with the corrected seen-set) and `m3-cap-liveness-trace-replay` (with the corrected model) both pass.
 - `make conformance MILESTONE=f0`: 47 of 47. `make conformance MILESTONE=m4a`: 37 of 37.
 - `cargo test -p cairn-core`: green.
 - The five ignored tests M3 was to turn green (`e14`, `v09`, `v10`, `v11`, `an_unauthenticated_resync_type_frame_costs_no_hashing`) pass with `--ignored --exact`. Their `#[ignore]` lines are left for Stage F.
@@ -394,6 +394,6 @@ Results on the erratum oracle:
 
 Erratum part 2 corrects them.
 
-**Blocked: needs a human.** `m3-power-loss-at-every-mutation` still fails, at its first fault: `power loss Some((0, 0, false)): X never reaches its cap`. The erratum no longer delivers Y's setup reply to X. Any reboot of Y before X is capped still seals Y's rule (a) RESYNC, reporting b = 237 (line 602, G8). X then raises A to 237 (line 605), so X's cap moves past the script's 200 offers. The sequence and options are in `BLOCKED.md`.
+**Second round, resolved.** `m3-power-loss-at-every-mutation` then failed at its first fault: a reboot of Y sealed Y's rule (a) RESYNC reporting 237, which raised X's A. Erratum part 3 takes Y's link to X down until step 3 (Y's frames are counted for the reuse check, then lost), and a failed emission commit reboots Y. Nothing is blocked. `BLOCKED.md` is removed.
 
 **Existing test adjusted** (owner's grant of 2026-11-22; decisions.md, M3 Stage D item 8): `crates/cairn-core/tests/node.rs::a_capped_send_is_refused_and_the_node_holds_nothing`. The reason is G7 item 1: the capped boot now seals and releases the flagged RESYNC(240), so the M-10-driven `WaitingForPeer` at boot is gone. Replacement units: `m3-capped-boot-seals-nothing`, `m3-send-cap`, `m3-capped-send-refused-without-state-change`. The assertions on the refused message are unchanged.
