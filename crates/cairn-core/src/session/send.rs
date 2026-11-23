@@ -282,10 +282,14 @@ impl Session {
             ResyncDecision::Nothing => None,
         };
         self.deferred = 0;
-        if has(owed, ResyncRule::PeerBehind) && !served {
-            self.rule_g_pending();
-        } else if served {
-            self.sync.rule_g_owed = 0;
+        // Only a decision that rule (g) was owed for settles it (line 602,
+        // G6 item 1); a seal for another rule leaves a pending (g) pending.
+        if has(owed, ResyncRule::PeerBehind) {
+            if served {
+                self.sync.rule_g_owed = 0;
+            } else {
+                self.rule_g_pending();
+            }
         }
         Ok(out)
     }

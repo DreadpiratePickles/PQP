@@ -206,7 +206,7 @@ impl Session {
         block: u32,
         capped: bool,
         report: Report,
-        _rules: RuleSet,
+        rules: RuleSet,
         wants_digests: bool,
     ) -> Result<(Vec<u8>, Option<AuditEvent>), CoreError> {
         let st = &self.state.hot.send_resync;
@@ -250,17 +250,19 @@ impl Session {
             capped,
         };
         self.state.hot.send_resync = resync::sealed(&self.state.hot.send_resync, block, last);
-        // G1: "heard" is false at each block entry; the RESYNC serves every
-        // rule owed (G5 last item, G6 item 1). G1 "the block for which rule
-        // (g) has already acted" is this block whatever rule sealed it, as
-        // the reference model of `m3-cap-liveness-trace-replay` has it (a
-        // RESYNC of block j already announces j to a peer that reports it is
-        // behind).
+        // G1: "heard" is false at each block entry; the RESYNC serves the
+        // rules it was sealed for (G5 last item). Rule (g) acts once per
+        // block (line 602), and G6 item 1 leaves it out of what a seal for
+        // another rule satisfies: G1's "block for which rule (g) has already
+        // acted" is set only when rule (g) is among this seal's rules
+        // (decisions.md 2026-11-23, M3 Stage D item 2, as corrected).
         self.sync.heard = false;
         self.sync.boot_due = false;
         self.sync.reply_owed = 0;
-        self.sync.rule_g_owed = 0;
-        self.sync.rule_g_block = Some(block);
+        if has(rules.0, ResyncRule::PeerBehind) {
+            self.sync.rule_g_owed = 0;
+            self.sync.rule_g_block = Some(block);
+        }
         let event = entry_digest.map(|entry_digest| AuditEvent::Sealed {
             session: self.peer,
             dir: self.dir(),
