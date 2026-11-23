@@ -2,7 +2,7 @@
 //! "Specification of `m3-cap-liveness-exhaustive-small` and its companion
 //! units"). The harness and the reference model are in `model.rs`.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
 use cairn_core::resync::ResyncParams;
@@ -282,7 +282,16 @@ fn prefixes(m: &dyn Machine, p: ResyncParams, skip: usize) -> Vec<Vec<Move>> {
 /// Exhaustive breadth-first search from each prefix; each new state is
 /// checked at once and from it (R7-02 "Assertions at every state" and
 /// "Assertion from every state"). Within one prefix the first failure has a
-/// shortest suffix. Returns the states seen.
+/// shortest suffix. Returns the distinct states seen.
+///
+/// Every sequence of at most `DEPTH` moves from each start is explored
+/// (M3 erratum of 2026-11-23, Stage C review of `oracle/m4b`): `seen` maps a
+/// state to the fewest moves from a start at which it was expanded, and a
+/// state reached again in fewer moves (from a later start) is expanded again.
+/// Before the erratum one plain seen-set was shared across starts, so a state
+/// first met at the depth limit, and never expanded, cut off everything below
+/// it for every later start that reached it sooner. The checks at a state
+/// run once, the first time it is seen.
 /// `budget_fails`: whether passing `STATE_BUDGET` fails (a backend under
 /// test) or ends the exhaustive part early (a control, which then goes on to
 /// the random walks).
@@ -292,7 +301,7 @@ fn exhaustive(
     skip: usize,
     budget_fails: bool,
 ) -> Result<usize, Failure> {
-    let mut seen = HashSet::new();
+    let mut seen: HashMap<_, usize> = HashMap::new();
     for prefix in prefixes(m, p, skip) {
         let mut start = run(m, p, skip, &prefix);
         // Every message frame of the prefix is lost except the last two of
@@ -311,11 +320,16 @@ fn exhaustive(
         if let Some(why) = start.bad.clone() {
             return Err(Failure { why, trace: prefix });
         }
-        if seen.insert(start.key()) {
-            if let Err(why) = start.live(m) {
-                return Err(Failure { why, trace: prefix });
+        match seen.get(&start.key()) {
+            Some(&0) => continue,
+            Some(_) => {}
+            None => {
+                if let Err(why) = start.live(m) {
+                    return Err(Failure { why, trace: prefix });
+                }
             }
         }
+        seen.insert(start.key(), 0);
         let mut queue = VecDeque::new();
         queue.push_back((start, prefix.clone()));
         while let Some((w, trace)) = queue.pop_front() {
@@ -333,12 +347,17 @@ fn exhaustive(
                 if next.max_block() > EXHAUSTIVE_BLOCKS {
                     continue;
                 }
-                if !seen.insert(next.key()) {
-                    continue;
+                let d = t.len() - prefix.len();
+                match seen.get(&next.key()) {
+                    Some(&e) if e <= d => continue,
+                    Some(_) => {}
+                    None => {
+                        if let Err(why) = next.live(m) {
+                            return Err(Failure { why, trace: t });
+                        }
+                    }
                 }
-                if let Err(why) = next.live(m) {
-                    return Err(Failure { why, trace: t });
-                }
+                seen.insert(next.key(), d);
                 if seen.len() > STATE_BUDGET {
                     assert!(
                         !budget_fails,
@@ -507,8 +526,9 @@ fn search(m: &dyn Machine, p: ResyncParams, what: &str) -> Result<(usize, Covera
 }
 
 /// About half the distinct states the reference model reaches in the
-/// exhaustive part (measured at oracle time: 979,963 at both headrooms).
-const EXHAUSTIVE_FLOOR: usize = 490_000;
+/// exhaustive part (measured after the M3 erratum of 2026-11-23: 1,225,684 at
+/// both headrooms; 979,963 before it, when the shared seen-set cut the search).
+const EXHAUSTIVE_FLOOR: usize = 612_000;
 
 /// The first failure of a control, shortened. Panics if the control passes.
 fn control_failure(control: Control, p: ResyncParams) -> Failure {
