@@ -11,9 +11,9 @@
 //!
 //! | kind | body                                                               |
 //! |------|--------------------------------------------------------------------|
-//! | 0x01 | `ver | 0x01 | msg_id u32 | index u16 | count u16 | data (>= 1 byte)` |
-//! | 0x02 | `ver | 0x02 | msg_id u32 | count u16 | bitmap`                      |
-//! | 0x03 | `ver | 0x03 | msg_id u32`                                          |
+//! | 0x01 | `ver | 0x01 | msg_id u64 | index u16 | count u16 | data (>= 1 byte)` |
+//! | 0x02 | `ver | 0x02 | msg_id u64 | count u16 | bitmap`                      |
+//! | 0x03 | `ver | 0x03 | msg_id u64`                                          |
 //!
 //! Kind 0x01 is a piece, 0x02 a partial ack (bit `i` of the bitmap, least
 //! significant bit of byte `i / 8` first, says piece `i` is held; padding bits
@@ -52,15 +52,20 @@ pub const MAX_INCOMING: usize = 2;
 /// Delivered message ids the receiver remembers.
 pub const COMPLETED_IDS: usize = 64;
 /// Bytes of a piece before its data.
-pub const PIECE_HEADER: usize = 10;
+pub const PIECE_HEADER: usize = 14;
 
 const K_PIECE: u8 = 0x01;
 const K_ACK: u8 = 0x02;
 const K_DONE: u8 = 0x03;
 
-/// Smallest body limit the ferry accepts: a piece header and 16 data bytes,
-/// and room for the largest ack (header 8, bitmap 32).
-const MIN_BODY: usize = 40;
+/// Smallest body limit the ferry accepts: room for the largest ack (header
+/// 12, bitmap 32) and a piece header with 30 data bytes.
+pub const MIN_BODY: usize = 44;
+
+/// Bytes before an ack's bitmap: version, kind, msg_id u64, count u16.
+const ACK_HEADER: usize = 12;
+/// A Done body: version, kind, msg_id u64.
+const DONE_LEN: usize = 10;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct FerryConfig {
@@ -120,18 +125,18 @@ pub enum FerryError {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FerryEvent {
     /// The peer said the whole message arrived.
-    Delivered(u32),
+    Delivered(u64),
     /// A piece reached `max_transmissions` without an ack; the message was
     /// dropped. The peer may or may not have it.
-    Failed(u32),
+    Failed(u64),
 }
 
 /// What a body from [`Ferry::poll`] is, so a carrier that could not take it
 /// can hand it back with [`Ferry::unsent`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tag {
-    Piece { msg_id: u32, index: u16 },
-    Ack { msg_id: u32 },
+    Piece { msg_id: u64, index: u16 },
+    Ack { msg_id: u64 },
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -141,7 +146,7 @@ pub struct Outgoing {
 }
 
 struct OutMsg {
-    id: u32,
+    id: u64,
     pieces: Vec<Vec<u8>>,
     acked: Vec<bool>,
     sent_at: Vec<Option<u64>>,
@@ -149,7 +154,7 @@ struct OutMsg {
 }
 
 struct InMsg {
-    id: u32,
+    id: u64,
     count: u16,
     pieces: Vec<Option<Vec<u8>>>,
     held: usize,
@@ -160,16 +165,17 @@ struct InMsg {
 /// Which acks are owed: `true` for a full (Done) ack.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct AckDue {
-    id: u32,
+    id: u64,
     done: bool,
 }
 
 pub struct Ferry {
     config: FerryConfig,
-    next_id: u32,
+    next_id: u64,
+    peer: Option<[u8; 32]>,
     outgoing: VecDeque<OutMsg>,
     incoming: Vec<InMsg>,
-    completed: VecDeque<u32>,
+    completed: VecDeque<u64>,
     acks: Vec<AckDue>,
     events: Vec<FerryEvent>,
 }
@@ -188,9 +194,11 @@ fn read_u16(b: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes([s[0], s[1]]))
 }
 
-fn read_u32(b: &[u8], at: usize) -> Option<u32> {
-    let s = b.get(at..at + 4)?;
-    Some(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+fn read_u64(b: &[u8], at: usize) -> Option<u64> {
+    let s = b.get(at..at + 8)?;
+    let mut a = [0u8; 8];
+    a.copy_from_slice(s);
+    Some(u64::from_be_bytes(a))
 }
 
 fn bitmap_len(count: u16) -> usize {
@@ -198,24 +206,40 @@ fn bitmap_len(count: u16) -> usize {
 }
 
 impl Ferry {
-    /// A ferry whose first message id is `first_id`. A caller that restarts
-    /// with the same session should start above any id it used before.
+    /// A ferry whose first message id is `first_id`, bound to no peer.
+    /// The receiver drops a message whose id it already delivered, so ids
+    /// must never repeat within one session: over a Cairn node, build the
+    /// ferry with [`crate::adapters::node::ferry_for`], which derives the
+    /// first id from the session's send position and binds the ferry to the
+    /// peer; `send_due` refuses a ferry that is not bound to its peer.
     ///
     /// # Errors
     /// [`FerryError::BadConfig`].
-    pub fn new(config: FerryConfig, first_id: u32) -> Result<Self, FerryError> {
+    pub fn new(config: FerryConfig, first_id: u64) -> Result<Self, FerryError> {
         if config.max_body < MIN_BODY || config.window == 0 || config.max_transmissions == 0 {
             return Err(FerryError::BadConfig);
         }
         Ok(Self {
             config,
             next_id: first_id,
+            peer: None,
             outgoing: VecDeque::new(),
             incoming: Vec::new(),
             completed: VecDeque::new(),
             acks: Vec::new(),
             events: Vec::new(),
         })
+    }
+
+    /// The peer this ferry was bound to by
+    /// [`crate::adapters::node::ferry_for`], if any.
+    #[must_use]
+    pub fn peer(&self) -> Option<[u8; 32]> {
+        self.peer
+    }
+
+    pub(crate) fn bind(&mut self, peer: [u8; 32]) {
+        self.peer = Some(peer);
     }
 
     #[must_use]
@@ -234,7 +258,7 @@ impl Ferry {
     /// # Errors
     /// [`FerryError::BadPayload`], [`FerryError::QueueFull`]; nothing is
     /// queued.
-    pub fn submit(&mut self, payload: &[u8]) -> Result<u32, FerryError> {
+    pub fn submit(&mut self, payload: &[u8]) -> Result<u64, FerryError> {
         if payload.is_empty() || payload.len() > MAX_MESSAGE {
             return Err(FerryError::BadPayload);
         }
@@ -377,7 +401,7 @@ impl Ferry {
         }
     }
 
-    fn owe_ack(&mut self, id: u32, done: bool) {
+    fn owe_ack(&mut self, id: u64, done: bool) {
         if let Some(due) = self.acks.iter_mut().find(|a| a.id == id) {
             due.done |= done;
         } else {
@@ -413,10 +437,10 @@ impl Ferry {
     /// A [`FerryError`]; nothing is returned and, for `Inconsistent` and
     /// `TooLarge`, the message in reassembly is dropped.
     pub fn on_body(&mut self, body: &[u8], now_ms: u64) -> Result<Option<Vec<u8>>, FerryError> {
-        if body.len() < 6 || body[0] != FERRY_VERSION {
+        if body.len() < DONE_LEN || body[0] != FERRY_VERSION {
             return Err(FerryError::Malformed);
         }
-        let id = read_u32(body, 2).ok_or(FerryError::Malformed)?;
+        let id = read_u64(body, 2).ok_or(FerryError::Malformed)?;
         match body[1] {
             K_PIECE => self.on_piece(id, body, now_ms),
             K_ACK => {
@@ -424,7 +448,7 @@ impl Ferry {
                 Ok(None)
             }
             K_DONE => {
-                if body.len() != 6 {
+                if body.len() != DONE_LEN {
                     return Err(FerryError::Malformed);
                 }
                 if self.outgoing.front().is_some_and(|m| m.id == id) {
@@ -437,12 +461,12 @@ impl Ferry {
         }
     }
 
-    fn on_ack(&mut self, id: u32, body: &[u8]) -> Result<(), FerryError> {
-        let count = read_u16(body, 6).ok_or(FerryError::Malformed)?;
+    fn on_ack(&mut self, id: u64, body: &[u8]) -> Result<(), FerryError> {
+        let count = read_u16(body, 10).ok_or(FerryError::Malformed)?;
         if count == 0 || usize::from(count) > MAX_PIECES {
             return Err(FerryError::Malformed);
         }
-        let map = body.get(8..).ok_or(FerryError::Malformed)?;
+        let map = body.get(ACK_HEADER..).ok_or(FerryError::Malformed)?;
         if map.len() != bitmap_len(count) {
             return Err(FerryError::Malformed);
         }
@@ -471,12 +495,12 @@ impl Ferry {
 
     fn on_piece(
         &mut self,
-        id: u32,
+        id: u64,
         body: &[u8],
         now_ms: u64,
     ) -> Result<Option<Vec<u8>>, FerryError> {
-        let index = read_u16(body, 6).ok_or(FerryError::Malformed)?;
-        let count = read_u16(body, 8).ok_or(FerryError::Malformed)?;
+        let index = read_u16(body, 10).ok_or(FerryError::Malformed)?;
+        let count = read_u16(body, 12).ok_or(FerryError::Malformed)?;
         let data = body.get(PIECE_HEADER..).ok_or(FerryError::Malformed)?;
         if data.is_empty()
             || count == 0

@@ -25,8 +25,12 @@ application layer over `Node::send` and `Output::Deliver`.
   and retransmits. Holds its own outgoing queue (the node has none, R7-37) and
   takes back bodies the node refused with `Capped`. Memory is bounded (8
   queued messages, 2 in reassembly, 32 KiB and 256 pieces per message). One
-  message in flight at a time. No replay nonce: replay protection is the
-  Cairn session's.
+  message in flight at a time, 64-bit message ids. No replay nonce: replay
+  protection is the Cairn session's. Over a node the ferry is built with
+  `adapters::node::ferry_for`, which binds it to the peer and takes its
+  first id from the session's send position (`Node::send_position`), so ids
+  never repeat within a session, across restarts included; `send_due`
+  refuses an unbound ferry.
 - `psbt`: BIP-174 version 0 parser and validator (magic, the three map kinds,
   every key type BIP-174 defines with its key and value format, duplicate
   keys, the unsigned transaction's empty scriptSigs and legacy serialization,
@@ -40,7 +44,11 @@ application layer over `Node::send` and `Output::Deliver`.
   (each output's address and amount, change marked, the fee) is computed by
   the signer from the PSBT alone. v1 signs only P2WPKH inputs to its own key
   with SIGHASH_ALL, and requires both UTXO fields per input, consistent with
-  each other (the BIP-174 defence against the BIP-143 fee attack). The key has
+  each other (the BIP-174 defence against the BIP-143 fee attack), no two
+  inputs spending one outpoint, and every amount and the input sum within
+  MAX_MONEY. Pong, IdentityResponse and Busy never take the last outgoing
+  slot; a Confirm with no free slot signs nothing and reports `LinkBusy`,
+  and a signature is counted only once its response is queued. The key has
   no accessor and is zeroized on drop.
 - `adapters::node`: `send_due` drives a ferry (or a signer) over a
   `cairn-core` node; `delivered` picks a peer's bodies out of the node's
@@ -59,6 +67,7 @@ the primary source, fetched on 2026-11-23 at bitcoin/bips commit
 | BIP-143 (`bip-0143.mediawiki`) | `62bc71351563e68baeb12643c68355d217953ae9eb6a6e68b2b0323275b6beec` |
 | BIP-173 (`bip-0173.mediawiki`) | `b19eab06b264bbd15ad7f7d640fa34de8f4a8809fba8a6ecc3e165545b27a543` |
 | Bitcoin wiki "Protocol documentation" (compact size, `tx` layout; the page BIP-174 links) | `8116cc8b93245e97b4908e46bd4ae6c8172ca1f62ffe7a5f51e749190d1119c4` |
+| Bitcoin Core `src/consensus/amount.h` at bitcoin/bitcoin `19128e8b77553e4362fcbf3cb8f3f7dc5a2e4253` (`COIN`, `MAX_MONEY`) | `fbaf7f3186b066f911e74720117299e9b88132cf612a1b27dfe34ab55752a393` |
 
 The URLs are in the module headers of `src/psbt.rs` and `src/address.rs` and
 in each file under `tests/vectors/`. The vector files were extracted
@@ -85,6 +94,8 @@ mechanically from the BIP texts (each hex string is the text's own).
   and never put the key's bytes in any body.
 - `tests/node_capped.rs`: at the send cap the refused body stays with the
   ferry and the message does not fail.
+- `tests/node_ids.rs`: an unbound ferry is refused; a sender that reboots and
+  builds a new ferry never reuses an id the receiver already delivered.
 
 ## Not done (S7b and later)
 
@@ -97,6 +108,8 @@ one key), and a regtest address prefix ("bcrt" is not in a BIP; v1 shows "tb").
 
 - `cairn-core`, `cairn-primitives`, `cairn-store` (workspace): the node the
   adapter drives, and the `Entropy` and `Medium` traits its type names.
+  S7a added one read-only accessor to `cairn-core`, `Node::send_position`
+  (and `Session::next_send_position`), for the ferry's first id.
 - `k256` =0.14.0 (Apache-2.0 OR MIT), `default-features = false`, `ecdsa`:
   pure-Rust `no_std` secp256k1 ECDSA with RFC 6979 nonces. Chosen because the
   `secp256k1` and `bitcoin` crates are CC0, which the licence gate does not

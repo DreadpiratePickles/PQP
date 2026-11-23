@@ -43,3 +43,18 @@ by script from the BIP texts (no hex typed by hand).
 
 S7b: QR/UR, USB and BLE adapters, desktop demo apps, multi-carrier
 simulation. Human crypto review (G3) of this crate.
+
+## Review fixes (PR #26, PASS WITH FIXES)
+
+- B1 (R9): response slot reserved; no slot means no signing (`LinkBusy`);
+  signatures counted only after release. Tests
+  `side_replies_leave_the_response_slot_free`, `a_full_link_signs_nothing`,
+  `an_unsendable_signature_is_not_counted`.
+- B2: `policy_refusals` gains the other-transaction non-witness UTXO case,
+  plus duplicate prevout, zero amount, too many outputs, output and input
+  sum above MAX_MONEY; `shown_with_another_digest_changes_nothing`.
+- Ferry ids derived from the session (`ferry_for`, `Node::send_position`),
+  enforced in `send_due`; `tests/node_ids.rs`.
+- Each new test was checked to fail with its fix undone (a mutation script
+  in the session scratchpad: every mutation killed).
+- Rulings 11 to 13 in `decisions.md`.

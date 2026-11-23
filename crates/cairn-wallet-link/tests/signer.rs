@@ -5,13 +5,15 @@
 mod support;
 
 use cairn_wallet_link::address::Network;
-use cairn_wallet_link::ferry::{Ferry, FerryConfig};
-use cairn_wallet_link::protocol::{Decision, Message, RejectReason};
+use cairn_wallet_link::ferry::{Ferry, FerryConfig, MAX_OUTGOING};
+use cairn_wallet_link::protocol::{Decision, Message, RejectReason, MAX_PSBT};
 use cairn_wallet_link::psbt::{
-    bip143_sighash_all, hash160, p2wpkh_script_code, parse_txout, Pair, Psbt, PsbtError,
-    PSBT_IN_PARTIAL_SIG, PSBT_IN_WITNESS_UTXO,
+    bip143_sighash_all, hash160, p2wpkh_script_code, parse_txout, Pair, Psbt, PsbtError, Tx,
+    MAX_MONEY, PSBT_IN_PARTIAL_SIG, PSBT_IN_WITNESS_UTXO,
 };
-use cairn_wallet_link::signer::{PolicyError, Signer, SignerOutput, State, Summary, UserEvent};
+use cairn_wallet_link::signer::{
+    PolicyError, Signer, SignerOutput, State, Summary, UserEvent, MAX_OUTPUTS,
+};
 use k256::ecdsa::signature::hazmat::PrehashVerifier;
 use k256::ecdsa::{Signature, VerifyingKey};
 use proptest::prelude::*;
@@ -312,6 +314,60 @@ fn policy_refusals() {
         p.serialize(),
         PolicyError::BadAmounts,
     ));
+    // Review B2: the non-witness UTXO is another transaction (lock time
+    // changed) whose output agrees with the witness UTXO; only the txid
+    // check catches it.
+    let mut p = build_psbt_parts(&pk, &spend(), 5);
+    let mut prev = Tx::parse(&p.inputs[0][0].value, true).unwrap();
+    prev.lock_time += 1;
+    p.inputs[0][0].value = prev.serialize_legacy();
+    cases.push((
+        "non-witness utxo is another tx",
+        p.serialize(),
+        PolicyError::UtxoMismatch,
+    ));
+    let mut p = build_psbt_parts(&pk, &spend(), 5);
+    p.tx.inputs[1] = p.tx.inputs[0].clone();
+    p.inputs[1] = p.inputs[0].clone();
+    p.global[0].value = p.tx.serialize_legacy();
+    cases.push((
+        "duplicate prevout",
+        p.serialize(),
+        PolicyError::DuplicateInput,
+    ));
+    let mut p = build_psbt_parts(&pk, &spend(), 5);
+    p.tx.outputs[0].value = 0;
+    p.global[0].value = p.tx.serialize_legacy();
+    cases.push(("zero amount", p.serialize(), PolicyError::ZeroAmount));
+    let mut p = build_psbt_parts(&pk, &spend(), 5);
+    for _ in 0..MAX_OUTPUTS {
+        let mut o = p.tx.outputs[0].clone();
+        o.value = 1;
+        p.tx.outputs.push(o);
+        p.outputs.push(Vec::new());
+    }
+    p.global[0].value = p.tx.serialize_legacy();
+    cases.push(("too many outputs", p.serialize(), PolicyError::TooMany));
+    let mut p = build_psbt_parts(&pk, &spend(), 5);
+    p.tx.outputs[0].value = MAX_MONEY + 1;
+    p.global[0].value = p.tx.serialize_legacy();
+    cases.push((
+        "output above MAX_MONEY",
+        p.serialize(),
+        PolicyError::Parse(PsbtError::BadTransaction),
+    ));
+    // Each input within MAX_MONEY, the outputs within it, the sum of the
+    // inputs above it.
+    let over = Spend {
+        amounts: vec![MAX_MONEY, 1_000],
+        pay: 1_000,
+        fee: 2_000,
+    };
+    cases.push((
+        "inputs sum above MAX_MONEY",
+        build_psbt(&pk, &over, 5),
+        PolicyError::BadAmounts,
+    ));
     cases.push((
         "not a psbt",
         vec![1, 2, 3],
@@ -339,6 +395,180 @@ fn policy_refusals() {
         assert_eq!(s.signatures(), 0, "{name}");
         assert_eq!(s.state(), State::Idle, "{name}");
     }
+}
+
+/// Review: `Shown` must carry the digest of the summary on screen.
+#[test]
+fn shown_with_another_digest_changes_nothing() {
+    let mut s = signer();
+    let mut w = Wire::new();
+    let outs = w.request(&mut s, 3, build_psbt(&test_pubkey(), &spend(), 6));
+    let d = display(&outs).digest;
+    let mut other = d;
+    other[0] ^= 1;
+    s.on_user(UserEvent::Shown {
+        request_id: 3,
+        digest: other,
+    });
+    assert_eq!(s.state(), State::Displaying);
+    s.on_user(UserEvent::Shown {
+        request_id: 4,
+        digest: d,
+    });
+    assert_eq!(s.state(), State::Displaying);
+    s.on_user(UserEvent::Shown {
+        request_id: 3,
+        digest: d,
+    });
+    assert_eq!(s.state(), State::AwaitingConfirm);
+}
+
+/// Deliver one request to the signer through a fresh wallet ferry whose ids
+/// start at `first_id`, dropping everything the signer sends back.
+fn inject(s: &mut Signer, first_id: u64, m: &Message, now: u64) -> Vec<SignerOutput> {
+    let mut wallet = Ferry::new(FerryConfig::new(BODY), first_id).unwrap();
+    wallet.submit(&m.encode().unwrap()).unwrap();
+    let mut outs = Vec::new();
+    for o in wallet.poll(now) {
+        outs.extend(s.on_body(&o.body, now));
+    }
+    let _ = s.poll(now);
+    outs
+}
+
+/// Review B1 (R9): side replies (Pong) never take the last outgoing slot, so
+/// a confirm after they fill the queue still releases the response, and a
+/// signature is counted only once it is released.
+#[test]
+fn side_replies_leave_the_response_slot_free() {
+    let mut s = signer();
+    let psbt = build_psbt(&test_pubkey(), &spend(), 8);
+    let outs = inject(
+        &mut s,
+        1,
+        &Message::SpendRequest {
+            request_id: 11,
+            psbt,
+        },
+        0,
+    );
+    let d = display(&outs).digest;
+    s.on_user(UserEvent::Shown {
+        request_id: 11,
+        digest: d,
+    });
+    for k in 0..MAX_OUTGOING as u64 {
+        inject(&mut s, 100 + k, &Message::Ping { token: k as u32 }, 0);
+    }
+    assert_eq!(
+        s.ferry().queued(),
+        MAX_OUTGOING - 1,
+        "a Pong took the reserved slot"
+    );
+    let outs = s.on_user(UserEvent::Confirm {
+        request_id: 11,
+        digest: d,
+    });
+    assert_eq!(
+        outs,
+        vec![SignerOutput::Responded {
+            request_id: 11,
+            approved: true
+        }]
+    );
+    assert_eq!(s.signatures(), 2);
+    assert_eq!(s.ferry().queued(), MAX_OUTGOING);
+}
+
+/// Review B1 (R9): with every slot taken by unacked responses, a confirm
+/// signs nothing, says so, and leaves the request awaiting confirmation; a
+/// reject does the same.
+#[test]
+fn a_full_link_signs_nothing() {
+    let mut s = signer();
+    for k in 0..MAX_OUTGOING as u64 {
+        let bad = Message::SpendRequest {
+            request_id: k as u32,
+            psbt: vec![1, 2, 3],
+        };
+        inject(&mut s, 1_000 * (k + 1), &bad, 0);
+    }
+    assert_eq!(s.ferry().queued(), MAX_OUTGOING);
+    assert_eq!(s.state(), State::Idle);
+    let psbt = build_psbt(&test_pubkey(), &spend(), 9);
+    let outs = inject(
+        &mut s,
+        99_000,
+        &Message::SpendRequest {
+            request_id: 50,
+            psbt,
+        },
+        0,
+    );
+    let d = display(&outs).digest;
+    s.on_user(UserEvent::Shown {
+        request_id: 50,
+        digest: d,
+    });
+    let outs = s.on_user(UserEvent::Confirm {
+        request_id: 50,
+        digest: d,
+    });
+    assert_eq!(outs, vec![SignerOutput::LinkBusy { request_id: 50 }]);
+    assert_eq!(s.signatures(), 0);
+    assert_eq!(s.state(), State::AwaitingConfirm);
+    let outs = s.on_user(UserEvent::Reject { request_id: 50 });
+    assert_eq!(outs, vec![SignerOutput::LinkBusy { request_id: 50 }]);
+    assert_eq!(s.state(), State::AwaitingConfirm);
+    assert_eq!(s.ferry().queued(), MAX_OUTGOING);
+}
+
+/// Review B1 (R9): a signed PSBT too large to send is dropped, the wallet
+/// gets `Reject(Internal)`, and no signature is counted.
+#[test]
+fn an_unsendable_signature_is_not_counted() {
+    let pk = test_pubkey();
+    let mut p = build_psbt_parts(&pk, &spend(), 10);
+    let base = p.serialize().len();
+    let room = MAX_PSBT - 40 - base - 38;
+    let mut key = vec![0x06];
+    key.extend_from_slice(&pk);
+    p.inputs[0].push(Pair {
+        key,
+        key_type: 0x06,
+        data_at: 1,
+        value: vec![0; room - room % 4],
+    });
+    let psbt = p.serialize();
+    assert!(psbt.len() <= MAX_PSBT && psbt.len() + 200 > MAX_PSBT);
+    let mut s = signer();
+    let mut w = Wire::new();
+    let outs = w.request(&mut s, 12, psbt);
+    let d = display(&outs).digest;
+    s.on_user(UserEvent::Shown {
+        request_id: 12,
+        digest: d,
+    });
+    let outs = s.on_user(UserEvent::Confirm {
+        request_id: 12,
+        digest: d,
+    });
+    assert_eq!(
+        outs,
+        vec![SignerOutput::Responded {
+            request_id: 12,
+            approved: false
+        }]
+    );
+    assert_eq!(s.signatures(), 0);
+    let (_, got) = w.exchange(&mut s);
+    assert_eq!(
+        got,
+        vec![Message::SpendResponse {
+            request_id: 12,
+            decision: Decision::Reject(RejectReason::Internal)
+        }]
+    );
 }
 
 #[test]

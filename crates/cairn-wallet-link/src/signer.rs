@@ -36,13 +36,13 @@ use k256::ecdsa::signature::hazmat::{PrehashSigner, PrehashVerifier};
 use k256::ecdsa::{Signature, SigningKey, VerifyingKey};
 
 use crate::address::{segwit_v0_address, Network};
-use crate::ferry::{Ferry, FerryEvent, Outgoing, Tag};
+use crate::ferry::{Ferry, FerryEvent, Outgoing, Tag, MAX_OUTGOING};
 use crate::protocol::{Decision, Message, RejectReason};
 use crate::psbt::{
     bip143_sighash_all, hash160, p2wpkh_script_code, parse_txout, sha256, Pair, Psbt, Tx,
-    PSBT_GLOBAL_UNSIGNED_TX, PSBT_GLOBAL_VERSION, PSBT_GLOBAL_XPUB, PSBT_IN_BIP32_DERIVATION,
-    PSBT_IN_NON_WITNESS_UTXO, PSBT_IN_PARTIAL_SIG, PSBT_IN_SIGHASH_TYPE, PSBT_IN_WITNESS_UTXO,
-    PSBT_OUT_BIP32_DERIVATION, SIGHASH_ALL,
+    MAX_MONEY, PSBT_GLOBAL_UNSIGNED_TX, PSBT_GLOBAL_VERSION, PSBT_GLOBAL_XPUB,
+    PSBT_IN_BIP32_DERIVATION, PSBT_IN_NON_WITNESS_UTXO, PSBT_IN_PARTIAL_SIG, PSBT_IN_SIGHASH_TYPE,
+    PSBT_IN_WITNESS_UTXO, PSBT_OUT_BIP32_DERIVATION, SIGHASH_ALL,
 };
 
 /// Inputs and outputs of one transaction at most (this build's bound).
@@ -104,6 +104,9 @@ pub enum SignerOutput {
     Display(Summary),
     /// A SpendResponse for `request_id` was queued.
     Responded { request_id: u32, approved: bool },
+    /// The link's outgoing queue is full, so nothing for `request_id` was
+    /// signed, sent or changed; the user may confirm or reject again later.
+    LinkBusy { request_id: u32 },
 }
 
 /// Why a PSBT was refused before display.
@@ -121,11 +124,14 @@ pub enum PolicyError {
     UtxoMismatch,
     /// An input that is not P2WPKH to this signer's key.
     NotOurs,
+    /// Two inputs spend the same outpoint (the fee shown would count it
+    /// twice).
+    DuplicateInput,
     UnsupportedSighash,
     /// An output script v1 cannot render (anything but segwit version 0).
     UnsupportedOutput,
     ZeroAmount,
-    /// Amounts overflow, or the outputs exceed the inputs.
+    /// A sum above `MAX_MONEY`, or the outputs exceed the inputs.
     BadAmounts,
 }
 
@@ -266,32 +272,57 @@ impl Signer {
         out
     }
 
-    fn reply(&mut self, message: &Message) -> bool {
-        match message.encode() {
-            Ok(bytes) => self.ferry.submit(&bytes).is_ok(),
-            Err(_) => false,
+    /// `true` when the ferry can take the response to the request in hand.
+    fn slot_free(&self) -> bool {
+        self.ferry.queued() < MAX_OUTGOING
+    }
+
+    /// Queue a reply that is not the response to the request in hand (Pong,
+    /// IdentityResponse, Busy). It never takes the last outgoing slot, which
+    /// stays reserved for that response.
+    fn side_reply(&mut self, message: &Message) {
+        if self.ferry.queued() + 1 >= MAX_OUTGOING {
+            return;
+        }
+        if let Ok(bytes) = message.encode() {
+            let _ = self.ferry.submit(&bytes);
         }
     }
 
-    fn respond(&mut self, request_id: u32, decision: Decision, out: &mut Vec<SignerOutput>) {
+    /// Queue the SpendResponse for `request_id`; `false` when it was not
+    /// queued (no slot, or too large to encode).
+    fn respond(
+        &mut self,
+        request_id: u32,
+        decision: Decision,
+        out: &mut Vec<SignerOutput>,
+    ) -> bool {
         let approved = matches!(decision, Decision::Approve(_));
-        let queued = self.reply(&Message::SpendResponse {
+        let message = Message::SpendResponse {
             request_id,
             decision,
-        });
+        };
+        let queued = match message.encode() {
+            Ok(bytes) => self.ferry.submit(&bytes).is_ok(),
+            Err(_) => false,
+        };
         if queued {
             out.push(SignerOutput::Responded {
                 request_id,
                 approved,
             });
         }
+        queued
     }
 
     fn on_message(&mut self, message: Message, out: &mut Vec<SignerOutput>) {
         match message {
             Message::SpendRequest { request_id, psbt } => {
                 if !matches!(self.state, State::Idle | State::Receiving) {
-                    self.respond(request_id, Decision::Reject(RejectReason::Busy), out);
+                    self.side_reply(&Message::SpendResponse {
+                        request_id,
+                        decision: Decision::Reject(RejectReason::Busy),
+                    });
                     return;
                 }
                 match self.check(request_id, &psbt) {
@@ -307,10 +338,10 @@ impl Signer {
                 }
             }
             Message::Ping { token } => {
-                self.reply(&Message::Pong { token });
+                self.side_reply(&Message::Pong { token });
             }
             Message::IdentityChallenge { challenge } => {
-                self.reply(&Message::IdentityResponse {
+                self.side_reply(&Message::IdentityResponse {
                     challenge,
                     pubkey: self.pubkey,
                 });
@@ -323,8 +354,11 @@ impl Signer {
     }
 
     fn refuse(&mut self, request_id: u32, out: &mut Vec<SignerOutput>) {
-        self.respond(request_id, Decision::Reject(RejectReason::Unsupported), out);
-        self.state = State::Sending;
+        if self.respond(request_id, Decision::Reject(RejectReason::Unsupported), out) {
+            self.state = State::Sending;
+        } else {
+            out.push(SignerOutput::LinkBusy { request_id });
+        }
     }
 
     /// A user event. Anything that does not match the state and the request
@@ -352,21 +386,39 @@ impl Signer {
                     digest: d,
                 },
             ) if request_id == rid && d == digest => {
+                // Nothing is signed unless the response can be released.
+                if !self.slot_free() {
+                    out.push(SignerOutput::LinkBusy { request_id: rid });
+                    return out;
+                }
                 self.state = State::Signing;
-                let decision = match self.sign() {
-                    Some(signed) => Decision::Approve(signed),
-                    None => Decision::Reject(RejectReason::Internal),
+                let released = match self.sign() {
+                    Some((signed, made)) => {
+                        let sent = self.respond(rid, Decision::Approve(signed), &mut out);
+                        if sent {
+                            self.signatures += made;
+                        }
+                        sent
+                    }
+                    None => false,
                 };
+                if !released {
+                    // Signing or encoding failed: the signed PSBT is dropped
+                    // and the wallet is told. The slot checked above is free.
+                    self.respond(rid, Decision::Reject(RejectReason::Internal), &mut out);
+                }
                 self.pending = None;
-                self.respond(rid, decision, &mut out);
                 self.state = State::Sending;
             }
             (State::Displaying | State::AwaitingConfirm, UserEvent::Reject { request_id })
                 if request_id == rid =>
             {
-                self.pending = None;
-                self.respond(rid, Decision::Reject(RejectReason::User), &mut out);
-                self.state = State::Sending;
+                if self.respond(rid, Decision::Reject(RejectReason::User), &mut out) {
+                    self.pending = None;
+                    self.state = State::Sending;
+                } else {
+                    out.push(SignerOutput::LinkBusy { request_id: rid });
+                }
             }
             _ => {}
         }
@@ -408,6 +460,12 @@ impl Signer {
         ours.extend_from_slice(&self.pkh);
         let mut amounts = Vec::with_capacity(tx.inputs.len());
         for (i, input) in tx.inputs.iter().enumerate() {
+            if tx.inputs[..i]
+                .iter()
+                .any(|o| o.prev_txid == input.prev_txid && o.vout == input.vout)
+            {
+                return Err(PolicyError::DuplicateInput);
+            }
             let map = psbt.inputs.get(i).ok_or(PolicyError::MissingUtxo)?;
             if map.iter().any(|p| !allowed_in.contains(&p.key_type)) {
                 return Err(PolicyError::UnsupportedField);
@@ -467,6 +525,9 @@ impl Signer {
         for a in &p.amounts {
             total_in = total_in.checked_add(*a).ok_or(PolicyError::BadAmounts)?;
         }
+        if total_in > MAX_MONEY {
+            return Err(PolicyError::BadAmounts);
+        }
         let mut total_out: u64 = 0;
         let mut outputs = Vec::with_capacity(p.psbt.tx.outputs.len());
         let mut ours = alloc::vec![0x00, 0x14];
@@ -483,6 +544,8 @@ impl Signer {
                 change: o.script_pubkey == ours,
             });
         }
+        // `total_out` needs no MAX_MONEY check of its own: it is at most
+        // `total_in` (checked below), which is within MAX_MONEY.
         let fee = total_in
             .checked_sub(total_out)
             .ok_or(PolicyError::BadAmounts)?;
@@ -496,9 +559,11 @@ impl Signer {
         })
     }
 
-    /// Sign every input of the pending PSBT. `None` (nothing returned, no
-    /// signature counted) if any signature fails its own verification.
-    fn sign(&mut self) -> Option<Vec<u8>> {
+    /// Sign every input of the pending PSBT; returns the signed PSBT and the
+    /// number of signatures, which the caller counts only once the response
+    /// is queued. `None` (nothing returned) if any signature fails its own
+    /// verification.
+    fn sign(&self) -> Option<(Vec<u8>, u64)> {
         let pending = self.pending.as_ref()?;
         let script_code = p2wpkh_script_code(&self.pkh);
         let verifying: &VerifyingKey = self.key.verifying_key();
@@ -523,7 +588,6 @@ impl Signer {
             });
             made += 1;
         }
-        self.signatures += made;
-        Some(psbt.serialize())
+        Some((psbt.serialize(), made))
     }
 }

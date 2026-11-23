@@ -4,7 +4,7 @@ mod support;
 
 use cairn_wallet_link::ferry::{
     Ferry, FerryConfig, FerryError, FerryEvent, Tag, FERRY_VERSION, MAX_INCOMING, MAX_MESSAGE,
-    MAX_OUTGOING, MAX_PIECES,
+    MAX_OUTGOING, MAX_PIECES, MIN_BODY, PIECE_HEADER,
 };
 use proptest::prelude::*;
 use support::XorShift;
@@ -156,18 +156,18 @@ fn bounds_are_enforced() {
     }
     assert_eq!(a.submit(&[1]), Err(FerryError::QueueFull));
     // A body limit so small that the largest message needs too many pieces.
-    let mut small = Ferry::new(FerryConfig::new(40), 1).unwrap();
+    let mut small = Ferry::new(FerryConfig::new(MIN_BODY), 1).unwrap();
     assert_eq!(
-        small.submit(&vec![0; 30 * MAX_PIECES + 1]),
+        small.submit(&vec![0; (MIN_BODY - PIECE_HEADER) * MAX_PIECES + 1]),
         Err(FerryError::BadPayload)
     );
     assert_eq!(
-        Ferry::new(FerryConfig::new(39), 1).err(),
+        Ferry::new(FerryConfig::new(MIN_BODY - 1), 1).err(),
         Some(FerryError::BadConfig)
     );
 }
 
-fn piece(id: u32, index: u16, count: u16, data: &[u8]) -> Vec<u8> {
+fn piece(id: u64, index: u16, count: u16, data: &[u8]) -> Vec<u8> {
     let mut b = vec![FERRY_VERSION, 0x01];
     b.extend_from_slice(&id.to_be_bytes());
     b.extend_from_slice(&index.to_be_bytes());
@@ -179,7 +179,7 @@ fn piece(id: u32, index: u16, count: u16, data: &[u8]) -> Vec<u8> {
 #[test]
 fn reassembly_is_bounded_and_never_evicts() {
     let mut b = ferry();
-    for id in 0..MAX_INCOMING as u32 {
+    for id in 0..MAX_INCOMING as u64 {
         assert_eq!(b.on_body(&piece(id, 0, 2, &[1]), 0), Ok(None));
     }
     assert_eq!(b.on_body(&piece(99, 0, 2, &[1]), 0), Err(FerryError::Busy));
@@ -221,7 +221,7 @@ fn a_delivered_message_is_never_delivered_again() {
     assert_eq!(acks[0].tag, Tag::Ack { msg_id: 7 });
     assert_eq!(
         acks[0].body,
-        [&[FERRY_VERSION, 0x03][..], &7u32.to_be_bytes()].concat()
+        [&[FERRY_VERSION, 0x03][..], &7u64.to_be_bytes()].concat()
     );
 }
 
@@ -231,19 +231,20 @@ fn malformed_bodies_are_refused() {
     let cases: Vec<Vec<u8>> = vec![
         vec![],
         vec![FERRY_VERSION],
-        vec![0x02, 0x01, 0, 0, 0, 1, 0, 0, 0, 1, 9],
-        vec![FERRY_VERSION, 0x09, 0, 0, 0, 1],
+        [&[0x02u8][..], &piece(1, 0, 1, &[9])[1..]].concat(),
+        vec![FERRY_VERSION, 0x09, 0, 0, 0, 0, 0, 0, 0, 1],
         piece(1, 0, 1, &[]),
         piece(1, 1, 1, &[1]),
         piece(1, 0, 0, &[1]),
         piece(1, 0, (MAX_PIECES + 1) as u16, &[1]),
         piece(1, 0, 1, &[0; BODY]),
         // Ack with a padding bit set (count 1, bit 1).
-        vec![FERRY_VERSION, 0x02, 0, 0, 0, 1, 0, 1, 0b10],
+        vec![FERRY_VERSION, 0x02, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0b10],
         // Ack bitmap of the wrong length.
-        vec![FERRY_VERSION, 0x02, 0, 0, 0, 1, 0, 9, 0],
-        // Done with trailing bytes.
-        vec![FERRY_VERSION, 0x03, 0, 0, 0, 1, 0],
+        vec![FERRY_VERSION, 0x02, 0, 0, 0, 0, 0, 0, 0, 1, 0, 9, 0],
+        // Done with trailing bytes, and a Done with a 4-byte id.
+        vec![FERRY_VERSION, 0x03, 0, 0, 0, 0, 0, 0, 0, 1, 0],
+        vec![FERRY_VERSION, 0x03, 0, 0, 0, 1],
     ];
     for c in cases {
         assert_eq!(b.on_body(&c, 0), Err(FerryError::Malformed), "{c:?}");

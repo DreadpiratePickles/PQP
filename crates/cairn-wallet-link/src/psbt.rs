@@ -56,6 +56,15 @@ pub const PSBT_OUT_WITNESS_SCRIPT: u64 = 0x01;
 pub const PSBT_OUT_BIP32_DERIVATION: u64 = 0x02;
 pub const PSBT_OUT_PROPRIETARY: u64 = 0xFC;
 
+/// The most satoshis any amount or sum may hold: Bitcoin Core
+/// `src/consensus/amount.h`, `COIN{100'000'000}` and
+/// `MAX_MONEY{21'000'000 * COIN}`, copied from
+/// <https://raw.githubusercontent.com/bitcoin/bitcoin/19128e8b77553e4362fcbf3cb8f3f7dc5a2e4253/src/consensus/amount.h>,
+/// SHA-256 `fbaf7f3186b066f911e74720117299e9b88132cf612a1b27dfe34ab55752a393`
+/// (fetched 2026-11-23). An output above it is refused at parse, as Core's
+/// `MoneyRange` would.
+pub const MAX_MONEY: u64 = 21_000_000 * 100_000_000;
+
 /// BIP-143 example: "nHashType of 1 (SIGHASH_ALL)".
 pub const SIGHASH_ALL: u32 = 1;
 
@@ -169,7 +178,8 @@ pub struct TxIn {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct TxOut {
-    /// Satoshis. A negative serialized value is refused at parse.
+    /// Satoshis. A negative value or one above [`MAX_MONEY`] is refused at
+    /// parse.
     pub value: u64,
     pub script_pubkey: Vec<u8>,
 }
@@ -190,6 +200,9 @@ fn txout(bytes: &[u8], at: &mut usize) -> Result<TxOut, PsbtError> {
     v.copy_from_slice(raw);
     let value = i64::from_le_bytes(v);
     let value = u64::try_from(value).map_err(|_| PsbtError::BadTransaction)?;
+    if value > MAX_MONEY {
+        return Err(PsbtError::BadTransaction);
+    }
     let len = compact(bytes, at)?;
     let script_pubkey = take(bytes, at, len)?.to_vec();
     Ok(TxOut {

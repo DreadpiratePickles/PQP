@@ -7,8 +7,8 @@
 mod support;
 
 use cairn_core::MESHTASTIC;
-use cairn_wallet_link::adapters::node::{max_body, send_due, SendStop};
-use cairn_wallet_link::ferry::{Ferry, FerryConfig};
+use cairn_wallet_link::adapters::node::{ferry_for, max_body, send_due, SendStop};
+use cairn_wallet_link::ferry::FerryConfig;
 use support::{fp, pair};
 
 #[test]
@@ -19,7 +19,7 @@ fn capped_bodies_stay_with_the_ferry() {
     // run out, so the wallet keeps sending into a silent channel.
     config.rto_ms = 0;
     config.max_transmissions = u16::MAX;
-    let mut wallet = Ferry::new(config, 1).unwrap();
+    let mut wallet = ferry_for(&wallet_node, &fp(2), config).unwrap();
     wallet.submit(&vec![0x5a; 8 * wallet.piece_data()]).unwrap();
 
     let mut rounds = 0u64;

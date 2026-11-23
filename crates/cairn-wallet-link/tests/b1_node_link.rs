@@ -18,9 +18,9 @@ use cairn_core::node::{Output, Status};
 use cairn_core::MESHTASTIC;
 use cairn_sim::{Channel, ChannelConfig, LossModel};
 use cairn_store::SessionStatus;
-use cairn_wallet_link::adapters::node::{delivered, max_body, send_due, SendStop};
+use cairn_wallet_link::adapters::node::{delivered, ferry_for, max_body, send_due, SendStop};
 use cairn_wallet_link::address::Network;
-use cairn_wallet_link::ferry::{Ferry, FerryConfig, FerryEvent};
+use cairn_wallet_link::ferry::{FerryConfig, FerryEvent};
 use cairn_wallet_link::protocol::{Decision, Message, RejectReason};
 use cairn_wallet_link::psbt::{
     bip143_sighash_all, hash160, p2wpkh_script_code, parse_txout, Psbt, PSBT_IN_PARTIAL_SIG,
@@ -87,11 +87,11 @@ fn verify(signed: &[u8], pubkey: &[u8]) -> usize {
 fn run(seed: u64) {
     let (mut wn, mut sn, w_seals, s_seals) = pair();
     let body = max_body(&MESHTASTIC);
-    let mut wallet = Ferry::new(FerryConfig::new(body), 1).unwrap();
+    let mut wallet = ferry_for(&wn, &fp(2), FerryConfig::new(body)).unwrap();
     let mut signer = Signer::new(
         &test_key(),
         Network::Testnet,
-        Ferry::new(FerryConfig::new(body), 1).unwrap(),
+        ferry_for(&sn, &fp(1), FerryConfig::new(body)).unwrap(),
     )
     .unwrap();
     let pk = test_pubkey();
@@ -131,7 +131,7 @@ fn run(seed: u64) {
         // Wallet -> signer.
         let (mut out, stop) = send_due(&mut wallet, &mut wn, &signer_fp, now);
         assert!(
-            !matches!(stop, SendStop::Refused(_)),
+            !matches!(stop, SendStop::Refused(_) | SendStop::Unbound),
             "wallet send: {stop:?}"
         );
         if stop == SendStop::Capped {
@@ -176,7 +176,7 @@ fn run(seed: u64) {
         // Signer -> wallet.
         let (mut out, stop) = send_due(&mut signer, &mut sn, &wallet_fp, now);
         assert!(
-            !matches!(stop, SendStop::Refused(_)),
+            !matches!(stop, SendStop::Refused(_) | SendStop::Unbound),
             "signer send: {stop:?}"
         );
         if stop == SendStop::Capped {
