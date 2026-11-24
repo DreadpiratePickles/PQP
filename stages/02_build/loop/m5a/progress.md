@@ -60,7 +60,7 @@ Machine shape (following M4a's rulings 1 and 2, which the frozen `BraidOutcome` 
 7. **The RNG test has failed when `rng` is `None` or the checked source refuses the draw** (R7-14); each failure draws exactly once. Reversal: trust a flag the machine does not have.
 8. **R7-16's partition**: the queue guard silences DUE at KeysUnsampled and SLOT at HeaderReceived at queue length two (no draw, no chunk, no allowance, no error, no state change) — never R-05 there (R7-35: "a full queue gives 'None'" at transition 7). R-05 is reachable at the machine only at transition 5 (the append that has no silent row). Reversal: halt R-05 at the guard.
 9. **`due()` is the §10.5 condition** — `user_frames >= cadence || healing_requested` — evaluated (not pulsed) by the session; state and queue routing are the table's, not `due()`'s. `note_user_frame_sent(hot, false)` changes nothing; `true` increments `user_frames` (and, once the allowance is used up, `refill_user_frames`).
-10. **Counter resets**: `user_frames`, `allowance_used` and `refill_user_frames` reset to 0 in the outcomes of transitions 5 and 13 (the party's own epoch completions; the allowance and both counts are per-epoch, line 936). `emit_index` is not reset by the epoch (ruling 6 governs it per object). Reversal: reset elsewhere (for example at transition 1).
+10. **Counter resets**: `user_frames`, `allowance_used` and `refill_user_frames` reset to 0 in the outcomes of transitions 5 and 13 (the party's own epoch completions; the allowance and both counts are per-epoch, line 936). `emit_index` is not reset by the epoch (ruling 6 governs it per object). **Pinned by the exchange driver** (the Stage C review's required fix, 2026-11-24): `Epoch::deliver_ct2` injects `user_frames = 5` and `refill_user_frames = 7` on the input hot and asserts all three counters are 0 and `emit_index` unchanged in the transition-5 outcome; `Epoch::ack_ct2` asserts the premise `allowance_used == 2` going in (spent at transition 7 and the CT2 SLOT), injects the same two counters, and asserts all three are 0 and `emit_index` unchanged in the transition-13 outcome. A Stage D implementation that carries the counts across the epoch advance, or resets to anything but 0, fails these. Reversal: reset elsewhere (for example at transition 1) — then the transition-5/13 assertions stand down with the ruling.
 11. **The refill is granted at the SLOT that finds `refill_user_frames == cadence`**: that outcome resets `allowance_used` and `refill_user_frames` to 0 and then spends one on the emitted chunk. Before it, an allowance-exhausted SLOT returns an empty outcome. Reversal: grant the refill inside `note_user_frame_sent`.
 12. **An allowance-exhausted SLOT is not offered by the scheduler (line 835), and if one arrives the machine refuses it**: an empty outcome, `allowance_used` unchanged. Reversal: an error.
 
@@ -181,3 +181,18 @@ The first failure line of each unit is below. A message ending in `...` is cut.
 | `m5-transport-never-panics` | fail | `tests/m5a/transport.rs:470:24` KeysSampled: a well-formed chunk of Ct1 is accepted: got C05 |
 | `m5-two-epochs-alternate-roles` | not-implemented | `tests/m5a/support.rs:739:26` epoch 1: transition 1 (DUE): NotImplemented |
 | `m5-update-into-temporary-commits-only-on-pass` | not-implemented | `tests/m5a/support.rs:739:26` transition 5 passing: updated(e, K) is committed: NotImplemented |
+
+## Stage C fix (2026-11-24)
+
+The Stage C review (`stages/03_verify/output/rebuild_m5a_oracle_review.md`, verdict **1 required fix**, reviewed at `bc18473`) found ruling 10 pinned by no unit: no test checked any counter in a transition-5 or transition-13 outcome, so a Stage D implementation carrying the per-epoch counts across an epoch advance — the plain reading of the frozen spec, which never states the reset — would pass all 80 units. Fix applied, exactly as the review directs:
+
+- `Epoch::deliver_ct2` (transition 5) injects `user_frames = 5` and `refill_user_frames = 7` on the input hot and asserts, in the outcome, `user_frames == 0`, `allowance_used == 0`, `refill_user_frames == 0` and `emit_index` equal to its input value.
+- `Epoch::ack_ct2` (transition 13) asserts the premise `allowance_used == 2` going in (spent at transition 7 and the CT2 SLOT of `deliver_ek_and_ack_ct1`), injects the same two counters, and asserts the same four things.
+
+No existing assertion was weakened or removed. Ruling 10 above now names these assertions. The fix changes nothing the skeleton can reach: the rerun below gives the same counts as the Stage B run.
+
+The review's four non-blocking observations (O1 plan citation drift to line 778 — the test already cites 778; O2 the convenience payload 206 in `default_params`; O3 `hot` of no-change/halt outcomes not compared to the input; O4 M5-PIN still owed) are recorded for Stage E and the freeze; none required a fix.
+
+## Stage B results after the fix (2026-11-24)
+
+`cargo test --manifest-path conformance/Cargo.toml --locked --test m5a --no-fail-fast`: 2 passed, 78 failed, 0 ignored (the two pins pass; the 78 stop at their first `on_event` with `NotImplemented`, before any hot assertion). `make conformance-list MILESTONE=m5a`: pass 2, not-implemented 73, fail 5, missing 0. `cargo fmt --check` clean; clippy reports nothing in `tests/m5a*`.

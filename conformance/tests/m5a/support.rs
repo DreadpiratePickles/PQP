@@ -1385,6 +1385,14 @@ impl<'a, E: Entropy> Epoch<'a, E> {
         let what = format!("epoch {}: transitions 4 and 5 (C*(CT2, e))", self.e);
         let qlen = self.tx.queue_len(&what);
         assert!(qlen < 2, "{what}: R7-16 premise (queue holds {qlen} keys)");
+        // Ruling 10's premise (the Stage C review's required fix): make the
+        // per-epoch counters live going into transition 5 — the sender sent
+        // user-body frames this epoch and holds a partially-refilled
+        // allowance — so the reset asserted below discriminates against a
+        // Stage D implementation that carries the counts across the epoch.
+        let emit_index_in = self.tx.b.hot.emit_index;
+        self.tx.b.hot.user_frames = 5;
+        self.tx.b.hot.refill_user_frames = 7;
         let o = ok(
             call0(
                 &self.tx.b,
@@ -1427,6 +1435,25 @@ impl<'a, E: Entropy> Epoch<'a, E> {
             same_auth(committed, self.after, self.e, &self.pair.header),
             "{what}: Update(e, K) is committed (deviation 5)"
         );
+        // Ruling 10: the epoch advance resets the per-epoch counters to 0;
+        // emit_index is not reset by the epoch. A no-reset or reset-to-any-
+        // thing-but-0 Stage D implementation fails these three.
+        assert_eq!(
+            o.hot.user_frames, 0,
+            "{what}: user_frames resets to 0 at the epoch advance (ruling 10)"
+        );
+        assert_eq!(
+            o.hot.allowance_used, 0,
+            "{what}: allowance_used resets to 0 at the epoch advance (ruling 10)"
+        );
+        assert_eq!(
+            o.hot.refill_user_frames, 0,
+            "{what}: refill_user_frames resets to 0 at the epoch advance (ruling 10)"
+        );
+        assert_eq!(
+            o.hot.emit_index, emit_index_in,
+            "{what}: emit_index is not reset by the epoch (ruling 10)"
+        );
         apply(o, &mut self.tx.b);
         self.tx
             .push_key(self.e, k, true, "transition 5 appends a confirmed key");
@@ -1438,6 +1465,18 @@ impl<'a, E: Entropy> Epoch<'a, E> {
         let what = format!("epoch {}: transition 13 (A(CT2, e))", self.e);
         let qlen = self.rx.queue_len(&what);
         assert!(qlen < 2, "{what}: R7-16 premise (queue holds {qlen} keys)");
+        // Ruling 10's premise (the Stage C review's required fix): the
+        // receiver spent two chunks of its allowance this epoch (transition
+        // 7's first chunk and the CT2 SLOT of `deliver_ek_and_ack_ct1`),
+        // sent user-body frames, and holds a partially-refilled allowance —
+        // so the reset asserted below discriminates.
+        let in_hot = self.rx.b.hot;
+        assert_eq!(
+            in_hot.allowance_used, 2,
+            "{what}: premise (the Stage C review): two chunks spent this epoch"
+        );
+        self.rx.b.hot.user_frames = 5;
+        self.rx.b.hot.refill_user_frames = 7;
         let o = ok(
             call0(&self.rx.b, self.p, qlen, ev_ack(self.e, ObjectKind::Ct2)),
             &what,
@@ -1459,6 +1498,26 @@ impl<'a, E: Entropy> Epoch<'a, E> {
         );
         assert_eq!(o.epoch, Some(self.e + 1), "{what}: e := e + 1");
         assert_clear(&o, &[SlotName::Ct2], &what);
+        // Ruling 10: the epoch advance resets the per-epoch counters to 0
+        // (allowance_used was 2 going in, so this bites); emit_index is not
+        // reset by the epoch. A no-reset or reset-to-anything-but-0 Stage D
+        // implementation fails these three.
+        assert_eq!(
+            o.hot.user_frames, 0,
+            "{what}: user_frames resets to 0 at the epoch advance (ruling 10)"
+        );
+        assert_eq!(
+            o.hot.allowance_used, 0,
+            "{what}: allowance_used resets to 0 at the epoch advance (ruling 10)"
+        );
+        assert_eq!(
+            o.hot.refill_user_frames, 0,
+            "{what}: refill_user_frames resets to 0 at the epoch advance (ruling 10)"
+        );
+        assert_eq!(
+            o.hot.emit_index, in_hot.emit_index,
+            "{what}: emit_index is not reset by the epoch (ruling 10)"
+        );
         apply(o, &mut self.rx.b);
         self.rx
             .confirm(self.e, "transition 13 confirms the receiver's key");
