@@ -665,3 +665,26 @@ The Stage C review of `oracle/m4b` (head `6e8eb29`) returned FREEZE AFTER FIXES.
    The legacy `send` and `recv` call the same M4a machine and keep no copy of its decisions.
 7. **F0 adjustment applied.** `f0_full_session_chunk_ack_not_implemented` loses its DATA_RK case, as listed at Stage A (M4b oracle open points, item 17). `ORACLE_f0` is re-hashed in the M4b freeze commit.
 8. **Plan erratum (recorded, the plan is not edited).** Plan line 1169 says DATA is "refused (M-10) in Wait, Turn and Proposing". R7-33 governs: in Turn the SEND that finds LIMIT is the proposal, in Proposing each SEND repeats it, and every other frame that needs an entry is refused.
+
+## 2026-11-24: M5a oracle open points, adjudicated (controller, owner-delegated under the standing delegation of 2026-11-22; each reversible)
+
+The M5a oracle draft (`oracle/m5a-draft`, 80 units, `conformance/tests/m5a.rs` + `m5a/`, loop state in `stages/02_build/loop/m5a/`) records 14 open points in its `progress.md`. The controller read each against the plan (4.4, lines 57, 666, 908, 936, 1281, 1283, 1301), the frozen spec text, and the M4a precedents, and adopts all 14:
+
+1. A Braid halt is an `Ok` outcome whose only effect is `Halt(cause)`; nothing else changes (M4a rulings 1–2 precedent; the Braid has no Halted state — Halted is the session's hot flag, R7-26).
+2. Fields left unchanged carry `None` (the frozen `BraidOutcome` doc).
+3. SLOT/DUE with no row for the state return an empty outcome (plan line 837 "do nothing"); a CHUNK or ACK with no row returns exactly `DropB01` (§13).
+4. Only a SLOT seals a chunk; arming transitions defer the first chunk to the next SLOT; transition 7 is a SLOT and sends its first CT1 in-call (its row says "send first chunk").
+5. `StopEmitting` is carried when a call stops the current object's emission and the epoch does not advance in the same outcome (transitions 2, 4, 8). Transitions 5 and 13 advance the epoch and carry `EpochAdvanced` instead. The plan does not pin `StopEmitting`'s use; this fail-closed reading is the controller's ruling (a session that never disarms emits one chunk too many at most). Reversal: carry it nowhere, or at every emission stop including 5 and 13.
+6. A newly-armed object starts emitting at index 0; each SLOT emits `hot.emit_index` and advances it, wrapping after `braid_last_index()` (line 908) to 0 (unit `m5-emission-restarts-after-last-index`).
+7. The RNG test has failed when `rng` is `None` or the checked source refuses the draw (R7-14); each failure draws exactly once.
+8. R7-16's partition: the queue guard silences DUE at KeysUnsampled and SLOT at HeaderReceived at queue length two (no draw, no chunk, no allowance, no error, no state change) — never R-05 there (R7-35: "a full queue gives 'None'"). R-05 is reachable at the machine only at transition 5.
+9. `due()` is the §10.5 condition — `user_frames >= cadence || healing_requested` — evaluated, not pulsed; `note_user_frame_sent(hot, false)` changes nothing, `true` increments `user_frames` (and, once the allowance is used up, `refill_user_frames`).
+10. `user_frames`, `allowance_used` and `refill_user_frames` reset to 0 in the outcomes of transitions 5 and 13 (per-epoch counts: state table line 57, §10.5 lines 907–936). `emit_index` is not reset by the epoch (ruling 6 governs it per object).
+11. The refill is granted at the SLOT that finds `refill_user_frames == cadence`: that outcome resets `allowance_used` and `refill_user_frames` to 0 and then spends one on the emitted chunk (unit `m5-refill`, line 936). Before it, an allowance-exhausted SLOT returns an empty outcome.
+12. An allowance-exhausted SLOT is not offered by the scheduler (line 835); if one arrives the machine refuses it with an empty outcome, `allowance_used` unchanged.
+13. Erasure of `B_init` is observable only through the API: `init` takes it by value, returns all slots absent, and its authenticator is exactly `Authenticator::init(1, B_init)` (probe-compared). The memory wipe itself is Stage E's `contains` check of the cold table.
+14. The pinned info-strings unit recomputes KDF_AUTH, KDF_OK, MacHdr and MacCt from §10.1 and the registry (Braid text §2.2/§2.4 constructions, page SHA-256 recorded in `m5a/progress.md`). **M5-PIN (`make braid-pin`) is still owed by the controller** (plan 4.0): the make target and the saved page are not on this branch; the unit passes self-contained on the baseline.
+
+Deviations 1–4 of `m5a/progress.md` are accepted: the `m5a.rs`/`m5a/` target split follows M4a's deviation 1 (`conformance_done.py` requires milestone = folder = `--test` name; M5b takes `m5b` or `m5` for its 32 units); the checklist is the generator's `m5` output post-processed, no script changed; the 13 `m5-s13-*` units are M5b's (machine halves covered by rows and transport units here); the two baseline-green pins match F0's pin category.
+
+Next: Stage C review of the 80 units by a non-implementer session, then the freeze (`oracle.sha256` over the 7 paths, `ORACLE_m5a`, this section is the ruling record).
