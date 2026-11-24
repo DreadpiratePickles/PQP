@@ -1,0 +1,44 @@
+# M5a rule units of docs/superpowers/plans/2026-11-21-cairn-phase1-rebuild.md, Section 4.4
+# ("Machine and transport rules"): the pure Braid machine (§10, §11) at the
+# machine level, tested through cairn_core::braid::{on_event, init, due,
+# note_user_frame_sent} and braid::transport directly, never through Session
+# (that is M5b). The 45 §10.3 row units come from the generator
+# (gen_checklist.py m5); its 13 §13 B-/C- units are M5b (session level) and
+# are dropped (progress.md). Experiments e01 to e18 are the reviewer's
+# (stages/03_verify/output/experiments/m5_review_experiments.rs).
+# id<TAB>spec reference<TAB>deps (comma separated). Tests: conformance/tests/m5a.rs.
+m5-object-id	§10.2 line 829 (object identifier); e17
+m5-object-sizes-equal-frames	§10.2 lines 793 to 825 (the four object tables)	m5-s10.3-sender-01
+m5-header-is-library-pk1	§10.2 line 797 (revision 6); §10.1 gate (line 782)	m5-s10.3-sender-01
+m5-update-into-temporary-commits-only-on-pass	§10 deviation 5 (line 896); M3 of stages/03_verify/output/m5_braid_review.md	m5-s10.3-sender-18,m5-s10.3-sender-19
+m5-output-key-kdf	§10.4 line 900 (K_pq(e) = KDF_OK(ss, e))	m5-s10.3-sender-18,m5-s10.3-receiver-06
+m5-confirmed-rules	§10.4 lines 901 to 902 (confirmation)	m5-s10.3-sender-18,m5-s10.3-receiver-06,m5-s10.3-receiver-24
+m5-dk-erased-at-transition-5	§10.3 line 860 ("erase dk"); §8 cold table	m5-s10.3-sender-18
+m5-encaps-secret-erased-at-encaps2	§10.3 lines 884 and 888 ("erase encaps secret")	m5-s10.3-receiver-17,m5-s10.3-receiver-21
+m5-b-init-erased-at-init	§10.1 line 780 (InitAlice/InitBob; review2 N6)
+m5-due-after-cadence-of-user-frames	§10.5 line 907 (cadence; review2 N18)
+m5-emission-restarts-after-last-index	§10.5 line 908 (rateless up to index 254)	m5-s10.3-sender-04
+m5-epoch-wrap-halts	Braid spec §3.8 (line 787); R7-13; e10	m5-s10.3-sender-18,m5-s10.3-receiver-24
+m5-epoch-wrap-changes-nothing-else	R7-13 (a halt changes nothing else)	m5-epoch-wrap-halts
+m5-transition-7-only-at-slot	R7-15 (transition 7 at a SLOT, never at header completion)	m5-s10.3-receiver-02,m5-s10.3-receiver-06
+m5-header-received-retries-after-rng-failure	e11; R7-15	m5-s10.3-receiver-07
+m5-no-new-epoch-at-queue-length-two	R7-16; e12	m5-s10.3-sender-01
+m5-due-stays-pending-at-queue-length-two	R7-16 (DUE is a condition, not a pulse)	m5-no-new-epoch-at-queue-length-two
+m5-transition-7-waits-at-queue-length-two	R7-16 (the queue guard on transition 7)	m5-s10.3-receiver-06
+m5-queue-two-and-rng-failed-shows-no-error	R7-16 partitions the rows (the queue guard precedes the RNG test)	m5-no-new-epoch-at-queue-length-two,m5-transition-7-waits-at-queue-length-two
+m5-halt-order-at-transition-5	R7-35 (B-05, R-05, B-04 in that order); R7-16	m5-epoch-wrap-halts
+m5-transition-7-with-full-queue-is-none-not-halt	R7-35 (a full queue gives "None" at transition 7)	m5-transition-7-waits-at-queue-length-two
+m5-late-without-row-is-b01	R7-18; §11 item 2 (a Late chunk is never pushed)	m5-s10.3-sender-13
+m5-braid-info-strings-match-pinned-text	R7-28; §10.1 line 778 (PROTOCOL_INFO); §3 registry line 97; m5_braid_review.md (Braid text §2.2 and §2.4)
+m5-due-rng-failed-shows-error	R7-14; §10.3 line 844	m5-s10.3-sender-02
+m5-slot-rng-failed-shows-error	R7-14; §10.3 line 874	m5-s10.3-receiver-07
+m5-one-epoch-lossless	plan 4.4 (one lossless epoch: equal keys, both confirmed)	m5-output-key-kdf
+m5-two-epochs-alternate-roles	e01; §10.1 line 780 (roles alternate); N28	m5-one-epoch-lossless
+m5-allowance-per-party	§10.5 lines 924 to 931 (the per-party allowance table)	m5-s10.3-sender-04,m5-s10.3-receiver-10
+m5-refill	§10.5 line 936 (the refill rule)	m5-allowance-per-party,m5-due-after-cadence-of-user-frames
+m5-acks-do-not-count	§10.5 line 936 (ACK frames do not count)	m5-s10.3-sender-06,m5-s10.3-sender-13
+m5-chunk-payload-length-rule	§11 line 975 (payload = min(P, max(32, object_len))); R7-17; e03, e17b	m5-object-sizes-equal-frames
+m5-reassembler-per-session-max-two	§11 line 979 item 1 (one reassembler per session, max_objects = 2)
+m5-transport-never-panics	N22; §13 C-01 to C-08
+m5-lost-chunk-recovered-by-parity	§10.5 line 908 (rateless emission); R6; e02	m5-chunk-payload-length-rule
+m5-hostile-chunks-and-acks-never-panic	e13 (10,000 random chunks and ACKs in every state)

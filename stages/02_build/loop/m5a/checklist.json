@@ -1,0 +1,873 @@
+{
+  "baseline": "73046bbf82d2163a47c88115883b26a6a113e0fa",
+  "milestone": "m5a",
+  "units": [
+    {
+      "deps": [],
+      "id": "m5-s10.3-sender-01",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 sender row 1: KeysUnsampled / DUE",
+      "spec_line": 843,
+      "status": "pending",
+      "test": "m5_s10_3_sender_01"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-sender-02",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 sender row 2: KeysUnsampled / DUE",
+      "spec_line": 844,
+      "status": "pending",
+      "test": "m5_s10_3_sender_02"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-sender-03",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 sender row 3: KeysUnsampled / Other",
+      "spec_line": 845,
+      "status": "pending",
+      "test": "m5_s10_3_sender_03"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-sender-04",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 sender row 4: KeysSampled / SLOT",
+      "spec_line": 846,
+      "status": "pending",
+      "test": "m5_s10_3_sender_04"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-sender-05",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 sender row 5: KeysSampled / C(CT1,e)",
+      "spec_line": 847,
+      "status": "pending",
+      "test": "m5_s10_3_sender_05"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-sender-06",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 sender row 6: KeysSampled / C*(CT1,e)",
+      "spec_line": 848,
+      "status": "pending",
+      "test": "m5_s10_3_sender_06"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-sender-07",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 sender row 7: KeysSampled / Other",
+      "spec_line": 849,
+      "status": "pending",
+      "test": "m5_s10_3_sender_07"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-sender-08",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 sender row 8: HeaderSent / SLOT",
+      "spec_line": 850,
+      "status": "pending",
+      "test": "m5_s10_3_sender_08"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-sender-09",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 sender row 9: HeaderSent / C(CT1,e)",
+      "spec_line": 851,
+      "status": "pending",
+      "test": "m5_s10_3_sender_09"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-sender-10",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 sender row 10: HeaderSent / C*(CT1,e)",
+      "spec_line": 852,
+      "status": "pending",
+      "test": "m5_s10_3_sender_10"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-sender-11",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 sender row 11: HeaderSent / Other",
+      "spec_line": 853,
+      "status": "pending",
+      "test": "m5_s10_3_sender_11"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-sender-12",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 sender row 12: Ct1Received / SLOT",
+      "spec_line": 854,
+      "status": "pending",
+      "test": "m5_s10_3_sender_12"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-sender-13",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 sender row 13: Ct1Received / Late(CT1,e)",
+      "spec_line": 855,
+      "status": "pending",
+      "test": "m5_s10_3_sender_13"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-sender-14",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 sender row 14: Ct1Received / C(CT2,e)",
+      "spec_line": 856,
+      "status": "pending",
+      "test": "m5_s10_3_sender_14"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-sender-15",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 sender row 15: Ct1Received / C*(CT2,e)",
+      "spec_line": 857,
+      "status": "pending",
+      "test": "m5_s10_3_sender_15"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-sender-16",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 sender row 16: Ct1Received / Other",
+      "spec_line": 858,
+      "status": "pending",
+      "test": "m5_s10_3_sender_16"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-sender-17",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 sender row 17: EkSentCt1Received / C(CT2,e)",
+      "spec_line": 859,
+      "status": "pending",
+      "test": "m5_s10_3_sender_17"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-sender-18",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 sender row 18: EkSentCt1Received / C*(CT2,e)",
+      "spec_line": 860,
+      "status": "pending",
+      "test": "m5_s10_3_sender_18"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-sender-19",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 sender row 19: EkSentCt1Received / C*(CT2,e)",
+      "spec_line": 861,
+      "status": "pending",
+      "test": "m5_s10_3_sender_19"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-sender-20",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 sender row 20: EkSentCt1Received / Other",
+      "spec_line": 862,
+      "status": "pending",
+      "test": "m5_s10_3_sender_20"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-receiver-01",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 receiver row 1: NoHeaderReceived / C(HDR,e)",
+      "spec_line": 868,
+      "status": "pending",
+      "test": "m5_s10_3_receiver_01"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-receiver-02",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 receiver row 2: NoHeaderReceived / C*(HDR,e)",
+      "spec_line": 869,
+      "status": "pending",
+      "test": "m5_s10_3_receiver_02"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-receiver-03",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 receiver row 3: NoHeaderReceived / C*(HDR,e)",
+      "spec_line": 870,
+      "status": "pending",
+      "test": "m5_s10_3_receiver_03"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-receiver-04",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 receiver row 4: NoHeaderReceived / Late(CT2,e-1)",
+      "spec_line": 871,
+      "status": "pending",
+      "test": "m5_s10_3_receiver_04"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-receiver-05",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 receiver row 5: NoHeaderReceived / Other",
+      "spec_line": 872,
+      "status": "pending",
+      "test": "m5_s10_3_receiver_05"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-receiver-06",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 receiver row 6: HeaderReceived / SLOT",
+      "spec_line": 873,
+      "status": "pending",
+      "test": "m5_s10_3_receiver_06"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-receiver-07",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 receiver row 7: HeaderReceived / SLOT",
+      "spec_line": 874,
+      "status": "pending",
+      "test": "m5_s10_3_receiver_07"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-receiver-08",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 receiver row 8: HeaderReceived / Late(CT2,e-1)",
+      "spec_line": 875,
+      "status": "pending",
+      "test": "m5_s10_3_receiver_08"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-receiver-09",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 receiver row 9: HeaderReceived / Other",
+      "spec_line": 876,
+      "status": "pending",
+      "test": "m5_s10_3_receiver_09"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-receiver-10",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 receiver row 10: Ct1Sampled / SLOT",
+      "spec_line": 877,
+      "status": "pending",
+      "test": "m5_s10_3_receiver_10"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-receiver-11",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 receiver row 11: Ct1Sampled / C(EK,e)",
+      "spec_line": 878,
+      "status": "pending",
+      "test": "m5_s10_3_receiver_11"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-receiver-12",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 receiver row 12: Ct1Sampled / C*(EK,e)",
+      "spec_line": 879,
+      "status": "pending",
+      "test": "m5_s10_3_receiver_12"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-receiver-13",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 receiver row 13: Ct1Sampled / C*(EK,e)",
+      "spec_line": 880,
+      "status": "pending",
+      "test": "m5_s10_3_receiver_13"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-receiver-14",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 receiver row 14: Ct1Sampled / A(CT1,e)",
+      "spec_line": 881,
+      "status": "pending",
+      "test": "m5_s10_3_receiver_14"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-receiver-15",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 receiver row 15: Ct1Sampled / Other",
+      "spec_line": 882,
+      "status": "pending",
+      "test": "m5_s10_3_receiver_15"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-receiver-16",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 receiver row 16: Ct1Acknowledged / C(EK,e)",
+      "spec_line": 883,
+      "status": "pending",
+      "test": "m5_s10_3_receiver_16"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-receiver-17",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 receiver row 17: Ct1Acknowledged / C*(EK,e)",
+      "spec_line": 884,
+      "status": "pending",
+      "test": "m5_s10_3_receiver_17"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-receiver-18",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 receiver row 18: Ct1Acknowledged / C*(EK,e)",
+      "spec_line": 885,
+      "status": "pending",
+      "test": "m5_s10_3_receiver_18"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-receiver-19",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 receiver row 19: Ct1Acknowledged / Other",
+      "spec_line": 886,
+      "status": "pending",
+      "test": "m5_s10_3_receiver_19"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-receiver-20",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 receiver row 20: EkReceivedCt1Sampled / SLOT",
+      "spec_line": 887,
+      "status": "pending",
+      "test": "m5_s10_3_receiver_20"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-receiver-21",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 receiver row 21: EkReceivedCt1Sampled / A(CT1,e)",
+      "spec_line": 888,
+      "status": "pending",
+      "test": "m5_s10_3_receiver_21"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-receiver-22",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 receiver row 22: EkReceivedCt1Sampled / Other",
+      "spec_line": 889,
+      "status": "pending",
+      "test": "m5_s10_3_receiver_22"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-receiver-23",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 receiver row 23: Ct2Sampled / SLOT",
+      "spec_line": 890,
+      "status": "pending",
+      "test": "m5_s10_3_receiver_23"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-receiver-24",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 receiver row 24: Ct2Sampled / A(CT2,e) or ABS(e)",
+      "spec_line": 891,
+      "status": "pending",
+      "test": "m5_s10_3_receiver_24"
+    },
+    {
+      "deps": [],
+      "id": "m5-s10.3-receiver-25",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 receiver row 25: Ct2Sampled / Other",
+      "spec_line": 892,
+      "status": "pending",
+      "test": "m5_s10_3_receiver_25"
+    },
+    {
+      "deps": [],
+      "id": "m5-object-id",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.2 line 829 (object identifier); e17",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_object_id"
+    },
+    {
+      "deps": [
+        "m5-s10.3-sender-01"
+      ],
+      "id": "m5-object-sizes-equal-frames",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.2 lines 793 to 825 (the four object tables)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_object_sizes_equal_frames"
+    },
+    {
+      "deps": [
+        "m5-s10.3-sender-01"
+      ],
+      "id": "m5-header-is-library-pk1",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.2 line 797 (revision 6); \u00a710.1 gate (line 782)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_header_is_library_pk1"
+    },
+    {
+      "deps": [
+        "m5-s10.3-sender-18",
+        "m5-s10.3-sender-19"
+      ],
+      "id": "m5-update-into-temporary-commits-only-on-pass",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710 deviation 5 (line 896); M3 of stages/03_verify/output/m5_braid_review.md",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_update_into_temporary_commits_only_on_pass"
+    },
+    {
+      "deps": [
+        "m5-s10.3-sender-18",
+        "m5-s10.3-receiver-06"
+      ],
+      "id": "m5-output-key-kdf",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.4 line 900 (K_pq(e) = KDF_OK(ss, e))",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_output_key_kdf"
+    },
+    {
+      "deps": [
+        "m5-s10.3-sender-18",
+        "m5-s10.3-receiver-06",
+        "m5-s10.3-receiver-24"
+      ],
+      "id": "m5-confirmed-rules",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.4 lines 901 to 902 (confirmation)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_confirmed_rules"
+    },
+    {
+      "deps": [
+        "m5-s10.3-sender-18"
+      ],
+      "id": "m5-dk-erased-at-transition-5",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 line 860 (\"erase dk\"); \u00a78 cold table",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_dk_erased_at_transition_5"
+    },
+    {
+      "deps": [
+        "m5-s10.3-receiver-17",
+        "m5-s10.3-receiver-21"
+      ],
+      "id": "m5-encaps-secret-erased-at-encaps2",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.3 lines 884 and 888 (\"erase encaps secret\")",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_encaps_secret_erased_at_encaps2"
+    },
+    {
+      "deps": [],
+      "id": "m5-b-init-erased-at-init",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.1 line 780 (InitAlice/InitBob; review2 N6)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_b_init_erased_at_init"
+    },
+    {
+      "deps": [],
+      "id": "m5-due-after-cadence-of-user-frames",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.5 line 907 (cadence; review2 N18)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_due_after_cadence_of_user_frames"
+    },
+    {
+      "deps": [
+        "m5-s10.3-sender-04"
+      ],
+      "id": "m5-emission-restarts-after-last-index",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.5 line 908 (rateless up to index 254)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_emission_restarts_after_last_index"
+    },
+    {
+      "deps": [
+        "m5-s10.3-sender-18",
+        "m5-s10.3-receiver-24"
+      ],
+      "id": "m5-epoch-wrap-halts",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "Braid spec \u00a73.8 (line 787); R7-13; e10",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_epoch_wrap_halts"
+    },
+    {
+      "deps": [
+        "m5-epoch-wrap-halts"
+      ],
+      "id": "m5-epoch-wrap-changes-nothing-else",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-13 (a halt changes nothing else)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_epoch_wrap_changes_nothing_else"
+    },
+    {
+      "deps": [
+        "m5-s10.3-receiver-02",
+        "m5-s10.3-receiver-06"
+      ],
+      "id": "m5-transition-7-only-at-slot",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-15 (transition 7 at a SLOT, never at header completion)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_transition_7_only_at_slot"
+    },
+    {
+      "deps": [
+        "m5-s10.3-receiver-07"
+      ],
+      "id": "m5-header-received-retries-after-rng-failure",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "e11; R7-15",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_header_received_retries_after_rng_failure"
+    },
+    {
+      "deps": [
+        "m5-s10.3-sender-01"
+      ],
+      "id": "m5-no-new-epoch-at-queue-length-two",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-16; e12",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_no_new_epoch_at_queue_length_two"
+    },
+    {
+      "deps": [
+        "m5-no-new-epoch-at-queue-length-two"
+      ],
+      "id": "m5-due-stays-pending-at-queue-length-two",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-16 (DUE is a condition, not a pulse)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_due_stays_pending_at_queue_length_two"
+    },
+    {
+      "deps": [
+        "m5-s10.3-receiver-06"
+      ],
+      "id": "m5-transition-7-waits-at-queue-length-two",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-16 (the queue guard on transition 7)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_transition_7_waits_at_queue_length_two"
+    },
+    {
+      "deps": [
+        "m5-no-new-epoch-at-queue-length-two",
+        "m5-transition-7-waits-at-queue-length-two"
+      ],
+      "id": "m5-queue-two-and-rng-failed-shows-no-error",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-16 partitions the rows (the queue guard precedes the RNG test)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_queue_two_and_rng_failed_shows_no_error"
+    },
+    {
+      "deps": [
+        "m5-epoch-wrap-halts"
+      ],
+      "id": "m5-halt-order-at-transition-5",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-35 (B-05, R-05, B-04 in that order); R7-16",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_halt_order_at_transition_5"
+    },
+    {
+      "deps": [
+        "m5-transition-7-waits-at-queue-length-two"
+      ],
+      "id": "m5-transition-7-with-full-queue-is-none-not-halt",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-35 (a full queue gives \"None\" at transition 7)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_transition_7_with_full_queue_is_none_not_halt"
+    },
+    {
+      "deps": [
+        "m5-s10.3-sender-13"
+      ],
+      "id": "m5-late-without-row-is-b01",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-18; \u00a711 item 2 (a Late chunk is never pushed)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_late_without_row_is_b01"
+    },
+    {
+      "deps": [],
+      "id": "m5-braid-info-strings-match-pinned-text",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-28; \u00a710.1 line 778 (PROTOCOL_INFO); \u00a73 registry line 97; m5_braid_review.md (Braid text \u00a72.2 and \u00a72.4)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_braid_info_strings_match_pinned_text"
+    },
+    {
+      "deps": [
+        "m5-s10.3-sender-02"
+      ],
+      "id": "m5-due-rng-failed-shows-error",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-14; \u00a710.3 line 844",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_due_rng_failed_shows_error"
+    },
+    {
+      "deps": [
+        "m5-s10.3-receiver-07"
+      ],
+      "id": "m5-slot-rng-failed-shows-error",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-14; \u00a710.3 line 874",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_slot_rng_failed_shows_error"
+    },
+    {
+      "deps": [
+        "m5-output-key-kdf"
+      ],
+      "id": "m5-one-epoch-lossless",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 4.4 (one lossless epoch: equal keys, both confirmed)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_one_epoch_lossless"
+    },
+    {
+      "deps": [
+        "m5-one-epoch-lossless"
+      ],
+      "id": "m5-two-epochs-alternate-roles",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "e01; \u00a710.1 line 780 (roles alternate); N28",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_two_epochs_alternate_roles"
+    },
+    {
+      "deps": [
+        "m5-s10.3-sender-04",
+        "m5-s10.3-receiver-10"
+      ],
+      "id": "m5-allowance-per-party",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.5 lines 924 to 931 (the per-party allowance table)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_allowance_per_party"
+    },
+    {
+      "deps": [
+        "m5-allowance-per-party",
+        "m5-due-after-cadence-of-user-frames"
+      ],
+      "id": "m5-refill",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.5 line 936 (the refill rule)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_refill"
+    },
+    {
+      "deps": [
+        "m5-s10.3-sender-06",
+        "m5-s10.3-sender-13"
+      ],
+      "id": "m5-acks-do-not-count",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.5 line 936 (ACK frames do not count)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_acks_do_not_count"
+    },
+    {
+      "deps": [
+        "m5-object-sizes-equal-frames"
+      ],
+      "id": "m5-chunk-payload-length-rule",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a711 line 975 (payload = min(P, max(32, object_len))); R7-17; e03, e17b",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_chunk_payload_length_rule"
+    },
+    {
+      "deps": [],
+      "id": "m5-reassembler-per-session-max-two",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a711 line 979 item 1 (one reassembler per session, max_objects = 2)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_reassembler_per_session_max_two"
+    },
+    {
+      "deps": [],
+      "id": "m5-transport-never-panics",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "N22; \u00a713 C-01 to C-08",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_transport_never_panics"
+    },
+    {
+      "deps": [
+        "m5-chunk-payload-length-rule"
+      ],
+      "id": "m5-lost-chunk-recovered-by-parity",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a710.5 line 908 (rateless emission); R6; e02",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_lost_chunk_recovered_by_parity"
+    },
+    {
+      "deps": [],
+      "id": "m5-hostile-chunks-and-acks-never-panic",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "e13 (10,000 random chunks and ACKs in every state)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m5_hostile_chunks_and_acks_never_panic"
+    }
+  ]
+}

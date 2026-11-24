@@ -1,0 +1,7 @@
+conformance/tests/m5a.rs
+conformance/tests/m5a/machine.rs
+conformance/tests/m5a/receiver_rows.rs
+conformance/tests/m5a/sender_rows.rs
+conformance/tests/m5a/support.rs
+conformance/tests/m5a/transport.rs
+stages/02_build/loop/m5a/rules.tsv
