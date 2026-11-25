@@ -11,9 +11,10 @@ use std::rc::Rc;
 
 use cairn_core::chain::{EntryRef, MAX_BLOCK};
 use cairn_core::node::{InstallStatus, Node, Output, Status};
-use cairn_core::session::ChainRole;
+use cairn_core::session::{ChainRole, Session};
 use cairn_core::{
-    codec, seal_frame, CoreError, Entry, FailureId, Plain, RatchetState, Role, Skipped,
+    codec, seal_frame, CoreError, Entry, FailureId, NoAudit, Plain, RatchetState, Role, Skipped,
+    MESHTASTIC,
 };
 use cairn_primitives::{x25519, CheckedEntropy, SecretBytes};
 use cairn_store::mem::MemMedium;
@@ -615,4 +616,92 @@ fn the_body_limit_of_the_node_is_the_proposal_limit() {
     assert_eq!(i.medium().mutations(), writes);
     let out = i.send(&fp(2), &vec![7; limit]).unwrap();
     assert_eq!(delivered(&feed(&mut r, &frames(&out))).len(), 1);
+}
+
+/// G8: the boot RESYNC deferred at a capped boot (nothing new to announce) is
+/// sealed by the receipt that releases the cap, at the leased block, not at a
+/// later poll.
+#[test]
+fn a_boot_resync_deferred_by_the_cap_is_sealed_at_the_release() {
+    let (i, r) = pair();
+    let mut store = store_of(i.into_medium().reboot());
+    edit_stored(&mut store, 0, |state| {
+        state.hot.send = cairn_core::SendChain::restored(
+            0,
+            240,
+            0,
+            Vec::new(),
+            SecretBytes::new([9; 32]),
+            false,
+            240,
+        );
+        state.hot.send_resync.acked = 0;
+    });
+    let (i, out) = boot(store.into_medium(), 70);
+    assert_eq!(frames(&out).len(), 1, "the capped announcement");
+    let (i, out) = boot(i.into_medium().reboot(), 80);
+    assert!(view(&i, fp(2)).capped);
+    assert!(frames(&out).is_empty(), "nothing new: nothing sent");
+    let store = store_of(i.into_medium().reboot());
+    let (hot, cold) = store.load_session(0).unwrap();
+    let state = codec::decode_state(&hot, &cold).unwrap();
+    assert_eq!(state.hot.send_resync.announced, 240, "nothing sealed");
+    let (mut i, out) = boot(store.into_medium(), 90);
+    assert!(frames(&out).is_empty());
+    let store = store_of(r.into_medium().reboot());
+    let (hot, cold) = store.load_session(0).unwrap();
+    let state = codec::decode_state(&hot, &cold).unwrap();
+    let entry = cairn_core::resync_entry(&state.hot.send_rsk, 1);
+    let reply = seal_frame(
+        entry,
+        &Plain::Resync(cairn_core::ResyncFields {
+            epoch: 0,
+            block: 1,
+            ack_epoch: 0,
+            ack_block: 200,
+            capped: false,
+        }),
+    )
+    .unwrap();
+    let out = feed(&mut i, &[reply]);
+    assert!(!view(&i, fp(2)).capped);
+    assert_eq!(frames(&out).len(), 1, "the deferred boot RESYNC");
+    assert_eq!(frames(&out)[0][0], 0x05);
+    let store = store_of(i.into_medium().reboot());
+    let (hot, cold) = store.load_session(0).unwrap();
+    let state = codec::decode_state(&hot, &cold).unwrap();
+    assert_eq!(state.hot.send_resync.announced, 241);
+}
+
+fn load_one(store: &mut Store<MemMedium>, index: u8) -> Session {
+    Session::load::<_, SeqEntropy>(store, index, MESHTASTIC, false, &mut NoAudit, None)
+        .unwrap()
+        .0
+}
+
+/// `Session` as the API gives it, below the node's own checks: a Pending
+/// session does not poll (§6.4), and a halt is Halted in `status()` both when
+/// a frame causes it and when it is only stored (§10.3).
+#[test]
+fn a_session_shows_its_halt_and_does_not_poll_while_pending() {
+    let (mut r, _) = boot(medium(), 1_000);
+    r.install_session(seed(Role::R, 1, 2), InstallStatus::Pending)
+        .unwrap();
+    let mut store = store_of(r.into_medium().reboot());
+    let mut pending = load_one(&mut store, 0);
+    assert_eq!(pending.status(), SessionStatus::Pending);
+    for t in [0, 10_000_000] {
+        let polled = pending.poll::<_, SeqEntropy>(&mut store, t, &mut NoAudit, None);
+        assert_eq!(polled.err(), Some(CoreError::Pending), "{t}");
+    }
+
+    let (i, frame, _) = held_and_halting();
+    let mut store = store_of(i.into_medium().reboot());
+    let mut session = load_one(&mut store, 1);
+    assert_eq!(session.status(), SessionStatus::Paired);
+    let halted = session.on_frame::<_, SeqEntropy>(&mut store, &frame, 0, &mut NoAudit, None);
+    assert!(halted.is_err());
+    assert_eq!(session.status(), SessionStatus::Halted);
+    let mut store = store_of(store.into_medium().reboot());
+    assert_eq!(load_one(&mut store, 1).status(), SessionStatus::Halted);
 }

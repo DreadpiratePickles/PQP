@@ -1,8 +1,8 @@
 # M7 slice (the node on ratcheting sessions): independent review
 
-**DRAFT, mutations and gates pending. Verdict so far: FAIL.** One important defect (M7R-4, measured): after a pairing, exact copies of `S_0`, `B_init` and, on R, `x_0` stay in the node's live heap for as long as the session is loaded. Line 612 says the full state "never contains" them. The fix is small; nothing else important was found. Three minor defects (M7R-1 to M7R-3) have reproductions. M7-F1 is a limit of the frozen specification, not a defect of this slice or of M3.
+**Verdict: FAIL.** One important defect (M7R-4, measured): after a pairing, exact copies of `S_0`, `B_init` and, on R, `x_0` stay in the node's live heap for as long as the session is loaded. Line 612 says the full state "never contains" them. The fix is small; nothing else important was found. Three minor defects (M7R-1 to M7R-3) have reproductions. M7-F1 is a limit of the frozen specification, not a defect of this slice or of M3.
 
-Reviewed: `git diff 2d44889..98f6c34` (58 files) at `98f6c34`, branch `review/m7`.
+Method: each claim below was run, unless it says "read". Reviewed: `git diff 2d44889..98f6c34` (58 files) at `98f6c34`, branch `review/m7`.
 
 Who: one AI session (Claude Opus 5.5) that wrote none of the code or tests. **No human cryptographer has seen this.**
 
@@ -11,7 +11,7 @@ Who: one AI session (Claude Opus 5.5) that wrote none of the code or tests. **No
 Read in full: `node.rs`, `node/{carrier,rows,wiring}.rs`, `session.rs`, `session/{create,load,hooks,legacy,receive,send,commit,compose}.rs`, the pairing changes.
 
 1. **Commit before release.** Every path holds: a frame's body and reply only after its receipt commit; a promotion's reply only after the table commit (C04, C10, C22); boot RESYNCs after their commit at load; the hello after its own; flight 4 after the Pending save (P-15).
-2. **Nothing twice, no reuse.** Replacement and deletion clear the row and its held RESYNC. One hole in the tests, not the code: nothing held that I's replaced session leaves RAM (R12 survived every suite). `a_replaced_session_of_the_initiator_accepts_nothing` now does.
+2. **Nothing twice, no reuse.** Replacement and deletion clear the row and its held RESYNC. One hole in the tests, not the code: nothing held that I's replaced session leaves RAM (R12 survived every suite). `a_replaced_session_accepts_nothing` now does.
 3. **R9.** No panic, index or unchecked arithmetic in the diff. A refused or poisoned store releases nothing.
 4. **Halts** are stored, mirrored into the table (Q-10), shown, and final after a reboot. Exception M7R-2. A halt found by `send` or `poll` in RAM is mirrored but not shown as a status (note).
 5. **Notices.** `Capped`, `CapReleased`, LIMIT, `EpochLimit` and R-04 reach the application. No queue holds a body (R7-37). Exception M7R-3.
@@ -33,6 +33,159 @@ Notes, not defects: the 60 s pacing of a capped session also delays its first ru
 | M7R-3 | Minor (M-08 "show error") | `node/carrier.rs` `poll_row` | A RESYNC commit refused with nothing written is not shown by `tick` | `a_resync_commit_refused_in_tick_is_shown` (ignored) | Show `StoreError` for `CoreError::Store` too, once |
 | M7R-5 | Important, gate | `Makefile` | 84 tests run in no gate (item 10) | none | Two additive lines |
 | M7R-6 | Ruling question | `revision7_rulings.md` I2, spec claim (1) | See M7-F1 | none | Owner |
+
+## Tests added
+
+`crates/cairn-core/tests/m7_review.rs` (15 tests and the three ignored reproductions) and `m7_review_wiring.rs` (5, feature `pairing`). Each names the mutation, text or finding it holds. No existing test was edited.
+
+## Verdicts on every changed existing test
+
+None weakens a safety assertion (no reuse, nothing delivered twice, commit before release, R9). "Gate only" = the one change is `cfg(feature = "test-hooks")`; the assertions are byte-identical, but until M7R-5 is fixed no gate runs them.
+
+| Test file | Change | Verdict |
+|---|---|---|
+| `epoch0`, `kept_derivations`, `m2_receive`, `m2_send_and_state`, `review_m2`, `review_m2_fix` | Gate only | Accept with M7R-5. They pin the legacy path that the conformance package still drives |
+| `m2_support`, `hot_bytes` | Helpers moved, text unchanged | Accept |
+| `rule_b` | Five session-level tests gated; a ratchet twin, two swap/heal tests and the ignored M7-F1 test added | Accept: each gated assertion has an ungated twin in `rule_b` or `node_ratchet`. The ignored M7-F1 test states the liveness that fails, correctly |
+| `boot_lease_power` | `Peer::Reboots` keeps every check; `Sends34` drops R's second boot RESYNC only | Accept: G8 allows R's second boot to seal nothing while the first is unheard. I's side and the no-reuse book are unchanged (S15 and S24 die here) |
+| `m4b_session` | Power-loss test gated, `load_` twin added | Accept: the twin asserts the same through `Session::load` |
+| `m4b_review` | Three tests gated; helper returns `Released`; the conversation books released frames | Accept, stronger (released frames booked). Cost: the M4bR-4 property `a_refused_acceptance_keeps_the_boot_resync_owed` is held by no default test (S44 and S45 die only there, plus my `a_refused_hello_is_sealed_anew_and_opens`) |
+| `node` `a_capped_send...` | The node no longer holds the refused body; one copy of the RESYNC at pacing allowed | Accept: exactly one, byte-identical to the announced one, with no store write; the body refusal and empty hold are asserted harder than before (C16 dies here) |
+| `node` (others), `node_support` | `FullSeed`, `SessionRow`, `rows()`; ratcheting peers | Accept: types only |
+| `node_power` 6 to 4 | Count of power-cut points for one receive | Accept: one commit is key slot, cold, hot, destroy = 4; the six were two commits (receipt, then reply). The loop's per-k assertions are unchanged, and 4 is asserted, not a bound |
+| `wiring_support`, `wiring_pair`, `wiring_replace` | Seeds carry `x_0`; new replacement tests | Accept, stronger. The 64-sessions seed now has the `x_0` R needs |
+| `pairing_e2e` | Seed compared with both machines; taken once | Accept, stronger (P01, P03, P04 die here) |
+| `cairn-wallet-link` `b1_node_link`, `node_repair`, `support` | `SessionRow`, `FullSeed` | Accept: types only; no payment assertion touched |
+| `cairn-accept` `checker_sensitivity`, `smoke` | Two checks added (NeverStepped, EpochWentBack), a longer run, seed 4008 ignored | Accept, stronger. Drain, window and check limits unchanged. Ignoring seed 4008 in the test while `make accept-smoke` still fails on it is honest |
+
+## The author's nine rulings
+
+1 accept. 2 accept. 3 accept, with the note that a capped session's first rule (e) RESYNC may wait up to 60 s. 4 accept, but see M7R-1. 5 accept. 6 accept. 7 accept **only with** the two Makefile lines (M7R-5). 8 accept for freed blocks; "no heap copy is left" is **false** for the live heap (M7R-4). 9 accept.
+
+## Mutations
+
+114 of the node slice, one at a time, in scratch copies; killed means a named test failed. **114 run: 75 killed by the author's `cairn-core` tests (`pairing,test-hooks`), 4 more by the conformance suites, 23 only by the new review tests, 12 argued equivalent, 0 open.** The 23 are the gap in the author's tests; the most important are R12 and R21 (a replaced session keeps accepting), R01 (a record of another peer), C02 and S25 (V-08 shared trials), R05 and R18 (halts in the table), C08 and S48 (held and deferred boot RESYNC), S01 (R without `x_0`).
+
+Some first failures are a test's own `unwrap`, so these were rerun with `--no-fail-fast`: S26, S32, P02, P05 and R12 also fail by assertion. S44 fails inside the `assert_eq!` that reads the first polled frame, because none was polled. S03 fails 75 tests; the twelve recorded failures are the `unwrap` of a refused receive, not assertions, so S03 is a kill by panic of the test.
+
+The table's "new:" names the review test.
+
+| ID | File | Mutation | Result | Killed by, or why equivalent |
+|---|---|---|---|---|
+| C01 | node/carrier.rs | CHUNK/ACK not dropped | killed | `chunk_and_ack_frames_are_dropped` |
+| C02 | node/carrier.rs | four trials per session, not shared (V-08) | killed | new: `the_four_trials_are_shared_between_sessions` |
+| C03 | node/carrier.rs | other sessions tried after one accepted | killed | new: `a_frame_one_session_opened_is_not_tried_in_another` |
+| C04 | node/carrier.rs | reply released before the table commit | killed | `the_reply_to_a_promoting_frame_waits_for_the_table_commit` |
+| C05 | node/carrier.rs | promotion shown without the table commit | killed | `two_boots_without_a_message_never_reuse_an_entry` |
+| C06 | node/carrier.rs | held boot RESYNC not released first | killed | `a_held_boot_resync_precedes_the_first_message` |
+| C07 | node/carrier.rs | capped pacing clock never set by a frame | killed | `a_capped_send_is_refused_and_the_node_holds_nothing` |
+| C08 | node/carrier.rs | poll before the held boot RESYNC | killed | new: `a_held_session_is_not_polled` |
+| C09 | node/carrier.rs | capped pacing removed | killed | `a_capped_send_is_refused_and_the_node_holds_nothing` |
+| C10 | node/carrier.rs | send before the table says Paired | killed | `a_send_after_a_refused_promotion_commits_the_table_first` |
+| C11 | node/carrier.rs | a send that sealed nothing is Ok | killed | new: `a_send_at_turn_limit_with_a_failed_rng_is_r04` |
+| C12 | node/carrier.rs | send notices (R-04) lost | killed | `a_failed_rng_at_a_proposal_is_shown_and_the_message_goes_as_data` |
+| C13 | node/carrier.rs | halt not mirrored into the table | killed | `a_halt_cut_by_power_loss_halts_on_the_second_copy` |
+| C14 | node/carrier.rs | halt not shown | killed | `a_halt_is_stored_reported_and_silent_after_a_reboot` |
+| C15 | node/carrier.rs | M-09 not shown | killed | `on_carrier_delivers_only_after_commit` |
+| C16 | node/carrier.rs | tick does not move the clock | killed | `a_capped_send_is_refused_and_the_node_holds_nothing` |
+| C17 | node/carrier.rs | boot RESYNC pacing removed (Q-3) | killed | `reboot_resumes_every_session_and_paces_one_boot_resync_each` |
+| C18 | node/carrier.rs | a timer that went back blocks | killed | new: `a_timer_that_went_back_does_not_block_a_held_boot_resync` |
+| C19 | node/carrier.rs | zero budget not a stop | equivalent | the session runs no trial at budget 0 |
+| C20 | node/carrier.rs | receive notices (CapReleased) lost | killed | `a_capped_send_is_refused_and_its_release_is_reported` |
+| C21 | node/carrier.rs | finish_promotion of a session still Pending | killed | `pending_sends_nothing_is_promoted_by_the_hello_and_stays_paired` |
+| C22 | node/carrier.rs | tick sends before the table commit | killed | `a_refused_promotion_commit_keeps_the_session_silent_until_it_is_retried` |
+| C23 | node/carrier.rs | poll without the time | equivalent | `poll` sets the same time itself |
+| C24 | node/carrier.rs | on_carrier without the time (rule (f) limiter) | equivalent | a stale time exists only while a boot RESYNC is held, which the first reply releases |
+| R01 | session/load.rs | record of another peer served | killed | new: `a_record_that_names_another_peer_is_not_served` |
+| R02 | session/load.rs | record without ratchet served | killed | `a_record_without_a_ratchet_is_not_served_and_not_deleted` |
+| R03 | session/load.rs | record without Braid served | killed | `a_record_without_a_ratchet_is_not_served_and_not_deleted` |
+| R04 | node/rows.rs | listed Lost row loaded | equivalent | with S05 also applied it still survives: the store refuses a session it lists Lost (`commit.rs:754`), and never stores that status |
+| R05 | node/rows.rs | halt at load not mirrored | killed | new: `a_halt_found_at_boot_is_mirrored_into_the_table` |
+| R06 | node/rows.rs | halt at load not shown | killed | `a_halt_is_stored_reported_and_silent_after_a_reboot` |
+| R07 | node/rows.rs | refused row not listed Lost | killed | `a_record_without_a_ratchet_is_not_served_and_not_deleted` |
+| R08 | node/rows.rs | install after a failed RNG | killed | `rng_startup_failure_blocks_key_generation_and_messaging_continues` |
+| R09 | node/rows.rs | refused creation draw does not block | killed | `a_failed_install_leaves_no_session_and_no_secret` |
+| R10 | node/rows.rs | second session with one peer | killed | `install_commits_before_returning_and_refuses_a_duplicate_peer` |
+| R11 | node/rows.rs | third row of a peer | equivalent | the store refuses a third row of a peer (`commit.rs:572`) |
+| R12 | node/rows.rs | replaced rows stay in RAM | killed | new: `a_replaced_session_accepts_nothing` |
+| R13 | node/rows.rs | no hello at install | killed | `a_capped_send_is_refused_and_the_node_holds_nothing` |
+| R14 | node/rows.rs | deleted session stays in RAM | killed | `a_held_boot_resync_goes_with_its_deleted_session` |
+| R15 | node/rows.rs | held RESYNC of a cleared row kept | killed | `a_held_boot_resync_goes_with_its_deleted_session` |
+| R16 | node/rows.rs | delete takes the first row, not the Pending one | killed | `delete_session_with_two_rows_deletes_the_pending_row_first` |
+| R17 | node/rows.rs | send may take the Pending row | killed | new: `r_sends_under_the_old_session_whatever_the_row_order` |
+| R18 | node/rows.rs | halt not listed from RAM | killed | new: `a_halt_that_could_not_be_stored_is_listed` |
+| R19 | node/rows.rs | a Pending row supersedes another Pending row | equivalent | the node never creates a second Pending row of a peer |
+| R20 | node/rows.rs | promotion leaves the old row | killed | `rekeying_with_replace_swaps_only_at_done_and_at_promotion` |
+| R21 | node/rows.rs | superseded row stays in RAM | killed | new: `a_replaced_session_accepts_nothing` |
+| R22 | node/rows.rs | a Lost row changed | equivalent | a Lost row is never loaded |
+| R23 | node/rows.rs | R-04 does not block later draws | killed | `a_failed_rng_at_a_proposal_is_shown_and_the_message_goes_as_data` |
+| R24 | node/rows.rs | CapReleased not shown | killed | `a_capped_send_is_refused_and_its_release_is_reported` |
+| R25 | node/rows.rs | CappedAtLoad not shown | killed | `a_capped_send_is_refused_and_its_release_is_reported` |
+| R26 | node/rows.rs | R saved Paired | killed | `a_capped_send_is_refused_and_the_node_holds_nothing` |
+| R27 | node/rows.rs | proposal draws after a failed RNG | killed | `a_failed_rng_at_a_proposal_is_shown_and_the_message_goes_as_data` |
+| R28 | node/rows.rs | hello does not start the pacing clock | equivalent | any later frame sets the clock before a cap can be reached |
+| R29 | node/rows.rs | Pending at boot not shown | killed | `pending_sends_nothing_is_promoted_by_the_hello_and_stays_paired` |
+| R30 | node/rows.rs | boot RESYNC commit failure is treated as lost | killed | new: `a_failed_boot_resync_commit_is_not_a_lost_session` |
+| S01 | session/create.rs | R without x_0 accepted | killed | new: `a_seed_of_r_without_its_ratchet_secret_is_refused` |
+| S02 | session/create.rs | I does not hold the first turn | killed | `two_boots_without_a_message_never_reuse_an_entry` |
+| S03 | session/create.rs | R's resync keys swapped | killed | `a_capped_send_is_refused_and_its_release_is_reported` |
+| S04 | session/create.rs | session created at any status | equivalent | `pub(crate)`; both callers pass Pending or Paired |
+| S05 | session/load.rs | Lost session loaded | equivalent | same as R04 |
+| S06 | session/load.rs | a halted session goes on at load | killed | `a_halt_in_the_look_ahead_block_of_an_ahead_chain_is_durable` |
+| S07 | session/load.rs | a Pending session seals a boot RESYNC | killed | `the_reply_to_a_promoting_frame_waits_for_the_table_commit` |
+| S08 | session/load.rs | capped at load not noticed | killed | `a_capped_send_is_refused_and_its_release_is_reported` |
+| S09 | session/load.rs | chain does not resume at its lease | killed | `f4_the_lease_of_a_later_block_is_stored_before_the_block_is_entered` |
+| S10 | session/load.rs | no boot RESYNC | killed | `two_boots_without_a_message_never_reuse_an_entry` |
+| S11 | session/load.rs | stored halt not read for the status | killed | new: `a_session_shows_its_halt_and_does_not_poll_while_pending` |
+| S12 | session/load.rs | table status not read | killed | `a_halted_session_sends_and_accepts_nothing` |
+| S13 | session/receive.rs | halted session answers tags | killed | `a_halted_session_sends_and_accepts_nothing` |
+| S14 | session/receive.rs | resync window outside the node's union | killed | `a_capped_send_is_refused_and_the_node_holds_nothing` |
+| S15 | session/receive.rs | message tags outside the union | killed | `two_boots_without_a_message_never_reuse_an_entry` |
+| S16 | session/receive.rs | skipped cap not enforced before the commit | killed | `seeded_conversations_keep_every_session_rule` |
+| S17 | session/receive.rs | refused receipt not undone | killed | `a_refused_acceptance_keeps_the_boot_resync_owed` |
+| S18 | session/receive.rs | undo kept after the receipt commit | killed | `a_resync_dropped_under_an_ahead_chain_raises_r_of_that_chain_only` |
+| S19 | session/receive.rs | halt not stored | killed | `a_halt_in_the_look_ahead_block_of_an_ahead_chain_is_durable` |
+| S20 | session/receive.rs | halt status not set in RAM | killed | new: `a_session_shows_its_halt_and_does_not_poll_while_pending` |
+| S21 | session/receive.rs | promotion does not change the status | killed | `two_boots_without_a_message_never_reuse_an_entry` |
+| S22 | session/receive.rs | skipped erase result ignored | equivalent | the held entry is always present |
+| S23 | session/receive.rs | halting frame's entry kept | killed | `a_halt_under_an_ahead_chain_consumes_the_entry_and_nothing_else` |
+| S24 | session/receive.rs | accepted entry not erased (delivered twice) | killed | `two_boots_without_a_message_never_reuse_an_entry` |
+| S25 | session/receive.rs | session ignores the shared budget | killed | new: `the_four_trials_are_shared_between_sessions` |
+| S26 | session/receive.rs | CapReleased without a cap before | killed | `two_nodes_step_three_times_each_way_under_loss_duplication_and_reordering` |
+| S27 | session/receive.rs | no undo point | killed | `a_refused_acceptance_keeps_the_boot_resync_owed` |
+| S28 | session.rs | promotion not reported to the node | killed | `a_capped_send_is_refused_and_the_node_holds_nothing` |
+| S29 | session.rs | CapReleased though capped again by the emission | killed | conformance: `m3:m3_release_is_reported_to_caller` |
+| S30 | session.rs | nothing owed is emitted | killed | `seeded_conversations_keep_every_session_rule` |
+| S31 | session.rs | sent entry not erased | killed | `two_boots_without_a_message_never_reuse_an_entry` |
+| S32 | session.rs | cold record never written | killed | `a_chain_further_ahead_survives_an_epoch_advance` |
+| S33 | session.rs | RAM halt ignored | killed | `a_halt_in_the_look_ahead_block_of_an_ahead_chain_is_durable` |
+| S34 | session/send.rs | Pending session sends | killed | `pending_session_refuses_to_send` |
+| S35 | session/send.rs | cap not refused | killed | `f3_the_cap_is_block_240_and_a_refusal_changes_nothing` |
+| S36 | session/send.rs | refused send not undone | killed | `a_refused_step_commit_is_undone_and_can_be_retried` |
+| S37 | session/send.rs | lease not raised at block entry | equivalent | `chain.rs:221` raises the lease too |
+| S38 | session/send.rs | body limit without DATA_RK | killed | conformance: `f0:f0_epoch0_send_body_limit` |
+| S39 | session/send.rs | cadence (a) not counted | killed | `two_boots_without_a_message_never_reuse_an_entry` |
+| S40 | session/send.rs | no refusal before a change | killed | `a_halt_in_the_look_ahead_block_of_an_ahead_chain_is_durable` |
+| S41 | session/commit.rs | failed halting commit does not halt in RAM | killed | `a_halt_in_the_look_ahead_block_of_an_ahead_chain_is_durable` |
+| S42 | session/commit.rs | stopped store tried again | killed | new: `a_stopped_store_is_refused_and_shown_once` |
+| S43 | session/commit.rs | cold written with every later commit | killed | `ten_steps_write_the_cold_record_thirty_times_and_erase_what_they_replace` |
+| S44 | session/commit.rs | rollback leaves the resync RAM | killed | `a_refused_acceptance_keeps_the_boot_resync_owed` |
+| S45 | session/compose.rs | refused RESYNC not undone | killed | conformance: `m3:m3_failed_legacy_capped_resync_is_never_retransmitted` |
+| S46 | session/compose.rs | refused emission not shown | killed | new: `a_held_session_is_not_polled` |
+| S47 | session/compose.rs | capped boot releases F | killed | conformance: `m3:m3_capped_load_leaves_retransmission_to_poll` |
+| S48 | session/compose.rs | deferred boot RESYNC never owed | killed | new: `a_boot_resync_deferred_by_the_cap_is_sealed_at_the_release` |
+| S49 | session/compose.rs | Pending session polls | killed | new: `a_session_shows_its_halt_and_does_not_poll_while_pending` |
+| W01 | node/wiring.rs | replacing: old Pending kept beside, old Paired replaced | killed | `a_replacement_that_loses_flight_4_keeps_the_old_session_working` |
+| W02 | node/wiring.rs | I reports Paired after a failed save | killed | new: `a_session_that_appeared_during_a_pairing_is_not_replaced` |
+| W03 | node/wiring.rs | flight 4 after a failed save (P-15) | killed | `a_failed_pending_commit_sends_no_flight_4_and_leaves_nothing` |
+| W04 | node/wiring.rs | refused draw at the save shown as a store error | killed | new: `a_refused_draw_at_the_save_is_an_rng_error` |
+| W05 | node/wiring.rs | I does not replace | killed | `rekeying_with_replace_swaps_only_at_done_and_at_promotion` |
+| W06 | node/wiring.rs | replaces without accept-and-replace | killed | new: `a_session_that_appeared_during_a_pairing_is_not_replaced` |
+| P01 | pairing/mod.rs | X_0 wrong in the seed | killed | `new_session_maps_to_a_full_seed` |
+| P02 | pairing/mod.rs | R's x_0 dropped | killed | `a_delayed_frame_of_an_older_pending_session_does_not_win_on_r` |
+| P03 | pairing/mod.rs | take leaves a copy | killed | `new_session_maps_to_a_full_seed` |
+| P04 | pairing/mod.rs | wrong secret as s_0 | killed | `new_session_maps_to_a_full_seed` |
+| P05 | pairing/responder.rs | no flight 4 after the commit | killed | `a_delayed_frame_of_an_older_pending_session_does_not_win_on_r` |
 
 ## M7-F1: cause, history, cost
 
@@ -96,3 +249,211 @@ Control: mutation P03 (a take that leaves a copy) is seen (see the table). Parti
 Fix direction, tried in the scratch copy (safe code, two calls): zero 64 KiB of dead stack (`Zeroizing<[u8; 65536]>`, `inline(never)`, `black_box`) at the start of `Node::install` and again in `establish_full_as` between consuming the seed and building the state. Result in both profiles: **0 live copies after pairing in every plain and replacing run** (the one legitimate `x_0` on R goes when it is spent), dead stack 2 to 7. It depends on the compiler and must stay measured: a live-heap unit in the conformance package, since a `cargo test` in `cairn-core` may hold no `unsafe`. Not tried on the target. The cost is 64 KiB of stack at an install; a smaller size and boxed secrets would do on the device.
 
 P03 control (the mutant that leaves a copy in place): freed copies 2 of each in blocks of 928 and 232 bytes, so the freed-block half of the probe sees what decision 8 removed.
+
+## Commands and exit statuses
+
+Tip 98f6c34, `CARGO_TARGET_DIR` under `target/m7-review`, `--locked`, each status read directly, never through a pipe. `make verify` was not run (brief).
+
+| Command | Result |
+|---|---|
+| `cargo fmt --check`, and with `conformance/Cargo.toml` | 0, 0 |
+| `cargo clippy --all-targets -- -D warnings`: workspace; `cairn-core` none, `pairing`, `pairing,test-hooks` | 0, 0, 0, 0 |
+| `cargo test -p cairn-core`: none, `pairing`, `pairing,test-hooks` | 0, 0, 0 (83, 171, 255 passed; 1, 1, 2 ignored) |
+| The same with the review tests | 0, 0, 0 (98, 191, 275 passed; 4, 4, 5 ignored) |
+| The three ignored reproductions, run with `--ignored` | 101 each, by assertion, as the findings say |
+| `cargo test -p cairn-wallet-link` | 0 (75, 1 ignored) |
+| Bare-metal `riscv32imac-unknown-none-elf`: workspace without the host-only crate, and `cairn-core --features pairing` | 0, 0 |
+| Conformance f0, m3, m4a, m4b, heap scan | 0 (47, 76, 37, 54 and 1 ignored, 5) |
+| Oracle SHA-256 lists f0, m3, m4a, m4b; `check_protected.py --require-core` | 0 |
+| `demo` | 0 (2 ratchet steps, 0 violations) |
+| Smoke, seeds 1000, 2000, 3000 | 0 |
+| Smoke 4000; `make accept-smoke` | 1; 2 (seed 4008 only, M7-F1) |
+| `make push-check` | 0 |
+
+## Limits
+
+- One AI reviewer, one session; **no human cryptographer**. Not a security claim.
+- The R10 probe is host only (aarch64, two profiles); nothing was measured on the riscv32 target. It looks for 32 contiguous bytes, so registers, spilled halves and XORed forms are not seen.
+- `make verify`, the fuzz targets and the protocol models were not run. The liveness unit of m3 was left out of the mutant runs (time), not of the gate.
+- Conformance suites ran against only the 12 session mutants the `cairn-core` tests let through.
+- The healing times of M7-F1 come from one scratch harness with one message each way per step.
+
+## Appendix: the R10 probe
+
+Scratch only: it needs an `unsafe` global allocator, so it is not committed as a test. Listing (add a `probe` module to `cairn-core` that records `s_0`, `b_init` and `x_0` masked with 0xA5 into `NEEDLES` while `RECORD` is set, and prints the sizes of `Session`, its state and cold and hot parts):
+
+```rust
+//! Reviewer's R10 probe (scratch only).
+#![cfg(feature = "pairing")]
+mod wiring_support;
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
+use cairn_core::controller::Mode;
+use cairn_core::node::InstallStatus;
+use cairn_core::{FullSeed, Role, Fingerprint};
+use cairn_core::probe::{NEEDLES, RECORD};
+use cairn_primitives::SecretBytes;
+use cairn_store::SessionStatus;
+use wiring_support::*;
+
+const NAMES: [&str; 6] = ["I.s0/R.s0", "I.b_init/R.b_init", "I.x0(none)", "R.s0", "R.b_init", "R.x0"];
+static ARMED: AtomicBool = AtomicBool::new(false);
+static FREED: [AtomicUsize; 6] = [const { AtomicUsize::new(0) }; 6];
+static FREED_SIZE: [AtomicUsize; 6] = [const { AtomicUsize::new(0) }; 6];
+// live blocks
+const SLOTS: usize = 1 << 17;
+static PTRS: [AtomicUsize; SLOTS] = [const { AtomicUsize::new(0) }; SLOTS];
+static LENS: [AtomicUsize; SLOTS] = [const { AtomicUsize::new(0) }; SLOTS];
+static LOCK: AtomicBool = AtomicBool::new(false);
+fn lock() { while LOCK.swap(true, Acquire) { std::hint::spin_loop() } }
+fn unlock() { LOCK.store(false, Release) }
+fn slot(p: usize) -> usize { (p >> 4).wrapping_mul(0x9E3779B97F4A7C15) >> (64 - 17) }
+fn add(p: usize, n: usize) { lock(); let mut s = slot(p); loop { let v = PTRS[s].load(Relaxed); if v == 0 || v == 1 { PTRS[s].store(p, Relaxed); LENS[s].store(n, Relaxed); break; } s = (s + 1) % SLOTS; } unlock(); }
+fn del(p: usize) { lock(); let mut s = slot(p); loop { let v = PTRS[s].load(Relaxed); if v == p { PTRS[s].store(1, Relaxed); break; } if v == 0 { break; } s = (s + 1) % SLOTS; } unlock(); }
+// Needles are kept XOR 0xA5 and compared one byte at a time, so the probe itself
+// never puts a needle on the stack or in a block.
+static SET: [AtomicBool; 6] = [const { AtomicBool::new(false) }; 6];
+#[inline(never)]
+fn at(p: *const u8, k: usize) -> bool {
+    for j in 0..32 { let v = unsafe { core::ptr::read_volatile(p.add(j)) } ^ 0xA5; if v != NEEDLES[k][j].load(Relaxed) { return false; } }
+    true
+}
+#[inline(never)]
+fn count(p: *const u8, len: usize, k: usize) -> usize { if len < 32 { return 0; } let mut c = 0; for i in 0..=len - 32 { if at(unsafe { p.add(i) }, k) { c += 1; } } c }
+static BT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+fn inspect(p: *const u8, len: usize) { if !ARMED.load(Relaxed) { return; } for k in 0..6 { if SET[k].load(Relaxed) { let c = count(p, len, k); if c > 0 { FREED[k].fetch_add(c, Relaxed); FREED_SIZE[k].store(len, Relaxed);
+    if std::env::var_os("R10_BT").is_some() { ARMED.store(false, Relaxed); eprintln!("FREED needle {k} size {len}\n{}", std::backtrace::Backtrace::force_capture()); ARMED.store(true, Relaxed); } } } } }
+struct Scan;
+unsafe impl GlobalAlloc for Scan {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 { let p = System.alloc_zeroed(l); if !p.is_null() { add(p as usize, l.size()) } p }
+    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { self.alloc(l) }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) { inspect(p, l.size()); del(p as usize); System.dealloc(p, l) }
+    unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
+        let q = self.alloc(Layout::from_size_align_unchecked(n, l.align()));
+        if !q.is_null() { core::ptr::copy_nonoverlapping(p, q, l.size().min(n)); self.dealloc(p, l); } q }
+}
+#[global_allocator]
+static G: Scan = Scan;
+
+#[inline(never)]
+fn live() -> [usize; 6] {
+    let mut out = [0; 6];
+    for k in 0..6 { if SET[k].load(Relaxed) { for s in 0..SLOTS { let p = PTRS[s].load(Relaxed); if p > 1 { let c = count(p as *const u8, LENS[s].load(Relaxed), k); if c > 0 && std::env::var_os("R10_LIVE").is_some() { let l = LENS[s].load(Relaxed); let offs: Vec<usize> = (0..=l - 32).filter(|i| at(unsafe { (p as *const u8).add(*i) }, k)).collect(); println!("   live needle {k} in block {p:#x} of {l} at {offs:?}"); } out[k] += c; } } } }
+    out
+}
+/// Copies in the dead stack (256 KiB below this frame).
+#[inline(never)]
+fn dead_stack() -> [usize; 6] {
+    const LEN: usize = 256 * 1024;
+    let here = 0u8; let top = (&here as *const u8 as usize) - 1024;
+    let mut out = [0; 6];
+    for k in 0..6 { if SET[k].load(Relaxed) { out[k] = count((top - LEN) as *const u8, LEN, k); } }
+    out
+}
+static MAXST: [AtomicUsize; 6] = [const { AtomicUsize::new(0) }; 6];
+#[inline(never)]
+fn wipe_small() { let mut a = [0u8; 300 * 1024]; for b in a.iter_mut() { unsafe { core::ptr::write_volatile(b, 0) } } std::hint::black_box(&a); }
+#[inline(never)]
+fn wipe_stack() { let mut a = [0u8; 512 * 1024]; for b in a.iter_mut() { unsafe { core::ptr::write_volatile(b, 0) } } std::hint::black_box(&a); }
+
+fn thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T { std::thread::Builder::new().stack_size(32 << 20).spawn(f).unwrap().join().unwrap() }
+fn clear() { for k in 0..6 { SET[k].store(false, Relaxed); for b in &NEEDLES[k] { b.store(0, Relaxed); } FREED[k].store(0, Relaxed); FREED_SIZE[k].store(0, Relaxed); } }
+fn freed() -> ([usize; 6], [usize; 6]) { (std::array::from_fn(|k| FREED[k].load(Relaxed)), std::array::from_fn(|k| FREED_SIZE[k].load(Relaxed))) }
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum How { Plain, SasNo, CutR(u64), CutI(u64), Replace, DropF4, BadF4 }
+
+fn scenario(mode: Mode, how: How) -> (Side, Side) {
+    let (mut i, mut r) = (provisioned(11, 10_000), provisioned(22, 20_000));
+    if how == How::Replace { pair(&mut i, &mut r, mode, &mut pass); i.replace = true; r.replace = true; }
+    let mut done = false;
+    let mut hook = |to: Who, bytes: &[u8], node: &mut N| {
+        if ARMED.load(Relaxed) { let d = dead_stack(); for k in 0..6 { MAXST[k].fetch_max(d[k], Relaxed); } wipe_small(); }
+        match how {
+            How::CutR(k) if to == Who::R && is_flight3(bytes) && !done => { done = true; let at = node.medium().mutations() + k; node.medium_mut().fail_at(at, false); }
+            How::CutI(k) if to == Who::I && is_flight4(bytes) && !done => { done = true; let at = node.medium().mutations() + k; node.medium_mut().fail_at(at, false); }
+            How::DropF4 if is_flight4(bytes) => return false,
+            _ => {}
+        }
+        true
+    };
+    wipe_stack();
+    pair(&mut i, &mut r, mode, &mut hook);
+    (i, r)
+}
+
+fn measure(mode: Mode, how: How) {
+    clear();
+    RECORD.store(true, SeqCst);
+    // Record from a run that reaches both saves with the same draws.
+    let rec = if how == How::Replace { How::Replace } else { How::Plain };
+    thread(move || { let _s = scenario(mode, rec); });
+    RECORD.store(false, SeqCst);
+    for k in 0..6 { let any = NEEDLES[k].iter().any(|b| b.load(Relaxed) != 0); SET[k].store(any, Relaxed); }
+    if std::env::var_os("R10_CTL").is_some() { control(); }
+    let (fr, sz, lv, st, res, rows_n) = thread(move || {
+        ARMED.store(true, SeqCst);
+        let (i, r) = scenario(mode, how);
+        let st = dead_stack();
+        let lv = live();
+        let mut i = i; let mut r = r;
+        if how == How::Plain || how == How::Replace {
+            wipe_stack();
+            for n in 0..300u32 { let t = format!("m{n}"); exchange(&mut i, &mut r, 1, &t); exchange(&mut r, &mut i, 1, &t); }
+            println!("   after 600 messages (cs {:?}): live={:?}", i.node.sessions()[0].view.as_ref().map(|v| v.cs), live());
+        }
+        let res = (i.results(), r.results());
+        let n = (rows(&i.node), rows(&r.node));
+        ARMED.store(false, SeqCst);
+        let (f, z) = freed();
+        (f, z, lv, st, res, n)
+    });
+    let sts = |v: &Vec<(Fingerprint, SessionStatus)>| v.iter().map(|x| format!("{:?}", x.1)).collect::<Vec<_>>();
+    println!("{mode:?} {how:?}: freed={fr:?} sizes={sz:?} live={lv:?} dead_end={st:?} dead_max={:?} results={res:?} rows={:?}/{:?}", std::array::from_fn::<usize, 6, _>(|k| MAXST[k].swap(0, Relaxed)), sts(&rows_n.0), sts(&rows_n.1));
+}
+
+fn sec(n: u8) -> SecretBytes<32> { SecretBytes::new(std::array::from_fn(|k| (k as u8).wrapping_mul(37).wrapping_add(n))) }
+fn fseed(role: Role, x: bool) -> FullSeed {
+    let x0 = sec(0x51);
+    let public = cairn_primitives::x25519::public_key(&x0);
+    FullSeed { role, s0: sec(0x11), th: [7; 32], fp_i: [1; 32], fp_r: [2; 32], x0_public: public, x0_secret: (role == Role::R && x).then_some(x0), b_init: sec(0x31) }
+}
+fn direct(name: &'static str, role: Role, x: bool, prep: fn(&mut N)) {
+    clear();
+    for (k, n) in [(0, 0x11u8), (1, 0x31), (2, 0x51)] { let s = sec(n); for (a, b) in NEEDLES[k].iter().zip(s.expose()) { a.store(*b ^ 0xA5, Relaxed); } SET[k].store(true, Relaxed); }
+    thread(move || {
+        let mut n = boot(medium(), 5_000);
+        prep(&mut n);
+        let seed = Box::new(fseed(role, x));
+        wipe_stack();
+        ARMED.store(true, SeqCst);
+        let st = if role == Role::I { InstallStatus::Paired } else { InstallStatus::Pending };
+        let out = n.install_session(*seed, st).map(|o| o.len());
+        let ds = dead_stack(); let lv = live();
+        ARMED.store(false, SeqCst);
+        println!("direct {name} {role:?}: {out:?} freed={:?} live={lv:?} dead_stack={ds:?}", freed());
+        drop(n);
+    });
+}
+
+#[test]
+fn r10() {
+    println!("needles {NAMES:?} sizes Session, State, Cold, Hot {:?}", cairn_core::probe::sizes());
+    for mode in [Mode::Optical, Mode::Sas] {
+        for how in [How::Plain, How::Replace, How::DropF4, How::CutR(0), How::CutR(1), How::CutR(3), How::CutR(4), How::CutI(0), How::CutI(1), How::CutI(4), How::CutI(5)] { measure(mode, how); }
+    }
+    let _ = (How::SasNo, How::BadF4);
+    fn none(_: &mut N) {}
+    fn same(n: &mut N) { n.install_session(FullSeed { role: Role::I, s0: SecretBytes::new([9; 32]), th: [1; 32], fp_i: [1; 32], fp_r: [2; 32], x0_public: [9; 32], x0_secret: None, b_init: SecretBytes::new([8; 32]) }, InstallStatus::Paired).unwrap(); }
+    fn cut(n: &mut N) { let at = n.medium().mutations() + 1; n.medium_mut().fail_at(at, false); }
+    direct("ok", Role::I, false, none); direct("ok", Role::R, true, none);
+    direct("no x0", Role::R, false, none);
+    direct("P-12", Role::I, false, same);
+    direct("store cut", Role::I, false, cut); direct("store cut", Role::R, true, cut);
+}
+
+/// Positive control: a block with the needle, freed; and a frame that leaves it on the stack.
+#[inline(never)]
+fn plant() { let mut a = [0u8; 16384]; for j in 0..32 { let v = NEEDLES[0][j].load(Relaxed) ^ 0xA5; unsafe { core::ptr::write_volatile(&mut a[j], v) } } std::hint::black_box(&a); }
+fn control() { thread(|| { wipe_stack(); ARMED.store(true, SeqCst); let before = FREED[0].load(Relaxed); let mut v = vec![0u8; 64]; for j in 0..32 { v[j] = NEEDLES[0][j].load(Relaxed) ^ 0xA5; } drop(v); plant(); let st = dead_stack(); ARMED.store(false, SeqCst); println!("control: freed +{} dead_stack {:?}", FREED[0].load(Relaxed) - before, st); for k in 0..6 { FREED[k].store(0, Relaxed); FREED_SIZE[k].store(0, Relaxed); } }) }
+```
