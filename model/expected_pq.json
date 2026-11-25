@@ -1,0 +1,17 @@
+{
+  "P3_pq_known_any": {"expect": false, "count": {"pairing_p3_pq_known_any.pv": 2}},
+  "P3_pq_known_peer": {"expect": true, "count": {"pairing_p3_pq_known_peer.pv": 2}},
+  "P3_pq_secret": {"expect": true, "count": {"pairing_p3_pq_secret.pv": 2}},
+  "P3_pq_sas": {"expect": true, "count": {"pairing_p3_pq_sas.pv": 2}},
+  "P3_pq_none": {"expect": true, "count": {"pairing_p3_pq_none.pv": 2}},
+  "HC1a": {"expect": true, "count": {"healing_classical.pv": 2}},
+  "HC1b": {"expect": true, "count": {"healing_classical.pv": 2}},
+  "HC2": {"expect": false, "count": {"healing_classical.pv": 2}},
+  "HC2b": {"expect": false, "count": {"healing_classical.pv": 4}},
+  "X_reach_healing": {"expect": false, "count": {"healing_classical.pv": 4}},
+  "P3_pq_kci_i": {"expect": true, "count": {"pairing_p3_pq_kci_i.pv": 1}},
+  "P3_pq_kci_r": {"expect": true, "count": {"pairing_p3_pq_kci_r.pv": 1}},
+  "P3_pq_kci_sas": {"expect": true, "count": {"pairing_p3_pq_kci_sas.pv": 2}},
+  "X_kci_trivial": {"expect": false, "count": {"pairing_p3_pq_kci_i.pv": 1, "pairing_p3_pq_kci_r.pv": 1}},
+  "X_reach_pairing": {"expect": false, "count": {"pairing_p3_pq_known_any.pv": 2, "pairing_p3_pq_known_peer.pv": 2, "pairing_p3_pq_secret.pv": 2, "pairing_p3_pq_sas.pv": 2, "pairing_p3_pq_none.pv": 2, "pairing_p3_pq_kci_i.pv": 2, "pairing_p3_pq_kci_r.pv": 2, "pairing_p3_pq_kci_sas.pv": 2}}
+}

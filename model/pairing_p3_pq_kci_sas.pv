@@ -1,0 +1,32 @@
+(* Cairn symbolic model, pairing: key-compromise impersonation, both static X-Wing
+   secrets known; sas mode, ML-KEM the only sound family (scenario S_PQS).
+   Roles and attempts from pairing_pq_lib.pvl; the scenario below is its
+   Scenario process plus the output of the named static X-Wing secrets. See
+   model/README.md. *)
+(* LIB pairing_pq_lib.pvl *)
+
+query m: bitstring, th: bitstring, fi: bitstring, fr: bitstring, k: bitstring;
+  (* QUERY P3_pq_kci_sas *)
+  (* sas mode, X25519 and FrodoKEM broken, both static secrets known (so either one): every Done of I matches its own Pending save by R (injective). *)
+  inj-event(IDone(true, m, th, fi, fr, k)) ==> inj-event(RPending(true, m, th, fi, fr, k));
+  (* QUERY P3_pq_kci_sas *)
+  (* ... and every promotion of R matches its own Done of I (injective). *)
+  inj-event(RPromoted(true, m, th, fi, fr, k)) ==> inj-event(IDone(true, m, th, fi, fr, k));
+  (* QUERY X_reach_pairing *)
+  (* Model sanity check (not a specification query; expected false): I reaches Done in a flagged attempt. *)
+  event(IDone(true, SAS, th, fi, fr, k));
+  (* QUERY X_reach_pairing *)
+  (* ... and R reaches promotion. *)
+  event(RPromoted(true, SAS, th, fi, fr, k)).
+
+(* As Scenario(S_PQS, ...) without reverse attempts; both static secrets go to the attacker. *)
+let ScenarioKci(scn: bitstring) =
+  new mA: bitstring; new xA: bitstring; new mB: bitstring; new xB: bitstring;
+  let pkA = xw_pk(mlkem_pk(mA), exp(g, xA)) in
+  let pkB = xw_pk(mlkem_pk(mB), exp(g, xB)) in
+  out(c, (pkA, pkB));
+  out(c, ((mA, xA), (mB, xB)));
+  Attempts(scn, false, true, false, mA, xA, pkA, mB, xB, pkB, NO_SEC, NO_SEC).
+
+process
+    ScenarioKci(S_PQS)

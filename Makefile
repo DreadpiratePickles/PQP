@@ -1,4 +1,4 @@
-.PHONY: verify model model-roles braid-pin push-check conformance conformance-done conformance-list accept-smoke accept demo
+.PHONY: verify model model-roles model-pq braid-pin push-check conformance conformance-done conformance-list accept-smoke accept demo
 
 # Gate for every task. Every cargo line uses --locked, so a stale Cargo.lock
 # fails instead of being rewritten. The bare-metal line builds the whole
@@ -62,6 +62,20 @@ MODEL_ROLES_TIMEOUT_S ?= 10800
 model-roles:
 	@command -v "$(PROVERIF)" >/dev/null 2>&1 || { echo "model-roles: ProVerif not found ('$(PROVERIF)'); see model/README.md"; exit 1; }
 	python3.11 scripts/check_model.py run --proverif "$(PROVERIF)" --timeout-s $(MODEL_ROLES_TIMEOUT_S) --log target/model/roles/run.log --results model/results_roles.txt model/expected_roles.json $(ROLE_MODELS)
+
+# Post-quantum agreement (P3 with X25519 broken) and classical-only healing. Not
+# part of `model`: the pairing files take minutes each. Budget 3600 s per file.
+# See model/README.md ("Post-quantum agreement and classical-only healing").
+PQ_MODELS = model/pairing_p3_pq_known_any.pv model/pairing_p3_pq_known_peer.pv \
+            model/pairing_p3_pq_secret.pv model/pairing_p3_pq_sas.pv \
+            model/pairing_p3_pq_none.pv model/pairing_p3_pq_kci_i.pv \
+            model/pairing_p3_pq_kci_r.pv model/pairing_p3_pq_kci_sas.pv \
+            model/healing_classical.pv
+MODEL_PQ_TIMEOUT_S ?= 3600
+
+model-pq:
+	@command -v "$(PROVERIF)" >/dev/null 2>&1 || { echo "model-pq: ProVerif not found ('$(PROVERIF)'); see model/README.md"; exit 1; }
+	python3.11 scripts/check_model.py run --proverif "$(PROVERIF)" --timeout-s $(MODEL_PQ_TIMEOUT_S) --log target/model/pq/run.log --results model/results_pq.txt model/expected_pq.json $(PQ_MODELS)
 
 # Absorb queue across two Braid epochs (Phase 1 plan Task 7). Not part of
 # `model` or `verify`: a budget of 3 hours (10,800 s) per file, as model-roles.
