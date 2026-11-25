@@ -1,6 +1,8 @@
-# M4b Stage D: two oracle units blocked (need the oracle author)
+# M4b Stage D: two oracle units blocked, both resolved
 
-## 1. The reader's table is too short
+**Status: RESOLVED 2026-11-24.** Both were oracle defects, corrected by the oracle author in `eea9a14` ("oracle(m4b): erratum, control reader and bodies lost at key destruction"; recorded in `1bde221`, ruling in `stages/00_design/output/decisions.md`), merged here in `422b9d5`. The text below is kept as the evidence at the time; nothing is blocked. The results against the erratum are in `progress.md`.
+
+## 1. The reader's table is too short (resolved by `eea9a14`)
 
 Unit: `m3-no-boot-resync-after-chain-replaced`.
 Command: `cargo test --manifest-path conformance/Cargo.toml --locked --test m4b -- m3_no_boot_resync_after_chain_replaced`.
@@ -25,7 +27,7 @@ its message (0, 0)) therefore holds.
 at least 241, or give the control its own reader for block `cap + 1`. It
 weakens no assertion. It re-hashes `ORACLE_m4b`.
 
-## 2. The last body's receipt may lose its body (commit before deliver)
+## 2. The last body's receipt may lose its body (commit before deliver) (resolved by `eea9a14`)
 
 Unit: `m4-power-loss-at-every-mutation`.
 Command: `cargo test --manifest-path conformance/Cargo.toml --locked --test m4b -- m4_power_loss_at_every_mutation`.
