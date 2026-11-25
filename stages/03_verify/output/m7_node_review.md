@@ -1,8 +1,8 @@
 # M7 slice (the node on ratcheting sessions): independent review
 
-**Verdict: FAIL.** One important defect (M7R-4, measured): after a pairing, exact copies of `S_0`, `B_init` and, on R, `x_0` stay in the node's live heap for as long as the session is loaded. Line 612 says the full state "never contains" them. The fix is small; nothing else important was found. Three minor defects (M7R-1 to M7R-3) have reproductions. M7-F1 is a limit of the frozen specification, not a defect of this slice or of M3.
+**Verdict: FAIL.** One important defect (M7R-4, measured): after a pairing, exact copies of `S_0`, `B_init` and, on R, `x_0` stay in the node's live heap for as long as the session is loaded. Line 612 says the full state "never contains" them. The fix is small. No other important implementation defect was found; the one other important item is a gate gap (M7R-5: 84 of 255 tests run in no gate). Three minor defects (M7R-1 to M7R-3) have reproductions. M7-F1 is a limit of the frozen specification, not a defect of this slice or of M3.
 
-Method: each claim below was run, unless it says "read". Reviewed: `git diff 2d44889..98f6c34` (58 files) at `98f6c34`, branch `review/m7`.
+The source review is by reading; findings M7R-1 to M7R-4, the mutations, M7-F1 and R10 were run. Reviewed: `git diff 2d44889..98f6c34` (58 files) at `98f6c34`, branch `review/m7`.
 
 Who: one AI session (Claude Opus 5.5) that wrote none of the code or tests. **No human cryptographer has seen this.**
 
@@ -264,7 +264,7 @@ Tip 98f6c34, `CARGO_TARGET_DIR` under `target/m7-review`, `--locked`, each statu
 | `cargo test -p cairn-wallet-link` | 0 (75, 1 ignored) |
 | Bare-metal `riscv32imac-unknown-none-elf`: workspace without the host-only crate, and `cairn-core --features pairing` | 0, 0 |
 | Conformance f0, m3, m4a, m4b, heap scan | 0 (47, 76, 37, 54 and 1 ignored, 5) |
-| Oracle SHA-256 lists f0, m3, m4a, m4b; `check_protected.py --require-core` | 0 |
+| Oracle SHA-256 lists f0, m3, m4a, m4b; `check_protected.py --require-core protected.sha256` | 0 |
 | `demo` | 0 (2 ratchet steps, 0 violations) |
 | Smoke, seeds 1000, 2000, 3000 | 0 |
 | Smoke 4000; `make accept-smoke` | 1; 2 (seed 4008 only, M7-F1) |
