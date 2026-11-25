@@ -1,4 +1,4 @@
-.PHONY: verify model model-roles push-check conformance conformance-done conformance-list accept-smoke accept demo
+.PHONY: verify model model-roles braid-pin push-check conformance conformance-done conformance-list accept-smoke accept demo
 
 # Gate for every task. Every cargo line uses --locked, so a stale Cargo.lock
 # fails instead of being rewritten. The bare-metal line builds the whole
@@ -39,6 +39,17 @@ MODELS = model/pairing_p1.pv model/pairing_p2a.pv model/pairing_p2b.pv model/pai
 model:
 	@command -v "$(PROVERIF)" >/dev/null 2>&1 || { echo "model: ProVerif not found ('$(PROVERIF)'); install it as model/README.md says, or run make model PROVERIF=/path/to/proverif"; exit 1; }
 	python3.11 scripts/check_model.py run --proverif "$(PROVERIF)" --log target/model/run.log --results model/results.txt model/expected.json $(MODELS)
+
+# M5-PIN (R7-28): recompute the Braid body hash from the page saved on
+# 2026-11-21 when it is present, and compare it with the pin. The saved page
+# is not committed (the owner's publishing choice, plan Section 6 Q-15), so
+# on a fresh clone this prints "skipped: no saved page".
+braid-pin:
+	@if [ -f stages/03_verify/output/experiments/private/mlkembraid_2026-11-21.html ]; then \
+		python3.11 scripts/braid_text_pin.py stages/03_verify/output/experiments/private/mlkembraid_2026-11-21.html; \
+	else \
+		echo "skipped: no saved page"; \
+	fi
 
 # Role-mixed pairing runs: each file is its single-orientation counterpart with
 # the scenario's with_reverse argument set to true and no query changed. They
