@@ -93,6 +93,22 @@ fn cross_check(state: &SessionState) -> Result<(), CoreError> {
     if hot.send.position().0 != cs || hot.proposed.is_some() != proposing {
         return s02;
     }
+    // M4a ruling 11 (Stage C note): the turn of epoch `cs` is fixed (line
+    // 701), so a stored ratchet on the wrong parity can only be damage or
+    // forgery: S-02 (fail closed). Wait means the peer holds the turn; Turn
+    // and Proposing mean this party does.
+    if let Some(r) = &state.cold.ratchet {
+        let own_turn = state.cold.role == crate::ratchet::turn_holder(r.cs);
+        let parity_ok = match r.state {
+            RatchetState::Wait => !own_turn,
+            RatchetState::Turn | RatchetState::Proposing => own_turn,
+            // The cold decoder never yields Halted (it is a hot counter).
+            RatchetState::Halted => true,
+        };
+        if !parity_ok {
+            return s02;
+        }
+    }
     let low = u64::from(cs).saturating_sub(1);
     let high = u64::from(cs) + 1;
     let epochs =

@@ -111,6 +111,19 @@ impl Skipped {
         }
     }
 
+    /// Erase every row of `epoch`: the chain of that epoch is erased, so its
+    /// rows are not counted and hold no tags (R7-07 item 4).
+    pub fn remove_epoch(&mut self, epoch: u32) {
+        let mut at = 0;
+        while at < self.items.len() {
+            if self.items[at].epoch == epoch {
+                self.erase_at(at);
+            } else {
+                at += 1;
+            }
+        }
+    }
+
     fn evict_one(&mut self) {
         let oldest = self.items.iter().map(|item| item.epoch).min().unwrap_or(0);
         let mut best: Option<usize> = None;

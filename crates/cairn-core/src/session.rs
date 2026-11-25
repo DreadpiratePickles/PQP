@@ -33,7 +33,7 @@ use crate::braid::{self, BraidCold, BraidHot};
 use crate::chain::{counter_at, RecvChain, SendChain, MAX_BLOCK};
 use crate::codec;
 use crate::error::{CoreError, FailureId};
-use crate::frame::{seal_with, FrameType, Plain, FRAME_OVERHEAD};
+use crate::frame::{seal_with, FrameType, FRAME_OVERHEAD};
 use crate::labels::{
     LABEL_CHAIN_I2R, LABEL_CHAIN_R2I, LABEL_RATCHET_ROOT, LABEL_RESYNC_I2R, LABEL_RESYNC_R2I,
 };
@@ -41,21 +41,16 @@ use crate::profile::Profile;
 use crate::ratchet::{AbsorbQueue, OwnSecret, RatchetCold, RatchetState};
 use crate::resync::{RecvResync, ReplyLimiter, SendResync, SendResyncRam};
 use crate::skipped::Skipped;
+use ratchet::Seal;
 use crate::{Dir, Fingerprint, Role};
 use commit::{CreateHow, Staged, StateDelta};
 use ram::RamDelta;
-use ratchet_legacy::{Ratchet, RatchetEffect, RatchetEvent};
-
-/// M2's ratchet types (B4), declared here so that M4 deletes them without
-/// touching the protected `ratchet.rs`.
-#[path = "ratchet/legacy.rs"]
-#[allow(dead_code)] // moved verbatim (B4): items retired tests used, until M4
-pub(crate) mod ratchet_legacy;
 
 mod commit;
 mod compose;
 mod notice;
 mod ram;
+mod ratchet;
 mod receive;
 mod send;
 mod state;
@@ -109,17 +104,18 @@ pub struct Session {
     /// Rules (c) and (f) a legacy receipt left owed for the next
     /// `take_resync` (`RuleSet` bits; Q-17). RAM only.
     deferred: u8,
-    /// The window tags of the current receive chain (G12; line 604 "Tags
-    /// are kept in RAM"), with the state they were built for.
-    window: Option<sync::Window>,
+    /// The window tags of every live receive chain, current first, then the
+    /// ahead chains (G12: each live chain holds a window; a retained chain
+    /// has none, G14); line 604 "Tags are kept in RAM". Each carries the
+    /// state its chain was built for.
+    windows: Vec<sync::Window>,
     /// Line 606, R7-24: RAM only, restarts at boot.
     limiter: ReplyLimiter,
     now_ms: u64,
-    // M2's ratchet RAM, until M4.
-    ratchet: Option<Ratchet>,
-    absorb: AbsorbQueue,
-    next_recv: Option<RecvChain>,
-    next_send: Option<SecretBytes<32>>,
+    /// M4b: the cold record a legacy commit must also write (the ratchet
+    /// changed it). Set by `ratchet_send`/`ratchet_receive` on the legacy
+    /// paths; consumed by `legacy_commit`. RAM only.
+    pending_cold: Option<zeroize::Zeroizing<Vec<u8>>>,
 }
 
 /// How a new session's records enter the store.
@@ -242,32 +238,10 @@ fn establish_ratchet(
     }
 }
 
-/// M2's RAM ratchet for a session made by `establish_ratcheted` (no Braid),
-/// rebuilt from its cold record. A session made by `establish_full` has none:
-/// its ratchet is M4's.
-fn legacy_ratchet(cold: &ColdState) -> Option<Ratchet> {
-    if cold.braid.is_some() {
-        return None;
-    }
-    let r = cold.ratchet.as_ref()?;
-    let (peer_public, own) = match (&r.own, r.peer_x) {
-        (Some(own), _) => (own.public, Some(copy_secret(&own.x))),
-        (None, Some(x)) => (x, None),
-        (None, None) => ([0u8; 32], None),
-    };
-    Some(Ratchet::from_cold(
-        cold.role,
-        r.state,
-        r.cs,
-        copy_secret(&r.rk),
-        peer_public,
-        own,
-        cold.fp_i,
-        cold.fp_r,
-        cold.th,
-    ))
-}
-
+/// The ratchet is the stored `state.cold.ratchet`, driven by the M4a machine
+/// of `session/ratchet.rs`; M4b keeps no RAM copy of its decisions
+/// (decisions.md 2026-11-23, Stage C item 6: the legacy `send`/`recv` call the
+/// same M4a machine as the new API).
 impl Session {
     /// The session around `state`, with fresh RAM.
     fn from_state(
@@ -287,13 +261,10 @@ impl Session {
             ram_halt: false,
             sync: SendResyncRam::default(),
             deferred: 0,
-            window: None,
+            windows: Vec::new(),
             limiter: ReplyLimiter::new(),
             now_ms: 0,
-            ratchet: None,
-            absorb: AbsorbQueue::new(),
-            next_recv: None,
-            next_send: None,
+            pending_cold: None,
         };
         session.ensure_window();
         session
@@ -437,9 +408,7 @@ impl Session {
             status: SessionStatus::Paired,
             how: CreateAs::Fresh,
         };
-        let mut session = Self::establish_records(store, create, state, profile, rng)?;
-        session.ratchet = legacy_ratchet(&session.state.cold);
-        Ok(session)
+        Self::establish_records(store, create, state, profile, rng)
     }
 
     /// M2's reload (legacy, used by `Node`): the records through the
@@ -526,24 +495,19 @@ impl Session {
             .saturating_add(self.state.hot.recv.expands())
     }
 
-    /// §7.3 steps 2 to 4 in place: M2's ratchet SEND, entering the block
-    /// (`enter` runs first, with the block number), sealing under the front
-    /// entry where it lies and erasing it. `events` gets `BlockEntered` and
-    /// `Sealed`, in that order, for the caller to emit.
-    pub(super) fn seal_message<E: Entropy>(
+    /// §7.3 steps 2 to 4 in place: entering the block (`enter` runs first,
+    /// with the block number), sealing `seal` under the front entry where it
+    /// lies and erasing it. The ratchet already ran (`ratchet_send`); this
+    /// only seals what it decided. `events` gets `BlockEntered` and `Sealed`,
+    /// in that order, for the caller to emit.
+    pub(super) fn seal_message(
         &mut self,
+        seal: &Seal,
         body: &[u8],
-        reseed: Option<&mut CheckedEntropy<E>>,
         wants_digests: bool,
         events: &mut Vec<AuditEvent>,
         enter: impl FnOnce(&mut Self, u32) -> Result<(), CoreError>,
     ) -> Result<Vec<u8>, CoreError> {
-        let mut plain_rk: Option<([u8; 32], bool)> = None;
-        if let Some(mut ratchet) = self.ratchet.take() {
-            let effects = ratchet.on_event(RatchetEvent::Send, &mut self.absorb, reseed);
-            self.ratchet = Some(ratchet);
-            self.apply_ratchet(effects?, &mut plain_rk)?;
-        }
         let dir = self.dir();
         let epoch = self.state.hot.send.position().0;
         let (block, index, enters) = self.state.hot.send.next_position()?;
@@ -560,18 +524,21 @@ impl Session {
                     block,
                 });
             }
-            let frame = match plain_rk {
-                Some((ratchet_pk, absorb)) => {
+            let frame = match seal {
+                Seal::Rk { x, absorb } => {
                     // DATA_RK plaintext: ratchet_pk, absorb, body (§7.1).
                     let mut plaintext = Zeroizing::new(Vec::with_capacity(
                         DATA_RK_FIXED.saturating_add(body.len()),
                     ));
-                    plaintext.extend_from_slice(&ratchet_pk);
-                    plaintext.push(u8::from(absorb));
+                    plaintext.extend_from_slice(x);
+                    plaintext.push(u8::from(*absorb));
                     plaintext.extend_from_slice(body);
                     seal_with(entry, FrameType::DataRk, &plaintext)?
                 }
-                None => seal_with(entry, FrameType::Data, body)?,
+                Seal::Data => seal_with(entry, FrameType::Data, body)?,
+                // The callers return before sealing when the machine seals
+                // nothing (Turn at LIMIT, RNG failed); unreachable here.
+                Seal::None => return Err(CoreError::Reject(FailureId::M10)),
             };
             (frame, wants_digests.then(|| entry.digest()))
         };
@@ -588,109 +555,6 @@ impl Session {
             });
         }
         Ok(frame)
-    }
-
-    /// The halt M2's ratchet reached, if it did (§9.2 rows that halt).
-    pub(super) fn legacy_halt(&self, error: &CoreError) -> Option<FailureId> {
-        match error {
-            CoreError::Reject(id) if self.status == SessionStatus::Halted => Some(*id),
-            _ => None,
-        }
-    }
-
-    fn apply_ratchet(
-        &mut self,
-        effects: Vec<RatchetEffect>,
-        plain_rk: &mut Option<([u8; 32], bool)>,
-    ) -> Result<(), CoreError> {
-        for effect in effects {
-            match effect {
-                RatchetEffect::SendData { .. } => {}
-                RatchetEffect::SendProposal { x, absorb, .. } => *plain_rk = Some((x, absorb)),
-                RatchetEffect::NewEpoch(keys, epoch) => self.install_epoch(keys, epoch)?,
-                RatchetEffect::Deliver => {}
-                RatchetEffect::Halt(id) => {
-                    self.status = SessionStatus::Halted;
-                    return Err(CoreError::Reject(id));
-                }
-                RatchetEffect::Refuse => {}
-            }
-        }
-        Ok(())
-    }
-
-    fn install_epoch(
-        &mut self,
-        keys: crate::ratchet::EpochKeys,
-        epoch: u32,
-    ) -> Result<(), CoreError> {
-        let (send_key, recv_key, send_rsk) = match self.role() {
-            Role::I => (keys.ck_i2r, keys.ck_r2i, keys.rsk_i2r),
-            Role::R => (keys.ck_r2i, keys.ck_i2r, keys.rsk_r2i),
-        };
-        self.state.hot.send_rsk = send_rsk;
-        if self
-            .ratchet
-            .as_ref()
-            .is_some_and(|ratchet| ratchet.sending_epoch() == epoch)
-        {
-            self.state.hot.send = SendChain::new(epoch, send_key);
-            self.next_recv = Some(RecvChain::new(epoch, recv_key)?);
-        } else {
-            self.next_send = Some(send_key);
-            self.next_recv = Some(RecvChain::new(epoch, recv_key)?);
-        }
-        Ok(())
-    }
-
-    fn note_message<E: Entropy>(&mut self, epoch: u32, plain: &Plain) -> Result<(), CoreError> {
-        let Some(mut ratchet) = self.ratchet.take() else {
-            return Ok(());
-        };
-        let effects = match plain {
-            Plain::DataRk {
-                ratchet_pk, absorb, ..
-            } => ratchet.on_event::<E>(
-                RatchetEvent::RxProposal {
-                    epoch,
-                    x: ratchet_pk,
-                    absorb: *absorb,
-                },
-                &mut self.absorb,
-                None,
-            ),
-            _ => ratchet.on_event::<E>(RatchetEvent::RxData { epoch }, &mut self.absorb, None),
-        };
-        self.ratchet = Some(ratchet);
-        self.apply_ratchet(effects?, &mut None)?;
-        if self
-            .ratchet
-            .as_ref()
-            .is_some_and(|ratchet| ratchet.sending_epoch() == epoch)
-        {
-            if let Some(key) = self.next_send.take() {
-                self.state.hot.send = SendChain::new(epoch, key);
-            }
-            if self
-                .next_recv
-                .as_ref()
-                .is_some_and(|chain| chain.epoch() == epoch)
-            {
-                if let Some(chain) = self.next_recv.take() {
-                    self.state.hot.recv = chain;
-                }
-            } else if self.state.hot.recv.epoch() == epoch {
-                self.next_recv = None;
-            }
-        }
-        if self
-            .ratchet
-            .as_ref()
-            .is_some_and(|ratchet| ratchet.state() == RatchetState::Halted)
-        {
-            self.status = SessionStatus::Halted;
-        }
-        Ok(())
     }
 
     pub(super) fn dir(&self) -> Dir {
@@ -798,7 +662,6 @@ impl Session {
         }
         let peer = peer_of(&state.cold);
         let mut session = Self::from_state(state, profile, index, status, peer);
-        session.ratchet = legacy_ratchet(&session.state.cold);
         session.boot()?;
         let mut released = Released::default();
         if session.halted() {
@@ -865,10 +728,10 @@ impl Session {
         let Some(ty) = frame.first().copied().and_then(FrameType::from_code) else {
             return Err(CoreError::Reject(FailureId::M02));
         };
-        // At a session of `establish_full`, a proposal is M4's ratchet row
-        // and CHUNK and ACK are M5's (controller ruling 8 of 2026-11-23):
-        // refused before the lookup, so no entry is consumed.
-        let later_milestone = matches!(ty, FrameType::DataRk | FrameType::Chunk | FrameType::Ack);
+        // CHUNK and ACK are M5's (controller ruling 8 of 2026-11-23): refused
+        // before the lookup, so no entry is consumed. DATA_RK is M4b's ratchet
+        // proposal row.
+        let later_milestone = matches!(ty, FrameType::Chunk | FrameType::Ack);
         if later_milestone && self.is_full() {
             return Err(CoreError::NotImplemented);
         }
@@ -928,9 +791,12 @@ impl Session {
         let cold = &self.state.cold;
         let ratchet = cold.ratchet.as_ref().map(|r| r.state);
         // R7-33: the next message entry at or past block 2^19 - 1, and either
-        // Wait or no entry of that block left (a spent chain has none).
+        // Wait or no entry of that block left; false in Turn and in Proposing
+        // while entries of that block remain (a SEND is the proposal or its
+        // repeat, 1.6.4). At c = 2^32 - 1 the refusal is `EpochLimit`, not
+        // LIMIT, so a spent Turn chain there shows no limit either.
         let limit = match self.state.hot.send.next_position() {
-            Err(_) => true,
+            Err(_) => !self.send_is_epoch_limit(),
             Ok((block, _, _)) => {
                 block.saturating_add(1) >= MAX_BLOCK && ratchet == Some(RatchetState::Wait)
             }

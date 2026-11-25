@@ -34,9 +34,10 @@ impl Session {
         message_tried: usize,
         receipt: &mut Receipt,
     ) -> Result<Received, CoreError> {
+        self.pending_cold = None;
         let mut tag = [0u8; 4];
         tag.copy_from_slice(frame.get(1..5).ok_or(CoreError::Reject(FailureId::M01))?);
-        let hits: Vec<WindowHit> = self.window_hits(tag).into_iter().take(budget).collect();
+        let hits: Vec<(u32, WindowHit)> = self.window_hits(tag).into_iter().take(budget).collect();
         let mut outcome = Received {
             trials: message_tried,
             ..Received::default()
@@ -48,10 +49,15 @@ impl Session {
             }
             return Ok(outcome);
         }
-        let entries: Vec<Entry> = hits
-            .iter()
-            .map(|hit| resync::resync_entry(&self.state.hot.recv_rsk, hit_block(*hit)))
-            .collect();
+        // Each entry is built under the `RSK` of the chain whose window held
+        // the hit (the current chain or an ahead chain, G12).
+        let mut entries: Vec<Entry> = Vec::with_capacity(hits.len());
+        for (epoch, hit) in &hits {
+            let Some(rsk) = self.chain_rsk(*epoch) else {
+                return Err(CoreError::Reject(FailureId::M03));
+            };
+            entries.push(resync::resync_entry(rsk, hit_block(*hit)));
+        }
         let borrowed: Vec<&Entry> = entries.iter().collect();
         let trials = &mut outcome.trials;
         let opened = open_counted(&borrowed, frame, &mut || {
@@ -67,7 +73,8 @@ impl Session {
             Err(FailureId::M01 | FailureId::M02 | FailureId::M03) => return Ok(outcome),
             Err(other) => return Err(CoreError::Reject(other)),
         };
-        let (Some(hit), Some(entry)) = (hits.get(index).copied(), entries.get(index)) else {
+        let (Some((epoch, hit)), Some(entry)) = (hits.get(index).copied(), entries.get(index))
+        else {
             return Err(CoreError::Reject(FailureId::M03));
         };
         let entry_digest = audit.wants_digests().then(|| entry.digest());
@@ -75,6 +82,7 @@ impl Session {
         // The frame is authentic: from here on the entry is consumed.
         if receipt.staged {
             receipt.before = Some(self.snapshot()?);
+            receipt.before_cold = Some(crate::codec::encode_cold(&self.state.cold)?);
         }
         let block = hit_block(hit);
         if let Err(id) = source_fits(entry.is_resync(), ty) {
@@ -93,6 +101,26 @@ impl Session {
                 return self.drop_resync::<M, E>(store, block, id, receipt, audit, outcome);
             }
         };
+        // A frame under a chain of an epoch above the current is taken there
+        // first: the chain becomes current (R7-07 item 2), the ratchet's row
+        // 15 adopts the proposal when Proposing (G13's switch-first order),
+        // and only then the RESYNC's own fields are read.
+        if epoch > self.state.hot.recv.epoch() {
+            let Some(at) = self
+                .state
+                .hot
+                .others
+                .iter()
+                .position(|other| other.chain.epoch() == epoch)
+            else {
+                return Err(CoreError::Reject(FailureId::M03));
+            };
+            self.advance_recv_epoch(at);
+            self.ratchet_switch_for(epoch)?;
+            if self.state.cold.ratchet.is_some() {
+                self.pending_cold = Some(crate::codec::encode_cold(&self.state.cold)?);
+            }
+        }
         let hot = &self.state.hot;
         let accepted = resync::on_resync(
             &Self::params(),
@@ -133,6 +161,9 @@ impl Session {
         };
         let capped_before = self.capped_now();
         let owed = self.accept_fresh_resync(&fields, recv_resync, jump_to)?;
+        // A fresh RESYNC is an accepted frame: it counts toward the 64 that
+        // end retention (a reopened kept RESYNC, above, commits nothing).
+        self.count_retained_frame();
         self.commit_receipt::<M, E>(store, receipt, false, audit)?;
         // After the receipt commit: "heard" (G1), the limiter reset by any
         // other authenticated frame (line 606), the audit event (N6).

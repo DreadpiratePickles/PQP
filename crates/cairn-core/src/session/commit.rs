@@ -243,8 +243,12 @@ impl Session {
             self.state.hot.send.raise_lease(lease);
         }
         let hot = codec::encode_hot(&self.state.hot)?;
+        // M4b: the ratchet lives in the cold record; when a legacy call changed
+        // it (a proposal or an acceptance) the cold record rides the commit, so
+        // the store never holds a hot record the stale cold cannot decode.
+        let cold = self.pending_cold.as_ref().map(|cold| cold.as_slice());
         store
-            .commit_session::<E>(self.index, &hot, None, None)
+            .commit_session::<E>(self.index, &hot, cold, None)
             .map_err(|error| match error {
                 StoreError::Medium(_) => CoreError::Reject(on_medium),
                 other => CoreError::Store(other),

@@ -8,10 +8,12 @@ use alloc::vec::Vec;
 use cairn_primitives::{CheckedEntropy, Entropy};
 use cairn_store::{Medium, SessionStatus, Store};
 
+use super::ratchet::Seal;
 use super::sync::{bit, has, legacy_point};
-use super::{Released, Session, DATA_RK_FIXED};
+use super::{Notice, Released, Session, DATA_RK_FIXED};
 use crate::audit::Audit;
-use crate::error::{CoreError, FailureId, HaltCause};
+use crate::codec;
+use crate::error::{CoreError, FailureId};
 use crate::frame::FRAME_OVERHEAD;
 use crate::resync::{self, DecisionPoint, MessageGate, ResyncDecision, ResyncRule};
 
@@ -33,6 +35,11 @@ impl Session {
         let framed = body.len().saturating_add(FRAME_OVERHEAD + DATA_RK_FIXED);
         if framed > self.profile.max_frame {
             return Err(CoreError::BodyTooLong);
+        }
+        // R7-12: at c = 2^32 - 1 with LIMIT, the SEND is `EpochLimit` (the
+        // machine rules), not M-10 at the position and not the cap.
+        if self.send_is_epoch_limit() {
+            return Ok(());
         }
         self.state.hot.send.next_position()?;
         match resync::gate(
@@ -122,29 +129,28 @@ impl Session {
         rng: Option<&mut CheckedEntropy<E>>,
     ) -> Result<Released, CoreError> {
         self.send_check(body)?;
-        if self.is_full() {
-            return Err(CoreError::NotImplemented);
-        }
         self.tick(monotonic_ms);
+        // The state changes in place; on any failure before the commit both
+        // records are put back (1.5: `encode_state()` is unchanged).
         let before = self.snapshot()?;
+        let cold = codec::encode_cold(&self.state.cold)?;
         let ram = self.sync;
         let result = self.send_staged::<M, E>(store, body, audit, rng);
         let Err(error) = result else {
             return result;
         };
-        let halt = self.legacy_halt(&error);
         self.restore(&before);
-        self.sync = ram;
-        match halt {
-            Some(id) => {
-                let cause = HaltCause::Table(id);
-                self.halt_commit::<M, E>(store, cause)?;
-                Err(CoreError::HaltedBy(cause))
-            }
-            None => Err(error),
+        match codec::decode_cold(&cold) {
+            Ok(cold) => self.state.cold = cold,
+            Err(_) => self.ram_halt = true,
         }
+        self.sync = ram;
+        Err(error)
     }
 
+    /// Steps 4 to 7 of 1.7: the ratchet's SEND row (a refusal aborts before
+    /// any seal or commit), the block-start RESYNC, the message frame, then
+    /// the one commit (cold too when the ratchet changed it).
     fn send_staged<M: Medium, E: Entropy>(
         &mut self,
         store: &mut Store<M>,
@@ -155,6 +161,21 @@ impl Session {
         let wants = audit.wants_digests();
         let mut frames = Vec::new();
         let mut events = Vec::new();
+        // Step 4: the ratchet decides DATA or DATA_RK; a refusal or the epoch
+        // limit returns with nothing changed, before any RESYNC is sealed.
+        let outcome = self.ratchet_send(rng)?;
+        if let Some(error) = outcome.notice {
+            // Turn at LIMIT with the RNG failed: nothing is sealed or
+            // committed (M4b ruling 10); the indication rides an empty Ok.
+            if matches!(outcome.seal, Seal::None) {
+                return Ok(Released {
+                    frames: Vec::new(),
+                    deliver: None,
+                    notices: alloc::vec![Notice::ShowError(error)],
+                });
+            }
+        }
+        // Step 5: a RESYNC the block-start rules call for, sealed first.
         if self.at_block_start() {
             let owed = self.with_capped_bit(self.block_start_rules());
             match self.decide_now(owed, DecisionPoint::BlockStart) {
@@ -171,22 +192,35 @@ impl Session {
                 ResyncDecision::Retransmit | ResyncDecision::Nothing => self.entered_unannounced(),
             }
         }
-        let frame = self.seal_message(body, rng, wants, &mut events, |session, block| {
+        // Step 6: the message frame, counted for cadence (a) (R7-25).
+        let frame = self.seal_message(&outcome.seal, body, wants, &mut events, |session, block| {
             // §7.3 step 2: the lease is raised before the block is derived
             // and is written by the one commit below (I3).
             session.state.hot.send.raise_lease(block.saturating_add(1));
             Ok(())
         })?;
         self.state.hot.send_resync = resync::message_sealed(&self.state.hot.send_resync);
+        self.state.hot.counters.cadence_a = self.state.hot.counters.cadence_a.saturating_add(1);
         frames.push(frame);
-        let staged = self.stage_hot(frames, events, false)?;
-        self.commit_and_release::<M, E>(store, staged, None, FailureId::M08, audit)
+        // Step 7: one commit; cold only when the ratchet changed it.
+        let mut staged = self.stage_hot(frames, events, false)?;
+        if outcome.cold_changed {
+            staged.cold = Some(codec::encode_cold(&self.state.cold)?);
+        }
+        let mut released = self.commit_and_release::<M, E>(store, staged, None, FailureId::M08, audit)?;
+        if let Some(error) = outcome.notice {
+            released.notices.push(Notice::ShowError(error));
+        }
+        // The proposal stored an ahead chain: its window is live now (G12).
+        self.ensure_window();
+        Ok(released)
     }
 
-    /// Legacy send (M2, plan 1.9; Q-17): the message frame only. A block
-    /// entry commits the lease first, then the message commit (two commits at
-    /// a block entry, M2 tests e2 and f4). The RESYNC rules are the legacy
-    /// `take_resync`'s, which the node calls first.
+    /// Legacy send (M2, plan 1.9; Q-17): the message frame only, through the
+    /// same M4a machine as `send_message` (decisions.md 2026-11-23, Stage C
+    /// item 6). A block entry commits the lease first, then the message
+    /// commit (two commits at a block entry, M2 tests e2 and f4). The RESYNC
+    /// rules are the legacy `take_resync`'s, which the node calls first.
     pub fn send<M: Medium, E: Entropy>(
         &mut self,
         store: &mut Store<M>,
@@ -195,14 +229,39 @@ impl Session {
         reseed: Option<&mut CheckedEntropy<E>>,
     ) -> Result<Vec<u8>, CoreError> {
         self.send_check(body)?;
+        self.pending_cold = None;
+        let before = self.snapshot()?;
+        let cold = crate::codec::encode_cold(&self.state.cold)?;
         let ram = self.sync;
         if self.at_block_start() {
             self.entered_unannounced();
         }
+        let outcome = match self.ratchet_send(reseed) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                self.sync = ram;
+                return Err(error);
+            }
+        };
+        if outcome.cold_changed {
+            self.pending_cold = Some(match crate::codec::encode_cold(&self.state.cold) {
+                Ok(cold) => cold,
+                Err(error) => {
+                    self.restore(&before);
+                    self.sync = ram;
+                    return Err(error);
+                }
+            });
+        }
+        if matches!(outcome.seal, Seal::None) {
+            // Turn at LIMIT with the RNG failed: nothing is sealed.
+            self.pending_cold = None;
+            return Ok(Vec::new());
+        }
         let mut events = Vec::new();
         let sealed = self.seal_message(
+            &outcome.seal,
             body,
-            reseed,
             audit.wants_digests(),
             &mut events,
             |session, block| {
@@ -214,16 +273,34 @@ impl Session {
         let frame = match sealed {
             Ok(frame) => frame,
             Err(error) => {
+                self.restore(&before);
+                match crate::codec::decode_cold(&cold) {
+                    Ok(cold) => self.state.cold = cold,
+                    Err(_) => self.ram_halt = true,
+                }
                 self.sync = ram;
+                self.pending_cold = None;
                 return Err(error);
             }
         };
         self.state.hot.send_resync = resync::message_sealed(&self.state.hot.send_resync);
+        self.state.hot.counters.cadence_a = self.state.hot.counters.cadence_a.saturating_add(1);
         // M2 emitted these before the message commit.
         for event in events {
             audit.event(event);
         }
-        self.legacy_commit::<M, E>(store, None, FailureId::M08)?;
+        let committed = self.legacy_commit::<M, E>(store, None, FailureId::M08);
+        if committed.is_err() {
+            self.restore(&before);
+            match crate::codec::decode_cold(&cold) {
+                Ok(cold) => self.state.cold = cold,
+                Err(_) => self.ram_halt = true,
+            }
+            self.sync = ram;
+        }
+        self.pending_cold = None;
+        committed?;
+        self.ensure_window();
         Ok(frame)
     }
 

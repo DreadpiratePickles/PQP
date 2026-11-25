@@ -18,6 +18,7 @@ use crate::resync::{
     self, DecisionPoint, LastResync, RecvResync, Report, ResyncDecision, ResyncParams, ResyncRule,
     RuleSet, SendResyncRam, SendView, WindowTags, RESYNC_FRAME_LEN,
 };
+use crate::session::ChainRole;
 use crate::Role;
 
 /// The bit of `rule` in a [`RuleSet`] (decisions.md 2026-11-23, M3 item 3).
@@ -275,22 +276,59 @@ impl Session {
         Ok((frame, event))
     }
 
-    /// The window tags of the current receive chain, rebuilt when its epoch,
-    /// b, r or k changed (G12: "built once per change of b or r"). A build
-    /// that fails leaves no window: no RESYNC is recognised (fail closed).
+    /// The window tags of every live receive chain (the current one first,
+    /// then the ahead chains), each rebuilt when the chain's epoch, b, r or k
+    /// changes (G12: "built once per change of b or r"; each live chain holds a
+    /// window, and a retained chain holds none, G14). A build that fails
+    /// leaves that chain without a window: its RESYNCs are not recognised
+    /// (fail closed).
     pub(super) fn ensure_window(&mut self) {
         let hot = &self.state.hot;
-        let key = WindowKey {
-            epoch: hot.recv.epoch(),
-            b: hot.recv.current_block(),
-            recv: hot.recv_resync,
-        };
-        if self.window.as_ref().is_some_and(|w| w.key == key) {
-            return;
+        // (key, chain): `usize::MAX` names the current receive chain, else an
+        // index into `hot.others`.
+        let mut want: Vec<(WindowKey, usize)> = Vec::new();
+        want.push((
+            WindowKey {
+                epoch: hot.recv.epoch(),
+                b: hot.recv.current_block(),
+                recv: hot.recv_resync,
+            },
+            usize::MAX,
+        ));
+        for (index, other) in hot.others.iter().enumerate() {
+            if other.role == ChainRole::Ahead {
+                if let Some((recv, _)) = &other.resync {
+                    want.push((
+                        WindowKey {
+                            epoch: other.chain.epoch(),
+                            b: other.chain.current_block(),
+                            recv: *recv,
+                        },
+                        index,
+                    ));
+                }
+            }
         }
-        self.window = WindowTags::build(&Self::params(), &hot.recv_rsk, key.b, &key.recv)
-            .ok()
-            .map(|tags| Window { key, tags });
+        let mut old = core::mem::take(&mut self.windows);
+        let mut windows = Vec::with_capacity(want.len());
+        for (key, index) in want {
+            let window = match old.iter().position(|window| window.key == key) {
+                Some(at) => Some(old.remove(at)),
+                None => {
+                    let rsk = match index {
+                        usize::MAX => &hot.recv_rsk,
+                        at => &hot.others[at].resync.as_ref().expect("ahead chain").1,
+                    };
+                    WindowTags::build(&Self::params(), rsk, key.b, &key.recv)
+                        .ok()
+                        .map(|tags| Window { key, tags })
+                }
+            };
+            if let Some(window) = window {
+                windows.push(window);
+            }
+        }
+        self.windows = windows;
     }
 
     /// Line 589, G8, decisions.md 2026-11-23 M3 item 1: after a boot the
@@ -313,12 +351,14 @@ impl Session {
         chain.send_lease() > 0 || self.state.hot.send_resync.announced > 0
     }
 
-    /// The window's hits for `tag` (empty without a window).
-    pub(super) fn window_hits(&self, tag: [u8; 4]) -> Vec<resync::WindowHit> {
-        match &self.window {
-            Some(window) => window.tags.lookup(tag).collect(),
-            None => Vec::new(),
+    /// Every window's hits for `tag`, each with the epoch of the chain whose
+    /// window held it (empty without a window).
+    pub(super) fn window_hits(&self, tag: [u8; 4]) -> Vec<(u32, resync::WindowHit)> {
+        let mut out = Vec::new();
+        for window in &self.windows {
+            out.extend(window.tags.lookup(tag).map(|hit| (window.key.epoch, hit)));
         }
+        out
     }
 }
 
