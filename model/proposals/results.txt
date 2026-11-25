@@ -1,0 +1,64 @@
+ProVerif 2.05, run 2026-11-24 on one core of the build Mac, each file alone. Lines are ProVerif's RESULT lines in query order.
+
+== model/proposals/rekey_braid.pv sha256 ab06ac5c9d4f0f1b67552b9dec6aeb8d240bd94a72549b91c2c994836df9d062
+RESULT not attacker_p1(SEC_H1a_1[]) is true.
+RESULT not attacker_p1(SEC_H1a_2[]) is true.
+RESULT not attacker_p1(SEC_H1b_1[]) is true.
+RESULT not attacker_p1(SEC_H1b_2[]) is true.
+RESULT not attacker_p1(SEC_H2[]) is false.
+RESULT not attacker_p1(SEC_H2b[]) is false.
+RESULT not attacker_p1(SEC_CHAIN_S[]) is true.
+RESULT not attacker_p1(SEC_CHAIN_R[]) is true.
+RESULT not attacker_p1(SEC_CHAIN_STEP[]) is true.
+RESULT not attacker_p1(SEC_LATE_S[]) is true.
+RESULT not attacker_p1(SEC_LATE_R[]) is true.
+RESULT event(Accept(S_CHAIN,E1,k)) ==> event(Made(S_CHAIN,E1,k)) is true.
+RESULT not event(ReachI(S_H1)) is false.
+RESULT not event(ReachR(S_H1)) is false.
+RESULT not event(ReachI(S_H2b)) is false.
+RESULT not event(ReachI(S_CHAIN)) is false.
+RESULT not event(ReachR(S_CHAIN)) is false.
+RESULT not event(ReachI(S_LATE)) is false.
+RESULT not event(ReachR(S_LATE)) is false.
+
+== model/proposals/rekey_bare.pv sha256 e3fe2f41874915e661b7925e6632ba61a88bcf2d084711bbe85d7b78b9365806
+RESULT not attacker_p1(SEC_H1a_1[]) is true.
+RESULT not attacker_p1(SEC_H1a_2[]) is true.
+RESULT not attacker_p1(SEC_H1b_1[]) is true.
+RESULT not attacker_p1(SEC_H1b_2[]) is true.
+RESULT not attacker_p1(SEC_H2[]) is false.
+RESULT not attacker_p1(SEC_H2b[]) is false.
+RESULT not attacker_p1(SEC_CHAIN_S[]) is false.
+RESULT not attacker_p1(SEC_CHAIN_R[]) cannot be proved.
+RESULT not attacker_p1(SEC_CHAIN_STEP[]) is true.
+RESULT not attacker_p1(SEC_LATE_S[]) is false.
+RESULT not attacker_p1(SEC_LATE_R[]) cannot be proved.
+RESULT event(Accept(S_CHAIN,E1,k)) ==> event(Made(S_CHAIN,E1,k)) is false.
+RESULT not event(ReachI(S_H1)) is false.
+RESULT not event(ReachR(S_H1)) is false.
+RESULT not event(ReachI(S_H2b)) is false.
+RESULT not event(ReachI(S_CHAIN)) is false.
+RESULT not event(ReachR(S_CHAIN)) is false.
+RESULT not event(ReachI(S_LATE)) is false.
+RESULT not event(ReachR(S_LATE)) is false.
+
+== model/proposals/rekey_auth.pv sha256 70dac3e287b34636e06ee81ae0b3b45b220c6a23a5229a43fb3dcec0f7b3d8e3
+RESULT not attacker_p1(SEC_H1a_1[]) is true.
+RESULT not attacker_p1(SEC_H1a_2[]) is true.
+RESULT not attacker_p1(SEC_H1b_1[]) is true.
+RESULT not attacker_p1(SEC_H1b_2[]) is true.
+RESULT not attacker_p1(SEC_H2[]) is false.
+RESULT not attacker_p1(SEC_H2b[]) is false.
+RESULT not attacker_p1(SEC_CHAIN_S[]) is true.
+RESULT not attacker_p1(SEC_CHAIN_R[]) is true.
+RESULT not attacker_p1(SEC_CHAIN_STEP[]) is true.
+RESULT not attacker_p1(SEC_LATE_S[]) is true.
+RESULT not attacker_p1(SEC_LATE_R[]) is true.
+RESULT event(Accept(S_CHAIN,E1,k)) ==> event(Made(S_CHAIN,E1,k)) is true.
+RESULT not event(ReachI(S_H1)) is false.
+RESULT not event(ReachR(S_H1)) is false.
+RESULT not event(ReachI(S_H2b)) is false.
+RESULT not event(ReachI(S_CHAIN)) is false.
+RESULT not event(ReachR(S_CHAIN)) is false.
+RESULT not event(ReachI(S_LATE)) is false.
+RESULT not event(ReachR(S_LATE)) is false.
