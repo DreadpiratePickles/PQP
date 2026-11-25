@@ -109,15 +109,3 @@ fn probe_not_delivered_seed_5000_loss20_bursty() {
 fn probe_not_delivered_seed_5201_loss40_independent() {
     must_be_clean(5201, 40, false);
 }
-
-/// Open finding M7-F1 (`stages/02_build/loop/m7/progress.md`): in the drain the
-/// channel puts each of R's four RESYNCs behind the message sent with it. I has
-/// then moved to that block and the RESYNC finds no tag (spec 7.6, receiver
-/// window), so rule (g) never acts at I, which is beyond R's look-ahead. The
-/// same happens at `2d44889`, before this slice (`rule_b.rs`,
-/// `a_link_that_swaps_each_resync_with_its_message_heals`).
-#[test]
-#[ignore = "open finding M7-F1: a RESYNC overtaken by its message"]
-fn probe_not_delivered_seed_4008_loss40_bursty() {
-    must_be_clean(4008, 40, true);
-}

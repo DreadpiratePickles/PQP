@@ -1,14 +1,17 @@
 //! The conversation driver: two nodes, one lossy channel per direction.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use cairn_airtime::LoraParams;
 use std::collections::VecDeque;
 
+use cairn_core::chain::ENTRIES_PER_BLOCK;
 use cairn_core::controller::{ControllerMsg, PairResult};
+use cairn_core::frame::FrameType;
 use cairn_core::node::{Node, NodeConfig, Output, Status};
 use cairn_core::{Audit, AuditEvent, CoreError, Fingerprint, Role, MESHTASTIC};
+use cairn_primitives::hash::sha256;
 use cairn_primitives::{Entropy, PrimError};
 use cairn_sim::phone::Phone;
 use cairn_sim::{Channel, ChannelConfig, LossModel};
@@ -20,6 +23,7 @@ use rand_chacha::ChaCha8Rng;
 pub use cairn_core::controller::Mode;
 
 use crate::checker::{check, Event, Violation, CADENCE_FRAMES};
+use crate::overtaken::{classify, Class, Seal, Trace};
 use crate::scenario::{Scenario, Step};
 
 const GAP_MS: u64 = 1_000;
@@ -33,11 +37,16 @@ const PHONE_NOW: u64 = 2_000_000;
 /// The optical secret both phones share in optical mode.
 const OS: [u8; 32] = [0x5C; 32];
 
-struct SeededEntropy(ChaCha8Rng);
+/// How far a frame may be overtaken in every lossy part and in the drain.
+const MAX_REORDER: usize = 2;
+
+/// The node's seeded entropy; the bytes both nodes drew are counted.
+struct SeededEntropy(ChaCha8Rng, Rc<Cell<u64>>);
 
 impl Entropy for SeededEntropy {
     fn fill(&mut self, out: &mut [u8]) -> Result<(), PrimError> {
         self.0.fill_bytes(out);
+        self.1.set(self.1.get() + out.len() as u64);
         Ok(())
     }
 }
@@ -72,6 +81,24 @@ pub struct Stats {
     pub drain_rounds: u64,
 }
 
+/// How the drain delivers. The run that is judged uses the default; the rerun
+/// of [`classify_run`] delivers in order; faults are for the sensitivity tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Drain {
+    /// Deliver the drain in order in place of reordering it.
+    pub in_order: bool,
+    pub fault: Option<DrainFault>,
+}
+
+/// A fault a test puts into the drain. Nothing else uses one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrainFault {
+    /// Every frame this side sends is lost, silently.
+    DropFrom(u8),
+    /// Every RESYNC frame this side sends is lost, silently.
+    DropResyncsFrom(u8),
+}
+
 pub struct Outcome {
     pub events: Vec<Event>,
     pub violations: Vec<Violation>,
@@ -80,6 +107,11 @@ pub struct Outcome {
     pub log: Vec<String>,
     /// The pairing mode this conversation used (chosen by seed).
     pub pairing_mode: Mode,
+    /// Seals, arrivals and the start of the drain, in order.
+    pub trace: Vec<Trace>,
+    /// Digest of the run up to the moment the drain's channels replace the
+    /// lossy ones; `None` when there was no drain.
+    pub before_drain: Option<[u8; 32]>,
 }
 
 /// Half the seeds pair optically, half by short authentication string.
@@ -143,14 +175,19 @@ struct Driver {
     oversize_old: u64,
     arrived: u64,
     epochs: [u32; 2],
+    trace: Vec<Trace>,
+    drain: Drain,
+    draining: bool,
+    before_drain: Option<[u8; 32]>,
+    drawn: Rc<Cell<u64>>,
 }
 
-fn channels(seed: u64, loss: LossModel, dup_ppm: u32) -> [Channel; 2] {
+fn channels(seed: u64, loss: LossModel, dup_ppm: u32, max_reorder: usize) -> [Channel; 2] {
     let make = |d: u64| {
         Channel::new(ChannelConfig {
             loss,
             seed: seed.wrapping_add(d.wrapping_mul(0x9E37_79B9)),
-            max_reorder: 2,
+            max_reorder,
             duplicate_ppm: dup_ppm,
             radio: radio(),
         })
@@ -173,7 +210,7 @@ impl Driver {
             ChaCha8Rng::seed_from_u64(self.seed ^ self.boots.wrapping_mul(0xA5A5_A5A5_1234_5677));
         let mut config = NodeConfig::new(MESHTASTIC);
         config.boot_resync_gap_ms = GAP_MS;
-        let entropy = SeededEntropy(rng);
+        let entropy = SeededEntropy(rng, self.drawn.clone());
         match tap {
             Some(tap) => N::boot_with_audit(medium, entropy, config, Box::new(TapAudit(tap))),
             None => N::boot(medium, entropy, config),
@@ -192,14 +229,26 @@ impl Driver {
                     epoch,
                     counter,
                     resync: false,
+                    frame_digest,
                     ..
-                } if keep_sealed => self.events.push(Event::Sealed {
-                    node: side as u8,
-                    session,
-                    dir,
-                    epoch,
-                    counter,
-                }),
+                } if keep_sealed => {
+                    self.trace.push(Trace::Sealed {
+                        seal: Seal {
+                            node: side as u8,
+                            epoch,
+                            block: counter / u32::from(ENTRIES_PER_BLOCK),
+                            resync: false,
+                        },
+                        digest: frame_digest,
+                    });
+                    self.events.push(Event::Sealed {
+                        node: side as u8,
+                        session,
+                        dir,
+                        epoch,
+                        counter,
+                    });
+                }
                 AuditEvent::Sealed {
                     session,
                     dir,
@@ -208,14 +257,25 @@ impl Driver {
                     resync: true,
                     frame_digest,
                     ..
-                } if keep_sealed => self.events.push(Event::ResyncSealed {
-                    node: side as u8,
-                    session,
-                    dir,
-                    epoch,
-                    block: counter,
-                    frame_digest,
-                }),
+                } if keep_sealed => {
+                    self.trace.push(Trace::Sealed {
+                        seal: Seal {
+                            node: side as u8,
+                            epoch,
+                            block: counter,
+                            resync: true,
+                        },
+                        digest: frame_digest,
+                    });
+                    self.events.push(Event::ResyncSealed {
+                        node: side as u8,
+                        session,
+                        dir,
+                        epoch,
+                        block: counter,
+                        frame_digest,
+                    });
+                }
                 AuditEvent::Opened {
                     resync,
                     reopen_of_kept,
@@ -233,6 +293,17 @@ impl Driver {
     fn transmit(&mut self, side: usize, frame: Vec<u8>) {
         self.stats.frames += 1;
         self.events.push(Event::Frame { checked: true });
+        if self.draining {
+            let resync = frame.first() == Some(&FrameType::Resync.code());
+            let dropped = match self.drain.fault {
+                Some(DrainFault::DropFrom(from)) => usize::from(from & 1) == side,
+                Some(DrainFault::DropResyncsFrom(from)) => usize::from(from & 1) == side && resync,
+                None => false,
+            };
+            if dropped {
+                return;
+            }
+        }
         let _ = self.chans[side].send_checked(frame);
     }
 
@@ -264,6 +335,15 @@ impl Driver {
                         ..
                     }
                 )
+            });
+        }
+        if let Op::Carrier(frame) = &op {
+            self.trace.push(Trace::Arrived {
+                to: side as u8,
+                digest: sha256(&[frame]),
+                opened: audit
+                    .iter()
+                    .any(|event| matches!(event, AuditEvent::Opened { .. })),
             });
         }
         // A Sealed event of a call whose commit failed released nothing.
@@ -484,6 +564,35 @@ impl Driver {
         }
     }
 
+    /// A digest of everything the run did so far: the events the checker
+    /// reads (delivered bodies among them), every seal and every arrival in
+    /// order, the counters, both channels' counters (their random streams are
+    /// functions of the sends and deliveries, which the trace orders), the
+    /// entropy both nodes drew, and every byte of both media.
+    fn digest_so_far(&self) -> [u8; 32] {
+        let channels = [0, 1].map(|d: usize| {
+            let chan = &self.chans[d];
+            (chan.sent(), chan.airtime_us(), chan.oversize())
+        });
+        let media = [0, 1].map(|side: usize| {
+            self.nodes[side].as_ref().map(|node| {
+                let medium = node.medium();
+                (medium.mutations(), sha256(&[&medium.dump()]))
+            })
+        });
+        let state = format!(
+            "{:?}",
+            (
+                (&self.events, &self.trace, &self.stats),
+                (channels, media, self.drawn.get()),
+                (self.seed, self.now_ms, self.boots, self.next_idx),
+                (self.armed, self.oversize_old, self.arrived, self.epochs),
+                self.fps,
+            )
+        );
+        sha256(&[state.as_bytes()])
+    }
+
     #[allow(clippy::needless_range_loop)]
     fn drain(&mut self, loss_free_seed: u64) {
         self.say(|| "-- drain: loss off, one probe each way".to_string());
@@ -495,7 +604,12 @@ impl Driver {
         }
         self.pump();
         self.oversize_old = self.chans[0].oversize() + self.chans[1].oversize();
-        self.chans = channels(loss_free_seed, LossModel::Independent { loss_ppm: 0 }, 0);
+        self.before_drain = Some(self.digest_so_far());
+        self.trace.push(Trace::DrainStart);
+        self.draining = true;
+        let max_reorder = if self.drain.in_order { 0 } else { MAX_REORDER };
+        let lossless = LossModel::Independent { loss_ppm: 0 };
+        self.chans = channels(loss_free_seed, lossless, 0, max_reorder);
         // Controller's ruling: spec 7.6 recovers a dead direction only through
         // traffic, so with loss off both sides alternate messages until each
         // has delivered one the peer sent after the drain began, or 128 each.
@@ -746,12 +860,34 @@ fn setup(driver: &mut Driver, mode: Mode) -> Result<(), String> {
 /// Run one scenario and check it. `verbose` fills [`Outcome::log`].
 #[must_use]
 pub fn run(scenario: &Scenario, verbose: bool) -> Outcome {
+    run_with(scenario, verbose, Drain::default())
+}
+
+/// The class of a finished run of `scenario`; a failed one that may be
+/// `OvertakenResync` is run again with only the drain delivered in order.
+#[must_use]
+pub fn classify_run(scenario: &Scenario, outcome: &Outcome) -> Class {
+    let in_order = Drain {
+        in_order: true,
+        fault: None,
+    };
+    classify(outcome, || run_with(scenario, false, in_order))
+}
+
+/// [`run`] with another drain.
+#[must_use]
+pub fn run_with(scenario: &Scenario, verbose: bool, drain: Drain) -> Outcome {
     let mode = pairing_mode(scenario.seed);
     let mut driver = Driver {
         seed: scenario.seed,
         nodes: [None, None],
         fps: [[0; 32]; 2],
-        chans: channels(scenario.seed, scenario.loss, scenario.duplicate_ppm),
+        chans: channels(
+            scenario.seed,
+            scenario.loss,
+            scenario.duplicate_ppm,
+            MAX_REORDER,
+        ),
         taps: [
             Rc::new(RefCell::new(Vec::new())),
             Rc::new(RefCell::new(Vec::new())),
@@ -766,6 +902,11 @@ pub fn run(scenario: &Scenario, verbose: bool) -> Outcome {
         oversize_old: 0,
         arrived: 0,
         epochs: [0; 2],
+        trace: Vec::new(),
+        drain,
+        draining: false,
+        before_drain: None,
+        drawn: Rc::new(Cell::new(0)),
     };
     if let Err(reason) = setup(&mut driver, mode) {
         driver.say(|| format!("-- PAIRING FAILED: {reason}"));
@@ -793,5 +934,7 @@ pub fn run(scenario: &Scenario, verbose: bool) -> Outcome {
         stats: driver.stats,
         log: driver.log.unwrap_or_default(),
         pairing_mode: mode,
+        trace: driver.trace,
+        before_drain: driver.before_drain,
     }
 }
