@@ -338,14 +338,3 @@ pub(super) fn hit_block(hit: resync::WindowHit) -> u32 {
         resync::WindowHit::Fresh(block) | resync::WindowHit::Kept(block) => block,
     }
 }
-
-/// `DecisionPoint` of a legacy `take_resync` call (decisions.md 2026-11-23,
-/// M3 item 10): the block-start rules at a block start, the `Poll` rules
-/// elsewhere.
-pub(super) fn legacy_point(at_start: bool) -> DecisionPoint {
-    if at_start {
-        DecisionPoint::BlockStart
-    } else {
-        DecisionPoint::Poll
-    }
-}

@@ -261,13 +261,25 @@ struct Run {
     boot_resyncs: [Vec<Vec<u8>>; 2],
 }
 
-/// `subject` (0 = I, 1 = R) talks, boots, accepts 34 of the peer's frames
-/// (across a block boundary of the peer's chain), boots again without sending
-/// anything, then both talk. With `fail = Some((k, torn))` the subject's
+/// How the peer's frames reach the next block of the peer's chain between the
+/// two boots, so that the subject's acknowledgement fields change.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Peer {
+    /// The peer power-cycles (its chain resumes at the next block) and sends
+    /// 20 frames: no classical step, the subject's sending chain stays.
+    Reboots,
+    /// The peer sends 34 frames. Peer I then proposes epoch 1 (cadence (a),
+    /// §9.1), and R's sending chain is replaced by one that sealed nothing.
+    Sends34,
+}
+
+/// `subject` (0 = I, 1 = R) talks, boots, accepts the peer's frames across a
+/// block boundary of the peer's chain, boots again without sending anything,
+/// then both talk. With `fail = Some((k, torn))` the subject's
 /// medium fails at the k-th mutation counted from the start of boot 1, and
 /// the subject is power-cycled once more after the step in which it fired.
-fn run(subject: usize, fail: Option<(u64, bool)>) -> Run {
-    let context = format!("subject {subject} fail {fail:?}");
+fn run(subject: usize, peer_way: Peer, fail: Option<(u64, bool)>) -> Run {
+    let context = format!("subject {subject} {peer_way:?} fail {fail:?}");
     let mut sides = pair_sides(&context);
     let ids = [fp(1), fp(2)];
     let mut bodies: Vec<(Fingerprint, Vec<u8>)> = Vec::new();
@@ -323,7 +335,19 @@ fn run(subject: usize, fail: Option<(u64, bool)>) -> Run {
 
     // The subject accepts the peer's frames: its acknowledgement fields
     // change. It sends nothing.
-    for n in 0..34u8 {
+    let count = match peer_way {
+        Peer::Sends34 => 34,
+        Peer::Reboots => {
+            boots += 1;
+            let out = sides[peer].boot(boots, None, &context);
+            assert_eq!(resyncs(&out).len(), 1, "{context}: the peer's boot RESYNC");
+            let (got, _) = deliver(&mut sides[subject], &out);
+            bodies.extend(got);
+            check(&mut sides, &mut bodies, &mut boots);
+            20
+        }
+    };
+    for n in 0..count {
         if say(&mut sides, peer, vec![b'p', n], &mut bodies) {
             check(&mut sides, &mut bodies, &mut boots);
         }
@@ -362,22 +386,40 @@ fn run(subject: usize, fail: Option<(u64, bool)>) -> Run {
     Run { span, boot_resyncs }
 }
 
+/// Adjusted for M7 (the node runs the ratchet; owner's standing grant of
+/// 2026-11-22). 34 frames of I are now 33 and a proposal (cadence (a), §9.1),
+/// whose acceptance replaces R's sending chain by one that sealed nothing, so
+/// G8 ("a chain that sealed anything") owes R no boot RESYNC there. Every
+/// assertion is kept in `Peer::Reboots`; `Peer::Sends34` keeps the no-reuse
+/// and delivered-once assertions, and states which boot RESYNC G8 drops.
 #[test]
 fn two_boots_without_a_message_never_reuse_an_entry() {
-    for subject in 0..2 {
-        let clean = run(subject, None);
+    for (subject, way) in [
+        (0, Peer::Reboots),
+        (1, Peer::Reboots),
+        (0, Peer::Sends34),
+        (1, Peer::Sends34),
+    ] {
+        let clean = run(subject, way, None);
         let [first, second] = &clean.boot_resyncs;
         assert_eq!(first.len(), 1, "subject {subject}: boot 1 seals a RESYNC");
-        assert_eq!(second.len(), 1, "subject {subject}: boot 2 seals a RESYNC");
-        assert_ne!(
-            tag(&first[0]),
-            tag(&second[0]),
-            "subject {subject}: boot 2 resealed boot 1's resync entry"
+        let replaced = subject == 1 && way == Peer::Sends34;
+        assert_eq!(
+            second.len(),
+            usize::from(!replaced),
+            "subject {subject} {way:?}: boot 2 seals a RESYNC"
         );
+        if let Some(second) = second.first() {
+            assert_ne!(
+                tag(&first[0]),
+                tag(second),
+                "subject {subject}: boot 2 resealed boot 1's resync entry"
+            );
+        }
         assert!(clean.span >= 2, "subject {subject}: span {}", clean.span);
         for k in 0..clean.span {
             for torn in [false, true] {
-                run(subject, Some((k, torn)));
+                run(subject, way, Some((k, torn)));
             }
         }
     }

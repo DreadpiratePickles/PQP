@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use cairn_core::controller::{Mode, PairResult};
 use cairn_core::node::{InstallStatus, Output};
-use cairn_core::{Audit, AuditEvent, Fingerprint, Role, SessionSeed};
+use cairn_core::{Audit, AuditEvent, Fingerprint, FullSeed, Role};
 use cairn_primitives::hash::sha256;
 use cairn_primitives::SecretBytes;
 use cairn_store::SessionStatus;
@@ -97,13 +97,16 @@ fn a_delayed_frame_of_an_older_pending_session_does_not_win_on_r() {
 }
 
 /// A seed for a session with a made-up peer, installed only to occupy row 0.
-fn filler_seed(me: Fingerprint) -> SessionSeed {
-    SessionSeed {
+fn filler_seed(me: Fingerprint) -> FullSeed {
+    FullSeed {
         role: Role::I,
         s0: SecretBytes::new([0x31; 32]),
         th: [0x11; 32],
         fp_i: me,
         fp_r: [0x77; 32],
+        x0_public: [0x09; 32],
+        x0_secret: None,
+        b_init: SecretBytes::new([0x32; 32]),
     }
 }
 
@@ -226,6 +229,59 @@ fn delete_session_with_two_rows_deletes_the_pending_row_in_either_order() {
             vec![(a_fp, SessionStatus::Paired)],
             "pending_first {pending_first}"
         );
+    }
+}
+
+/// R holds a working session and the Pending one that replaces it (the hello
+/// was lost, I runs the new one). The first accepted frame, a message,
+/// promotes the new session and removes the old one (§6.4, §7.4 step 7, Q-5),
+/// with power lost at every write of that call: the message is delivered at
+/// most once, the new session ends Paired and alone, and the two sessions
+/// talk and step the ratchet from epoch 0.
+#[test]
+fn a_first_message_promotes_the_replacing_session_across_power_loss() {
+    let start = || {
+        let (mut i, mut r) = (provisioned(51, 240_000), provisioned(52, 250_000));
+        pair(&mut i, &mut r, Mode::Optical, &mut pass);
+        exchange(&mut i, &mut r, 2, "old");
+        i.replace = true;
+        r.replace = true;
+        let hello = pair_losing_hello(&mut i, &mut r);
+        assert_eq!(hello.len(), 1);
+        assert_eq!(
+            status_of(&r.node),
+            vec![SessionStatus::Paired, SessionStatus::Pending]
+        );
+        let sent = carrier_frames(&i.node.send(&r.fp(), b"first").expect("send"));
+        (i, r, sent)
+    };
+    let writes = {
+        let (_i, mut r, sent) = start();
+        let before = r.node.medium().mutations();
+        let out = feed(&mut r.node, &sent);
+        assert_eq!(delivered(&out), vec![b"first".to_vec()]);
+        assert_eq!(results(&out), vec![PairResult::Paired]);
+        r.node.medium().mutations() - before
+    };
+    for k in 0..writes {
+        let (mut i, mut r, sent) = start();
+        let (i_fp, r_fp) = (i.fp(), r.fp());
+        let at = r.node.medium().mutations() + k;
+        r.node.medium_mut().fail_at(at, k % 2 == 1);
+        let mut bodies = delivered(&feed(&mut r.node, &sent));
+        r.node = reboot(r.node, 260_000);
+        bodies.extend(delivered(&feed(&mut r.node, &sent)));
+        assert!(bodies.len() <= 1, "k {k}: {bodies:?}");
+        let next = carrier_frames(&i.node.send(&r_fp, b"second").expect("send"));
+        let got = delivered(&feed(&mut r.node, &next));
+        assert_eq!(got, vec![b"second".to_vec()], "k {k}");
+        assert_eq!(rows(&r.node), vec![(i_fp, SessionStatus::Paired)], "k {k}");
+        for n in 0..3 {
+            exchange(&mut i, &mut r, 20, &format!("k {k} {n} i to r"));
+            exchange(&mut r, &mut i, 20, &format!("k {k} {n} r to i"));
+        }
+        let view = r.node.sessions()[0].view.expect("served");
+        assert!(view.cs >= 1, "k {k}: the new session steps");
     }
 }
 

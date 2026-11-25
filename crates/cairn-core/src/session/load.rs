@@ -1,0 +1,133 @@
+//! Loading a stored session after a boot (§8; G8; R7-22, R7-26): the records
+//! through the version-2 decoder, the chain resumed at its lease, and the one
+//! boot RESYNC, committed before it is released.
+
+use cairn_primitives::{CheckedEntropy, Entropy};
+use cairn_store::{Medium, SessionStatus, Store, StoreError};
+
+use super::{commit, ColdState, Notice, Released, Session, SessionState};
+use crate::audit::Audit;
+use crate::codec;
+use crate::error::{CoreError, FailureId};
+use crate::profile::Profile;
+use crate::resync::SendResyncRam;
+use crate::{Fingerprint, Role};
+
+impl Session {
+    /// G8: a chain that sealed anything before the boot resumes at
+    /// `(send_lease, 0)` and, if not capped, seals its boot RESYNC there,
+    /// committed before it is released; a capped chain without a capped
+    /// announcement seals its rule (e) RESYNC instead (G7 item 1), and one
+    /// with a capped announcement releases nothing. `CappedAtLoad`,
+    /// `HaltedAtLoad` (seals nothing). Refuses an out-of-service index alone
+    /// (1.4a). `rng` is never drawn from by an ordinary commit; it gives `E`
+    /// a value (Section 8 item 2).
+    ///
+    /// # Errors
+    /// `Store(e)` for a record the store does not hand out (lost, out of
+    /// service, unavailable, unreadable); `Reject(S02)` for records that do
+    /// not decode or fail the cross-record checks. No session is created and
+    /// nothing is written. `Reject(M08)` or `Store(e)` when the commit of the
+    /// boot RESYNC fails; nothing is released.
+    pub fn load<M: Medium, E: Entropy>(
+        store: &mut Store<M>,
+        index: u8,
+        profile: Profile,
+        _busy_mesh: bool,
+        audit: &mut dyn Audit,
+        _rng: Option<&mut CheckedEntropy<E>>,
+    ) -> Result<(Session, Released), CoreError> {
+        Self::load_checked::<M, E>(store, index, profile, audit, |_| true)
+    }
+
+    /// [`Session::load`] for the node: the records must also name `peer` and
+    /// hold a ratchet and a Braid state, as every session `establish_full_as`
+    /// makes does. Records of the retired epoch-0 path hold neither; they are
+    /// refused as contents that do not parse (S-02), before anything is sealed
+    /// or written, and stay in the store.
+    ///
+    /// # Errors
+    /// As [`Session::load`]; `Reject(S02)` for records that fail these checks.
+    pub(crate) fn load_served<M: Medium, E: Entropy>(
+        store: &mut Store<M>,
+        index: u8,
+        peer: &Fingerprint,
+        profile: Profile,
+        audit: &mut dyn Audit,
+    ) -> Result<(Session, Released), CoreError> {
+        Self::load_checked::<M, E>(store, index, profile, audit, |cold| {
+            peer_of(cold) == *peer && cold.ratchet.is_some() && cold.braid.is_some()
+        })
+    }
+
+    fn load_checked<M: Medium, E: Entropy>(
+        store: &mut Store<M>,
+        index: u8,
+        profile: Profile,
+        audit: &mut dyn Audit,
+        served: impl FnOnce(&ColdState) -> bool,
+    ) -> Result<(Session, Released), CoreError> {
+        let (hot, cold) = commit::read_records(store, index)?;
+        let state = codec::decode_state(&hot, &cold)?;
+        drop((hot, cold));
+        let status = stored_status(store, index, &state);
+        if status == SessionStatus::Lost {
+            return Err(CoreError::Store(StoreError::Lost));
+        }
+        if !served(&state.cold) {
+            return Err(CoreError::Reject(FailureId::S02));
+        }
+        let peer = peer_of(&state.cold);
+        let mut session = Self::from_state(state, profile, index, status, peer);
+        session.boot()?;
+        let mut released = Released::default();
+        if session.halted() {
+            released.notices.push(Notice::HaltedAtLoad);
+            return Ok((session, released));
+        }
+        if session.capped_level() {
+            released.notices.push(Notice::CappedAtLoad);
+        }
+        if session.status != SessionStatus::Pending {
+            released.frames = session.boot_resync::<M, E>(store, audit)?;
+        }
+        Ok((session, released))
+    }
+
+    /// G1 RAM at boot: the boot RESYNC due if the chain sealed anything
+    /// (G8), "heard" false; the chain resumes at `(send_lease, 0)` (line 589;
+    /// decisions.md 2026-11-23, M3 item 1), in RAM until the next commit.
+    pub(super) fn boot(&mut self) -> Result<(), CoreError> {
+        self.sync = SendResyncRam {
+            boot_due: self.boot_due_at_load(),
+            ..SendResyncRam::default()
+        };
+        self.move_to_lease()
+    }
+}
+
+/// The status the global table lists for `index`; a stored halt is Halted.
+pub(super) fn stored_status<M: Medium>(
+    store: &Store<M>,
+    index: u8,
+    state: &SessionState,
+) -> SessionStatus {
+    if state.hot.counters.halted {
+        return SessionStatus::Halted;
+    }
+    store
+        .table()
+        .entries
+        .get(usize::from(index))
+        .copied()
+        .flatten()
+        .map_or(SessionStatus::Paired, |(_, status)| status)
+}
+
+/// The cold record names the peer: the other party's fingerprint.
+pub(super) fn peer_of(cold: &ColdState) -> Fingerprint {
+    match cold.role {
+        Role::I => cold.fp_r,
+        Role::R => cold.fp_i,
+    }
+}

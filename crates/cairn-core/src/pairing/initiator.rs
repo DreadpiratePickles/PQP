@@ -16,8 +16,8 @@ use super::flights::{
     FlightKind, FLIGHT1_LEN, FLIGHT2_LEN, FLIGHT3_LEN, FLIGHT4_LEN,
 };
 use super::{
-    all_zero, fail, own_card, peer_key_ok, reject, replace_guard, unexpected, NewSession,
-    PairContext, PairEffect, PairEvent, PairFailure,
+    all_zero, fail, own_card, peer_key_ok, reject, replace_guard, take_secret, unexpected,
+    NewSession, PairContext, PairEffect, PairEvent, PairFailure,
 };
 use crate::cert::{boxed, parse_and_verify_certificate};
 use crate::controller::{ControllerMsg, Mode, PairResult, PairStart};
@@ -76,7 +76,8 @@ pub struct Initiator {
     flight1: Vec<u8>,
     flight2: Vec<u8>,
     received: Option<Received>,
-    confirm: Option<Confirm>,
+    /// Boxed, so that taking it out moves no secret.
+    confirm: Option<Box<Confirm>>,
     held_f4: Option<Vec<u8>>,
 }
 
@@ -420,7 +421,7 @@ impl Initiator {
             return self.fail(PairFailure::Internal);
         }
         let fp_r = rec.fp_r;
-        self.confirm = Some(Confirm {
+        self.confirm = Some(Box::new(Confirm {
             th: d.th,
             conf_r: d.conf_r,
             s_0: d.s_0,
@@ -429,7 +430,7 @@ impl Initiator {
             fp_i: own.fp,
             fp_r,
             replaces,
-        });
+        }));
         // Every pairing shared secret, os, n_I and the flights are no longer needed.
         self.os = None;
         drop(rec);
@@ -454,39 +455,34 @@ impl Initiator {
         let Some(f4) = parse_flight4(b) else {
             return self.fail_row(FailureId::P05);
         };
-        let Some(c) = self.confirm.take() else {
+        let Some(mut c) = self.confirm.take() else {
             return self.fail(PairFailure::Internal);
         };
         if !conf_matches(&c.conf_r, f4.conf_r) {
             drop(c);
             return self.fail_row(FailureId::P07);
         }
-        let Confirm {
-            th,
-            conf_r,
-            s_0,
-            b_init,
-            rk0_r,
-            fp_i,
-            fp_r,
-            replaces,
-        } = c;
-        drop(conf_r);
+        let (fp_r, replaces) = (c.fp_r, c.replaces);
         let session = NewSession {
             role: Role::I,
-            fp_i,
+            fp_i: c.fp_i,
             fp_r,
-            th,
+            th: c.th,
             trust: self.mode,
-            s_0,
-            b_init,
+            s_0: take_secret(&mut c.s_0),
+            b_init: take_secret(&mut c.b_init),
             x_0: None,
-            rk0_r,
+            rk0_r: c.rk0_r,
             replaces_existing: replaces,
         };
+        // conf_R and what is left of the rest, wiped where it lies.
+        drop(c);
         self.erase();
         self.state = State::Done;
-        let mut out = vec![PairEffect::SavePaired(session)];
+        // Room for every effect: a vector that moved would free the old buffer
+        // with the session's secrets still in it (R10).
+        let mut out = Vec::with_capacity(4);
+        out.push(PairEffect::SavePaired(session));
         if replaces {
             out.push(PairEffect::EraseOldSession(fp_r));
         }

@@ -23,7 +23,7 @@ use cairn_primitives::{xwing, SecretBytes};
 
 use crate::controller::{ControllerMsg, Mode, PairResult, PairStart, UserVerdict, Verdict};
 use crate::error::FailureId;
-use crate::session::SessionSeed;
+use crate::session::FullSeed;
 use crate::{Fingerprint, Role};
 
 pub use initiator::Initiator;
@@ -132,7 +132,8 @@ pub enum PairEffect {
     Fail(PairFailure),
 }
 
-/// What a new session needs: the epoch-0 seed and the values later slices consume.
+/// What a new session needs: what `Session::establish_full` takes, the trust level and
+/// whether a session with the peer is replaced.
 #[derive(Debug, PartialEq, Eq)]
 pub struct NewSession {
     pub role: Role,
@@ -152,16 +153,6 @@ pub struct NewSession {
     pub replaces_existing: bool,
 }
 
-/// The parts of a [`NewSession`] an epoch-0 [`SessionSeed`] does not take.
-#[derive(Debug)]
-pub struct LaterSecrets {
-    pub b_init: SecretBytes<32>,
-    pub x_0: Option<SecretBytes<32>>,
-    pub rk0_r: [u8; 32],
-    pub trust: Mode,
-    pub replaces_existing: bool,
-}
-
 impl NewSession {
     /// The peer's fingerprint.
     #[must_use]
@@ -172,32 +163,46 @@ impl NewSession {
         }
     }
 
-    /// Splits into the epoch-0 seed and the rest.
+    /// The seed of `Session::establish_full`, field by field (§9.1, §10.1):
+    /// `s_0`, `th`, the fingerprints, `X_0` as `rk0_r`, R's `x_0`, `B_init`.
+    /// Each secret is moved out and its place left zero, so that a holder in a
+    /// heap buffer that is not wiped (the effects queue) keeps no copy (R10).
     #[must_use]
-    pub fn into_parts(self) -> (SessionSeed, LaterSecrets) {
-        (
-            SessionSeed {
-                role: self.role,
-                s0: self.s_0,
-                th: self.th,
-                fp_i: self.fp_i,
-                fp_r: self.fp_r,
-            },
-            LaterSecrets {
-                b_init: self.b_init,
-                x_0: self.x_0,
-                rk0_r: self.rk0_r,
-                trust: self.trust,
-                replaces_existing: self.replaces_existing,
-            },
-        )
+    pub fn take_seed(&mut self) -> FullSeed {
+        FullSeed {
+            role: self.role,
+            s0: take_secret(&mut self.s_0),
+            th: self.th,
+            fp_i: self.fp_i,
+            fp_r: self.fp_r,
+            x0_public: self.rk0_r,
+            x0_secret: self.x_0.as_mut().map(take_secret),
+            b_init: take_secret(&mut self.b_init),
+        }
     }
 }
 
-impl From<NewSession> for SessionSeed {
-    fn from(s: NewSession) -> SessionSeed {
-        s.into_parts().0
+impl NewSession {
+    /// This session out of its place, the secrets in it left zero ([`take_secret`]).
+    pub(crate) fn take(&mut self) -> NewSession {
+        NewSession {
+            role: self.role,
+            fp_i: self.fp_i,
+            fp_r: self.fp_r,
+            th: self.th,
+            trust: self.trust,
+            s_0: take_secret(&mut self.s_0),
+            b_init: take_secret(&mut self.b_init),
+            x_0: self.x_0.as_mut().map(take_secret),
+            rk0_r: self.rk0_r,
+            replaces_existing: self.replaces_existing,
+        }
     }
+}
+
+/// The secret out of `place`, which is left zero where it lies.
+pub(crate) fn take_secret(place: &mut SecretBytes<32>) -> SecretBytes<32> {
+    core::mem::replace(place, SecretBytes::new([0u8; 32]))
 }
 
 /// The two machines' common interface, for [`feed_link`].

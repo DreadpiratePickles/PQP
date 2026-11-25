@@ -35,7 +35,7 @@ use crate::pairing::flights::{link_record, FlightReader, ReadOutcome};
 use crate::pairing::{
     Initiator, NewSession, PairContext, PairEffect, PairEvent, PairFailure, Responder,
 };
-use crate::session::{CreateAs, SessionSeed};
+use crate::session::{CreateAs, FullSeed};
 use crate::{Fingerprint, Role};
 
 const IDENTITY_VERSION: u8 = 0x01;
@@ -236,6 +236,23 @@ impl FastReader {
 impl Drop for FastReader {
     fn drop(&mut self) {
         self.buf.zeroize();
+    }
+}
+
+/// A new session taken out of the effects queue.
+struct Saved {
+    seed: FullSeed,
+    peer: Fingerprint,
+    replaces: bool,
+}
+
+impl Saved {
+    fn take(session: &mut NewSession) -> Self {
+        Self {
+            peer: session.peer(),
+            replaces: session.replaces_existing,
+            seed: session.take_seed(),
+        }
     }
 }
 
@@ -564,7 +581,18 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     fn carry(&mut self, effects: Vec<PairEffect>, outputs: &mut Vec<Output>) -> bool {
         let mut queue: VecDeque<PairEffect> = effects.into();
         let mut saved = true;
-        while let Some(effect) = queue.pop_front() {
+        while let Some(front) = queue.front_mut() {
+            // The session's secrets leave the queue first, where they lie:
+            // `pop_front` alone would leave a copy in its buffer (R10).
+            let mut new = match front {
+                PairEffect::SavePending(session) | PairEffect::SavePaired(session) => {
+                    Some(Saved::take(session))
+                }
+                _ => None,
+            };
+            let Some(effect) = queue.pop_front() else {
+                break;
+            };
             if !saved {
                 continue;
             }
@@ -574,11 +602,11 @@ impl<M: Medium, E: Entropy> Node<M, E> {
                     flight.zeroize();
                 }
                 PairEffect::ToPhone(msg) => outputs.push(controller(&msg)),
-                PairEffect::SavePending(session) => {
+                PairEffect::SavePending(_) => {
                     // P-15: commit before flight 4. A failed create destroys
                     // what it wrote of the session (§8); the machine then
                     // Fails and sends no flight 4.
-                    let ok = self.save(session, InstallStatus::Pending, outputs);
+                    let ok = self.save(new.take(), InstallStatus::Pending, outputs);
                     let ev = if ok {
                         PairEvent::CommitOk
                     } else {
@@ -586,8 +614,8 @@ impl<M: Medium, E: Entropy> Node<M, E> {
                     };
                     queue.extend(self.machine_event(ev));
                 }
-                PairEffect::SavePaired(session) => {
-                    if !self.save(session, InstallStatus::Paired, outputs) {
+                PairEffect::SavePaired(_) => {
+                    if !self.save(new.take(), InstallStatus::Paired, outputs) {
                         saved = false;
                         outputs.push(result(PairResult::Failed));
                     }
@@ -632,13 +660,18 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// sealed and committed here, waits for SendHello.
     fn save(
         &mut self,
-        session: NewSession,
+        new: Option<Saved>,
         status_as: InstallStatus,
         outputs: &mut Vec<Output>,
     ) -> bool {
-        let replaces = session.replaces_existing;
-        let peer = session.peer();
-        let seed: SessionSeed = session.into();
+        let Some(Saved {
+            seed,
+            peer,
+            replaces,
+        }) = new
+        else {
+            return false;
+        };
         let old = self
             .row_of(&peer)
             .and_then(|index| u8::try_from(index).ok());
@@ -648,8 +681,8 @@ impl<M: Medium, E: Entropy> Node<M, E> {
                 let held: Vec<SessionStatus> = self
                     .sessions()
                     .into_iter()
-                    .filter(|(held, _)| *held == peer)
-                    .map(|(_, status)| status)
+                    .filter(|row| row.peer == peer)
+                    .map(|row| row.status)
                     .collect();
                 if held == [SessionStatus::Pending] {
                     CreateAs::Replacing(old)
@@ -671,7 +704,9 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             }
             Err(error) => {
                 let shown = match error {
-                    CoreError::Reject(FailureId::P10) => Status::RngError,
+                    CoreError::Reject(FailureId::P10) | CoreError::Store(StoreError::Entropy) => {
+                        Status::RngError
+                    }
                     CoreError::Reject(id) => Status::PairingFailed(id),
                     _ => Status::StoreError,
                 };

@@ -1,5 +1,7 @@
 //! M2 fixes, sending side and stored state: specification §7.2, §7.3, §7.5,
 //! §12 and §13 M-08, M-10, S-02. Each test names the finding or mutation it pins.
+// Runs on the legacy session calls (`test-hooks`; `loop/m7/legacy_removal.md`).
+#![cfg(feature = "test-hooks")]
 #![forbid(unsafe_code)]
 
 mod m2_support;

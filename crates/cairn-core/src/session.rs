@@ -6,49 +6,51 @@
 //! chains themselves do not touch the store; `session/commit.rs` is the only
 //! file of this module that calls it (D-1).
 //!
-//! Two families of entry points share the state:
+//! The entry points are those of 1.6.4 (`establish_full`, `load`,
+//! `send_message`, `on_frame`, `poll`, `view`, `tags`, `encode_state`): one
+//! commit per call through `commit_and_release`; on any failure
+//! `encode_state()` is what it was before the call (1.5). F0 changes the state
+//! in place after taking a zeroizing copy of the encoded hot record and
+//! decodes that copy back on failure (decision of 2026-11-23 in
+//! `stages/00_design/output/decisions.md`). They run the one §9 machine of
+//! `crate::ratchet` (`session/ratchet.rs`) and the one §7.6 machine of
+//! `crate::resync` (`session/sync.rs`).
 //!
-//! - the new API of 1.6.4 (`establish_full`, `load`, `send_message`,
-//!   `on_frame`, `view`, `tags`, `encode_state`): one commit per call through
-//!   `commit_and_release`; on any failure `encode_state()` is what it was
-//!   before the call (1.5). F0 changes the state in place after taking a
-//!   zeroizing copy of the encoded hot record and decodes that copy back on
-//!   failure (decision of 2026-11-23 in `stages/00_design/output/decisions.md`);
-//! - the legacy adapters of 1.9 (`establish`, `establish_ratcheted`, `reload`,
-//!   `send`, `recv`, `take_resync`), which keep M2's commits. Both families
-//!   run the one §9 machine of `crate::ratchet` (`session/ratchet.rs`), and
-//!   both run the §7.6 machine of `crate::resync` over the stored resync
-//!   fields (`session/sync.rs`); the legacy `take_resync` evaluates its rules
-//!   (Q-17, decisions.md 2026-11-23, M3 item 10).
+//! With the feature `test-hooks` (conformance and this crate's M2 and M3 tests
+//! only) `session/legacy.rs` adds the calls of plan 1.9. A normal build holds
+//! none of them.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use cairn_primitives::hash::sha256;
-use cairn_primitives::{hkdf_expand_sha256, CheckedEntropy, Entropy, SecretBytes};
-use cairn_store::{Medium, SessionStatus, Store, StoreError};
-use zeroize::{Zeroize, Zeroizing};
+use cairn_primitives::{CheckedEntropy, Entropy, SecretBytes};
+use cairn_store::{Medium, SessionStatus, Store};
+use zeroize::Zeroizing;
 
 use crate::audit::{Audit, AuditEvent};
-use crate::braid::{self, BraidCold, BraidHot};
-use crate::chain::{counter_at, RecvChain, SendChain, MAX_BLOCK};
+use crate::braid::BraidHot;
+use crate::chain::{counter_at, MAX_BLOCK};
 use crate::codec;
 use crate::error::{CoreError, FailureId};
-use crate::frame::{seal_with, FrameType, FRAME_OVERHEAD};
-use crate::labels::{
-    LABEL_CHAIN_I2R, LABEL_CHAIN_R2I, LABEL_RATCHET_ROOT, LABEL_RESYNC_I2R, LABEL_RESYNC_R2I,
-};
+use crate::frame::{seal_with, FrameType, FRAME_OVERHEAD, MAX_CANDIDATES};
 use crate::profile::Profile;
-use crate::ratchet::{AbsorbQueue, OwnSecret, RatchetCold, RatchetState};
-use crate::resync::{RecvResync, ReplyLimiter, SendResync, SendResyncRam};
-use crate::skipped::Skipped;
+use crate::ratchet::RatchetState;
+use crate::resync::{ReplyLimiter, SendResyncRam};
 use crate::{Dir, Fingerprint, Role};
-use commit::{CreateHow, Staged, StateDelta};
+use commit::{Staged, StateDelta};
 use ram::RamDelta;
 use ratchet::Seal;
+use receive::Receipt;
 
 mod commit;
 mod compose;
+mod create;
 mod epochs;
+#[cfg(feature = "test-hooks")]
+mod hooks;
+#[cfg(feature = "test-hooks")]
+mod legacy;
+mod load;
 mod notice;
 mod ram;
 mod ratchet;
@@ -58,6 +60,8 @@ mod state;
 mod sync;
 mod window;
 
+pub(crate) use commit::CreateHow;
+pub(crate) use create::CreateAs;
 pub use notice::{Body, Notice, Released, ShowError};
 pub use state::{
     ChainRole, ColdState, FullSeed, HotState, OtherRecvChain, ProposedChain, SessionCounters,
@@ -68,6 +72,9 @@ pub use state::{
 /// body. R7-11 (D-16): every body is limited as if it were sent in DATA_RK.
 pub(super) const DATA_RK_FIXED: usize = 32 + 1;
 
+/// What the legacy constructors of `session/legacy.rs` take (`test-hooks`
+/// only). Nothing in a normal build takes or makes one; the type stays because
+/// the frozen crate root re-exports it.
 pub struct SessionSeed {
     pub role: Role,
     pub s0: SecretBytes<32>,
@@ -104,6 +111,7 @@ pub struct Session {
     sync: SendResyncRam,
     /// Rules (c) and (f) a legacy receipt left owed for the next
     /// `take_resync` (`RuleSet` bits; Q-17). RAM only.
+    #[cfg(feature = "test-hooks")]
     deferred: u8,
     /// The window tags of every live receive chain, current first, then the
     /// ahead chains (G12: each live chain holds a window; a retained chain
@@ -115,23 +123,17 @@ pub struct Session {
     now_ms: u64,
     /// The ratchet changed the cold state since the last commit that wrote
     /// the cold record: the next commit writes it with the hot record. RAM
-    /// only; it stays set only while a failed legacy commit leaves RAM ahead
-    /// of the store.
+    /// only. A failed call puts it back, except a failed legacy commit
+    /// (`test-hooks`), which leaves RAM ahead of the store.
     cold_dirty: bool,
 }
 
-/// How a new session's records enter the store.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[cfg_attr(not(feature = "pairing"), allow(dead_code))]
-pub(crate) enum CreateAs {
-    /// No row lists the peer (`Store::create_session`).
-    Fresh,
-    /// R, replacing: a Pending row beside the old one, which stays until
-    /// promotion (`Store::create_pending_beside`).
-    Beside,
-    /// I, replacing at Done: the old row at this index goes in the same
-    /// global commit (`Store::create_replacing`).
-    Replacing(u8),
+/// What one session did with a frame whose trials the node shares.
+pub(crate) struct Shared {
+    /// AEAD-Open calls run, for the node's budget.
+    pub(crate) trials: usize,
+    /// `None` when no held entry opened the frame (M-03, M-04).
+    pub(crate) released: Option<Released>,
 }
 
 /// The counters of a new session (N13: only constructors and the decoder
@@ -142,101 +144,6 @@ fn establish_counters() -> SessionCounters {
         cadence_a: 0,
         retention: 0,
         braid: BraidHot::default(),
-    }
-}
-
-/// The resync part of a new sending chain (G1: a, F, m = 0, A = 0).
-fn fresh_send_resync() -> SendResync {
-    SendResync {
-        announced: 0,
-        last: None,
-        sealed_since: false,
-        acked: 0,
-    }
-}
-
-/// What a constructor knows of the new session besides its keys.
-struct Origin {
-    role: Role,
-    th: [u8; 32],
-    fp_i: Fingerprint,
-    fp_r: Fingerprint,
-}
-
-/// The epoch-0 state of a new session: both chains at (0, 0), both resync
-/// parts empty, nothing else held (§9.1, 1.1).
-fn establish_state(
-    origin: &Origin,
-    keys: EpochKeys,
-    ratchet: Option<RatchetCold>,
-    braid: Option<BraidCold>,
-) -> Result<SessionState, CoreError> {
-    let EpochKeys {
-        rk,
-        ck_i2r,
-        ck_r2i,
-        rsk_i2r,
-        rsk_r2i,
-    } = keys;
-    drop(rk);
-    let (send_key, recv_key, send_rsk, recv_rsk) = match origin.role {
-        Role::I => (ck_i2r, ck_r2i, rsk_i2r, rsk_r2i),
-        Role::R => (ck_r2i, ck_i2r, rsk_r2i, rsk_i2r),
-    };
-    Ok(SessionState {
-        hot: HotState {
-            send: SendChain::new(0, send_key),
-            send_resync: fresh_send_resync(),
-            send_rsk,
-            proposed: None,
-            recv: RecvChain::new(0, recv_key)?,
-            recv_resync: RecvResync::default(),
-            recv_rsk,
-            others: Vec::new(),
-            counters: establish_counters(),
-            skipped: Skipped::new(),
-        },
-        cold: ColdState {
-            role: origin.role,
-            th: origin.th,
-            fp_i: origin.fp_i,
-            fp_r: origin.fp_r,
-            ratchet,
-            queue: AbsorbQueue::new(),
-            braid,
-        },
-    })
-}
-
-/// The epoch-0 ratchet of §9.1: I holds the turn at c = 0 with the peer's
-/// `X_0`; R waits holding its own `x_0`.
-fn establish_ratchet(
-    role: Role,
-    rk: SecretBytes<32>,
-    x0_public: [u8; 32],
-    x0_secret: Option<SecretBytes<32>>,
-) -> RatchetCold {
-    match role {
-        Role::I => RatchetCold {
-            state: RatchetState::Turn,
-            cs: 0,
-            rk,
-            peer_x: Some(x0_public),
-            peer_absorb: false,
-            own: None,
-        },
-        Role::R => RatchetCold {
-            state: RatchetState::Wait,
-            cs: 0,
-            rk,
-            peer_x: None,
-            peer_absorb: false,
-            own: x0_secret.map(|x| OwnSecret {
-                x,
-                public: x0_public,
-                absorb: false,
-            }),
-        },
     }
 }
 
@@ -258,6 +165,7 @@ impl Session {
             state: Box::new(state),
             ram_halt: false,
             sync: SendResyncRam::default(),
+            #[cfg(feature = "test-hooks")]
             deferred: 0,
             windows: Vec::new(),
             limiter: ReplyLimiter::new(),
@@ -286,157 +194,6 @@ impl Session {
     /// Made by `establish_full`: its ratchet and Braid are M4's and M5's.
     pub(super) fn is_full(&self) -> bool {
         self.state.cold.braid.is_some()
-    }
-
-    pub fn establish<M: Medium, E: Entropy>(
-        store: &mut Store<M>,
-        index: u8,
-        peer: Fingerprint,
-        seed: SessionSeed,
-        profile: Profile,
-        rng: &mut CheckedEntropy<E>,
-    ) -> Result<Self, CoreError> {
-        Self::establish_with_status(
-            store,
-            index,
-            peer,
-            seed,
-            profile,
-            rng,
-            SessionStatus::Paired,
-        )
-    }
-
-    /// [`Session::establish`] saving the session as `status` (§6.4: R saves
-    /// Pending, I saves Paired). Committed (§8 Session creation) before it
-    /// returns.
-    pub(crate) fn establish_with_status<M: Medium, E: Entropy>(
-        store: &mut Store<M>,
-        index: u8,
-        peer: Fingerprint,
-        seed: SessionSeed,
-        profile: Profile,
-        rng: &mut CheckedEntropy<E>,
-        status: SessionStatus,
-    ) -> Result<Self, CoreError> {
-        let how = CreateAs::Fresh;
-        Self::establish_as(store, index, peer, seed, profile, rng, status, how)
-    }
-
-    /// [`Session::establish_with_status`], with the store call a replacing
-    /// pairing needs (§6.4 "Re-keying in person").
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn establish_as<M: Medium, E: Entropy>(
-        store: &mut Store<M>,
-        index: u8,
-        peer: Fingerprint,
-        seed: SessionSeed,
-        profile: Profile,
-        rng: &mut CheckedEntropy<E>,
-        status: SessionStatus,
-        how: CreateAs,
-    ) -> Result<Self, CoreError> {
-        let origin = Origin {
-            role: seed.role,
-            th: seed.th,
-            fp_i: seed.fp_i,
-            fp_r: seed.fp_r,
-        };
-        let state = establish_state(&origin, epoch_keys(seed.s0)?, None, None)?;
-        let create = CreateHow {
-            index,
-            peer,
-            status,
-            how,
-        };
-        Self::establish_records(store, create, state, profile, rng)
-    }
-
-    /// Commit the creation of `state` (§8 Session creation) and return the
-    /// session around it.
-    fn establish_records<M: Medium, E: Entropy>(
-        store: &mut Store<M>,
-        create: CreateHow,
-        state: SessionState,
-        profile: Profile,
-        rng: &mut CheckedEntropy<E>,
-    ) -> Result<Self, CoreError> {
-        if !matches!(
-            create.status,
-            SessionStatus::Pending | SessionStatus::Paired
-        ) {
-            return Err(CoreError::Store(StoreError::Parse));
-        }
-        let (hot, cold) = codec::encode_state(&state)?;
-        commit::create_records(store, &create, &hot, &cold, rng)?;
-        Ok(Self::from_state(
-            state,
-            profile,
-            create.index,
-            create.status,
-            create.peer,
-        ))
-    }
-
-    /// Epoch 0 with M2's classical ratchet. `x0_secret` is set only for R.
-    /// The cold record holds the epoch-0 ratchet (1.9), and no Braid.
-    #[allow(clippy::too_many_arguments)]
-    pub fn establish_ratcheted<M: Medium, E: Entropy>(
-        store: &mut Store<M>,
-        index: u8,
-        peer: Fingerprint,
-        seed: SessionSeed,
-        profile: Profile,
-        rng: &mut CheckedEntropy<E>,
-        x0_public: [u8; 32],
-        x0_secret: Option<SecretBytes<32>>,
-    ) -> Result<Self, CoreError> {
-        let origin = Origin {
-            role: seed.role,
-            th: seed.th,
-            fp_i: seed.fp_i,
-            fp_r: seed.fp_r,
-        };
-        let keys = epoch_keys(seed.s0)?;
-        let ratchet = establish_ratchet(origin.role, copy_secret(&keys.rk), x0_public, x0_secret);
-        let state = establish_state(&origin, keys, Some(ratchet), None)?;
-        let create = CreateHow {
-            index,
-            peer,
-            status: SessionStatus::Paired,
-            how: CreateAs::Fresh,
-        };
-        Self::establish_records(store, create, state, profile, rng)
-    }
-
-    /// M2's reload (legacy, used by `Node`): the records through the
-    /// version-2 decoder, the sending chain resumed at `(send_lease, 0)` in
-    /// RAM and the boot RESYNC due (G8). Seals nothing: the node's
-    /// `take_resync` seals the boot RESYNC.
-    pub fn reload<M: Medium>(
-        store: &Store<M>,
-        index: u8,
-        profile: Profile,
-    ) -> Result<Self, CoreError> {
-        let (hot, cold) = commit::read_records(store, index)?;
-        let state = codec::decode_state(&hot, &cold)?;
-        drop((hot, cold));
-        let status = stored_status(store, index, &state);
-        let peer = peer_of(&state.cold);
-        let mut session = Self::from_state(state, profile, index, status, peer);
-        session.boot()?;
-        Ok(session)
-    }
-
-    /// G1 RAM at boot: the boot RESYNC due if the chain sealed anything
-    /// (G8), "heard" false; the chain resumes at `(send_lease, 0)` (line 589;
-    /// decisions.md 2026-11-23, M3 item 1), in RAM until the next commit.
-    fn boot(&mut self) -> Result<(), CoreError> {
-        self.sync = SendResyncRam {
-            boot_due: self.boot_due_at_load(),
-            ..SendResyncRam::default()
-        };
-        self.move_to_lease()
     }
 
     /// Monotonic time for the reply limiter only. A repeated, earlier or wrapped value grants no extra reply.
@@ -478,12 +235,6 @@ impl Session {
     pub fn transcript_hash(&self) -> [u8; 32] {
         self.state.cold.th
     }
-
-    /// §7.6 rule (d): I's first frame under a new session is a RESYNC. From
-    /// M3 the rule is derived from stored state (G1: "due while the chain of
-    /// epoch 0 on I has sealed nothing"), so this changes nothing; the node
-    /// keeps calling it before its `take_resync`.
-    pub(crate) fn mark_hello(&mut self) {}
 
     pub fn expands(&self) -> u64 {
         self.state
@@ -579,99 +330,6 @@ impl Session {
 /// `send_message`, `on_frame` (epoch-0 traffic), `encode_state`, `view` and
 /// `tags`; M3 to M5 fill `on_slot`, `poll` and `request_healing`.
 impl Session {
-    /// A session with the epoch-0 ratchet and the Braid at epoch 1 (§9.1,
-    /// §10.1), committed before it returns. `B_init` is consumed by the
-    /// authenticator and never stored (line 780).
-    #[allow(clippy::too_many_arguments)]
-    pub fn establish_full<M: Medium, E: Entropy>(
-        store: &mut Store<M>,
-        index: u8,
-        peer: Fingerprint,
-        seed: FullSeed,
-        profile: Profile,
-        _busy_mesh: bool,
-        rng: &mut CheckedEntropy<E>,
-    ) -> Result<Session, CoreError> {
-        let FullSeed {
-            role,
-            s0,
-            th,
-            fp_i,
-            fp_r,
-            x0_public,
-            x0_secret,
-            b_init,
-        } = seed;
-        // R waits holding x_0 (§9.1); without it the session cannot step.
-        if role == Role::R && x0_secret.is_none() {
-            return Err(CoreError::Store(StoreError::Parse));
-        }
-        let braid = braid::init(role, b_init)?;
-        let origin = Origin {
-            role,
-            th,
-            fp_i,
-            fp_r,
-        };
-        let keys = epoch_keys(s0)?;
-        let ratchet = establish_ratchet(role, copy_secret(&keys.rk), x0_public, x0_secret);
-        let state = establish_state(&origin, keys, Some(ratchet), Some(braid))?;
-        let create = CreateHow {
-            index,
-            peer,
-            status: SessionStatus::Paired,
-            how: CreateAs::Fresh,
-        };
-        Self::establish_records(store, create, state, profile, rng)
-    }
-
-    /// G8: a chain that sealed anything before the boot resumes at
-    /// `(send_lease, 0)` and, if not capped, seals its boot RESYNC there,
-    /// committed before it is released; a capped chain without a capped
-    /// announcement seals its rule (e) RESYNC instead (G7 item 1), and one
-    /// with a capped announcement releases nothing. `CappedAtLoad`,
-    /// `HaltedAtLoad` (seals nothing). Refuses an out-of-service index alone
-    /// (1.4a). `rng` is never drawn from by an ordinary commit; it gives `E`
-    /// a value (Section 8 item 2).
-    ///
-    /// # Errors
-    /// `Store(e)` for a record the store does not hand out (lost, out of
-    /// service, unavailable, unreadable); `Reject(S02)` for records that do
-    /// not decode or fail the cross-record checks. No session is created and
-    /// nothing is written. `Reject(M08)` or `Store(e)` when the commit of the
-    /// boot RESYNC fails; nothing is released.
-    pub fn load<M: Medium, E: Entropy>(
-        store: &mut Store<M>,
-        index: u8,
-        profile: Profile,
-        _busy_mesh: bool,
-        audit: &mut dyn Audit,
-        _rng: Option<&mut CheckedEntropy<E>>,
-    ) -> Result<(Session, Released), CoreError> {
-        let (hot, cold) = commit::read_records(store, index)?;
-        let state = codec::decode_state(&hot, &cold)?;
-        drop((hot, cold));
-        let status = stored_status(store, index, &state);
-        if status == SessionStatus::Lost {
-            return Err(CoreError::Store(StoreError::Lost));
-        }
-        let peer = peer_of(&state.cold);
-        let mut session = Self::from_state(state, profile, index, status, peer);
-        session.boot()?;
-        let mut released = Released::default();
-        if session.halted() {
-            released.notices.push(Notice::HaltedAtLoad);
-            return Ok((session, released));
-        }
-        if session.capped_level() {
-            released.notices.push(Notice::CappedAtLoad);
-        }
-        if session.status != SessionStatus::Pending {
-            released.frames = session.boot_resync::<M, E>(store, audit)?;
-        }
-        Ok((session, released))
-    }
-
     /// The commit of the state now, releasing `frames` (1.5): the hot record,
     /// and the cold record when the ratchet changed it.
     pub(super) fn stage_hot(
@@ -732,15 +390,36 @@ impl Session {
             return Err(CoreError::NotImplemented);
         }
         audit.event(AuditEvent::TagLookup);
-        let received =
-            self.receive_mode::<M, E>(store, frame, audit, crate::frame::MAX_CANDIDATES, true)?;
+        let shared = self.on_frame_shared::<M, E>(store, frame, audit, MAX_CANDIDATES)?;
+        match shared.released {
+            Some(released) => Ok(released),
+            None if shared.trials > 0 => Err(CoreError::Reject(FailureId::M04)),
+            None => Err(CoreError::Reject(FailureId::M03)),
+        }
+    }
+
+    /// §7.4 steps 3 to 7 and the emission commit for this session, with at
+    /// most `budget` of the frame's four AEAD trials (step 4): the node shares
+    /// them among the sessions that hold the tag. The caller did steps 1 and
+    /// 2, refused CHUNK and ACK, emitted `TagLookup` and set the time.
+    ///
+    /// # Errors
+    /// As [`Session::on_frame`] from M-05 on. An error means that this session
+    /// opened the frame, so no other session is tried.
+    pub(crate) fn on_frame_shared<M: Medium, E: Entropy>(
+        &mut self,
+        store: &mut Store<M>,
+        frame: &[u8],
+        audit: &mut dyn Audit,
+        budget: usize,
+    ) -> Result<Shared, CoreError> {
+        let mut receipt = Receipt::staged();
+        let received = self.receive_mode::<M, E>(store, frame, audit, budget, &mut receipt)?;
         if !received.opened {
-            let id = if received.trials > 0 {
-                FailureId::M04
-            } else {
-                FailureId::M03
-            };
-            return Err(CoreError::Reject(id));
+            return Ok(Shared {
+                trials: received.trials,
+                released: None,
+            });
         }
         let mut released = Released::default();
         if received.promoted {
@@ -755,7 +434,10 @@ impl Session {
             released.notices.push(Notice::CapReleased);
         }
         self.ensure_window();
-        Ok(released)
+        Ok(Shared {
+            trials: received.trials,
+            released: Some(released),
+        })
     }
 
     pub fn on_slot<M: Medium, E: Entropy>(
@@ -821,106 +503,4 @@ impl Session {
     pub fn encode_state(&self) -> Result<codec::Records, CoreError> {
         codec::encode_state(&self.state)
     }
-}
-
-/// Conformance hooks (plan 2026-11-21, 4.1; Q-7), enabled for the
-/// conformance crate only.
-#[cfg(feature = "test-hooks")]
-impl Session {
-    /// Conformance only; never enabled by a product crate.
-    /// R7-26 (ii): a halt that no frame caused, through `halt_commit`.
-    /// The last argument is the node's single entropy source, as every other
-    /// entry point takes it (threat T7). A halt commit never reseeds, so
-    /// nothing is drawn; the argument gives the commit its concrete `E`
-    /// (oracle correction of 2026-11-23, `stages/00_design/output/decisions.md`).
-    /// The implementer threads it through `halt_commit`.
-    pub fn test_halt_now<M: Medium, E: Entropy>(
-        &mut self,
-        store: &mut Store<M>,
-        cause: crate::error::HaltCause,
-        _rng: Option<&mut CheckedEntropy<E>>,
-    ) -> Result<(), CoreError> {
-        if self.refuses_all() {
-            return Err(CoreError::Halted);
-        }
-        self.halt_commit::<M, E>(store, cause)
-    }
-
-    /// Conformance only; never enabled by a product crate.
-    /// R7-16: place a key in the absorb queue through a normal commit (no
-    /// input reaches a third key). A third key is R-05: the halt is committed
-    /// on its own and `HaltedBy(Ruled(R05))` returned. The last argument is
-    /// the node's entropy source, as for `test_halt_now`: it names `E`, and
-    /// the commit does not reseed, so nothing is drawn.
-    pub fn test_push_queued_key<M: Medium, E: Entropy>(
-        &mut self,
-        store: &mut Store<M>,
-        epoch: u64,
-        key: [u8; 32],
-        confirmed: bool,
-        _rng: Option<&mut CheckedEntropy<E>>,
-    ) -> Result<(), CoreError> {
-        if self.refuses_all() {
-            return Err(CoreError::Halted);
-        }
-        self.push_queued_key::<M, E>(store, epoch, SecretBytes::new(key), confirmed)
-    }
-}
-
-/// The status the global table lists for `index`; a stored halt is Halted.
-fn stored_status<M: Medium>(store: &Store<M>, index: u8, state: &SessionState) -> SessionStatus {
-    if state.hot.counters.halted {
-        return SessionStatus::Halted;
-    }
-    store
-        .table()
-        .entries
-        .get(usize::from(index))
-        .copied()
-        .flatten()
-        .map_or(SessionStatus::Paired, |(_, status)| status)
-}
-
-/// The cold record names the peer: the other party's fingerprint.
-fn peer_of(cold: &ColdState) -> Fingerprint {
-    match cold.role {
-        Role::I => cold.fp_r,
-        Role::R => cold.fp_i,
-    }
-}
-
-struct EpochKeys {
-    rk: SecretBytes<32>,
-    ck_i2r: SecretBytes<32>,
-    ck_r2i: SecretBytes<32>,
-    rsk_i2r: SecretBytes<32>,
-    rsk_r2i: SecretBytes<32>,
-}
-
-/// A second copy of a secret, made without leaving the bytes in a temporary.
-fn copy_secret(secret: &SecretBytes<32>) -> SecretBytes<32> {
-    let mut bytes = *secret.expose();
-    let copy = SecretBytes::new(bytes);
-    bytes.zeroize();
-    copy
-}
-
-fn expand_label(secret: &SecretBytes<32>, label: &str) -> Result<SecretBytes<32>, CoreError> {
-    let mut out = [0u8; 32];
-    hkdf_expand_sha256(secret, label.as_bytes(), &mut out).map_err(CoreError::Prim)?;
-    let key = SecretBytes::new(out);
-    out.zeroize();
-    Ok(key)
-}
-
-fn epoch_keys(s0: SecretBytes<32>) -> Result<EpochKeys, CoreError> {
-    let keys = EpochKeys {
-        rk: expand_label(&s0, LABEL_RATCHET_ROOT)?,
-        ck_i2r: expand_label(&s0, LABEL_CHAIN_I2R)?,
-        ck_r2i: expand_label(&s0, LABEL_CHAIN_R2I)?,
-        rsk_i2r: expand_label(&s0, LABEL_RESYNC_I2R)?,
-        rsk_r2i: expand_label(&s0, LABEL_RESYNC_R2I)?,
-    };
-    drop(s0);
-    Ok(keys)
 }

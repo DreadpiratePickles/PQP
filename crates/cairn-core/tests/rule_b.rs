@@ -22,19 +22,24 @@
 //! 32nd entry of a block has been used, not only a block skipped to.
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "test-hooks")]
 mod m2_support;
 mod node_support;
 
 use std::collections::BTreeSet;
 
+#[cfg(feature = "test-hooks")]
 use cairn_core::{resync_entry, NoAudit, Session};
+#[cfg(feature = "test-hooks")]
 use cairn_primitives::SecretBytes;
+#[cfg(feature = "test-hooks")]
 use m2_support::{expand, pair, recv, send, tag_of, SeqEntropy, St, SECRET};
 
 /// Entries per block (§7.2: `entry(j, i)` for i = 0..31).
 const BLOCK: usize = 32;
 
 /// The tag `resync_entry(j)` of the i2r chain of epoch 0 (§7.6, §9.1 line 717).
+#[cfg(feature = "test-hooks")]
 fn i2r_resync_tag(j: u32) -> [u8; 4] {
     let rsk: [u8; 32] = expand(&SECRET, b"cairn/v1/resync/i2r");
     resync_entry(&SecretBytes::new(rsk), j).tag()
@@ -42,6 +47,7 @@ fn i2r_resync_tag(j: u32) -> [u8; 4] {
 
 /// What the node does for one user message (`Node::send`): the RESYNC the
 /// rules call for, then the message. Returns `(resync, message)`.
+#[cfg(feature = "test-hooks")]
 fn node_like_send(i: &mut Session, si: &mut St, body: &[u8]) -> (Option<Vec<u8>>, Vec<u8>) {
     let resync = i
         .take_resync::<_, SeqEntropy>(si, &mut NoAudit)
@@ -52,6 +58,7 @@ fn node_like_send(i: &mut Session, si: &mut St, body: &[u8]) -> (Option<Vec<u8>>
 
 /// I is in block 1 (announced by its first RESYNC), entry 0 not yet used.
 /// R is untouched at (0, 0), so its DATA frames open at I (§7.5 look-ahead).
+#[cfg(feature = "test-hooks")]
 fn start() -> (St, Session, St, Session) {
     let (_rng, mut si, mut i, sr, r) = pair();
     let first = i
@@ -63,6 +70,7 @@ fn start() -> (St, Session, St, Session) {
 }
 
 /// Fill the rest of the block I is in with `n` sends; no RESYNC may come.
+#[cfg(feature = "test-hooks")]
 fn fill(i: &mut Session, si: &mut St, n: usize, label: &str) {
     for k in 0..n {
         let (resync, _) = node_like_send(i, si, b"i");
@@ -71,6 +79,7 @@ fn fill(i: &mut Session, si: &mut St, n: usize, label: &str) {
 }
 
 /// The frame announcing block `j`, and I's next message is entry (j, 0).
+#[cfg(feature = "test-hooks")]
 fn assert_announces(resync: Option<Vec<u8>>, message: &[u8], j: u32, label: &str) {
     let resync = resync.unwrap_or_else(|| panic!("{label}: no RESYNC at the start of block {j}"));
     assert_eq!(resync[0], 0x05, "{label}: RESYNC type");
@@ -89,6 +98,7 @@ fn assert_announces(resync: Option<Vec<u8>>, message: &[u8], j: u32, label: &str
 /// k = 1: I hears R while in block 1, then nothing during block 2. At the
 /// start of block 2 no RESYNC (heard since block 1 began); at the start of
 /// block 3 a RESYNC announcing block 3, and the next DATA is entry (3, 0).
+#[cfg(feature = "test-hooks")]
 #[test]
 fn heard_in_block_k_silent_in_k_plus_1_resync_at_k_plus_2() {
     let (mut si, mut i, mut sr, mut r) = start();
@@ -117,6 +127,7 @@ fn heard_in_block_k_silent_in_k_plus_1_resync_at_k_plus_2() {
 
 /// Control: a frame heard while I is in block k + 1 = 2 suppresses rule (b)
 /// at the start of block 3.
+#[cfg(feature = "test-hooks")]
 #[test]
 fn heard_in_block_k_plus_1_no_resync_at_k_plus_2() {
     let (mut si, mut i, mut sr, mut r) = start();
@@ -145,6 +156,7 @@ fn heard_in_block_k_plus_1_no_resync_at_k_plus_2() {
 /// A frame heard after the last entry of block 1 was used and before block 2
 /// was entered lies before "the previous block began" at the start of block
 /// 3: the RESYNC is due there.
+#[cfg(feature = "test-hooks")]
 #[test]
 fn heard_between_blocks_k_and_k_plus_1_still_resync_at_k_plus_2() {
     let (mut si, mut i, mut sr, mut r) = start();
@@ -165,6 +177,7 @@ fn heard_between_blocks_k_and_k_plus_1_still_resync_at_k_plus_2() {
 /// G1: a reopened kept RESYNC is not "heard". R's RESYNC is accepted in
 /// block 1 (heard); its byte-identical retransmission during block 2 is not,
 /// so the RESYNC is due at the start of block 3.
+#[cfg(feature = "test-hooks")]
 #[test]
 fn a_reopened_kept_resync_is_not_heard() {
     let (mut si, mut i, mut sr, mut r) = start();
@@ -206,6 +219,7 @@ fn a_reopened_kept_resync_is_not_heard() {
 /// block 3 under a new resync entry. Before the fix the second commit of
 /// `take_resync` wrote the chain's own lease back (2), so boot 2 sealed
 /// `resync_entry(2)` again over a different plaintext.
+#[cfg(feature = "test-hooks")]
 #[test]
 fn a_boot_resync_leaves_the_lease_past_its_block() {
     let (mut rng, mut si, mut i, mut sr, mut r) = pair();
@@ -310,9 +324,21 @@ fn round(i: &mut node_support::N, r: &mut node_support::N, n: usize, log: &mut L
 }
 
 /// 32 rounds: R has used every entry of its block 0 and I holds b = 0 for R.
-fn at_end_of_r_block_0() -> (node_support::N, node_support::N, Log) {
+/// With `frozen` I boots with a failed RNG test first, so it never proposes
+/// (R-04: §9.2 sends DATA) and the epoch stays 0 for the whole run.
+fn at_end_of_r_block_0(frozen: bool) -> (node_support::N, node_support::N, Log) {
+    use node_support::{config, frames, SeqEntropy, N};
     let (mut i, mut r) = node_support::pair();
     let mut log = Log::default();
+    if frozen {
+        let mut failing = config();
+        failing.rng_startup_test = |_| false;
+        let medium = i.into_medium().reboot();
+        let (booted, out) = N::boot(medium, SeqEntropy { next: 4_000 }, failing).unwrap();
+        i = booted;
+        log.sealed_by_i.extend(frames(&out));
+        assert!(node_support::delivered(&node_support::feed(&mut r, &frames(&out))).is_empty());
+    }
     for n in 0..BLOCK {
         assert!(round(&mut i, &mut r, n, &mut log), "round {n}");
     }
@@ -328,18 +354,38 @@ fn at_end_of_r_block_0() -> (node_support::N, node_support::N, Log) {
 /// keep talking with no loss: within `HEAL_ROUNDS` I delivers R's messages
 /// again, and from then on every one; no entry of either side is sealed
 /// twice, no body is delivered twice, and every I message reaches R.
+///
+/// Adjusted for M7 (owner's standing grant of 2026-11-22): the node now runs
+/// the ratchet, and I's proposal (its 33rd frame) moves R to a new sending
+/// chain that I holds whole, which heals the link before rules (b) and (g)
+/// do. Every assertion is kept in both runs; "some mutation left R beyond
+/// I's look-ahead" is asserted where the epoch stays 0.
 #[test]
 fn a_lost_boot_resync_heals_through_rules_b_and_g() {
+    assert!(
+        heal_after_a_lost_boot_resync(true) > 0,
+        "no mutation left R beyond I's look-ahead"
+    );
+}
+
+/// The same with the ratchet running: healed within the same bound.
+#[test]
+fn a_lost_boot_resync_heals_with_the_ratchet_running() {
+    heal_after_a_lost_boot_resync(false);
+}
+
+/// The number of mutations after which R's first message was not delivered.
+fn heal_after_a_lost_boot_resync(frozen: bool) -> usize {
     use node_support::{fp, frames, reboot};
     let probe = {
-        let (_i, mut r, _log) = at_end_of_r_block_0();
+        let (_i, mut r, _log) = at_end_of_r_block_0(frozen);
         let before = r.medium().mutations();
         r.send(&fp(1), b"probe").unwrap();
         r.medium().mutations() - before
     };
     let mut cut = 0usize;
     for k in 0..probe {
-        let (mut i, mut r, mut log) = at_end_of_r_block_0();
+        let (mut i, mut r, mut log) = at_end_of_r_block_0(frozen);
         let at = r.medium().mutations() + k;
         r.medium_mut().fail_at(at, false);
         assert!(r.send(&fp(1), b"lost").is_err(), "k {k}: power loss");
@@ -391,5 +437,5 @@ fn a_lost_boot_resync_heals_through_rules_b_and_g() {
         assert!(!log.got_at_i.contains(&b"lost".to_vec()), "k {k}");
         assert_eq!(log.got_at_r.len(), BLOCK + total, "k {k}: every I message");
     }
-    assert!(cut > 0, "no mutation left R beyond I's look-ahead");
+    cut
 }

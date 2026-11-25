@@ -1,0 +1,330 @@
+//! Traffic of a [`Node`]: frames from the carrier (§7.4), sends (§7.3) and
+//! time (§7.6, Q-3). Each call maps to one call of each session it concerns.
+
+use alloc::vec::Vec;
+use cairn_primitives::Entropy;
+use cairn_store::{Medium, SessionStatus, MAX_SESSIONS};
+
+use super::rows::shown;
+use super::{Node, Output, Status};
+use crate::audit::AuditEvent;
+use crate::error::{CoreError, FailureId};
+use crate::frame::{FrameType, FRAME_OVERHEAD, MAX_CANDIDATES};
+use crate::session::{Notice, Released, Session};
+use crate::Fingerprint;
+
+/// Whether `gap` has passed since `last`. A timer that went back counts as
+/// passed: it restarts the interval, so it never blocks longer than `gap`.
+/// Rate only, never a security decision (§7.6).
+fn gap_passed(now: u64, last: Option<u64>, gap: u64) -> bool {
+    last.is_none_or(|last| now < last || now >= last.saturating_add(gap))
+}
+
+impl<M: Medium, E: Entropy> Node<M, E> {
+    /// One frame from the carrier (§7.4). The tag is looked up once in the
+    /// union of every served session's held tags; a frame no session holds
+    /// costs no AEAD trial. The sessions that hold it are tried in table
+    /// order and share the four trials of step 4. A body is output only after
+    /// its commit. A Pending session that accepts a frame is promoted, and
+    /// the node then commits the table (Q-5) before a reply is released.
+    ///
+    /// CHUNK and ACK frames belong to the Braid, which is not built (M5): they
+    /// cost the one lookup event and are dropped. No trial runs, no entry is
+    /// consumed, nothing is written, delivered or sent.
+    pub fn on_carrier(&mut self, frame: &[u8]) -> Vec<Output> {
+        let mut outputs = Vec::new();
+        // §7.4 steps 1 and 2 (M-01, M-02), before the tag table.
+        if frame.len() > self.config.profile.max_frame || frame.len() < FRAME_OVERHEAD {
+            return outputs;
+        }
+        let Some(ty) = frame.first().copied().and_then(FrameType::from_code) else {
+            return outputs;
+        };
+        // Step 3 (M-03).
+        self.audit.event(AuditEvent::TagLookup);
+        if matches!(ty, FrameType::Chunk | FrameType::Ack) {
+            return outputs;
+        }
+        let Some(Ok(tag)) = frame.get(1..5).map(<[u8; 4]>::try_from) else {
+            return outputs;
+        };
+        let matched: Vec<usize> = (0..MAX_SESSIONS)
+            .filter(|index| {
+                self.session(*index)
+                    .is_some_and(|session| session.holds_tag(tag))
+            })
+            .collect();
+        let mut budget = MAX_CANDIDATES;
+        for index in matched {
+            if budget == 0 {
+                break;
+            }
+            let Some(session) = self
+                .rows
+                .get_mut(index)
+                .and_then(|row| row.session.as_mut())
+            else {
+                continue;
+            };
+            let peer = session.peer();
+            session.tick(self.now_ms);
+            let result =
+                session.on_frame_shared::<M, E>(&mut self.store, frame, &mut *self.audit, budget);
+            match result {
+                Ok(shared) => {
+                    budget = budget.saturating_sub(shared.trials);
+                    let Some(released) = shared.released else {
+                        continue;
+                    };
+                    self.accepted(index, peer, released, &mut outputs);
+                }
+                // M-09, or a store already stopped: nothing was released.
+                Err(CoreError::Reject(FailureId::M09) | CoreError::Store(_)) => {
+                    outputs.push(shown(peer, Status::StoreError));
+                }
+                // Authentic and dropped (M-05 to M-07), or halted by it.
+                Err(_) => {}
+            }
+            self.report_halt(index, peer, &mut outputs);
+            break;
+        }
+        outputs
+    }
+
+    /// What an accepted frame releases, in order: the body, the promotion, the
+    /// notices, then the reply frames.
+    fn accepted(
+        &mut self,
+        index: usize,
+        peer: Fingerprint,
+        released: Released,
+        outputs: &mut Vec<Output>,
+    ) {
+        let Released {
+            frames,
+            deliver,
+            notices,
+        } = released;
+        if let Some(body) = deliver {
+            outputs.push(Output::Deliver {
+                peer,
+                body: body.as_bytes().to_vec(),
+            });
+        }
+        let mut may_send = true;
+        for notice in notices {
+            if notice != Notice::PromoteToPaired {
+                self.show(peer, notice, outputs);
+                continue;
+            }
+            // While the table still says Pending the reply is withheld (a lost
+            // RESYNC): a Pending session sends no frame.
+            if self.finish_promotion(index, peer, outputs).is_err() {
+                may_send = false;
+                outputs.push(shown(peer, Status::StoreError));
+            }
+        }
+        if may_send {
+            self.release(index, peer, frames, outputs);
+        }
+    }
+
+    /// Q-5: the table commit that follows a session's own promotion, and the
+    /// RESULT paired to R's phone (§6.4 Session status). Nothing to do when
+    /// the table agrees with the session. A session whose table commit failed
+    /// sends nothing until a later call's commit succeeds.
+    fn finish_promotion(
+        &mut self,
+        index: usize,
+        peer: Fingerprint,
+        outputs: &mut Vec<Output>,
+    ) -> Result<(), CoreError> {
+        let listed = self.entry(index).map(|(_, status)| status);
+        let session = self.session(index).map(Session::status);
+        if listed != Some(SessionStatus::Pending) || session != Some(SessionStatus::Paired) {
+            return Ok(());
+        }
+        self.promote(index)?;
+        outputs.push(shown(peer, Status::Paired));
+        #[cfg(feature = "pairing")]
+        outputs.push(Output::Controller(
+            crate::controller::ControllerMsg::Result(crate::controller::PairResult::Paired)
+                .encode(),
+        ));
+        Ok(())
+    }
+
+    /// Frames of row `index`, each already committed. A boot RESYNC still held
+    /// for the row goes first (§7.6 rule (a): "before any other frame").
+    fn release(
+        &mut self,
+        index: usize,
+        peer: Fingerprint,
+        frames: Vec<Vec<u8>>,
+        outputs: &mut Vec<Output>,
+    ) {
+        if frames.is_empty() {
+            return;
+        }
+        while let Some(at) = self.held.iter().position(|held| held.index == index) {
+            if let Some(held) = self.held.remove(at) {
+                outputs.push(Output::Carrier {
+                    peer: held.peer,
+                    frame: held.frame,
+                });
+            }
+        }
+        outputs.extend(
+            frames
+                .into_iter()
+                .map(|frame| Output::Carrier { peer, frame }),
+        );
+        self.note_frame(index);
+    }
+
+    fn note_frame(&mut self, index: usize) {
+        if let Some(row) = self.rows.get_mut(index) {
+            row.last_frame_ms = Some(self.now_ms);
+        }
+    }
+
+    /// The next held boot RESYNC (Q-3).
+    pub(super) fn release_next_held(&mut self, outputs: &mut Vec<Output>) {
+        let Some(held) = self.held.pop_front() else {
+            return;
+        };
+        self.note_frame(held.index);
+        outputs.push(Output::Carrier {
+            peer: held.peer,
+            frame: held.frame,
+        });
+    }
+
+    /// Send `body` to `peer` (§7.3, §9.2): the ratchet's SEND row, the RESYNC
+    /// the rules call for, then the message, all recorded by one commit before
+    /// they are output. A boot RESYNC still held for that session goes first
+    /// (§7.6 rule (a)). R-04 (a proposal was due and the RNG test failed) is a
+    /// `Status::RngError` beside the message, which went out as DATA.
+    ///
+    /// # Errors
+    /// [`CoreError::UnknownPeer`] for a fingerprint the node does not store;
+    /// [`CoreError::Halted`] for a session halted, lost or out of service;
+    /// [`CoreError::Pending`]; [`CoreError::BodyEmpty`],
+    /// [`CoreError::BodyTooLong`]; [`CoreError::Capped`] at the send cap;
+    /// M-10 at LIMIT while the peer must step, and at the counter limit;
+    /// [`CoreError::EpochLimit`] at the last epoch (re-pair in person); R-04
+    /// when the message could only go out as a proposal and the RNG test
+    /// failed; M-08 when a commit fails. In each case the node keeps no copy
+    /// of the body (Q-1) and outputs nothing.
+    pub fn send(&mut self, peer: &Fingerprint, body: &[u8]) -> Result<Vec<Output>, CoreError> {
+        let index = self.send_row_of(peer).ok_or(CoreError::UnknownPeer)?;
+        let mut outputs = Vec::new();
+        self.finish_promotion(index, *peer, &mut outputs)?;
+        let session = self
+            .rows
+            .get_mut(index)
+            .and_then(|row| row.session.as_mut())
+            .ok_or(CoreError::Halted)?;
+        let rng = Self::proposal_rng(self.rng_ok, &mut self.rng);
+        let result =
+            session.send_message::<M, E>(&mut self.store, body, self.now_ms, &mut *self.audit, rng);
+        let released = match result {
+            Ok(released) => released,
+            Err(error) => {
+                // No send halts (N11); a state that could not be put back is
+                // halted in RAM, and then listed so.
+                let _ = self.mirror(index);
+                return Err(error);
+            }
+        };
+        for notice in released.notices {
+            self.show(*peer, notice, &mut outputs);
+        }
+        if released.frames.is_empty() {
+            // Turn at LIMIT with the RNG test failed (R7-33): nothing was
+            // sealed, so the message was not taken.
+            return Err(CoreError::Reject(FailureId::R04));
+        }
+        self.release(index, *peer, released.frames, &mut outputs);
+        Ok(outputs)
+    }
+
+    /// Monotonic time: the reply limiter of each session, the pacing of the
+    /// held boot RESYNCs (Q-3), one per `boot_resync_gap_ms`, and the RESYNCs
+    /// each Paired session owes (§7.6; `Session::poll`). A capped session is
+    /// asked only when `capped_resync_gap_ms` passed since its last frame, so
+    /// its byte-identical retransmission keeps that pace. Never a security
+    /// decision.
+    pub fn tick(&mut self, monotonic_ms: u64) -> Vec<Output> {
+        self.now_ms = monotonic_ms;
+        let mut outputs = Vec::new();
+        let gap = self.config.boot_resync_gap_ms;
+        if !self.held.is_empty() && gap_passed(monotonic_ms, self.last_release_ms, gap) {
+            self.release_next_held(&mut outputs);
+            self.last_release_ms = Some(monotonic_ms);
+        }
+        for index in 0..MAX_SESSIONS {
+            self.poll_row(index, &mut outputs);
+        }
+        outputs
+    }
+
+    fn poll_row(&mut self, index: usize, outputs: &mut Vec<Output>) {
+        // A boot RESYNC comes before any other frame of its session.
+        if self.held.iter().any(|held| held.index == index) {
+            return;
+        }
+        let Some(row) = self.rows.get_mut(index) else {
+            return;
+        };
+        let last = row.last_frame_ms;
+        let Some(session) = row.session.as_mut() else {
+            return;
+        };
+        session.tick(self.now_ms);
+        if session.halted() || session.status() != SessionStatus::Paired {
+            return;
+        }
+        let gap = self.config.capped_resync_gap_ms;
+        if session.view().capped && !gap_passed(self.now_ms, last, gap) {
+            return;
+        }
+        let peer = session.peer();
+        if self.finish_promotion(index, peer, outputs).is_err() {
+            return;
+        }
+        let Some(session) = self
+            .rows
+            .get_mut(index)
+            .and_then(|row| row.session.as_mut())
+        else {
+            return;
+        };
+        match session.poll::<M, E>(&mut self.store, self.now_ms, &mut *self.audit, None) {
+            Ok(released) => {
+                for notice in released.notices {
+                    self.show(peer, notice, outputs);
+                }
+                self.release(index, peer, released.frames, outputs);
+            }
+            // M-08: shown once, by the call that stopped the store. A stopped
+            // store refuses every later call with `Store`.
+            Err(CoreError::Reject(FailureId::M08)) => {
+                outputs.push(shown(peer, Status::StoreError));
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// A session this frame halted (§10.3, R7-26): shown, and mirrored into
+    /// the table (Q-10).
+    fn report_halt(&mut self, index: usize, peer: Fingerprint, outputs: &mut Vec<Output>) {
+        if !self.session(index).is_some_and(|session| session.halted()) {
+            return;
+        }
+        outputs.push(shown(peer, Status::RePairInPerson));
+        if self.mirror(index).is_err() {
+            outputs.push(shown(peer, Status::StoreError));
+        }
+    }
+}

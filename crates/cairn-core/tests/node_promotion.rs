@@ -1,0 +1,175 @@
+//! Q-5: a Pending session promotes itself on its first accepted frame, and the
+//! node then commits the table. Here that table commit, or the commit before
+//! it, is refused with nothing written and the store still running: the node
+//! keeps the session silent until the table says Paired (§6.4: a Pending
+//! session sends nothing).
+#![forbid(unsafe_code)]
+
+mod node_support;
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use cairn_core::node::{InstallStatus, Node, Output, Status};
+use cairn_core::Role;
+use cairn_store::mem::MemMedium;
+use cairn_store::{Medium, MediumError, RecordSlot, SessionStatus, SlotAddr, KEY_SLOT_LEN};
+use node_support::{boot, config, delivered, fp, frames, medium, seed, statuses, SeqEntropy};
+
+/// `MemMedium` that refuses key-slot programs: a commit then fails before
+/// anything is written and the store is not stopped (1.4a). The refusals
+/// start after `skip` programs.
+struct Flaky {
+    inner: MemMedium,
+    skip: Rc<Cell<Option<u32>>>,
+}
+
+impl Flaky {
+    fn refused(&mut self) -> bool {
+        match self.skip.get() {
+            None => false,
+            Some(0) => true,
+            Some(n) => {
+                self.skip.set(Some(n - 1));
+                false
+            }
+        }
+    }
+}
+
+impl Medium for Flaky {
+    fn key_slots(&self) -> Result<Vec<(SlotAddr, [u8; KEY_SLOT_LEN])>, MediumError> {
+        self.inner.key_slots()
+    }
+    fn write_key_slot(
+        &mut self,
+        bytes: &[u8; KEY_SLOT_LEN],
+        not_in_sector_of: Option<SlotAddr>,
+    ) -> Result<SlotAddr, MediumError> {
+        if self.refused() {
+            return Err(MediumError::NoErasedLocation);
+        }
+        self.inner.write_key_slot(bytes, not_in_sector_of)
+    }
+    fn write_key_slot_avoiding(
+        &mut self,
+        bytes: &[u8; KEY_SLOT_LEN],
+        not_in_sector_of: Option<SlotAddr>,
+        prefer_not_in_sector_of: Option<SlotAddr>,
+    ) -> Result<SlotAddr, MediumError> {
+        if self.refused() {
+            return Err(MediumError::NoErasedLocation);
+        }
+        self.inner
+            .write_key_slot_avoiding(bytes, not_in_sector_of, prefer_not_in_sector_of)
+    }
+    fn destroy_key_slot(&mut self, at: SlotAddr) -> Result<(), MediumError> {
+        self.inner.destroy_key_slot(at)
+    }
+    fn record_ids(&self) -> Result<Vec<u16>, MediumError> {
+        self.inner.record_ids()
+    }
+    fn read_record(&self, id: u16, slot: RecordSlot) -> Result<Option<Vec<u8>>, MediumError> {
+        self.inner.read_record(id, slot)
+    }
+    fn write_record(&mut self, id: u16, slot: RecordSlot, b: &[u8]) -> Result<(), MediumError> {
+        self.inner.write_record(id, slot, b)
+    }
+    fn destroy_record(&mut self, id: u16, slot: RecordSlot) -> Result<(), MediumError> {
+        self.inner.destroy_record(id, slot)
+    }
+}
+
+type FN = Node<Flaky, SeqEntropy>;
+
+fn take(node: &mut FN, frames: &[Vec<u8>]) -> Vec<Output> {
+    frames
+        .iter()
+        .flat_map(|frame| node.on_carrier(frame))
+        .collect()
+}
+
+fn status(node: &FN) -> SessionStatus {
+    node.sessions()[0].status
+}
+
+/// The table's own status, as the next boot reads it.
+fn listed(node: FN) -> (SessionStatus, MemMedium) {
+    let inner = node.into_medium().inner.reboot();
+    let (node, out) = boot(inner, 70);
+    assert!(
+        node.sessions()[0].status != SessionStatus::Pending || frames(&out).is_empty(),
+        "a Pending session seals no boot RESYNC"
+    );
+    (node.sessions()[0].status, node.into_medium())
+}
+
+/// Programs 0 and 1 of the call are the receipt's and the table's: with the
+/// first refused nothing is delivered; with the second refused the body is
+/// delivered (its commit came first), no frame leaves, and no send or tick
+/// releases anything until a retry of the table commit succeeds.
+#[test]
+fn a_refused_promotion_commit_keeps_the_session_silent_until_it_is_retried() {
+    for after in [0u32, 1] {
+        for retry in [false, true] {
+            let skip = Rc::new(Cell::new(None));
+            let flaky = Flaky {
+                inner: medium(),
+                skip: skip.clone(),
+            };
+            let (mut r, _) = FN::boot(flaky, SeqEntropy { next: 1_000 }, config()).unwrap();
+            let (mut i, _) = boot(medium(), 1);
+            let hello = i
+                .install_session(seed(Role::I, 1, 2), InstallStatus::Paired)
+                .unwrap();
+            r.install_session(seed(Role::R, 1, 2), InstallStatus::Pending)
+                .unwrap();
+            drop(hello);
+            let first = frames(&i.send(&fp(2), b"first").unwrap());
+            skip.set(Some(after));
+            let out = take(&mut r, &first);
+            let shown = statuses(&out);
+            assert!(
+                shown.contains(&(Some(fp(1)), Status::StoreError)),
+                "{out:?}"
+            );
+            assert!(!shown.contains(&(Some(fp(1)), Status::Paired)), "{out:?}");
+            assert!(frames(&out).is_empty(), "{out:?}");
+            let got = delivered(&out);
+            if after == 0 {
+                assert!(got.is_empty(), "before its commit");
+                assert_eq!(status(&r), SessionStatus::Pending);
+            } else {
+                assert_eq!(got, vec![(fp(1), b"first".to_vec())]);
+            }
+            // Still refused: nothing leaves.
+            assert!(r.send(&fp(1), b"no").is_err());
+            for t in [1, 200_000] {
+                assert!(frames(&r.tick(t)).is_empty());
+            }
+            skip.set(None);
+            if !retry {
+                assert_eq!(listed(r).0, SessionStatus::Pending, "after {after}");
+                continue;
+            }
+            if after == 0 {
+                let out = take(&mut r, &first);
+                assert_eq!(delivered(&out), vec![(fp(1), b"first".to_vec())]);
+                assert!(statuses(&out).contains(&(Some(fp(1)), Status::Paired)));
+            } else {
+                let out = r.tick(300_000);
+                assert!(
+                    statuses(&out).contains(&(Some(fp(1)), Status::Paired)),
+                    "{out:?}"
+                );
+                assert!(take(&mut r, &first)
+                    .iter()
+                    .all(|o| !matches!(o, Output::Deliver { .. })));
+            }
+            let back = frames(&r.send(&fp(1), b"now").unwrap());
+            let got: Vec<_> = back.iter().flat_map(|f| i.on_carrier(f)).collect();
+            assert_eq!(delivered(&got), vec![(fp(2), b"now".to_vec())]);
+            assert_eq!(listed(r).0, SessionStatus::Paired);
+        }
+    }
+}

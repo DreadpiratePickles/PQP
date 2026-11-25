@@ -12,7 +12,7 @@ use cairn_core::pairing::flights::{
     FLIGHT2_LEN, FLIGHT3_LEN, FLIGHT4_LEN,
 };
 use cairn_core::pairing::{feed_link, Initiator, PairEffect, PairEvent, PairMachine, Responder};
-use cairn_core::{FailureId, Role, SessionSeed};
+use cairn_core::{FailureId, FullSeed, Role};
 use cairn_primitives::{frodo1344, mlkem1024, x25519, xwing, SecretBytes};
 use pairing_support::run::{
     describe, failed, honest, i_start, nodes, r_start, run_honest, sent_flight, take_session, Node,
@@ -68,27 +68,48 @@ fn both_modes_end_to_end() {
     );
 }
 
+/// Adjusted for M7 (`into_parts` and `LaterSecrets` are removed): the mapping
+/// is now into the `FullSeed` of `establish_full`, field by field. Every
+/// assertion on the epoch-0 fields is kept; `b_init`, `x_0` and `X_0` are added.
 #[test]
-fn new_session_maps_to_an_epoch_0_seed() {
+fn new_session_maps_to_a_full_seed() {
     let (i, r) = nodes();
-    let h = run_honest(Mode::Optical, &i, &r);
+    let mut h = run_honest(Mode::Optical, &i, &r);
     let th = h.i_session.th;
     let (fp_i, fp_r) = (h.i_session.fp_i, h.i_session.fp_r);
     let s0 = SecretBytes::new(*h.i_session.s_0.expose());
-    let (seed, later) = h.i_session.into_parts();
-    let SessionSeed {
+    let b_init = SecretBytes::new(*h.i_session.b_init.expose());
+    let FullSeed {
         role,
         s0: got,
         th: got_th,
         fp_i: a,
         fp_r: b,
-    } = seed;
+        x0_public,
+        x0_secret,
+        b_init: got_b,
+    } = h.i_session.take_seed();
     assert_eq!((role, got_th, a, b), (Role::I, th, fp_i, fp_r));
     assert_eq!(got, s0);
-    assert!(later.x_0.is_none());
-    let seed: SessionSeed = h.r_session.into();
-    assert_eq!(seed.role, Role::R);
+    assert_eq!(got_b, b_init);
+    assert!(x0_secret.is_none());
+    assert_eq!(x0_public, h.i_session.rk0_r);
+    // What was taken is gone from where it lay (R10).
+    let zero = SecretBytes::new([0; 32]);
+    assert_eq!(h.i_session.s_0, zero);
+    assert_eq!(h.i_session.b_init, zero);
+
+    let seed = h.r_session.take_seed();
+    assert_eq!((seed.role, seed.fp_i, seed.fp_r), (Role::R, fp_i, fp_r));
     assert_eq!(seed.th, th);
+    assert_eq!(seed.s0, s0);
+    assert_eq!(seed.b_init, b_init);
+    assert_eq!(seed.x0_public, x0_public);
+    let x0 = seed.x0_secret.expect("R holds x_0");
+    assert_eq!(x25519::public_key(&x0), x0_public);
+    assert_eq!(h.r_session.s_0, zero);
+    assert_eq!(h.r_session.b_init, zero);
+    assert_eq!(h.r_session.x_0, Some(zero));
 }
 
 fn draws(phone: [u8; 32], node: [u8; 32]) -> PairingDraws {

@@ -80,7 +80,7 @@ impl Session {
         let entry_digest = audit.wants_digests().then(|| entry.digest());
         outcome.opened = true;
         // The frame is authentic: from here on the entry is consumed.
-        if receipt.staged {
+        if !receipt.is_legacy() {
             receipt.undo = Some(self.undo_point()?);
         }
         let block = hit_block(hit);
@@ -227,7 +227,7 @@ impl Session {
     ) -> Result<Received, CoreError> {
         self.raise_opened(epoch, block);
         self.commit_receipt::<M, E>(store, receipt, false, audit)?;
-        if !receipt.staged && id == FailureId::M06 {
+        if receipt.is_legacy() && id == FailureId::M06 {
             return Ok(outcome);
         }
         Err(CoreError::Reject(id))

@@ -4,7 +4,7 @@
 //! status", §6.5, §7.3, §7.4, §7.6, §8 and §13 rows M-10, P-10, P-14, S-*.
 #![forbid(unsafe_code)]
 
-mod m2_support;
+mod hot_bytes;
 mod node_support;
 
 use cairn_core::node::{InstallStatus, Node, NodeConfig, Output, Status};
@@ -33,7 +33,7 @@ fn store_of(medium: MemMedium) -> Store<MemMedium> {
 #[test]
 fn first_boot_formats_a_blank_medium() {
     let (node, out) = boot(medium(), 1);
-    assert!(node.sessions().is_empty());
+    assert!(rows(&node).is_empty());
     assert!(frames(&out).is_empty());
     assert!(node.rng_ok());
     let store = store_of(node.into_medium());
@@ -43,7 +43,7 @@ fn first_boot_formats_a_blank_medium() {
     node.install_session(seed(Role::I, 1, 2), InstallStatus::Paired)
         .unwrap();
     let (node, _) = reboot(node, 3);
-    assert_eq!(node.sessions(), vec![(fp(2), SessionStatus::Paired)]);
+    assert_eq!(rows(&node), vec![(fp(2), SessionStatus::Paired)]);
 }
 
 /// §6.5: the startup test runs at every boot. A failure on a blank medium
@@ -91,7 +91,7 @@ fn reboot_resumes_every_session_and_paces_one_boot_resync_each() {
         peers.push(peer);
     }
     let (mut i, out) = reboot(i, 9);
-    assert_eq!(i.sessions().len(), 3);
+    assert_eq!(rows(&i).len(), 3);
     let mut released = carriers(&out);
     assert_eq!(released.len(), 1, "boot releases one RESYNC");
     released.extend(carriers(&i.tick(10_000)));
@@ -189,11 +189,11 @@ fn pending_sends_nothing_is_promoted_by_the_hello_and_stays_paired() {
         writes,
         "a refused send writes nothing"
     );
-    assert_eq!(r.sessions(), vec![(fp(1), SessionStatus::Pending)]);
+    assert_eq!(rows(&r), vec![(fp(1), SessionStatus::Pending)]);
 
     let out = feed(&mut r, &hello);
     assert!(statuses(&out).contains(&(Some(fp(1)), Status::Paired)));
-    assert_eq!(r.sessions(), vec![(fp(1), SessionStatus::Paired)]);
+    assert_eq!(rows(&r), vec![(fp(1), SessionStatus::Paired)]);
     let sent = r.send(&fp(1), b"hi").unwrap();
     assert_eq!(
         delivered(&feed(&mut i, &frames(&sent))),
@@ -201,7 +201,7 @@ fn pending_sends_nothing_is_promoted_by_the_hello_and_stays_paired() {
     );
 
     let (r, out) = reboot(r, 6);
-    assert_eq!(r.sessions(), vec![(fp(1), SessionStatus::Paired)]);
+    assert_eq!(rows(&r), vec![(fp(1), SessionStatus::Paired)]);
     assert_eq!(
         frames(&out).len(),
         1,
@@ -233,15 +233,15 @@ fn promotion_is_idempotent_when_the_table_commit_is_lost() {
         let (mut r, _) = reboot(r, 50);
         count += delivered(&feed(&mut r, &first)).len();
         assert!(count <= 1, "k {k}: delivered twice");
-        if delivered(&out).len() == 1 && r.sessions() == vec![(fp(1), SessionStatus::Pending)] {
+        if delivered(&out).len() == 1 && rows(&r) == vec![(fp(1), SessionStatus::Pending)] {
             table_lost += 1;
         }
         let second = frames(&i.send(&fp(2), b"second").unwrap());
         let out = feed(&mut r, &second);
         assert_eq!(delivered(&out), vec![(fp(1), b"second".to_vec())], "k {k}");
-        assert_eq!(r.sessions(), vec![(fp(1), SessionStatus::Paired)], "k {k}");
+        assert_eq!(rows(&r), vec![(fp(1), SessionStatus::Paired)], "k {k}");
         let (r, _) = reboot(r, 60);
-        assert_eq!(r.sessions(), vec![(fp(1), SessionStatus::Paired)], "k {k}");
+        assert_eq!(rows(&r), vec![(fp(1), SessionStatus::Paired)], "k {k}");
     }
     assert!(
         table_lost > 0,
@@ -262,7 +262,7 @@ fn deleting_an_unknown_peer_is_p14() {
         Err(CoreError::Reject(FailureId::P14))
     );
     assert_eq!(i.medium().mutations(), writes);
-    assert_eq!(i.sessions().len(), 1);
+    assert_eq!(rows(&i).len(), 1);
 }
 
 /// §8 Session deletion: the table no longer lists the session, its hot key
@@ -272,7 +272,7 @@ fn delete_erases_the_session() {
     let (mut i, mut r) = pair();
     let sent = r.send(&fp(1), b"before").unwrap();
     i.delete_session(&fp(2)).unwrap();
-    assert!(i.sessions().is_empty());
+    assert!(rows(&i).is_empty());
     assert_eq!(i.send(&fp(2), b"x"), Err(CoreError::UnknownPeer));
     assert!(delivered(&feed(&mut i, &frames(&sent))).is_empty());
     assert_eq!(
@@ -281,7 +281,7 @@ fn delete_erases_the_session() {
     );
 
     let (i, out) = reboot(i, 4);
-    assert!(i.sessions().is_empty());
+    assert!(rows(&i).is_empty());
     assert!(frames(&out).is_empty());
     let medium = i.into_medium();
     for (_, bytes) in medium.key_slots().unwrap() {
@@ -311,7 +311,7 @@ fn a_halted_session_sends_and_accepts_nothing() {
     store.commit_table(&table, &mut rng).unwrap();
     let (mut i, out) = boot(store.into_medium(), 7);
     assert!(frames(&out).is_empty(), "halted seals no boot RESYNC");
-    assert_eq!(i.sessions(), vec![(fp(2), SessionStatus::Halted)]);
+    assert_eq!(rows(&i), vec![(fp(2), SessionStatus::Halted)]);
 
     let writes = i.medium().mutations();
     assert_eq!(i.send(&fp(2), b"x"), Err(CoreError::Halted));
@@ -337,13 +337,20 @@ fn a_halted_session_sends_and_accepts_nothing() {
 /// `m3-capped-send-refused-without-state-change`. The assertions on the
 /// message (refused, nothing written, no copy held, nothing released later)
 /// are unchanged.
+///
+/// Adjusted for M7 under the same grant. Reason: §7.6 "Send cap" (a capped
+/// sender "retransmits its most recent RESYNC byte-identically at the
+/// carrier's pacing") with G7 item 3 and plan 4.2 line 994 (the pacing is the
+/// node's), which the legacy `tick` did not do. What may come out later is
+/// only that RESYNC, byte-identical, at `capped_resync_gap_ms`, with nothing
+/// written; nothing else is released.
 #[test]
 fn a_capped_send_is_refused_and_the_node_holds_nothing() {
     let (i, _r) = pair();
     let mut store = store_of(i.into_medium().reboot());
     // Block 239 = A + 239 spent and lease 240: the next user block is the cap.
-    let hot = m2_support::hot_with_spent_block(&m2_support::hot(&store), 239, 240);
-    m2_support::put_hot(&mut store, &hot);
+    let hot = hot_bytes::hot_with_spent_block(&hot_bytes::hot(&store), 239, 240);
+    hot_bytes::put_hot(&mut store, &hot);
     let (mut i, out) = boot(store.into_medium(), 8);
     let mut announced = frames(&out);
     announced.extend(frames(&i.tick(1)));
@@ -355,9 +362,20 @@ fn a_capped_send_is_refused_and_the_node_holds_nothing() {
         assert_eq!(i.send(&fp(2), b"held by nobody"), Err(CoreError::Capped));
     }
     assert_eq!(i.medium().mutations(), writes, "a capped send wrote");
-    for t in [1, GAP_MS, 100 * GAP_MS] {
-        assert!(i.tick(t).is_empty(), "the node released something later");
+    let mut copies = 0;
+    for t in [1, GAP_MS, 100 * GAP_MS, 101 * GAP_MS] {
+        for output in i.tick(t) {
+            let Output::Carrier { peer, frame } = output else {
+                panic!("the node released something later: {output:?}");
+            };
+            assert_eq!(peer, fp(2));
+            assert_eq!(frame, announced[0], "not the announced RESYNC");
+            copies += 1;
+        }
     }
+    // One copy when the gap of 60 seconds passed, none before and none again
+    // one second later.
+    assert_eq!(copies, 1);
     assert_eq!(i.medium().mutations(), writes);
 }
 

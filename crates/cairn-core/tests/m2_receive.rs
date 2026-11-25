@@ -1,5 +1,7 @@
 //! M2 fixes, receive side: specification §7.4 steps 1 to 7, §7.5, §13 M-01 to
 //! M-06 and M-09. Each test names the finding or the reviewer's mutation it pins.
+// Runs on the legacy session calls (`test-hooks`; `loop/m7/legacy_removal.md`).
+#![cfg(feature = "test-hooks")]
 #![forbid(unsafe_code)]
 
 mod m2_support;
