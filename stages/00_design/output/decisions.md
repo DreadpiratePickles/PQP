@@ -710,3 +710,40 @@ The M4b implementer's `BLOCKED.md` (local `m4b/build-kimi` at `e556f1a`) names t
 - **Safety assertions:** none weakened. No entry, counter or key reuse, nothing delivered twice, commit before release and deliver-nothing on error are unchanged or stronger.
 - **Not touched:** the specification, vectors, `rules.tsv`, `checklist.json`, `protected.sha256`, and the other milestones' oracles.
 - **Reversal:** revert the erratum's freeze commit and re-hash `oracle.sha256`. If the owner wants a body to survive a power loss at step 4, that is a specification change (a stored undelivered body or a different commit order).
+
+## 2026-11-24: Owner instruction, freeze of feature work, and its scope
+
+The owner pasted an outside AI review (Devin) and the instruction below in chat, then added three sentences of his own. They are quoted because they change what the standing rules of 2026-11-21 and `docs/RESUME.md` step 3 say.
+
+**The owner's own words, in order:** "ok check where the last merge stopped and take this advice from devin"; "you can finish pushing and merging kimi's work and then start with your work"; "also you dont need my approval for everything, and take devins plan as guidance, yes finish the main part of the plan then move on the the crypto currency stuff, remember we need offline bitcoin/crypto exchange with blockstream technology after you finish the main base of pqp".
+
+**The pasted instruction, quoted (sections 0 to 4 and Reporting; wording unchanged, abridged where marked [...], `<DATE>` as pasted):**
+
+> Owner instruction, <DATE>. This overrides docs/RESUME.md step 3 ("continue through the slices in order") and the standing grant of 2026-11-21 to merge into main, until I lift it in writing.
+>
+> 0. Freeze. Stop all feature work: wallet link (S7), registry (S6), and the internet carrier half of S5. Do not delete them. Move them out of the README status table into a "parked" section. Do not merge anything into main. Push branches and open PRs only. I merge. Record this instruction in stages/00_design/output/decisions.md, dated, quoting this message.
+>
+> 1. Settle what "post-quantum private" means (doc only, no code). Write docs/pq-claims.md with one table. Each row is one property. Columns: property, attacker (passive recorder with a future quantum computer / active quantum attacker / device capture), which secret or mechanism provides it, spec section, and status (holds by design / unbuilt / failed review / not provided). At least these rows: P1. Message content stays secret from a recorder who later has a quantum computer (harvest now, decrypt later). P2. Authentication of frames against an active quantum attacker. P3. Forward secrecy for erased message keys. P4. Recovery after a one-time device capture, against a classical attacker. P5. The same, against a quantum attacker. P6. Metadata: frame type, frame length, timing, carrier headers. Rule: a row says "holds" only if you can name the spec text and a test or model query for it. Do not invent results.
+>
+> 2. Draft spec v0.4 as a proposal (new file, never edit docs/spec/cairn-wire-v0.3.md). Create docs/spec/proposals/v0.4-simplification.md. For each change: the reason, what it removes, what risk it adds, and which test or model query would confirm it. Draft only. I decide each item. C1. Replace the ML-KEM Braid (§10) with an in-band ML-KEM-768 rekey [...] If you find a property the Braid gives here that C1 loses, write it down and stop C1. C2. Name the absorbed epoch explicitly in DATA_RK (u64 e_abs) instead of the one-byte absorb flag. [...] C3. Pairing suite 2: drop FrodoKEM-1344 and the extra ML-KEM-1024. [...] C4. Metadata: move the frame type inside the ciphertext (AAD = tag only). Specify padding [...] C5. State plainly that carrier headers [...] reveal who talks to whom, and that Cairn does not hide this. C6. Store: before Phase 3, write the flash-wear arithmetic for §8 [...]
+>
+> 3. Code, after I approve section 2. Finish M3 (resync) first. Then M4 against v0.3 §9, plus C2 if I approve it. Then M5 as either the Braid or C1, whichever I approve. Each unit: tests first, with known-answer values computed outside the crate (python3.11 from the primary text). Mutation testing must catch every mutant listed in the matching review verdict. Delete the legacy paths as soon as their replacement passes: ratchet/legacy.rs, resync/legacy.rs, and the doc(hidden) aead::seal that returns an empty Vec on failure. No legacy code may remain reachable from Node. Fix every critical and important finding in stages/03_verify/output/m3_*, m4_*, m5_*. One commit per finding, naming its id. Do not weaken any safety assertion (CLAUDE.md rules apply unchanged).
+>
+> 4. Human review packet. Write docs/review-packet.md for an outside cryptographer: at most 10 pages, with the threat model, docs/pq-claims.md, the v0.4 proposal, the model bounds, and the four README questions plus "is C1 sound?". No code walkthrough. Design only. Keep it honest: no "secure", "audited" or "verified" wording.
+>
+> Reporting. At each checkpoint, give me: the PR links, which pq-claims rows changed status, and the items waiting for my decision. Nothing else.
+
+**How it is read (maintainer, under the standing delegation; reversible by the owner).**
+
+1. The freeze of wallet link, registry and internet carrier holds until the core (M3, M4, M5) has landed. Then comes the owner's next feature: offline bitcoin exchange with Blockstream technology (not yet specified; real funds, deployments and spending stay his).
+2. The pasted text is guidance, by the owner's later words. So "do not merge, I merge" and "I decide each item" do not bind: verified work is merged at checkpoints as before, and proposal items are decided here. Unchanged and still the owner's: edits to the frozen v0.3 specification and to vectors, force pushes, releases, publishing crates, spending, deployments, security claims.
+3. Kimi's unfinished work is completed and merged only where it passes its gate: pull request 32 after its Stage E verdict. The M4b work was committed as found and is being finished. The M5a oracle is frozen on `oracle/m5a-draft` and is not merged. Pull request 34 (wallet adapters) is frozen with the rest of the wallet link.
+
+**Decisions on the v0.4 proposal (`docs/spec/proposals/v0.4-simplification.md`).**
+
+- **C1 stopped as written; C1a put to the cryptographer.** The models in `model/proposals/` show three properties that C1 loses (L1, L2, L3 there): defence in depth and key confirmation, not healing itself. No M5 code is written until the question is answered. Cost if wrong: M5 waits. Reversal: run M5a Stage D against the frozen oracle.
+- **C2 withdrawn** (first recorded as adopted, changed the same evening after an independent review): naming the epoch does not close the divergent-queue case, because a state-copy holder rewrites the field, and a reduced model reaches the divergent state with and without it. C2b (mandatory absorption) stays an open idea. No code. Reversal: a model in which C2 helps.
+- **C3 held for the cryptographer**; if adopted, optical pairing only. The decision of 2026-11-22 to keep FrodoKEM stands until then.
+- **C4a adopted for v0.4** (frame type inside the ciphertext), after M5; M-02 then becomes a drop that erases the entry. **C4b** specified, off by default.
+- **C5 adopted.** **C6**: rotate record slots and the case (b) key ring over a pool of at least 32 slots shared by all records, planning target five years at 1,000 frames a day (the owner has set none).
+- **Order:** M3 and M4a, M4b, then M5 in the form the answer gives; legacy paths are deleted as each replacement lands.

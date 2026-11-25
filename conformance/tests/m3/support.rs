@@ -441,7 +441,8 @@ pub fn raw_frame(entry: &[u8; 48], ty: u8, plaintext: &[u8]) -> Vec<u8> {
     let mut aad = vec![ty];
     aad.extend_from_slice(&tag_of(entry));
     let mut frame = aad.clone();
-    frame.extend_from_slice(&aead::seal(&SecretBytes::new(key), &nonce, &aad, plaintext));
+    let sealed = aead::try_seal(&SecretBytes::new(key), &nonce, &aad, plaintext).unwrap();
+    frame.extend_from_slice(&sealed);
     frame
 }
 

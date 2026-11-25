@@ -35,12 +35,14 @@ m3-rule-c-report-stale	§7.6 line 602 (c); G10 (R7-30)
 m3-rule-d-hello	§7.6 line 602 (d); §6.4; G1 rule (d) derived	m3-never-announces-block-zero
 m3-rule-e-capped	§7.6 lines 602 (e), 603; G7 item 1	m3-first-resync-of-capped-period-at-most-a-plus-240
 m3-rule-f-reply	§7.6 line 606; G9 (R7-03)
+m3-rule-f-reply-stale-report-is-fresh	§7.6 line 606; G9 (R7-03); Stage E finding M3R-1 (2026-11-24)	m3-rule-f-reply
 m3-rule-g-peer-behind	§7.6 line 602 (g); G6 item 2; f08
 m3-rule-g-at-announced-block-retransmits	G6 item 2 (R7-01)	m3-rule-g-peer-behind
 m3-rule-g-retransmits-once-per-peer-resync	G6 item 2 (R7-01 re-review)	m3-rule-g-at-announced-block-retransmits
 m3-send-cap	§7.6 line 603; §7.3 step 1; §13 M-10; f01	m3-capped-is-derived-from-stored-state
 m3-capped-flag-on-every-resync-while-capped	§7.6 line 603; G4	m3-flag-iff-block-at-or-past-a-plus-240
 m3-capped-retransmits-latest-byte-identical	§7.6 lines 600, 603; G7 item 3	m3-rule-e-capped
+m3-rule-g-acts-once-in-its-block	§7.6 line 602 (g); G1; G5 last item; decisions.md 2026-11-23 M3 Stage D item 2; Stage E finding M3R-2 (2026-11-24)	m3-rule-g-peer-behind
 m3-kept-entry-reopens-and-changes-nothing	§7.4 step 7; §7.6 line 605; G13	m3-rule-f-reply
 m3-on-receipt-jump-and-skipped	§7.6 line 605; §7.5 skipped keys; f15	m3-receiver-after-two-resyncs
 m3-older-resync-finds-no-tag	§7.6 lines 604, 605; G12	m3-window-bounds
@@ -52,8 +54,10 @@ m3-identical-retransmission-is-same-bytes	§7.6 line 600; I3	m3-resync-seal-comm
 m3-boot-resync-sealed-at-load	G8 (R7-01 re-review)	m3-rule-a-boot
 m3-boot-resync-only-for-a-chain-sealed-in-before-boot	G8 (R7-05)	m3-boot-resync-sealed-at-load
 m3-capped-boot-seals-nothing	G7, G8 (R7-02); W3; §8 line 679	m3-boot-resync-sealed-at-load
+m3-capped-load-leaves-retransmission-to-poll	§7.6 line 603; G7 item 3; decisions.md 2026-11-23 M3 Stage D item 7; Stage E finding M3R-3 (2026-11-24)	m3-capped-boot-seals-nothing
 m3-deferred-boot-resync-sealed-on-release	G8 (R7-02, execution with b at 239)	m3-capped-boot-seals-nothing
 m3-resync-state-stored-and-restored	G1 (R7-06); f04, f05	m3-resync-seal-commits-lease-announced-and-frame
+m3-unknown-frame-does-not-rebuild-the-window	§7.5 Jump cap; G1, G12; plan 1.1; Stage E finding M3R-4 (2026-11-24)	m3-junk-resync-frame-derives-nothing
 m3-kept-block-stored-as-number	G1 (R7-06); §8 line 687	m3-resync-state-stored-and-restored
 m3-dropped-resync-consumes-its-entry	R7-08 (ii); §13 M-05, M-06, M-07; f14	m3-resync-plaintext-must-match-entry
 m3-capped-send-refused-without-state-change	R7-37 as reviewed (i); §13 M-10; plan 1.5 cap levels; f18	m3-send-cap
@@ -61,6 +65,7 @@ m3-core-holds-no-message-queue	R7-37 as reviewed (i) to (iii)	m3-capped-send-ref
 m3-release-is-reported-to-caller	R7-37 as reviewed (iv); plan 1.5 items 2, 4	m3-core-holds-no-message-queue
 m3-capped-state-reported-at-boot	R7-37 as reviewed (iv); plan 1.5 item 3	m3-capped-boot-seals-nothing
 m3-resync-released-only-after-commit	§7.3 step 4; plan 1.5; c2	m3-resync-seal-commits-lease-announced-and-frame
+m3-failed-legacy-capped-resync-is-never-retransmitted	§7.3 step 4; G3; plan 1.9, Q-17; Stage E finding M3R-5 (2026-11-24)	m3-resync-released-only-after-commit
 m3-failed-emission-commit-still-delivers-body	plan 1.5 (B1); R7-23 (b)	m3-rule-c-report-stale
 m3-resync-seal-and-open-audited	plan 1.5 (N6); M3-F20	m3-resync-seal-commits-lease-announced-and-frame
 m3-rule-c-survives-reboot	plan 1.7 step 8 (N10); G10	m3-rule-c-report-stale

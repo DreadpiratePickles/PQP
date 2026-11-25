@@ -521,6 +521,67 @@ pub fn m3_rule_g_retransmits_once_per_peer_resync() {
     assert_eq!(p.r.stored().hot.send_resync, before, "nothing sealed");
 }
 
+/// Unit `m3-rule-g-acts-once-in-its-block` (line 602 rule (g), "at most once
+/// per block"; G1 "the block for which rule (g) has already acted"; G5 last
+/// item; decisions.md 2026-11-23, M3 Stage D item 2: the marker is set "when a
+/// fresh RESYNC is sealed with rule (g) among its rules"). One peer frame
+/// calls for (c), (f) and (g); the one RESYNC sealed for it, at block 3,
+/// serves them all, so rule (g) has acted for block 3. Once a message is
+/// sealed at (3, 0) (F is no longer current, so G6 item 2's retransmission at
+/// (a, 0) does not apply), a second fresh RESYNC that satisfies rule (g) in
+/// block 3 does not act again: the start of block 4 seals nothing. In block 4
+/// rule (g) has not acted yet, so the next one acts at the start of block 5.
+/// Stage E mutation P14 (finding M3R-2, 2026-11-24).
+pub fn m3_rule_g_acts_once_in_its_block() {
+    let c = cap();
+    let mut p = pair();
+    fill(&mut p.r, 0, 0, epb(), "block 0");
+    for j in 1..=2u32 {
+        let released = must(p.r.send(b"b"), "rule (b) start");
+        assert_eq!(released.frames.len(), 2, "block {j}: rule (b)");
+        if j == 1 {
+            fill(&mut p.r, 1, 1, epb() - 1, "block 1");
+        }
+    }
+    // R stands at (2, 1). A flagged RESYNC(240) reporting 0: rules (c)
+    // (240 >= L + 64), (f) (flagged) and (g) (2 >= 0 + 2).
+    let got = must(
+        p.r.recv(&resync("i2r", fields(c, 0, true))),
+        "flagged peer RESYNC, peer behind",
+    );
+    let (j, f, _) = only_resync("r2i", &got, "one RESYNC serves every rule (G5)");
+    assert_eq!((j, f.ack_block), (3, c), "mid-block 2: block 3");
+    fill(&mut p.r, 3, 0, 1, "entry (3, 0)");
+    // Rule (g)'s condition holds again (3 >= 0 + 2), nothing else is owed
+    // (unflagged; b = 242 is below L + 64 = 304).
+    let got = must(
+        p.r.recv(&resync("i2r", fields(c + 2, 0, false))),
+        "second peer RESYNC in block 3, peer behind",
+    );
+    assert!(got.frames.is_empty(), "mid-block: {got:?}");
+    fill(&mut p.r, 3, 1, epb() - 1, "rest of block 3");
+    // That RESYNC was heard in block 3, so rule (b) is not owed either.
+    let released = must(p.r.send(b"four"), "start of block 4");
+    only_message(
+        "r2i",
+        &released,
+        4,
+        0,
+        "rule (g) has already acted for block 3",
+    );
+    // Block 4: rule (g) has not acted for it.
+    let got = must(
+        p.r.recv(&resync("i2r", fields(c + 4, 0, false))),
+        "peer RESYNC in block 4, peer behind",
+    );
+    assert!(got.frames.is_empty(), "mid-block: {got:?}");
+    fill(&mut p.r, 4, 1, epb() - 1, "rest of block 4");
+    let released = must(p.r.send(b"five"), "start of block 5");
+    assert_eq!(released.frames.len(), 2, "rule (g), then the message");
+    let (j, f) = as_resync("r2i", &released.frames[0], "rule (g) RESYNC");
+    assert_eq!((j, f.ack_block), (5, c + 4), "at the next block start");
+}
+
 /// Unit `m3-kept-entry-reopens-and-changes-nothing` (line 605; §7.4 step 7
 /// exception; G13 last sentence). A retransmission of the kept RESYNC opens,
 /// writes nothing to the medium, and owes only a rule (f) reply (here F, G9).
@@ -1047,6 +1108,56 @@ pub fn m3_resync_released_only_after_commit() {
     }
 }
 
+/// Unit `m3-failed-legacy-capped-resync-is-never-retransmitted` (§7.3 step 4
+/// "Only after the commit succeeds, hand the frame to the carrier"; G3 "in
+/// one commit and before the frame is handed to the carrier"; plan 1.9, Q-17:
+/// `take_resync` commits before it returns; decisions.md 2026-11-23, M3 Stage D
+/// item 6: a failed commit of it "puts the state back"). The capped path of
+/// `f0-failed-resync-commit-is-never-retransmitted`, which F0 could not reach.
+/// R is capped with no capped announcement, so `take_resync` seals RESYNC(cap)
+/// (rule (e)). If that commit fails at any mutation, refused or torn, the call
+/// returns an error, RAM is as before, and no later call hands the frame out
+/// as F (G7 item 3): the store may not hold it, and the next boot would seal
+/// another RESYNC under the same entry (R5). Stage E mutation X20 (finding
+/// M3R-5, 2026-11-24).
+pub fn m3_failed_legacy_capped_resync_is_never_retransmitted() {
+    let take = |x: &mut Side| {
+        let mut audit = x.audit.clone();
+        x.s.take_resync::<_, Seq>(&mut x.store, &mut audit)
+    };
+    let count = {
+        let mut p = crate::cap::filled_r(0);
+        let m0 = p.r.mutations();
+        let frame = must(take(&mut p.r), "reference").expect("rule (e)");
+        let (j, f) = as_resync("r2i", &frame, "reference");
+        assert_eq!((j, f.capped), (cap(), true), "the capped announcement");
+        p.r.mutations() - m0
+    };
+    assert!(count > 0, "the seal commits");
+    for k in 0..count {
+        for torn in [false, true] {
+            let what = format!("mutation {k}, torn {torn}");
+            let mut p = crate::cap::filled_r(0);
+            let before = p.r.encoded();
+            let at = p.r.mutations() + k;
+            p.r.store.medium_mut().fail_at(at, torn);
+            let result = take(&mut p.r);
+            assert!(result.is_err(), "{what}: {result:?} from a failed commit");
+            assert_eq!(p.r.encoded(), before, "{what}: RAM as before the call");
+            for attempt in 0..3 {
+                let again = take(&mut p.r);
+                assert!(
+                    !matches!(again, Ok(Some(_))),
+                    "{what}: take_resync {attempt} handed out an uncommitted frame"
+                );
+                if let Ok(polled) = p.r.poll() {
+                    assert!(polled.frames.is_empty(), "{what}: poll {attempt}");
+                }
+            }
+        }
+    }
+}
+
 /// Unit `m3-failed-emission-commit-still-delivers-body` (plan 1.5 B1; R7-23
 /// (b); Q-16; N10). A DATA frame whose receipt leaves a rule (c) RESYNC owed,
 /// with `fail_at` on each mutation of the emission commit: `Ok` with the body
@@ -1241,6 +1352,56 @@ pub fn m3_junk_resync_frame_derives_nothing() {
     assert_eq!(p.i.s.expands(), expands, "no Expand call");
     assert_eq!(trials(&p.i.audit.take()), 0, "no AEAD trial");
     assert_unchanged(&p.i, &before, "2,000 junk frames");
+}
+
+/// Unit `m3-unknown-frame-does-not-rebuild-the-window` (§7.5 "Jump cap": "An
+/// unauthenticated frame can therefore cost at most 4 AEAD trials and no
+/// hashing"; G1 "rebuilt at load and whenever b or r changes"; plan 1.1 "only
+/// when b or r of that chain changes"). A `Session` shows no count of window
+/// derivations (`Session::expands` counts the chains' only), so the rule is
+/// stated by time, against the cost of the thing that must not happen: a round
+/// of unknown frames, RESYNC-type or DATA-type, takes less than a quarter of
+/// as many window builds. A lookup costs about a hundredth of a build and one
+/// rebuild per frame costs more than a whole one. The least of five rounds is
+/// taken on each side, so a busy machine slows both. The two core tests that
+/// compare RESYNC-type with DATA-type frames do not see a rebuild that every
+/// frame type pays. Stage E mutation P09 (finding M3R-4, 2026-11-24).
+pub fn m3_unknown_frame_does_not_rebuild_the_window() {
+    const FRAMES: u32 = 100;
+    let least = |round: &mut dyn FnMut()| {
+        (0..5)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                round();
+                start.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let params = crate::support::p();
+    let key = SecretBytes::new(rsk("r2i"));
+    let none = RecvResync { opened: 0, kept: 0 };
+    let build = least(&mut || {
+        for _ in 0..FRAMES {
+            let w = must(WindowTags::build(&params, &key, 0, &none), "build");
+            assert_eq!(std::hint::black_box(w).len(), window() as usize);
+        }
+    });
+    let mut p = pair();
+    for name in ["RESYNC", "DATA"] {
+        let mut frame = vec![0xee; resync_frame_len()];
+        frame[0] = type_code(name);
+        let cost = least(&mut || {
+            for n in 0..FRAMES {
+                frame[5..9].copy_from_slice(&n.to_be_bytes());
+                expect_err(p.i.recv(&frame), CoreError::Reject(FailureId::M03), name);
+            }
+        });
+        assert!(
+            cost * 4 < build,
+            "{FRAMES} unknown {name} frames took {cost:?}; {FRAMES} window builds {build:?}"
+        );
+    }
 }
 
 /// Unit `m3-kept-block-stored-as-number` (G1 "Storing the block number is

@@ -370,6 +370,28 @@ Raised by the M3 implementer (`BLOCKED.md` on `m3/build` at `b3aea0a`). The coor
 
 **Erratum part 3 re-freeze: `ORACLE_m3` = `873bc15`** (`873bc158c6812c524c57618f7484c4c0c62a4d91`, "oracle(m3): erratum part 3, power-loss script under a reboot of Y", on `oracle/m3-erratum`). It supersedes `104681b`. `oracle.sha256` covers 12 paths and checks clean. `ORACLE_f0` and `ORACLE_m4a` are unchanged at `9f05b87`.
 
+## M3 erratum, part 4: units for what the Stage E mutation runs did not kill (2026-11-24)
+
+Written by the Stage E reviewer of PR #32 (not the implementer, not the author of the code). Each unit is derived from the specification and the recorded rulings, passes on the Stage D code at `3898b06` unchanged, and fails under the mutation named. No existing unit, assertion or file outside the list is changed. 76 units (71 before).
+
+| Unit | Mutation it fails under | Basis |
+|---|---|---|
+| `m3-rule-f-reply-stale-report-is-fresh` (`sender.rs`; drafted by the earlier reviewer session, doc corrected here) | P03: G9's report comparison is `ack_block` only and `>=` | line 606, G9 |
+| `m3-rule-g-acts-once-in-its-block` (`session.rs`) | P14: the per-block guard of rule (g) removed | line 602 (g), G1, decisions.md M3 Stage D item 2 |
+| `m3-capped-load-leaves-retransmission-to-poll` (`boot.rs`) | P02: `load` releases F on a `Retransmit` decision | line 603, G7 item 3, plan 4.2 Interfaces, decisions.md M3 Stage D item 7. It is stricter than oracle point 6 ("at most F"), and follows the later item 7 |
+| `m3-unknown-frame-does-not-rebuild-the-window` (`session.rs`) | P09: the window tags rebuilt on every frame | §7.5 "no hashing", G1, G12, plan 1.1. By time, because no public count exists; margin measured on a loaded machine: about 6 times a build under the mutation, below a quarter of one without it |
+| `m3-failed-legacy-capped-resync-is-never-retransmitted` (`session.rs`) | X20: `take_resync` keeps its RAM state after a failed commit | §7.3 step 4, G3, decisions.md M3 Stage D item 6 |
+
+Two states the reference model (`model.rs`) and the implementation treat differently, found by reading, are left as they are and recorded in `stages/03_verify/output/rebuild_m3_review.md` (M3R-6). `m3-rule-g-acts-once-in-its-block` uses a state on which both agree.
+
+**Erratum part 4 re-freeze: `ORACLE_m3` = `289c53b`** (`289c53bb9b900e92613ef70ffbbe85b4a6bb176e`, "oracle(m3): erratum part 4, five units for Stage E mutation survivors", on `m3/build`). It supersedes `873bc15`. `oracle.sha256` covers the same 12 paths and checks clean. Unit count 76. `ORACLE_f0` and `ORACLE_m4a` are unchanged at `9f05b87`.
+
+## M3 erratum, part 5: `aead::seal` is gone (2026-11-24)
+
+`main` deleted `cairn_primitives::aead::seal` (pull request 37), which returned an empty vector on failure. `raw_frame` in `support.rs` was its one user in this oracle and now calls `aead::try_seal(..).unwrap()`, the same bytes on success. No assertion changes. `oracle.sha256` is re-hashed; only `support.rs` changed.
+
+**Erratum part 5 re-freeze: `ORACLE_m3` = `2d5651e`** (`2d5651e32c0e6bf5fe81a43b3ac14c3a71697f10`, on `m3/build`, after the merge of `main`). It supersedes `289c53b`. `oracle.sha256` covers the same 12 paths. Unit count 76.
+
 ## Stage D (2026-11-23): done, 71 of 71
 
 Branch `m3/build`, cut from `origin/oracle/m3-m4a` at `3ce8599`, with M4a's `6572b84` fast-forwarded in. It has `oracle/m3-erratum` merged, parts 1 to 3 (`ORACLE_m3` = `873bc15`). Changed paths (plan 5.2):

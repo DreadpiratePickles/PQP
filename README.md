@@ -5,12 +5,13 @@
 
 Cairn is a draft wire specification and a Rust `no_std` library for end-to-end encrypted messaging between two people who have met in person, designed for links that carry about 200 bytes at a time. It uses hybrid classical and post-quantum key establishment, and it is designed to carry the post-quantum re-keying that Signal published for the internet (the ML-KEM Braid) across a lossy LoRa mesh in authenticated, erasure-coded chunks, as opaque payloads inside an existing mesh. It is unaudited research code, written largely by AI agents under one person's direction. It has not run on a radio. It is published so that people can find what is wrong with it.
 
-> **Status on 2026-11-21: research code. Do not use this to protect anything.**
+> **Status on 2026-11-24: research code. Do not use this to protect anything.**
 >
-> - **Exists, on `main`:** the wire specification (v0.3, revision 6), a threat model, a ProVerif model with stated bounds, an airtime calculator, a lossy-channel simulator, an erasure-coded chunker, and wrappers over third-party cryptographic libraries with known-answer tests.
-> - **Failed review today:** the five Phase 1 units that have code (state store, message chain, resync, classical ratchet, ML-KEM Braid). Each was reviewed on 2026-11-21 by a separate AI session, with mutation testing. Each verdict is FAIL. The code is on `main` as work in progress, so that it is kept and its history is visible; being on `main` says nothing about whether it works. The message-chain fixes have since been verified by another separate AI session (pass with fixes). The store fixes are on a branch, not yet verified. Resync, the ratchet and the Braid are to be rebuilt.
-> - **Not started:** pairing, the node, protocol test vectors, the simulated conversation suite, any radio or firmware work, any internet carrier.
-> - **Never done:** a run on a radio, a review by a human cryptographer, an audit.
+> - **Exists, on `main`:** the wire specification (v0.3, revision 6), a threat model, a ProVerif model with stated bounds, an airtime calculator, a lossy-channel simulator, an erasure-coded chunker, and wrappers over third-party cryptographic libraries with known-answer tests. Since 2026-11-21 it also holds in-person pairing, a node, provisioning and a simulated two-device demo (`make accept`); a key registry (an unaudited contract that has never been deployed, and a `no_std` gossip client); the core of a wallet link (unreviewed, test keys only); and the foundation of the Phase 1 rebuild (one persisted state, a single commit then release, a strict codec v2).
+> - **Failed review on 2026-11-21:** the five Phase 1 units that had code (state store, message chain, resync, classical ratchet, ML-KEM Braid). Each was reviewed by a separate AI session, with mutation testing. Each verdict is FAIL. Fixes for the store and the message chain are on `main`; the message-chain fixes were verified by another separate AI session (pass with fixes), and no fresh verdict on the store fixes is recorded. Resync has been rebuilt (M3) and so has the classical ratchet's state machine on its own (M4a); a separate AI session reviewed both with mutation testing; the verdict waits for its final gate runs ([review](stages/03_verify/output/rebuild_m3_review.md)). The ratchet is not yet connected to the session (M4b), and the ML-KEM Braid (M5) is not rebuilt.
+> - **Parked on 2026-11-24:** the wallet link, the key registry and the internet carrier, until the core is rebuilt ([Parked](#parked)).
+> - **Not built:** the 10,000-per-cell acceptance run, the section 16 protocol test vectors, the held-out suite, any radio or firmware work.
+> - **Never done:** a run on a radio, a review by a human cryptographer (gate G3), an audit (gate G5). The wallet link is unreviewed and unaudited, uses test keys only and is not for real funds. The registry is unaudited and has never been deployed.
 
 ## Status
 
@@ -25,23 +26,34 @@ This table is the one statement of where the work stands. Other documents link h
 | Channel simulator ([cairn-sim](crates/cairn-sim/README.md)) | n/a | No | Yes | Separate AI session | On `main`. Host only. |
 | Chunker ([cairn-chunk](crates/cairn-chunk/README.md)) | §11 | No | Yes | Separate AI session | On `main`. |
 | Primitive wrappers ([cairn-primitives](crates/cairn-primitives/README.md)) | §2 | Idealised | Yes | Separate AI session | On `main`. Known-answer tests pass. The libraries underneath are unaudited. |
-| State store ([cairn-store](crates/cairn-store/README.md)) | §8 | No | Yes | Separate AI session, 2026-11-21 | **FAIL**: 1 critical finding. [Verdict](stages/03_verify/output/m1_store_review.md). |
-| Message chain ([cairn-core](crates/cairn-core/README.md)) | §7.1 to §7.5 | Yes | Yes | Separate AI sessions, 2026-11-21 | First review **FAIL**: no critical finding, 7 important ([verdict](stages/03_verify/output/m2_message_chain_review.md)). Fixes verified as pass with fixes ([verdict](stages/03_verify/output/m2_fix_review.md)); the gaps that remain are listed in the crate README. |
-| Resync | §7.6 | No | Yes | Separate AI session, 2026-11-21 | **FAIL**: 6 critical findings. [Verdict](stages/03_verify/output/m3_resync_review.md). Being rebuilt test-first. |
-| Classical ratchet | §9 | Yes | Yes | Separate AI session, 2026-11-21 | **FAIL**: 3 critical findings. [Verdict](stages/03_verify/output/m4_ratchet_review.md). Being rebuilt test-first. |
-| ML-KEM Braid | §10 | Yes | Partly | Separate AI session, 2026-11-21 | **FAIL**: 5 critical findings. [Verdict](stages/03_verify/output/m5_braid_review.md). Being rebuilt test-first. |
-| Pairing: certificates and handshake | §5, §6 | Yes | No | n/a | Not started. |
-| Node, protocol test vectors, conversation suite | §16, [roadmap](docs/roadmap.md) | n/a | No | n/a | Not started. `make accept` exits 1 on purpose. |
-| Internet carrier | No | No | No | n/a | Not started. Research notes and a plan exist ([internet_carrier.md](research_notes/Adoption%20and%20internet%20reach/internet_carrier.md)). |
+| State store ([cairn-store](crates/cairn-store/README.md)) | §8 | No | Yes | Separate AI session, 2026-11-21 | First review **FAIL**: 1 critical finding. [Verdict](stages/03_verify/output/m1_store_review.md). The fixes are on `main` (pull request 17); no fresh verdict on them is recorded. |
+| Message chain ([cairn-core](crates/cairn-core/README.md)) | §7.1 to §7.5 | Yes | Yes | Separate AI sessions, 2026-11-21 | First review **FAIL**: no critical finding, 7 important ([verdict](stages/03_verify/output/m2_message_chain_review.md)). Fixes verified as pass with fixes ([verdict](stages/03_verify/output/m2_fix_review.md)); the gaps that remain are listed in the crate README. Session state now lives in one persisted state with a single commit before release (the F0 foundation, pull request 28, checked by a separate AI session); that is not a human review. |
+| Resync | §7.6 | No | Yes | Separate AI session, 2026-11-21 | First code **FAIL**: 6 critical findings ([verdict](stages/03_verify/output/m3_resync_review.md)). Rebuilt test-first (M3, pull request 32); the review of the rebuild by a separate AI session is open: its verdict waits for the final gate runs ([review](stages/03_verify/output/rebuild_m3_review.md)). Classical epoch 0 only until M4b. |
+| Classical ratchet | §9 | Yes | Yes | Separate AI session, 2026-11-21 | First code **FAIL**: 3 critical findings ([verdict](stages/03_verify/output/m4_ratchet_review.md)). The state machine alone is rebuilt test-first (M4a, pull request 32; the same open [review](stages/03_verify/output/rebuild_m3_review.md)). It is not connected to the session (M4b), so no session steps the new ratchet. |
+| ML-KEM Braid | §10 | Yes | Partly | Separate AI session, 2026-11-21 | **FAIL**: 5 critical findings. [Verdict](stages/03_verify/output/m5_braid_review.md). To be rebuilt test-first (M5, ML-KEM Braid); not yet. |
+| Pairing: certificates and handshake; node; provisioning | §5, §6 | Yes | Yes | Separate AI session (slice S1) | On `main` (pull request 23). Built on core units whose own review failed and are being rebuilt, so it inherits that. |
+| Simulated two-device conversations ([cairn-accept](crates/cairn-accept/README.md)) | [roadmap](docs/roadmap.md) | n/a | Yes | n/a | On `main`: `make demo` and `make accept` run. Epoch 0 only, no ratchet healing, no Braid, a test phone instead of a real one. The 10,000-per-cell acceptance run is not done. |
+| Protocol test vectors (§16), held-out suite | §16 | n/a | No | n/a | Not built. |
+| Specification v0.4 | Draft | [C1 variants](model/proposals/README.md) | No | n/a | A [proposal](docs/spec/proposals/v0.4-simplification.md), not adopted as a specification. v0.3 is unchanged. |
 | Contacts and groups, firmware, pairing app | Deferred (§15) | No | No | n/a | Not started. |
 | A run on a radio | n/a | n/a | n/a | n/a | Never done. |
 | Review by a human cryptographer; audit | n/a | n/a | n/a | n/a | Never done. |
+
+### Parked
+
+Work on these stopped on 2026-11-24 until resync, the ratchet and the post-quantum re-key have been rebuilt and reviewed. Nothing was deleted. Their security would rest on that core.
+
+| Part | Specified | In the ProVerif model | Code | Checked by | State |
+|---|---|---|---|---|---|
+| Key registry: contract ([registry/](registry/README.md)) and gossip client ([cairn-registry](crates/cairn-registry/README.md)) | Registry-local labels; not in spec v0.3 | No | Yes | Separate AI session | On `main` (pull request 25). **Unaudited. The contract has never been deployed**, local anvil only, no chain chosen. **The contract checks no signature and accepts entries from anyone**: every client verifies both signatures (Ed25519 and ML-DSA-65) off chain and ignores forged entries. It does not enforce that only the key holder can publish. Execution gas is 85,164 for a first publish and 36,864 for later ones; a whole transaction is about 158k because of the EIP-7623 calldata floor. No security claim. |
+| Wallet link ([cairn-wallet-link](crates/cairn-wallet-link/README.md)) | Plan only | No | Core only | Separate AI session | Pull requests 26 and 27: protocol, ferry bound to the session, minimal BIP-174 validation, signer state machine (P2WPKH, SIGHASH_ALL, BIP-143). **No human cryptographer review (G3), unaudited (G5), test keys and regtest only, not for real funds.** QR/UR and USB/BLE adapters and the desktop demo are built but not merged (pull request 34, parked). |
+| Internet carrier | No | No | No | n/a | Not built. Research notes and a plan exist ([internet_carrier.md](research_notes/Adoption%20and%20internet%20reach/internet_carrier.md)). |
 
 What the five reviews found to hold: the key derivations match the specification; the store's framing, associated data, key ratchet and commit order match §8; on the DATA send and receive paths the commit came before the frame or the body was released at every injected power-loss point.
 
 What they found wrong, in short: state that the specification says is stored was kept in RAM only, so reboot paths are wrong; pieces were built but not connected to the session; the tests did not constrain the code (between a quarter and three quarters of deliberate mutations passed); and the status documents claimed more than the code did. The record is [docs/sessions/2026-11-21-maintainer-takeover.md](docs/sessions/2026-11-21-maintainer-takeover.md).
 
-Where the code is: everything in the table is on `main`, including the five Phase 1 units as first written and the message-chain fixes. The store fixes are on the branch `fix/m1-store` until they are verified. Work in progress reaches `main` through [pull requests](https://github.com/DreadpiratePickles/PQP/pulls) at checkpoints when the gate is green; the rulings that the fixes and rebuilds follow are in [revision7_rulings.md](stages/00_design/output/revision7_rulings.md).
+Where the code is: everything in the table is on `main`, including the five Phase 1 units as first written, the store and message-chain fixes, and the F0 foundation. Work in progress reaches `main` through [pull requests](https://github.com/DreadpiratePickles/PQP/pulls) at checkpoints when the gate is green; the rulings that the fixes and rebuilds follow are in [revision7_rulings.md](stages/00_design/output/revision7_rulings.md).
 
 Continuous integration: [verify.yml](.github/workflows/verify.yml) runs `make verify` and the secret scan on every pull request and on pushes to `main`. On 2026-11-21 it ran for the first time, on the nine open pull requests, and every run ended in failure for one cause: `make verify` passed, and the secret scan then failed because the workflow checked out a shallow copy, which made four recorded false positives appear under a commit id the ignore file cannot list. The checkout was corrected in pull request 10, where the gate then passed, and the nine older pull requests were closed as contained in it. The badge above shows the latest run on `main`.
 
@@ -57,13 +69,13 @@ These are properties of the specification. The table above says how much of each
 - **Every failure has a row.** A table lists each failure and what the receiver does, and the rule is that a failure rejects and delivers nothing ([§13](docs/spec/cairn-wire-v0.3.md#13-failure-table)).
 - **Checks that do not depend on trusting the author.** A lint over the specification, conformance tests that read every constant from the specification file, known-answer vectors with their source and hash, and a ProVerif model whose expected results include controls that must come out false.
 
-The threat model lists what must not be claimed. That includes side-channel resistance, anonymity, post-quantum authentication of anything other than in-person pairing, and healing against an attacker who injects frames during the healing epoch. Read [the threat model](stages/00_design/output/threat_model.md) before quoting this project.
+The threat model lists what must not be claimed. That includes side-channel resistance, anonymity, post-quantum authentication of anything other than in-person pairing, and healing against an attacker who injects frames during the healing epoch. Read [the threat model](stages/00_design/output/threat_model.md) and [what "post-quantum private" means here](docs/pq-claims.md) before quoting this project. Carrier headers show which nodes talk, when and how often; Cairn does not hide that.
 
 Cairn follows the text of Signal's ML-KEM Braid specification. It is not Signal's implementation, copies none of Signal's code (which is AGPL-3.0), and has none of Signal's review or deployment.
 
 ## How this was built
 
-Most of the code, the specification, the model and the documentation, this page included, were written by AI agents under the direction of one person, the repository owner (Bobby, GitHub `DreadpiratePickles`). The agents were Anthropic's Claude models, run through Claude Code, and a Cursor agent for the Phase 1 pull-request stack. Commits made by the Claude sessions carry `Co-Authored-By` trailers naming the model. Commits by the Cursor agent carry its name as author.
+Most of the code, the specification, the model and the documentation, this page included, were written by AI agents under the direction of one person, the repository owner (Bobby, GitHub `DreadpiratePickles`). The agents were Anthropic's Claude models, run through Claude Code, a Cursor agent for the Phase 1 pull-request stack, and since 2026-11-23 a Kimi agent (it wrote the M5a test oracle, part of the M4b build and a draft of the M3/M4a review). Commits by the Kimi agent carry no trailer naming it. Commits made by the Claude sessions carry `Co-Authored-By` trailers naming the model. Commits by the Cursor agent carry its name as author.
 
 What "reviewed" has meant so far: every review in this repository was done by an AI model session separate from the session that wrote the work. That includes the "second design review", every "deep-tier review", every "independent" verdict, and the five reviews of 2026-11-21. The dated records under [stages/](stages/) and [docs/](docs/) use those words in that sense. No human cryptographer has reviewed the specification, the model or the code. There has been no audit.
 
@@ -78,12 +90,15 @@ Two things a reader should know before going further:
 
 The commit history was rewritten once, before publication, to replace a local account name and hostname that belonged to another person and to remove files unrelated to this project. The AI attribution was kept. The record is [docs/history-rewrite-2026-11-21.md](docs/history-rewrite-2026-11-21.md).
 
-The human review most wanted is a cryptographic design review of the specification and the model, before any more review of code. Four questions in particular:
+The human review most wanted is a cryptographic design review of the specification and the model, before any more review of code. Five questions in particular:
 
 1. Does carrying the Braid in chunks, each inside its own authenticated frame, keep the properties the Braid text argues for ([§10](docs/spec/cairn-wire-v0.3.md#10-ml-kem-braid), [§11](docs/spec/cairn-wire-v0.3.md#11-chunk-header))?
 2. A holder of a full state copy can forge the one-byte absorb flag and leave the two absorb queues naming different keys, with no MAC failure and no halt (threat model, residual risk 4). Is stating that limit enough, or does the proposal have to name the Braid epoch?
 3. The resync rules of §7.6. One reviewer found a path in which the literal text permits a resync entry to be used twice.
 4. The short-authentication-string pairing mode rests on an argument in §6.3 that the model does not prove.
+5. Is [C1a](docs/spec/proposals/v0.4-simplification.md#c1-replace-the-ml-kem-braid-10), a plain ML-KEM-768 rekey that keeps the Braid's authenticator, sound as a replacement for the Braid?
+
+The packet for a reviewer is [docs/review-packet.md](docs/review-packet.md).
 
 How to send a review or a finding is in [CONTRIBUTING.md](CONTRIBUTING.md).
 

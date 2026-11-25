@@ -177,6 +177,30 @@ pub fn m3_capped_boot_seals_nothing() {
     assert_eq!(stored.hot.send_resync.announced, cap(), "W3: a = A + cap");
 }
 
+/// Unit `m3-capped-load-leaves-retransmission-to-poll` (line 603 "retransmits
+/// its most recent RESYNC byte-identically at the carrier's pacing"; G7 item
+/// 3; plan 4.2 Interfaces: `poll` returns F, "the carrier's pacing of capped
+/// retransmissions is the caller's"; decisions.md 2026-11-23, M3 Stage D item
+/// 7: "`load` releases nothing on a `Retransmit` decision"). A sender with a
+/// capped announcement that boots puts nothing on the air at `load` (a boot
+/// loop adds no airtime) and commits nothing; its first `poll` returns F.
+/// Stage E mutation P02 (finding M3R-3, 2026-11-24).
+pub fn m3_capped_load_leaves_retransmission_to_poll() {
+    let (mut p, f) = capped_r(0);
+    let state = core_state(&p.r);
+    for n in 0..3 {
+        let released = must(p.r.reboot(), "capped reboot");
+        assert!(
+            released.frames.is_empty(),
+            "boot {n}: F is the caller's to pace, through poll: {released:?}"
+        );
+        assert_eq!(count(&released, Notice::CappedAtLoad), 1, "boot {n}");
+        assert_eq!(core_state(&p.r), state, "boot {n}: stored state unchanged");
+    }
+    let polled = must(p.r.poll(), "poll after the capped boot");
+    assert_eq!(polled.frames, vec![f], "F, byte-identical");
+}
+
 /// Unit `m3-deferred-boot-resync-sealed-on-release` (G8, R7-02 "Against the
 /// reviewer's replacement" item 1, f02). Y's b in X's chain is cap - 1. X
 /// fills block cap - 1, is capped and seals the flagged RESYNC(cap) (rule
