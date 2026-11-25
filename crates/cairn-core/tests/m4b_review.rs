@@ -483,6 +483,175 @@ fn a_refused_halting_commit_delivers_nothing_and_the_second_copy_halts() {
 // Drops and halts in the look-ahead block of an ahead chain.
 // ---------------------------------------------------------------------------
 
+/// Puts `hot` back as the stored record, with `cold` unchanged, and reloads.
+/// Used to make several held entries carry one tag, which no honest traffic
+/// does.
+fn commit_hot(x: &mut Side, hot: &[u8]) {
+    let (_, cold) = x.raw();
+    x.store
+        .commit_session::<SeqEntropy>(0, hot, Some(&cold), None)
+        .unwrap();
+    x.reload();
+}
+
+/// Writes tag `to` over the tag `from` of one entry of a stored record.
+fn set_tag(hot: &mut [u8], from: [u8; 4], to: [u8; 4]) {
+    let at: Vec<usize> = (0..hot.len() - 3)
+        .filter(|&n| hot[n..n + 4] == from)
+        .collect();
+    assert_eq!(at.len(), 1, "a tag that occurs once in the record");
+    hot[at[0]..at[0] + 4].copy_from_slice(&to);
+}
+
+/// R7-27 (message candidates): table order is by (epoch, counter). The entry
+/// of the lowest counter, kept in the skipped rows, is tried first even when
+/// four entries of the live block carry the same tag; a live chain read before
+/// the rows would use up the four trials.
+#[test]
+fn the_lowest_counter_is_tried_first_among_five_message_entries() {
+    let (mut i, mut r) = (Side::new(Role::I, 1), Side::new(Role::R, 2));
+    let sent: Vec<Vec<u8>> = (0..33u8)
+        .map(|n| r.send(&[n]).last().unwrap().clone())
+        .collect();
+    i.recv(&sent[32]).unwrap();
+    let state = i.stored();
+    assert_eq!(state.hot.skipped.len(), 32);
+    let tag: [u8; 4] = sent[3][1..5].try_into().unwrap();
+    let live: Vec<[u8; 4]> = state
+        .hot
+        .recv
+        .tags()
+        .iter()
+        .filter(|(_, at)| at.ahead == 0)
+        .map(|(tag, _)| *tag)
+        .take(4)
+        .collect();
+    assert_eq!(live.len(), 4);
+    let (mut hot, _) = i.raw();
+    for old in live {
+        set_tag(&mut hot, old, tag);
+    }
+    commit_hot(&mut i, &hot);
+    let got = i.recv(&sent[3]).unwrap();
+    assert_eq!(got.deliver.unwrap().as_bytes(), &[3u8]);
+}
+
+/// R7-27 (resync candidates): within one chain the lowest block is tried
+/// first. The kept block k and a fresh block j share a tag (found by a
+/// birthday search in the chain's own RSK), and three message entries carry
+/// it too, so one resync trial is left and it must be k's.
+#[test]
+fn the_lowest_block_is_tried_first_among_resync_entries() {
+    let mut i = Side::new(Role::I, 1);
+    let (mut hot, _) = i.raw();
+    let state = i.stored();
+    let rsk = &state.hot.recv_rsk;
+    let mut seen: HashMap<[u8; 4], u32> = HashMap::new();
+    let mut pair = None;
+    for block in 1..1u32 << 18 {
+        let tag = resync_entry(rsk, block).tag();
+        if let Some(k) = seen.insert(tag, block) {
+            pair = Some((k, block, tag));
+            break;
+        }
+    }
+    let (k, j, tag) = pair.expect("two blocks of this RSK share a tag");
+    // recv chain: epoch, b, BK, count, then (index, entry) times n, then RSK,
+    // r, k (codec/hot.rs `put_recv`, `put_recv_resync`).
+    let rsk_at = (0..hot.len())
+        .find(|&n| hot[n..].starts_with(rsk.expose()))
+        .unwrap();
+    let per = |n: usize| {
+        [1usize, 2]
+            .into_iter()
+            .find(|width| {
+                let start = rsk_at.checked_sub(40 + width + n * 49);
+                start.is_some_and(|at| {
+                    hot[at..at + 8] == [0; 8]
+                        && hot[at + 40..at + 40 + width]
+                            .iter()
+                            .fold(0usize, |a, b| a * 256 + usize::from(*b))
+                            == n
+                })
+            })
+            .map(|width| rsk_at - (40 + width + n * 49))
+    };
+    let n = state
+        .hot
+        .recv
+        .tags()
+        .iter()
+        .filter(|(_, at)| at.ahead == 0)
+        .count();
+    let start = per(n).expect("the receive chain, epoch 0 and block 0");
+    hot[start + 4..start + 8].copy_from_slice(&(j - 1).to_be_bytes());
+    let r_at = rsk_at + 32;
+    hot[r_at..r_at + 4].copy_from_slice(&k.to_be_bytes());
+    hot[r_at + 4..r_at + 8].copy_from_slice(&k.to_be_bytes());
+    let live: Vec<[u8; 4]> = state
+        .hot
+        .recv
+        .tags()
+        .iter()
+        .filter(|(_, at)| at.ahead == 0)
+        .map(|(tag, _)| *tag)
+        .take(3)
+        .collect();
+    for old in live {
+        set_tag(&mut hot, old, tag);
+    }
+    commit_hot(&mut i, &hot);
+    let fields = ResyncFields {
+        epoch: 0,
+        block: k,
+        ack_epoch: 0,
+        ack_block: 0,
+        capped: false,
+    };
+    let frame = seal_frame(resync_entry(rsk, k), &Plain::Resync(fields)).unwrap();
+    let opened = i.recv(&frame);
+    assert!(
+        opened.is_ok(),
+        "the kept block {k} opens before {j}: {opened:?}"
+    );
+}
+
+/// §8 step 2, plan 1.9: the legacy send writes the cold record with a
+/// proposal, as the hot record names it. A reboot after it loads, and the
+/// session goes on in the epoch the proposal made.
+#[test]
+fn a_legacy_proposal_is_durable_in_both_records() {
+    let (mut i, mut r) = (Side::new(Role::I, 1), Side::new(Role::R, 2));
+    let mut proposal = None;
+    for n in 0..40u8 {
+        let frame = i
+            .session
+            .send(&mut i.store, &[n], &mut i.audit, Some(&mut i.rng))
+            .unwrap();
+        if frame[0] == 0x02 {
+            proposal = Some(frame);
+            break;
+        }
+        let back = r.recv(&frame).unwrap().frames;
+        i.take(&back);
+    }
+    let proposal = proposal.expect("the legacy send proposes");
+    let state = i.stored();
+    let ratchet = state.cold.ratchet.unwrap();
+    assert!(ratchet.own.is_some());
+    assert!(state.hot.proposed.is_some() || !roles_of(&i).is_empty());
+    i.reload();
+    assert_eq!(i.session.view().ratchet, Some(RatchetState::Proposing));
+    r.recv(&proposal).unwrap();
+    let answer = r.send(b"answer");
+    i.take(&answer);
+    assert_eq!(i.session.view().cs, 1);
+}
+
+fn roles_of(x: &Side) -> Vec<(ChainRole, u32)> {
+    roles(&x.stored())
+}
+
 /// 1.5, G8: a refused acceptance puts back the RAM the switch reset. R owes
 /// its boot RESYNC (it was loaded by `reload`); the proposal it accepts is
 /// refused, so R is still in epoch 0 and its next poll owes the RESYNC.
