@@ -21,3 +21,10 @@ Owner's instructions: see "2026-11-24: Owner instruction" in `stages/00_design/o
 See the end of this file; updated at each checkpoint.
 
 The owner later the same evening re-stated the standing maintainer mandate in chat: work to completion, pause only for human-only actions (credentials, billing, destructive or publishing actions, genuine product trade-offs), no unrequested features, keep repository memory.
+
+### Later the same evening
+
+- Merged: pull requests 36 (freeze, claims, v0.4 proposal, packet) and 37 (`aead::seal` removed). CI green on `main` at `24903ee`.
+- M4b Stage D blocked on two units of its own oracle. A separate author found both to be oracle defects; erratum on `oracle/m4b-erratum`, `ORACLE_m4b` = `eea9a14`, accepted by the maintainer after reading the diff. It also tightens the power-loss unit: the fault at a commit's first mutation was skipped before. The unit now records a real limit: a power loss at the key destruction of a receipt's commit loses that one body (142 of 904 runs, as §7.4 and M2 allow).
+- Post-quantum agreement, stolen-key and classical-healing queries are on `model/pq-agreement` and under independent review; not merged.
+- Pull request 32: Stage E still running its gates; not merged.
