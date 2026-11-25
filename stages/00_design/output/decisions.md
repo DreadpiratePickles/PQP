@@ -772,3 +772,11 @@ The owner pasted an outside AI review (Devin) and the instruction below in chat,
 **M4bR-1.** Two tests are added to `conformance/tests/m2_heap_scan.rs` (the controller's file, plan Stage A item 5), with the reviewer's method: `m4b_popped_absorb_key_leaves_no_copy` and `m4b_growing_the_chain_list_leaves_no_rsk`. No existing test of the file changes, and no `unsafe` is added.
 
 **Cost if wrong.** Items 3 and 4 concern code no ratcheting session of the node runs. **Reversal:** each item alone.
+
+## 2026-11-25: `make accept-smoke` is a merge gate (controller, owner-delegated, reversible)
+
+**Context.** Pull request 32 (M3 and M4a) was merged with every gate of its plan green. `make accept-smoke` was not among them. It reports 0 violations at `51fc138` and one at `02a6dd2` and `16062c1` (seed 4008, 40% bursty, `ProbeNotDelivered`). Conformance units drive two sessions by hand; only this run joins two nodes through a channel that loses and reorders.
+
+**Decision.** `make accept-smoke` is run before any merge that changes `crates/`, and its result is written in the pull request. The checker, the drain, the window and the seeds are not changed to make it pass. M7-F1 is open; until it is ruled on, that one seed is the only accepted failure and the public pages name it.
+
+**Cost if wrong.** About ten minutes a merge. **Reversal:** drop the line from `docs/RESUME.md`. Adding the run to CI waits until it is green, and is proposed then.
