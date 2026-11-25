@@ -747,3 +747,11 @@ The owner pasted an outside AI review (Devin) and the instruction below in chat,
 - **C4a adopted for v0.4** (frame type inside the ciphertext), after M5; M-02 then becomes a drop that erases the entry. **C4b** specified, off by default.
 - **C5 adopted.** **C6**: rotate record slots and the case (b) key ring over a pool of at least 32 slots shared by all records, planning target five years at 1,000 frames a day (the owner has set none).
 - **Order:** M3 and M4a, M4b, then M5 in the form the answer gives; legacy paths are deleted as each replacement lands.
+
+## 2026-11-25: N25's time budget is CPU time; the gate's hang guard is raised (controller, owner-delegated, reversible)
+
+**Context.** `make conformance-list MILESTONE=m4b` was killed at the script's 3,600 s limit with no unit failing. The liveness unit alone took 3,768 s of wall time for 570 s of CPU time, on a machine at a load average of about 100 from other work (`stages/02_build/loop/m4b/progress.md`).
+
+**Decision.** (1) Plan N25's 20 minutes per milestone target and 60 minutes for `make conformance-done` are measured as CPU time (user plus system) of the test binaries, or as wall time on an otherwise idle machine. (2) `TIMEOUT_S` in `scripts/conformance_done.py` goes from 3,600 to 14,400 s. It is a guard against a hang. A target that reaches it still fails the gate, as before. (3) No search depth, state floor, seed count or assertion changes.
+
+**Cost if wrong.** A hung test blocks the gate for four hours in place of one. **Reversal:** restore 3600.0.
