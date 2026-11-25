@@ -299,3 +299,17 @@ Raised by the M4b implementer (`BLOCKED.md` on local `m4b/build-kimi` at `e556f1
 `rules.tsv`, `checklist.json`, `oracle_files.txt` and `protected.sha256` are unchanged. `oracle.sha256` covers the same 10 paths.
 
 **Erratum re-freeze: `ORACLE_m4b` = `eea9a14`** (`eea9a14a7884d89c3616c50b662516f35dc09284`, "oracle(m4b): erratum, control reader and bodies lost at key destruction", on `oracle/m4b-erratum`). It supersedes `8617111`. `oracle.sha256` covers the same 10 paths and checks clean. `ORACLE_f0` (`8617111`), `ORACLE_m3` (`873bc15`) and `ORACLE_m4a` (`9f05b87`) are unchanged.
+
+## Stage D against the erratum (2026-11-24)
+
+`oracle/m4b-erratum` (`1bde221`) is merged in `422b9d5`; the ten frozen paths and `oracle.sha256` are identical to `eea9a14`. The table of "Stage D, Checkpoint" above is the state before the erratum. No source change was needed for it.
+
+| Run | Result |
+|---|---|
+| m4b, all but the liveness unit, rebuilt in an empty target directory | 53 of 53, 516 s; the power-loss unit ran 904 faults, 142 of which lost a body at its receipt's key destruction, 4 a last body |
+| `m3-cap-liveness-across-step`, alone, depth 7 | pass, 3,768 s wall, 570 s CPU (load about 100); built from the same source and the same `liveness.rs` before the merge; the depth-8 run was not started |
+| m4b in all | 54 of 54 |
+
+`make conformance-list MILESTONE=m4b` still cannot finish at this load, because the liveness unit alone takes more than the script's 3,600 s limit. The controller decides (plan N25).
+
+**"No lease skip at load" (`move_to_lease` does nothing).** Killed by `e17_boot_resumes_at_the_leased_block` (`tests/review_m2.rs`), `f4_the_lease_of_a_later_block_is_stored_before_the_block_is_entered` (`tests/m2_send_and_state.rs`) and `a_lost_boot_resync_heals_through_rules_b_and_g` (`tests/rule_b.rs`), all M2 tests in epoch 0 on the `reload` path. New: `reload_resumes_at_the_leased_block_in_every_epoch` (`tests/m4b_session.rs`), which adds a chain a step made; red on the mutant, green without it. Through `Session::load` the mutant was not seen: the boot RESYNC `load` seals skips to the next block itself. The f0 and m3 units whose names contain boot, lease, load or reboot pass on the mutant.

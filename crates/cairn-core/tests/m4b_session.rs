@@ -71,6 +71,17 @@ impl Side {
             .frames
     }
 
+    /// Power loss, then `Session::reload`, which seals nothing (the path
+    /// `Node` uses; `load` seals a boot RESYNC, whose seal skips a block too).
+    fn power_loss(&mut self) {
+        let blank = Store::format_keeping(MemMedium::new(8, 16), &mut self.rng).unwrap();
+        let medium = std::mem::replace(&mut self.store, blank)
+            .into_medium()
+            .reboot();
+        self.store = Store::boot(medium, &mut self.rng).unwrap().0;
+        self.session = Session::reload(&self.store, 0, MESHTASTIC).unwrap();
+    }
+
     fn recv(&mut self, frame: &[u8]) -> Result<Released, CoreError> {
         self.session
             .on_frame(&mut self.store, frame, 0, &mut NoAudit, Some(&mut self.rng))
@@ -204,4 +215,33 @@ fn a_halt_under_an_ahead_chain_consumes_the_entry_and_nothing_else() {
     let got = i.store.load_session(0).unwrap();
     assert_eq!(want.0.as_slice(), got.0.as_slice());
     assert_eq!(want.1.as_slice(), got.1.as_slice());
+}
+
+/// Line 589: after a boot the sender resumes at `(send_lease, 0)`, in the
+/// epoch-0 chain and in a chain a step made. A tag depends on the entry only,
+/// so a twin that did not lose power gives the tag of entry (1, 0).
+#[test]
+fn reload_resumes_at_the_leased_block_in_every_epoch() {
+    for stepped in [false, true] {
+        let pair = || match stepped {
+            false => Side::new(Role::R),
+            true => stepped_to_one().1,
+        };
+        let (mut side, mut twin) = (pair(), pair());
+        let mut tags = Vec::new();
+        while tags.len() < 33 {
+            tags.push(twin.send(b"body").last().unwrap()[1..5].to_vec());
+        }
+        for tag in &tags[..3] {
+            assert_eq!(side.send(b"body").last().unwrap()[1..5], tag[..]);
+        }
+        let lease = side.stored().hot.send.send_lease();
+        assert_eq!(lease, 1, "stepped {stepped}");
+        side.power_loss();
+        let after = side
+            .session
+            .send(&mut side.store, b"after", &mut NoAudit, Some(&mut side.rng))
+            .unwrap();
+        assert_eq!(after[1..5], tags[32], "stepped {stepped}: entry (1, 0)");
+    }
 }
