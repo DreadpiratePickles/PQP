@@ -9,7 +9,7 @@
       "kept_commit": null,
       "spec": "\u00a79.2 ratchet row 1: Wait (cs = c, peer's turn) / SEND",
       "spec_line": 735,
-      "status": "pending",
+      "status": "done",
       "test": "m4_s9_2_ratchet_01"
     },
     {
@@ -19,7 +19,7 @@
       "kept_commit": null,
       "spec": "\u00a79.2 ratchet row 2: Wait / RX_D(c) or RX_D(c-1)",
       "spec_line": 736,
-      "status": "pending",
+      "status": "done",
       "test": "m4_s9_2_ratchet_02"
     },
     {
@@ -29,7 +29,7 @@
       "kept_commit": null,
       "spec": "\u00a79.2 ratchet row 3: Wait / RX_P(c, X, a)",
       "spec_line": 737,
-      "status": "pending",
+      "status": "done",
       "test": "m4_s9_2_ratchet_03"
     },
     {
@@ -39,7 +39,7 @@
       "kept_commit": null,
       "spec": "\u00a79.2 ratchet row 4: Wait / RX_P(c, X, a)",
       "spec_line": 738,
-      "status": "pending",
+      "status": "done",
       "test": "m4_s9_2_ratchet_04"
     },
     {
@@ -49,7 +49,7 @@
       "kept_commit": null,
       "spec": "\u00a79.2 ratchet row 5: Wait / RX_P(c-1, X, a)",
       "spec_line": 739,
-      "status": "pending",
+      "status": "done",
       "test": "m4_s9_2_ratchet_05"
     },
     {
@@ -59,7 +59,7 @@
       "kept_commit": null,
       "spec": "\u00a79.2 ratchet row 6: Wait / LIMIT",
       "spec_line": 740,
-      "status": "pending",
+      "status": "done",
       "test": "m4_s9_2_ratchet_06"
     },
     {
@@ -69,7 +69,7 @@
       "kept_commit": null,
       "spec": "\u00a79.2 ratchet row 7: Turn (cs = c, own turn, no proposal) / SEND",
       "spec_line": 741,
-      "status": "pending",
+      "status": "done",
       "test": "m4_s9_2_ratchet_07"
     },
     {
@@ -79,7 +79,7 @@
       "kept_commit": null,
       "spec": "\u00a79.2 ratchet row 8: Turn / SEND",
       "spec_line": 742,
-      "status": "pending",
+      "status": "done",
       "test": "m4_s9_2_ratchet_08"
     },
     {
@@ -89,7 +89,7 @@
       "kept_commit": null,
       "spec": "\u00a79.2 ratchet row 9: Turn / RX_D(c) or RX_D(c-1)",
       "spec_line": 743,
-      "status": "pending",
+      "status": "done",
       "test": "m4_s9_2_ratchet_09"
     },
     {
@@ -99,7 +99,7 @@
       "kept_commit": null,
       "spec": "\u00a79.2 ratchet row 10: Turn / RX_P(c-1, X, a)",
       "spec_line": 744,
-      "status": "pending",
+      "status": "done",
       "test": "m4_s9_2_ratchet_10"
     },
     {
@@ -109,7 +109,7 @@
       "kept_commit": null,
       "spec": "\u00a79.2 ratchet row 11: Turn / RX_P(c-1, X, a)",
       "spec_line": 745,
-      "status": "pending",
+      "status": "done",
       "test": "m4_s9_2_ratchet_11"
     },
     {
@@ -119,7 +119,7 @@
       "kept_commit": null,
       "spec": "\u00a79.2 ratchet row 12: Turn / RX_P(c, X, a)",
       "spec_line": 746,
-      "status": "pending",
+      "status": "done",
       "test": "m4_s9_2_ratchet_12"
     },
     {
@@ -129,7 +129,7 @@
       "kept_commit": null,
       "spec": "\u00a79.2 ratchet row 13: Turn / LIMIT",
       "spec_line": 747,
-      "status": "pending",
+      "status": "done",
       "test": "m4_s9_2_ratchet_13"
     },
     {
@@ -139,7 +139,7 @@
       "kept_commit": null,
       "spec": "\u00a79.2 ratchet row 14: Proposing (cs = c, pending c+1) / SEND",
       "spec_line": 748,
-      "status": "pending",
+      "status": "done",
       "test": "m4_s9_2_ratchet_14"
     },
     {
@@ -149,7 +149,7 @@
       "kept_commit": null,
       "spec": "\u00a79.2 ratchet row 15: Proposing / RX_D(c+1)",
       "spec_line": 749,
-      "status": "pending",
+      "status": "done",
       "test": "m4_s9_2_ratchet_15"
     },
     {
@@ -159,7 +159,7 @@
       "kept_commit": null,
       "spec": "\u00a79.2 ratchet row 16: Proposing / RX_P(c+1, X, a)",
       "spec_line": 750,
-      "status": "pending",
+      "status": "done",
       "test": "m4_s9_2_ratchet_16"
     },
     {
@@ -169,7 +169,7 @@
       "kept_commit": null,
       "spec": "\u00a79.2 ratchet row 17: Proposing / RX_D(c) or RX_D(c-1)",
       "spec_line": 751,
-      "status": "pending",
+      "status": "done",
       "test": "m4_s9_2_ratchet_17"
     },
     {
@@ -179,7 +179,7 @@
       "kept_commit": null,
       "spec": "\u00a79.2 ratchet row 18: Proposing / RX_P(c, X, a) or RX_P(c-1, X, a)",
       "spec_line": 752,
-      "status": "pending",
+      "status": "done",
       "test": "m4_s9_2_ratchet_18"
     },
     {
@@ -189,7 +189,7 @@
       "kept_commit": null,
       "spec": "\u00a79.2 ratchet row 19: Proposing / RX_P(c, X, a) or RX_P(c-1, X, a)",
       "spec_line": 753,
-      "status": "pending",
+      "status": "done",
       "test": "m4_s9_2_ratchet_19"
     },
     {
@@ -199,7 +199,7 @@
       "kept_commit": null,
       "spec": "\u00a79.2 ratchet row 20: Proposing / LIMIT",
       "spec_line": 754,
-      "status": "pending",
+      "status": "done",
       "test": "m4_s9_2_ratchet_20"
     },
     {
@@ -209,7 +209,7 @@
       "kept_commit": null,
       "spec": "\u00a79.2 ratchet row 21: Halted / any",
       "spec_line": 755,
-      "status": "pending",
+      "status": "done",
       "test": "m4_s9_2_ratchet_21"
     },
     {
@@ -222,7 +222,7 @@
       "kept_commit": null,
       "spec": "\u00a79.1 lines 706 to 711; e12",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m4_step_context_and_components"
     },
     {
@@ -236,7 +236,7 @@
       "kept_commit": null,
       "spec": "\u00a79.1 line 701",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m4_turn_by_parity"
     },
     {
@@ -248,7 +248,7 @@
       "kept_commit": null,
       "spec": "\u00a79.1 line 721; \u00a713 R-03",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m4_zero_dh_rejects"
     },
     {
@@ -260,7 +260,7 @@
       "kept_commit": null,
       "spec": "\u00a79.1 line 723",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m4_absorb_oldest_only_when_confirmed"
     },
     {
@@ -273,7 +273,7 @@
       "kept_commit": null,
       "spec": "\u00a79.1 line 723 (review2 N12)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m4_pops_at_same_step_both_sides"
     },
     {
@@ -285,7 +285,7 @@
       "kept_commit": null,
       "spec": "\u00a79.1 line 725 (b)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m4_cadence_b"
     },
     {
@@ -298,7 +298,7 @@
       "kept_commit": null,
       "spec": "\u00a79.1 line 727 (review F2)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m4_proposal_repeats_until_answered"
     },
     {
@@ -310,7 +310,7 @@
       "kept_commit": null,
       "spec": "\u00a79.2 line 747; R7-33 (rulings Part 4); e11",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m4_limit_forces_proposal"
     },
     {
@@ -322,7 +322,7 @@
       "kept_commit": null,
       "spec": "R7-12 (rulings Part 4); \u00a79.2 line 742 guard",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m4_epoch_limit_no_proposal"
     },
     {
@@ -335,7 +335,7 @@
       "kept_commit": null,
       "spec": "R7-12 (rulings Part 4), R-06; \u00a79.2 lines 737, 750",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m4_epoch_limit_proposal_halts"
     },
     {
@@ -348,7 +348,7 @@
       "kept_commit": null,
       "spec": "R7-12 (rulings Part 4); M4-F9; R9; e9",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m4_no_overflow_on_epoch_u32_max"
     },
     {
@@ -360,7 +360,7 @@
       "kept_commit": null,
       "spec": "\u00a713 R-04; R7-14 (rulings Part 4); e10",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m4_r04_emits_show_error"
     },
     {
@@ -372,7 +372,7 @@
       "kept_commit": null,
       "spec": "\u00a79.2 line 754 as amended by R7-33 (rulings Part 4)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m4_limit_proposer_still_repeats"
     },
     {
@@ -384,7 +384,7 @@
       "kept_commit": null,
       "spec": "\u00a79.2 line 740; R7-33 (rulings Part 4)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m4_limit_wait_refuses"
     },
     {
@@ -397,7 +397,7 @@
       "kept_commit": null,
       "spec": "R7-33 re-review (rulings Part 4); R7-14",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m4_limit_turn_rng_failed_sends_nothing"
     },
     {
@@ -411,7 +411,7 @@
       "kept_commit": null,
       "spec": "plan 1.7 send step 4 (N11); \u00a79.2 SEND rows",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m4_send_never_switches"
     }
   ]

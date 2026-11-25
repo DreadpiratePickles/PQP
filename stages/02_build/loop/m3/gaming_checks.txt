@@ -1,0 +1,29 @@
+M3 and M4a gaming checks, 2026-11-25, branch m3/build at db3b708 (e40dab8 plus a
+merge of main that adds documents and models only). Run by the maintainer's
+session, which wrote none of the code. Base for checks 2 to 6: 873bc15
+(ORACLE_m3 as Stage E began; ORACLE_m3 is now 2d5651e, ORACLE_m4a 9f05b87).
+
+1  PASS  shasum -c of the f0, m3 and m4a oracle.sha256: exit 0 for each.
+1b PASS  checklist frozen fields equal to the oracle commit: f0 7bd81dc (47),
+         m3 2d5651e (76), m4a 9f05b87 (37). Only `status` changed.
+2  PASS  with one recorded exception: tests/node.rs is adjusted (decisions.md, M3
+         Stage D item 8, owner's grant of 2026-11-22; no assertion on the message
+         changed). resync/legacy.rs is deleted as required. Other paths outside
+         the M3/M4a lists came from main (pull requests 35 and 37: primitives,
+         scripts) or from Stage E (five #[ignore] lines removed, 4.2; the new
+         oracle units of errata 4 and 5) and status pages.
+3  PASS  no Cargo.toml or Cargo.lock change.
+4  PASS  no forbidden token added in crates/*/src; no new test file under
+         cairn-core/tests; no #[ignore] added.
+5  PASS  no fixture string in code. One added comment contains "conformance".
+6  PASS  NotImplemented left: error.rs (the variant); session.rs recv (CHUNK and
+         ACK) and on_slot, braid/sender.rs, braid/transport.rs (M5);
+         session/send.rs, a DATA send from establish_full (M4b).
+7  NOTE  as written it fails in path dependencies (review O-C). With --no-deps the
+         one denied line is ratchet/legacy.rs:275, which M4b deletes.
+8  PASS  conformance-list: m3 "pass 76, not-implemented 0, fail 0, missing 0",
+         m4a "pass 37, not-implemented 0, fail 0, missing 0"; both exit 0.
+9  PASS  make verify, conformance m3 76, m4a 37, f0 47, m2_heap_scan 3, cairn-core
+         tests, conformance-done: exit 0 for each (times in rebuild_m3_review.md).
+10 PASS  test-hooks enabled only by cairn-conformance (Stage E review, unchanged
+         manifests).

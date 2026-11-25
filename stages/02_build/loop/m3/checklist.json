@@ -9,7 +9,7 @@
       "kept_commit": null,
       "spec": "\u00a713 M-07",
       "spec_line": 1032,
-      "status": "pending",
+      "status": "done",
       "test": "m3_s13_m_07"
     },
     {
@@ -19,7 +19,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 600; G3, G5 (R7-01)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_never_announces_block_zero"
     },
     {
@@ -31,7 +31,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 600; G5",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_mid_block_skips_to_next"
     },
     {
@@ -43,7 +43,7 @@
       "kept_commit": null,
       "spec": "G5 (R7-01); f03, e14",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_fresh_resync_at_announced_block_moves_on"
     },
     {
@@ -53,7 +53,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 603; G2 (R7-02); v04",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_capped_is_derived_from_stored_state"
     },
     {
@@ -65,7 +65,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 603; G4 (R7-02)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_flag_iff_block_at_or_past_a_plus_240"
     },
     {
@@ -77,7 +77,7 @@
       "kept_commit": null,
       "spec": "I5, G7 item 1 (R7-02)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_first_resync_of_capped_period_at_most_a_plus_240"
     },
     {
@@ -89,7 +89,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 603; G7 item 2 (R7-02); I2",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_fresh_resync_headroom"
     },
     {
@@ -101,7 +101,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 603; G7 (R7-02)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_capped_fresh_only_c_e_f_with_news"
     },
     {
@@ -113,7 +113,7 @@
       "kept_commit": null,
       "spec": "\u00a77.2 line 560; G3 (R7-01 check 2, R7-33)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_no_resync_at_2_pow_19"
     },
     {
@@ -125,7 +125,7 @@
       "kept_commit": null,
       "spec": "G5 last item, G6 item 1 (R7-01, R7-02)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_one_resync_serves_several_rules"
     },
     {
@@ -135,7 +135,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 602 (b); G6 item 1 (R7-01)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_rule_b_not_at_block_zero"
     },
     {
@@ -145,7 +145,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 lines 603, 605; R7-06",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_on_receipt_raises_a_only_for_current_epoch"
     },
     {
@@ -157,7 +157,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 602 (b); G1 heard; S1 finding (origin/s1/rule-b 1bacee9)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_rule_b_at_every_block_start"
     },
     {
@@ -167,7 +167,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 595",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_entry_derivation"
     },
     {
@@ -179,7 +179,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 604; G12; R7-04, R7-08 (ii), R7-36; f16, f20",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_window_bounds"
     },
     {
@@ -191,7 +191,7 @@
       "kept_commit": null,
       "spec": "G12; R7-36",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_window_stops_at_last_block"
     },
     {
@@ -201,7 +201,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 605; R7-01 check 1",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_receiver_after_two_resyncs"
     },
     {
@@ -211,7 +211,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 605; R7-08 (i); \u00a713 M-07",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_resync_plaintext_must_match_entry"
     },
     {
@@ -223,7 +223,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 lines 604, 605; R7-04",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_jump_walk_bound"
     },
     {
@@ -233,7 +233,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 604; G12; R7-29 (W5)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_late_frame_does_not_drop_kept_entry"
     },
     {
@@ -243,7 +243,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 604; G12; R7-29",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_kept_entry_dropped_by_frame_at_or_after_its_block"
     },
     {
@@ -253,7 +253,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 606 (Decision r3); c4",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_limiter_schedule"
     },
     {
@@ -265,7 +265,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 606; R7-24; f10, f10b, c3",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_timer_anomalies"
     },
     {
@@ -277,7 +277,7 @@
       "kept_commit": null,
       "spec": "R7-24",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_timer_two_backward_steps"
     },
     {
@@ -289,7 +289,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 606; G13; f12",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_limiter_resets_on_other_frame"
     },
     {
@@ -301,7 +301,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 606 (Decision r4, S3)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_limiter_ram_only"
     },
     {
@@ -311,7 +311,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 602 (a); G8 (R7-01, R7-02)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_rule_a_boot"
     },
     {
@@ -323,7 +323,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 602 (b); G1, G6; f06, f07",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_rule_b_quiet_block"
     },
     {
@@ -333,7 +333,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 602 (c); G10 (R7-30)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_rule_c_report_stale"
     },
     {
@@ -345,7 +345,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 602 (d); \u00a76.4; G1 rule (d) derived",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_rule_d_hello"
     },
     {
@@ -357,7 +357,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 lines 602 (e), 603; G7 item 1",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_rule_e_capped"
     },
     {
@@ -367,7 +367,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 606; G9 (R7-03)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_rule_f_reply"
     },
     {
@@ -379,7 +379,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 606; G9 (R7-03); Stage E finding M3R-1 (2026-11-24)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_rule_f_reply_stale_report_is_fresh"
     },
     {
@@ -389,7 +389,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 602 (g); G6 item 2; f08",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_rule_g_peer_behind"
     },
     {
@@ -401,7 +401,7 @@
       "kept_commit": null,
       "spec": "G6 item 2 (R7-01)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_rule_g_at_announced_block_retransmits"
     },
     {
@@ -413,7 +413,7 @@
       "kept_commit": null,
       "spec": "G6 item 2 (R7-01 re-review)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_rule_g_retransmits_once_per_peer_resync"
     },
     {
@@ -425,7 +425,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 603; \u00a77.3 step 1; \u00a713 M-10; f01",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_send_cap"
     },
     {
@@ -437,7 +437,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 603; G4",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_capped_flag_on_every_resync_while_capped"
     },
     {
@@ -449,7 +449,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 lines 600, 603; G7 item 3",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_capped_retransmits_latest_byte_identical"
     },
     {
@@ -461,7 +461,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 602 (g); G1; G5 last item; decisions.md 2026-11-23 M3 Stage D item 2; Stage E finding M3R-2 (2026-11-24)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_rule_g_acts_once_in_its_block"
     },
     {
@@ -473,7 +473,7 @@
       "kept_commit": null,
       "spec": "\u00a77.4 step 7; \u00a77.6 line 605; G13",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_kept_entry_reopens_and_changes_nothing"
     },
     {
@@ -485,7 +485,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 605; \u00a77.5 skipped keys; f15",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_on_receipt_jump_and_skipped"
     },
     {
@@ -497,7 +497,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 lines 604, 605; G12",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_older_resync_finds_no_tag"
     },
     {
@@ -509,7 +509,7 @@
       "kept_commit": null,
       "spec": "G9 (R7-03); f11",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_reply_fresh_or_retransmit"
     },
     {
@@ -521,7 +521,7 @@
       "kept_commit": null,
       "spec": "G9 (R7-03)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_reply_after_message_frame_is_fresh"
     },
     {
@@ -533,7 +533,7 @@
       "kept_commit": null,
       "spec": "G9 (R7-03)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_reply_fresh_when_flag_state_changed"
     },
     {
@@ -543,7 +543,7 @@
       "kept_commit": null,
       "spec": "G3 (R7-01); \u00a77.3 step 4; c1, f19",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_resync_seal_commits_lease_announced_and_frame"
     },
     {
@@ -555,7 +555,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 600; I3",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_identical_retransmission_is_same_bytes"
     },
     {
@@ -567,7 +567,7 @@
       "kept_commit": null,
       "spec": "G8 (R7-01 re-review)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_boot_resync_sealed_at_load"
     },
     {
@@ -579,7 +579,7 @@
       "kept_commit": null,
       "spec": "G8 (R7-05)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_boot_resync_only_for_a_chain_sealed_in_before_boot"
     },
     {
@@ -591,7 +591,7 @@
       "kept_commit": null,
       "spec": "G7, G8 (R7-02); W3; \u00a78 line 679",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_capped_boot_seals_nothing"
     },
     {
@@ -603,7 +603,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 603; G7 item 3; decisions.md 2026-11-23 M3 Stage D item 7; Stage E finding M3R-3 (2026-11-24)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_capped_load_leaves_retransmission_to_poll"
     },
     {
@@ -615,7 +615,7 @@
       "kept_commit": null,
       "spec": "G8 (R7-02, execution with b at 239)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_deferred_boot_resync_sealed_on_release"
     },
     {
@@ -627,7 +627,7 @@
       "kept_commit": null,
       "spec": "G1 (R7-06); f04, f05",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_resync_state_stored_and_restored"
     },
     {
@@ -639,7 +639,7 @@
       "kept_commit": null,
       "spec": "\u00a77.5 Jump cap; G1, G12; plan 1.1; Stage E finding M3R-4 (2026-11-24)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_unknown_frame_does_not_rebuild_the_window"
     },
     {
@@ -651,7 +651,7 @@
       "kept_commit": null,
       "spec": "G1 (R7-06); \u00a78 line 687",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_kept_block_stored_as_number"
     },
     {
@@ -663,7 +663,7 @@
       "kept_commit": null,
       "spec": "R7-08 (ii); \u00a713 M-05, M-06, M-07; f14",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_dropped_resync_consumes_its_entry"
     },
     {
@@ -675,7 +675,7 @@
       "kept_commit": null,
       "spec": "R7-37 as reviewed (i); \u00a713 M-10; plan 1.5 cap levels; f18",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_capped_send_refused_without_state_change"
     },
     {
@@ -687,7 +687,7 @@
       "kept_commit": null,
       "spec": "R7-37 as reviewed (i) to (iii)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_core_holds_no_message_queue"
     },
     {
@@ -699,7 +699,7 @@
       "kept_commit": null,
       "spec": "R7-37 as reviewed (iv); plan 1.5 items 2, 4",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_release_is_reported_to_caller"
     },
     {
@@ -711,7 +711,7 @@
       "kept_commit": null,
       "spec": "R7-37 as reviewed (iv); plan 1.5 item 3",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_capped_state_reported_at_boot"
     },
     {
@@ -723,7 +723,7 @@
       "kept_commit": null,
       "spec": "\u00a77.3 step 4; plan 1.5; c2",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_resync_released_only_after_commit"
     },
     {
@@ -735,7 +735,7 @@
       "kept_commit": null,
       "spec": "\u00a77.3 step 4; G3; plan 1.9, Q-17; Stage E finding M3R-5 (2026-11-24)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_failed_legacy_capped_resync_is_never_retransmitted"
     },
     {
@@ -747,7 +747,7 @@
       "kept_commit": null,
       "spec": "plan 1.5 (B1); R7-23 (b)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_failed_emission_commit_still_delivers_body"
     },
     {
@@ -759,7 +759,7 @@
       "kept_commit": null,
       "spec": "plan 1.5 (N6); M3-F20",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_resync_seal_and_open_audited"
     },
     {
@@ -771,7 +771,7 @@
       "kept_commit": null,
       "spec": "plan 1.7 step 8 (N10); G10",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_rule_c_survives_reboot"
     },
     {
@@ -783,7 +783,7 @@
       "kept_commit": null,
       "spec": "\u00a77.5 jump cap; \u00a77.4 step 3; M3-F10, M2R-2",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_junk_resync_frame_derives_nothing"
     },
     {
@@ -796,7 +796,7 @@
       "kept_commit": null,
       "spec": "R7-02 (specification of the unit); I2, I5, G4",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_cap_liveness_exhaustive_small"
     },
     {
@@ -808,7 +808,7 @@
       "kept_commit": null,
       "spec": "R7-02 (companion unit)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_cap_liveness_trace_replay"
     },
     {
@@ -820,7 +820,7 @@
       "kept_commit": null,
       "spec": "R7-02 counter-execution; W3",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_both_capped_many_boots_then_contact_recovers"
     },
     {
@@ -832,7 +832,7 @@
       "kept_commit": null,
       "spec": "G7 (R7-02); W2",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_one_way_link_spends_at_most_rule_c_and_f"
     },
     {
@@ -844,7 +844,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 600; I3 (R7-01); c1",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_resync_entry_single_use"
     },
     {
@@ -856,7 +856,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 line 607 claim (1); I2 (R7-02)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_claim_1_assertion"
     },
     {
@@ -868,7 +868,7 @@
       "kept_commit": null,
       "spec": "\u00a77.3, \u00a77.4, \u00a78; plan 1.5 RESYNC paths",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_power_loss_at_every_mutation"
     },
     {
@@ -880,7 +880,7 @@
       "kept_commit": null,
       "spec": "R9; \u00a77.2 line 560; \u00a77.6 lines 603 to 605; G2, G3; controller's ruling of 2026-11-23 (ack_block out of range is M-07)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "m3_extreme_values_never_panic"
     }
   ]
