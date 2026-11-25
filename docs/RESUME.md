@@ -9,7 +9,7 @@ You are the standing maintainer and orchestrator of this repository (Cairn, repo
 ## Read, in this order, and nothing else until a task needs it
 
 1. `CLAUDE.md` (binding rules).
-2. The latest status block: the end of `docs/sessions/2026-11-22-speedrun.md` ("Status block (pause 2026-11-23)"). It lists every branch, its state and the next steps in order. Start from those next steps.
+2. The latest status block: the end of `docs/sessions/2026-11-23-build.md` ("Status block (stop 2026-11-23)"). It lists every branch, its state and the next steps in order. Start from those next steps. The older block at the end of `docs/sessions/2026-11-22-speedrun.md` is superseded.
 3. `docs/superpowers/plans/2026-11-22-speedrun.md`: the execution plan, slices S0 to S7.
 4. `docs/superpowers/plans/2026-11-23-wallet-link-and-registry.md`: the owner's feature plan (wallet link and key registry), with corrections against the repo.
 5. Only when a slice needs them: `stages/00_design/output/revision7_rulings.md`, `stages/00_design/output/decisions.md`, `docs/superpowers/plans/2026-11-21-cairn-phase1-rebuild.md` (unit lists F0, M3, M4a/b, M5a/b).

@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-11-21.
+Updated 2026-11-23.
 
 The statement of where the work stands is the status table in the [README](../README.md#status). This page holds the detail behind it: which plan task produced what, what was checked and by whom, and what is waiting for the owner. It does not restate the table.
 
@@ -22,7 +22,7 @@ Merged on 2026-11-18 (merge commit `258c39a`). Plan: `docs/superpowers/plans/202
 | Whole-branch check | `stages/03_verify/output/phase0_final_review.md`: ready to merge with fixes, no critical issue, eight important ones. A fix round followed. |
 | Exit check | `stages/03_verify/output/phase0_verdict.md`: PASS on 2026-11-17 on a fresh clone at commit `ab7abc8`. `make verify` exit 0, `make model` exit 0, three deliberate breakages each caught. |
 
-## Phase 1: Tasks 1 to 8 done, Tasks 9 to 13 failed review and are being fixed or rebuilt, the rest not started
+## Phase 1: Tasks 1 to 8 done, Tasks 9 to 13 failed review (store and message-chain fixes and the F0 foundation on `main`; resync, ratchet and Braid still to be rebuilt), pairing and the node built, the rest not started
 
 Plan: `docs/superpowers/plans/2026-11-18-cairn-phase1-protocol-core.md` (20 tasks). Tasks 1 to 8 were merged to `main` on 2026-11-18 (merge commit `8b1b7b0`).
 
@@ -53,15 +53,34 @@ These five units were written by a Cursor agent in single sessions, without the 
 
 One finding is against the specification text and not only the code: one of the resync entry-reuse paths is permitted by the literal wording of §7.6 and needs a ruling.
 
-What happens next: the store and message-chain findings are being fixed, with the reviewers' experiments as the failing tests. Resync, the ratchet and the Braid are being rebuilt test-first under the plan's procedure. Each fix gets a fresh review that re-runs the mutations. Tasks 9 to 13 are on `main` as work in progress since the first checkpoint merge (pull request 10); that is for safekeeping and visibility and is not a statement that they work. The message-chain fixes were verified as pass with fixes (`stages/03_verify/output/m2_fix_review.md`). The store fixes are on `fix/m1-store`, not yet verified. The rulings the fixes and rebuilds follow are `stages/00_design/output/revision7_rulings.md`.
+What happened since, and what happens next (the paragraph that follows is the 2026-11-21 text, kept for the record; the section "Since 2026-11-21" below is current): the store and message-chain findings are being fixed, with the reviewers' experiments as the failing tests. Resync, the ratchet and the Braid are being rebuilt test-first under the plan's procedure. Each fix gets a fresh review that re-runs the mutations. Tasks 9 to 13 are on `main` as work in progress since the first checkpoint merge (pull request 10); that is for safekeeping and visibility and is not a statement that they work. The message-chain fixes were verified as pass with fixes (`stages/03_verify/output/m2_fix_review.md`). The store fixes are on `fix/m1-store`, not yet verified. The rulings the fixes and rebuilds follow are `stages/00_design/output/revision7_rulings.md`.
 
-### Tasks 14 to 20
+### Since 2026-11-21: merged to `main`
 
-Not started: pairing (certificates and the handshake), the node, test vectors, the conversation suite and the Phase 1 whole-branch review. `make accept` prints "not built yet" and exits 1.
+Every item below was checked by a separate AI session, never by a human cryptographer, and none has been audited or run on a radio.
+
+| Pull request | What is on `main` | What it does not do |
+|---|---|---|
+| 17 (S0) and 22 | The store fixes and R7-40 (a failed create poisons the store). | No fresh review verdict on the store fixes is recorded. |
+| 23 (S1) | Pairing (certificates and handshake), the node, provisioning, the simulated two-device demo and `make accept` ([cairn-accept](../crates/cairn-accept/README.md)). Its review's blocking finding is fixed. | Epoch 0 only: no ratchet healing, no Braid, a test phone, no radio. The 10,000-per-cell acceptance run is not done; `make accept` is 2,000 conversations per cell. |
+| 25 (S6) | The key registry: an EVM-generic contract in [registry/](../registry/README.md) (Foundry, local anvil only) and the `no_std` checkpoint-gossip client [cairn-registry](../crates/cairn-registry/README.md) with split-view detection. The contract checks no signature and accepts entries from anyone; clients verify both signatures off chain and ignore forged entries, so the contract does not enforce that only the key holder publishes. Execution gas is 85,164 for a first publish and 36,864 for later ones; a whole transaction is about 158k because of the EIP-7623 calldata floor. | **Unaudited (gate G5) and never deployed**, testnet included. No chain chosen. Its labels are not in spec v0.3. No security claim. |
+| 26 and 27 (S7a) | The core of the wallet link, [cairn-wallet-link](../crates/cairn-wallet-link/README.md): protocol, a ferry with ack and retransmit bound to the session, minimal BIP-174 validation, and a signer state machine (P2WPKH, SIGHASH_ALL, BIP-143). | **Unreviewed by a human cryptographer (gate G3), unaudited, test keys and regtest only, not for real funds.** The QR/UR and USB/BLE adapters and the desktop demo are not built (S7b, in progress). |
+| 28 (F0) | The foundation of the Phase 1 rebuild: one persisted state, a single commit then release, strict codec v2. It followed a re-frozen oracle and a separate AI review round whose findings were fixed. | It is the base for the rebuilds, not the rebuilds: M3 (resync) is in progress, M4 (classical ratchet) and M5 (ML-KEM Braid) are not rebuilt. |
+| 30 | Faster CI (an optimised test profile with safety checks kept on). | |
+
+### Tasks 14 to 20: what is not built
+
+- The M3 resync rebuild (in progress), the M4 classical ratchet and the M5 ML-KEM Braid.
+- The internet carrier (S5) and specification v0.4.
+- The wallet link's QR/UR and USB/BLE adapters and the desktop demo (S7b, in progress).
+- The 10,000-per-cell acceptance run, the section 16 protocol test vectors and the held-out suite.
+- The Phase 1 whole-branch review. No human cryptographer review (G3), no audit (G5), nothing run on a radio.
 
 ## Continuous integration
 
-`.github/workflows/verify.yml` runs `make verify` and `make push-check` on every pull request and on pushes to `main`. On 2026-11-21, after the repository became public, it ran on the nine open pull requests and every run ended in failure. The cause: `make verify` passed, and `make push-check` then failed because the checkout was shallow, so the four recorded false positives appeared under a commit id that `.gitleaksignore` cannot list. The working branch (pull request 10) checks out the full history. The workflow file is not on `main`, so no run has been made there.
+`.github/workflows/verify.yml` runs `make verify` and `make push-check` on every pull request and on pushes to `main`. On 2026-11-21, after the repository became public, it ran on the nine open pull requests and every run ended in failure. The cause: `make verify` passed, and `make push-check` then failed because the checkout was shallow, so the four recorded false positives appeared under a commit id that `.gitleaksignore` cannot list. The working branch (pull request 10) checks out the full history.
+
+The workflow is now on `main` and runs on pull requests and pushes to `main`. Pull request 30 sped it up with an optimised test profile (opt-level 2, safety checks kept on); earlier runs of the S1 pairing tests had taken about 35 minutes (the supervisor's note in `docs/sessions/2026-11-22-speedrun.md`).
 
 Run locally on 2026-11-21 on the working branch: every line of `make verify` exit 0 (run one at a time, `cargo deny` in offline mode), `make conformance-done` exit 0, `make push-check` exit 0, `make model-phase1` exit 0 with every query matching its expected value.
 
@@ -92,7 +111,7 @@ Still his alone: reading and ratifying revision 6; asking the upstream `frodo-ke
 
 ## Internet carrier
 
-Not started, and not in specification v0.3. The order adopted on 2026-11-20: finish and harden the Phase 1 core, simulate one session over two carriers, draft a specification v0.4 with model queries, and only then write an internet carrier. The delegated defaults are in `decisions.md` ("Internet plan, delegated defaults"). Research: `research_notes/Adoption and internet reach/internet_carrier.md`.
+Not built, and not in specification v0.3. The order adopted on 2026-11-20: finish and harden the Phase 1 core, simulate one session over two carriers, draft a specification v0.4 with model queries, and only then write an internet carrier. The delegated defaults are in `decisions.md` ("Internet plan, delegated defaults"). Research: `research_notes/Adoption and internet reach/internet_carrier.md`.
 
 ## How to check
 
