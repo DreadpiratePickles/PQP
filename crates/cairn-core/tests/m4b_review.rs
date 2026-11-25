@@ -483,6 +483,62 @@ fn a_refused_halting_commit_delivers_nothing_and_the_second_copy_halts() {
 // Drops and halts in the look-ahead block of an ahead chain.
 // ---------------------------------------------------------------------------
 
+/// 1.5, G8: a refused acceptance puts back the RAM the switch reset. R owes
+/// its boot RESYNC (it was loaded by `reload`); the proposal it accepts is
+/// refused, so R is still in epoch 0 and its next poll owes the RESYNC.
+#[test]
+fn a_refused_acceptance_keeps_the_boot_resync_owed() {
+    let (mut i, mut r) = (Side::new(Role::I, 1), Side::new(Role::R, 2));
+    for n in 0..4u8 {
+        let frames = r.send(&[n]);
+        i.take(&frames);
+    }
+    let proposal = until_proposal(&mut i, &mut r);
+    r.reload();
+    r.store.medium_mut().refuse_next = true;
+    assert!(matches!(
+        r.recv(proposal.last().unwrap()),
+        Err(CoreError::Store(_))
+    ));
+    assert_eq!(r.session.view().cs, 0);
+    let polled = r.poll().unwrap().frames;
+    assert_eq!((polled.len(), polled[0][0]), (1, 0x05));
+    i.recv(&polled[0]).unwrap();
+    r.take(&proposal);
+    assert_eq!(r.session.view().cs, 1);
+}
+
+/// R7-26 (i), §9.2 Halted: the legacy receive path stores the halt too. After
+/// `reload`, and after `load`, the session is Halted, offers no tag and
+/// refuses every frame and message.
+#[test]
+fn a_halt_on_the_legacy_receive_path_is_stored() {
+    let (mut i, _r, _) = proposing_i();
+    let entry = ahead_entry(&i, EntryRef { ahead: 0, index: 3 });
+    let (_, x) = x25519::keygen(&mut CheckedEntropy::new(SeqEntropy(90))).unwrap();
+    let frame = seal_frame(
+        entry,
+        &Plain::DataRk {
+            ratchet_pk: x,
+            absorb: true,
+            body: b"never".to_vec(),
+        },
+    )
+    .unwrap();
+    let result = i
+        .session
+        .recv::<Flaky, SeqEntropy>(&mut i.store, &frame, &mut i.audit, None);
+    assert!(result.is_err(), "{result:?}");
+    assert!(i.stored().hot.counters.halted, "stored, not in RAM only");
+    i.reload();
+    assert!(i.session.view().halted && i.session.tags().is_empty());
+    assert!(matches!(i.recv(&frame), Err(CoreError::Halted)));
+    assert!(matches!(i.try_send(b"no", true), Err(CoreError::Halted)));
+    let released = i.load();
+    assert_eq!(released.notices, [Notice::HaltedAtLoad]);
+    assert!(i.session.tags().is_empty());
+}
+
 /// R7-26 (i) and B5: a halting proposal in block 1 of the ahead chain is
 /// Halted after `reload` and after `load`, contributes no tag, and its body is
 /// never delivered, at every power-loss point of the consuming commit.
