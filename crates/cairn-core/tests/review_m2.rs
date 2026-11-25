@@ -592,7 +592,6 @@ fn e9_unknown_tag_frame_changes_no_state() {
 
 /// §7.6: "Each resync entry is therefore used for at most one plaintext."
 #[test]
-#[ignore = "M2-X1 / M3-F5: resync rebuild, ruling R7-01"]
 fn e14_resync_entry_is_not_used_for_two_plaintexts() {
     let (_rng, mut si, mut i, _sr, _r) = pair();
     let a = i
