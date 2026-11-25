@@ -22,8 +22,8 @@ fn aes_256_gcm_siv_rfc8452() {
             unhex(&c["result"]),
         );
         assert_eq!(
-            aead::seal(&key, &nonce, &aad, &pt),
-            result,
+            aead::try_seal(&key, &nonce, &aad, &pt),
+            Ok(result.clone()),
             "seal, case {i}"
         );
         assert_eq!(

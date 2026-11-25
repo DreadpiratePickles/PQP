@@ -12,7 +12,7 @@ fn aead_fixture() -> (SecretBytes<32>, [u8; 12], Vec<u8>, Vec<u8>) {
     let key = SecretBytes::new([0x42; 32]);
     let nonce = [0x24; 12];
     let aad = b"header".to_vec();
-    let sealed = aead::seal(&key, &nonce, &aad, b"attack at dawn, bring the radios");
+    let sealed = aead::try_seal(&key, &nonce, &aad, b"attack at dawn, bring the radios").unwrap();
     (key, nonce, aad, sealed)
 }
 
