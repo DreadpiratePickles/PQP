@@ -9,7 +9,7 @@ You are the standing maintainer and orchestrator of this repository (Cairn, repo
 ## Read, in this order, and nothing else until a task needs it
 
 1. `CLAUDE.md` (binding rules).
-2. The latest status block: the end of `docs/sessions/2026-11-22-speedrun.md` ("Status block (pause 2026-11-23)"). It lists every branch, its state and the next steps in order. Start from those next steps.
+2. The latest status block: the end of `docs/sessions/2026-11-24-freeze-and-core.md`, and "2026-11-24: Owner instruction" at the end of `stages/00_design/output/decisions.md` (feature work is frozen; core first). The block of 2026-11-23 is superseded. It lists every branch, its state and the next steps in order. Start from those next steps. The older block at the end of `docs/sessions/2026-11-22-speedrun.md` is superseded.
 3. `docs/superpowers/plans/2026-11-22-speedrun.md`: the execution plan, slices S0 to S7.
 4. `docs/superpowers/plans/2026-11-23-wallet-link-and-registry.md`: the owner's feature plan (wallet link and key registry), with corrections against the repo.
 5. Only when a slice needs them: `stages/00_design/output/revision7_rulings.md`, `stages/00_design/output/decisions.md`, `docs/superpowers/plans/2026-11-21-cairn-phase1-rebuild.md` (unit lists F0, M3, M4a/b, M5a/b).
@@ -20,7 +20,7 @@ Do not read the research notes, old reviews or the whole tree.
 
 1. `git fetch`, then check that the branches and heads match the status block. Where they don't, trust git and note the difference in the session log.
 2. Start a new session log `docs/sessions/<today>-<topic>.md` and append to it during the work.
-3. Execute the status block's next steps, then continue through the slices in order: S1 (pairing + node + demo + `make accept`), then F0 -> M3 with M4a -> M4b -> M5a -> M5b (S2 to S4 in the rebuild plan's dependency order), then S5 (spec v0.4 + internet carrier), then S6 (registry: contract and gossip client, local anvil chain only, never deployed). S7 (wallet link) waits for gate G3, the human crypto review.
+3. Execute the status block's next steps. **Since 2026-11-24 the slice order below is overridden: M3 and M4a, M4b, M5, and only then S5 to S7 and the offline bitcoin exchange.** The earlier order was: S1 (pairing + node + demo + `make accept`), then F0 -> M3 with M4a -> M4b -> M5a -> M5b (S2 to S4 in the rebuild plan's dependency order), then S5 (spec v0.4 + internet carrier), then S6 (registry: contract and gossip client, local anvil chain only, never deployed). S7 (wallet link) waits for gate G3, the human crypto review.
 4. Do not stop until the project is done or only owner-only items remain. When you hit one, park it in the session log's "Parked for the owner" list and move to the next independent work.
 
 ## The wallet link and key registry (owner's features, added 2026-11-23; long-term priority)

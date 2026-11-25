@@ -1,0 +1,266 @@
+(* Cairn proposal v0.4, item C1: C1 as proposed: standard ML-KEM-768, no MAC
+   One of three files that differ only in the post-quantum exchange (EK sender
+   and EK receiver macros). Not part of `make model`. See
+   docs/spec/proposals/v0.4-simplification.md and model/proposals/README.md.
+   Conventions, ghost encryption and the healing schedule follow
+   model/healing.pv. *)
+
+free c: channel.
+
+fun hexpand(bitstring, bitstring): bitstring.
+fun combine(bitstring, bitstring, bitstring): bitstring.
+type G.
+const g: G [data].
+fun exp(G, bitstring): G.
+equation forall x: bitstring, y: bitstring; exp(exp(g, x), y) = exp(exp(g, y), x).
+
+(* Standard ML-KEM-768. Decapsulation is total (implicit rejection): a
+   ciphertext not made for this key gives a value only the key holder knows. *)
+fun ek(bitstring): bitstring.
+fun kct(bitstring, bitstring): bitstring.
+fun kss(bitstring, bitstring): bitstring.
+fun reject_ss(bitstring, bitstring): bitstring.
+fun kdec(bitstring, bitstring): bitstring
+  reduc forall dk: bitstring, r: bitstring; kdec(dk, kct(ek(dk), r)) = kss(ek(dk), r)
+  otherwise forall dk: bitstring, x: bitstring; kdec(dk, x) = reject_ss(dk, x).
+fun h(bitstring): bitstring.
+
+fun kdf_auth_init(bitstring): bitstring.
+fun kdf_auth(bitstring, bitstring, bitstring): bitstring.
+fun mac(bitstring, bitstring): bitstring.
+fun kdf_ok(bitstring, bitstring): bitstring.
+fun senc(bitstring, bitstring): bitstring.
+reduc forall k: bitstring, m: bitstring; sdec(k, senc(k, m)) = m.
+
+const L_classical_root, L_braid_init, L_ratchet_root, L_chain_i2r, L_chain_r2i,
+      L_resync_i2r, L_resync_r2i, L_step, L_msg, L_mac_ek, L_mac_ct: bitstring.
+const C1, C2, E1, E2, ZERO, I0, ABSORB0, ABSORB1: bitstring.
+const EK_T, EK2_T, CT_T, CT1_T, CT2_T, ACK1_T, ACK_T, DATA_RK_T: bitstring.
+const S_H1, S_H2, S_H2b, S_CHAIN, S_LATE: bitstring.
+
+(* Honest frames in order (scenario, epoch, frame): between t and completion
+   of a healing epoch the attacker may drop, delay, reorder and replay but not
+   inject or modify (specification 10.6). *)
+table net(bitstring, bitstring, bitstring).
+
+event ReachI(bitstring). event ReachR(bitstring).
+event Accept(bitstring, bitstring, bitstring).   (* scenario, epoch, key: accepted by the EK sender *)
+event Made(bitstring, bitstring, bitstring).     (* scenario, epoch, key: made by the EK receiver *)
+
+free SEC_H1a_1, SEC_H1a_2, SEC_H1b_1, SEC_H1b_2, SEC_H2, SEC_H2b, NO_SEC,
+     SEC_CHAIN_S, SEC_CHAIN_R, SEC_CHAIN_STEP, SEC_LATE_S, SEC_LATE_R: bitstring [private].
+
+query x: bitstring, e: bitstring, k: bitstring;
+  (* QUERY H1a *)
+  attacker(SEC_H1a_1);
+  (* QUERY H1a *)
+  attacker(SEC_H1a_2);
+  (* QUERY H1b *)
+  attacker(SEC_H1b_1);
+  (* QUERY H1b *)
+  attacker(SEC_H1b_2);
+  (* QUERY H2 *)
+  attacker(SEC_H2);
+  (* QUERY H2b *)
+  attacker(SEC_H2b);
+  (* QUERY L1_S *)
+  (* Attacker holds every chain key of classical epoch 0 but neither RK_0 nor the authenticator, and injects freely: the key the EK sender accepts is secret. *)
+  attacker(SEC_CHAIN_S);
+  (* QUERY L1_R *)
+  (* ... and the key the EK receiver makes is secret. *)
+  attacker(SEC_CHAIN_R);
+  (* QUERY L1_STEP *)
+  (* ... and the classical epoch that absorbs the EK sender's key is secret (RK_0 is not known). *)
+  attacker(SEC_CHAIN_STEP);
+  (* QUERY L2_S *)
+  (* Full state copy at t, epoch 1 completes without injection and is not yet absorbed, epoch 2 runs with free injection: the key its EK sender accepts is secret. *)
+  attacker(SEC_LATE_S);
+  (* QUERY L2_R *)
+  (* ... and the key its EK receiver makes is secret. *)
+  attacker(SEC_LATE_R);
+  (* QUERY L3 *)
+  (* Chain keys known, free injection: a key the EK sender accepts was made by the EK receiver. *)
+  event(Accept(S_CHAIN, E1, k)) ==> event(Made(S_CHAIN, E1, k));
+  (* QUERY X_reach *)
+  event(ReachI(S_H1));
+  (* QUERY X_reach *)
+  event(ReachR(S_H1));
+  (* QUERY X_reach *)
+  event(ReachI(S_H2b));
+  (* QUERY X_reach *)
+  event(ReachI(S_CHAIN));
+  (* QUERY X_reach *)
+  event(ReachR(S_CHAIN));
+  (* QUERY X_reach *)
+  event(ReachI(S_LATE));
+  (* QUERY X_reach *)
+  event(ReachR(S_LATE)).
+
+letfun rk_of(s: bitstring) = hexpand(s, L_ratchet_root).
+letfun ck_i2r(s: bitstring) = hexpand(s, L_chain_i2r).
+letfun ck_r2i(s: bitstring) = hexpand(s, L_chain_r2i).
+letfun first_entry(ck: bitstring) = hexpand(ck, (L_msg, I0)).
+letfun step(c1: bitstring, rk: bitstring, dh: G, xnew: G, xold: G,
+            absorb: bitstring, q_epoch: bitstring, q_key: bitstring) =
+  if absorb = ABSORB1 then combine(L_step, (c1, q_epoch), (rk, dh, xnew, xold, q_key))
+  else combine(L_step, (c1, ZERO), (rk, dh, xnew, xold)).
+letfun chains0(s0: bitstring) =
+  (ck_i2r(s0), ck_r2i(s0), hexpand(s0, L_resync_i2r), hexpand(s0, L_resync_r2i)).
+
+(* Receive one frame of a post-quantum exchange: from the attacker in the
+   scenarios that allow injection there, else from honest frames only. *)
+
+(* ---- healing scenarios S_H1, S_H2, S_H2b (specification 10.6) ---- *)
+let HealI(scn: bitstring, rk_pair: bitstring, X0: G, a1: bitstring, b1: bitstring, a2: bitstring, b2: bitstring) =
+  let s0 = hexpand(rk_pair, L_classical_root) in
+  let au0 = kdf_auth_init(hexpand(rk_pair, L_braid_init)) in
+  new dk1: bitstring;
+  phase 1;
+  out(c, (rk_of(s0), chains0(s0), au0, if scn = S_H2b then dk1 else ZERO));
+  if scn = S_H2 then (
+    new x1: bitstring; out(c, x1);
+    let s1 = step(C1, rk_of(s0), exp(X0, x1), exp(g, x1), X0, ABSORB0, ZERO, ZERO) in
+    insert net(scn, E1, (DATA_RK_T, exp(g, x1), ABSORB0)); out(c, (DATA_RK_T, exp(g, x1), ABSORB0));
+    out(c, senc(first_entry(ck_i2r(s1)), a1));
+    event ReachI(scn)
+  ) else (
+  insert net(scn, E1, (EK_T, ek(dk1))); out(c, (E1, (EK_T, ek(dk1))));
+  get net(=scn, =E1, (=CT_T, ct1: bitstring)) in
+  let k1 = kdf_ok(kdec(dk1, ct1), (E1, h((ek(dk1), ct1)))) in
+  let au1 = au0 in
+  event Accept(scn, E1, k1);
+  insert net(scn, E1, ACK_T); out(c, (E1, ACK_T));
+  new x1: bitstring; out(c, x1);
+  let s1 = step(C1, rk_of(s0), exp(X0, x1), exp(g, x1), X0, ABSORB1, E1, k1) in
+  out(c, (DATA_RK_T, exp(g, x1), ABSORB1));
+  out(c, senc(first_entry(ck_i2r(s1)), a1));
+  out(c, senc(first_entry(ck_r2i(s1)), b1));
+  in(c, (=DATA_RK_T, X2: G, =ABSORB0));
+  let s2 = step(C2, rk_of(s1), exp(X2, x1), X2, exp(g, x1), ABSORB0, ZERO, ZERO) in
+  out(c, senc(first_entry(ck_i2r(s2)), a2));
+  out(c, senc(first_entry(ck_r2i(s2)), b2));
+  event ReachI(scn)
+  ).
+
+let HealR(scn: bitstring, rk_pair: bitstring, x0: bitstring, a1: bitstring, b1: bitstring, a2: bitstring, b2: bitstring) =
+  let s0 = hexpand(rk_pair, L_classical_root) in
+  let au0 = kdf_auth_init(hexpand(rk_pair, L_braid_init)) in
+  let X0 = exp(g, x0) in
+  phase 1;
+  out(c, (rk_of(s0), chains0(s0), au0, x0));
+  if scn = S_H2 then (
+    get net(=scn, =E1, (=DATA_RK_T, X1: G, =ABSORB0)) in event ReachR(scn)
+  ) else (
+  get net(=scn, =E1, (=EK_T, ekr1: bitstring)) in
+  new r1: bitstring;
+  let ct1 = kct(ekr1, r1) in
+  let k1 = kdf_ok(kss(ekr1, r1), (E1, h((ekr1, ct1)))) in
+  let au1 = au0 in
+  event Made(scn, E1, k1);
+  insert net(scn, E1, (CT_T, ct1)); out(c, (E1, (CT_T, ct1)));
+  get net(=scn, =E1, =ACK_T) in
+  in(c, (=DATA_RK_T, X1: G, =ABSORB1));
+  let s1 = step(C1, rk_of(s0), exp(X1, x0), X1, X0, ABSORB1, E1, k1) in
+  out(c, senc(first_entry(ck_i2r(s1)), a1));
+  out(c, senc(first_entry(ck_r2i(s1)), b1));
+  new x2: bitstring; out(c, x2);
+  let s2 = step(C2, rk_of(s1), exp(X1, x2), exp(g, x2), X1, ABSORB0, ZERO, ZERO) in
+  out(c, (DATA_RK_T, exp(g, x2), ABSORB0));
+  out(c, senc(first_entry(ck_i2r(s2)), a2));
+  out(c, senc(first_entry(ck_r2i(s2)), b2));
+  event ReachR(scn)
+  ).
+
+(* ---- S_CHAIN: the attacker gets the epoch-0 chain and resync keys only ---- *)
+let ChainI(scn: bitstring, rk_pair: bitstring, X0: G) =
+  let s0 = hexpand(rk_pair, L_classical_root) in
+  let au0 = kdf_auth_init(hexpand(rk_pair, L_braid_init)) in
+  phase 1;
+  out(c, chains0(s0));
+  new dk1: bitstring;
+  insert net(scn, E1, (EK_T, ek(dk1))); out(c, (E1, (EK_T, ek(dk1))));
+  in(c, (=E1, (=CT_T, ct1: bitstring)));
+  let k1 = kdf_ok(kdec(dk1, ct1), (E1, h((ek(dk1), ct1)))) in
+  let au1 = au0 in
+  event Accept(scn, E1, k1);
+  insert net(scn, E1, ACK_T); out(c, (E1, ACK_T));
+  out(c, senc(k1, SEC_CHAIN_S));
+  new x1: bitstring; out(c, x1);
+  let s1 = step(C1, rk_of(s0), exp(X0, x1), exp(g, x1), X0, ABSORB1, E1, k1) in
+  out(c, senc(first_entry(ck_i2r(s1)), SEC_CHAIN_STEP));
+  event ReachI(scn).
+
+let ChainR(scn: bitstring, rk_pair: bitstring) =
+  let s0 = hexpand(rk_pair, L_classical_root) in
+  let au0 = kdf_auth_init(hexpand(rk_pair, L_braid_init)) in
+  phase 1;
+  in(c, (=E1, (=EK_T, ekr1: bitstring)));
+  new r1: bitstring;
+  let ct1 = kct(ekr1, r1) in
+  let k1 = kdf_ok(kss(ekr1, r1), (E1, h((ekr1, ct1)))) in
+  let au1 = au0 in
+  event Made(scn, E1, k1);
+  insert net(scn, E1, (CT_T, ct1)); out(c, (E1, (CT_T, ct1)));
+  in(c, (=E1, =ACK_T));
+  out(c, senc(k1, SEC_CHAIN_R));
+  event ReachR(scn).
+
+(* ---- S_LATE: full state copy at t; epoch 1 (I sends EK) completes without
+   injection and is not absorbed; epoch 2 (R sends EK) with free injection ---- *)
+let LateI(scn: bitstring, rk_pair: bitstring) =
+  let s0 = hexpand(rk_pair, L_classical_root) in
+  let au0 = kdf_auth_init(hexpand(rk_pair, L_braid_init)) in
+  phase 1;
+  out(c, (rk_of(s0), chains0(s0), au0));
+  new dk1: bitstring;
+  insert net(scn, E1, (EK_T, ek(dk1))); out(c, (E1, (EK_T, ek(dk1))));
+  get net(=scn, =E1, (=CT_T, ct1: bitstring)) in
+  let k1 = kdf_ok(kdec(dk1, ct1), (E1, h((ek(dk1), ct1)))) in
+  let au1 = au0 in
+  event Accept(scn, E1, k1);
+  insert net(scn, E1, ACK_T); out(c, (E1, ACK_T));
+  in(c, (=E2, (=EK_T, ekr2: bitstring)));
+  new r2: bitstring;
+  let ct2 = kct(ekr2, r2) in
+  let k2 = kdf_ok(kss(ekr2, r2), (E2, h((ekr2, ct2)))) in
+  let au2 = au1 in
+  event Made(scn, E2, k2);
+  insert net(scn, E2, (CT_T, ct2)); out(c, (E2, (CT_T, ct2)));
+  in(c, (=E2, =ACK_T));
+  out(c, senc(k2, SEC_LATE_R));
+  event ReachI(scn).
+
+let LateR(scn: bitstring, rk_pair: bitstring) =
+  let s0 = hexpand(rk_pair, L_classical_root) in
+  let au0 = kdf_auth_init(hexpand(rk_pair, L_braid_init)) in
+  phase 1;
+  get net(=scn, =E1, (=EK_T, ekr1: bitstring)) in
+  new r1: bitstring;
+  let ct1 = kct(ekr1, r1) in
+  let k1 = kdf_ok(kss(ekr1, r1), (E1, h((ekr1, ct1)))) in
+  let au1 = au0 in
+  event Made(scn, E1, k1);
+  insert net(scn, E1, (CT_T, ct1)); out(c, (E1, (CT_T, ct1)));
+  get net(=scn, =E1, =ACK_T) in
+  new dk2: bitstring;
+  insert net(scn, E2, (EK_T, ek(dk2))); out(c, (E2, (EK_T, ek(dk2))));
+  in(c, (=E2, (=CT_T, ct2: bitstring)));
+  let k2 = kdf_ok(kdec(dk2, ct2), (E2, h((ek(dk2), ct2)))) in
+  let au2 = au1 in
+  event Accept(scn, E2, k2);
+  insert net(scn, E2, ACK_T); out(c, (E2, ACK_T));
+  out(c, senc(k2, SEC_LATE_S));
+  event ReachR(scn).
+
+let Heal(scn: bitstring, a1: bitstring, b1: bitstring, a2: bitstring, b2: bitstring) =
+  new rk_pair: bitstring; new x0: bitstring;
+  out(c, exp(g, x0)); out(c, x0);
+  HealI(scn, rk_pair, exp(g, x0), a1, b1, a2, b2) | HealR(scn, rk_pair, x0, a1, b1, a2, b2).
+
+process
+    Heal(S_H1, SEC_H1a_1, SEC_H1b_1, SEC_H1a_2, SEC_H1b_2)
+  | Heal(S_H2, SEC_H2, NO_SEC, NO_SEC, NO_SEC)
+  | Heal(S_H2b, SEC_H2b, NO_SEC, NO_SEC, NO_SEC)
+  | (new rk_pair: bitstring; new x0: bitstring; out(c, exp(g, x0)); out(c, x0);
+     ChainI(S_CHAIN, rk_pair, exp(g, x0)) | ChainR(S_CHAIN, rk_pair))
+  | (new rk_pair: bitstring; LateI(S_LATE, rk_pair) | LateR(S_LATE, rk_pair))

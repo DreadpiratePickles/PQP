@@ -1,0 +1,31 @@
+# Pin of the Signal ML-KEM Braid specification text (ruling R7-28,
+# stages/00_design/output/revision7_rulings.md).
+#
+# url: https://signal.org/docs/specifications/mlkembraid/
+# fetch: 2026-11-21 14:50 UTC
+# revision: Revision 1, 2025-02-21, Last Updated: 2025-09-26
+# page-sha256: 3e3b449b1a7c463663ccaaa70cde62db5423b19a8adc6506f0441b9137235938 (76,498 bytes, as saved; the page bytes vary between fetches)
+# body: from the title heading followed by the revision heading to immediately
+#   before the last occurrence of the document's final numbered heading, with
+#   every character matched by Python 3.11 re \s removed; 35,513 characters
+#   for the copy saved 2026-11-21. Procedure (R7-28, applying the line-7
+#   steps of docs/spec/cairn-wire-v0.3.md, then the ruling's clauses):
+#   1. decode the page bytes as UTF-8;
+#   2. delete every <script> and every <style> element, with its content;
+#   3. delete every remaining tag ("<" to the next ">");
+#   4. replace HTML character references by their characters (html.unescape);
+#   5. delete every character matched by Python 3.11 re.sub(r"\s", "", ...);
+#   6. the body starts at the first occurrence of "TheML-KEMBraidProtocolRevision1"
+#      (title heading followed by revision heading); it must occur exactly once;
+#   7. the body ends immediately before the last occurrence of "5.Acknowledgements";
+#   8. hash the body encoded as UTF-8 with SHA-256.
+#   The start and end strings must each be found, and the start exactly once,
+#   or the procedure fails.
+# body-sha256: e1b4914c5d33d48f4ca1d2fb81ec26b3edb67e356d85389d6759b363d80273cc
+#
+# Committing the body text itself beside this file is the owner's publishing
+# choice (plan Section 6, Q-15); the pin records the hash and procedure only.
+# scripts/braid_text_pin.py recomputes the body hash from a saved page and
+# compares it with body-sha256 above; make braid-pin runs it on the page saved
+# at stages/03_verify/output/experiments/private/mlkembraid_2026-11-21.html
+# when that file is present, and prints "skipped: no saved page" otherwise.
