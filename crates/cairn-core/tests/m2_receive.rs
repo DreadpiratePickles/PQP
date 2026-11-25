@@ -144,7 +144,6 @@ fn f2_f8_rejects_before_authentication_change_nothing() {
 /// requirement is stated here by time: 200 RESYNC-type frames with an unknown
 /// tag may cost at most 20 times what 200 DATA-type ones cost.
 #[test]
-#[ignore = "M3-F10: resync rebuild"]
 fn an_unauthenticated_resync_type_frame_costs_no_hashing() {
     let (_rng, _si, _i, mut sr, mut r) = pair();
     let mut cost = |ty: u8| {

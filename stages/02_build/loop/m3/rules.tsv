@@ -1,0 +1,80 @@
+# M3 units of docs/superpowers/plans/2026-11-21-cairn-phase1-rebuild.md, Section 4.2,
+# plus m3-rule-b-at-every-block-start (the S1 finding, origin/s1/rule-b 1bacee9)
+# and m3-extreme-values-never-panic (Stage C review of 2026-11-23, fix 1).
+# The table unit m3-s13-m-07 comes from the generator (§13 M-07).
+# id<TAB>spec reference<TAB>deps (comma separated). Tests: conformance/tests/m3.rs.
+m3-never-announces-block-zero	§7.6 line 600; G3, G5 (R7-01)
+m3-mid-block-skips-to-next	§7.6 line 600; G5	m3-never-announces-block-zero
+m3-fresh-resync-at-announced-block-moves-on	G5 (R7-01); f03, e14	m3-mid-block-skips-to-next
+m3-capped-is-derived-from-stored-state	§7.6 line 603; G2 (R7-02); v04
+m3-flag-iff-block-at-or-past-a-plus-240	§7.6 line 603; G4 (R7-02)	m3-capped-is-derived-from-stored-state
+m3-first-resync-of-capped-period-at-most-a-plus-240	I5, G7 item 1 (R7-02)	m3-flag-iff-block-at-or-past-a-plus-240
+m3-fresh-resync-headroom	§7.6 line 603; G7 item 2 (R7-02); I2	m3-flag-iff-block-at-or-past-a-plus-240
+m3-capped-fresh-only-c-e-f-with-news	§7.6 line 603; G7 (R7-02)	m3-fresh-resync-headroom
+m3-no-resync-at-2-pow-19	§7.2 line 560; G3 (R7-01 check 2, R7-33)	m3-fresh-resync-at-announced-block-moves-on
+m3-one-resync-serves-several-rules	G5 last item, G6 item 1 (R7-01, R7-02)	m3-never-announces-block-zero
+m3-rule-b-not-at-block-zero	§7.6 line 602 (b); G6 item 1 (R7-01)
+m3-on-receipt-raises-a-only-for-current-epoch	§7.6 lines 603, 605; R7-06
+m3-rule-b-at-every-block-start	§7.6 line 602 (b); G1 heard; S1 finding (origin/s1/rule-b 1bacee9)	m3-rule-b-not-at-block-zero
+m3-entry-derivation	§7.6 line 595
+m3-window-bounds	§7.6 line 604; G12; R7-04, R7-08 (ii), R7-36; f16, f20	m3-entry-derivation
+m3-window-stops-at-last-block	G12; R7-36	m3-window-bounds
+m3-receiver-after-two-resyncs	§7.6 line 605; R7-01 check 1
+m3-resync-plaintext-must-match-entry	§7.6 line 605; R7-08 (i); §13 M-07
+m3-jump-walk-bound	§7.6 lines 604, 605; R7-04	m3-window-bounds
+m3-late-frame-does-not-drop-kept-entry	§7.6 line 604; G12; R7-29 (W5)
+m3-kept-entry-dropped-by-frame-at-or-after-its-block	§7.6 line 604; G12; R7-29
+m3-limiter-schedule	§7.6 line 606 (Decision r3); c4
+m3-timer-anomalies	§7.6 line 606; R7-24; f10, f10b, c3	m3-limiter-schedule
+m3-timer-two-backward-steps	R7-24	m3-timer-anomalies
+m3-limiter-resets-on-other-frame	§7.6 line 606; G13; f12	m3-limiter-schedule
+m3-limiter-ram-only	§7.6 line 606 (Decision r4, S3)	m3-limiter-schedule
+m3-rule-a-boot	§7.6 line 602 (a); G8 (R7-01, R7-02)
+m3-rule-b-quiet-block	§7.6 line 602 (b); G1, G6; f06, f07	m3-rule-b-at-every-block-start
+m3-rule-c-report-stale	§7.6 line 602 (c); G10 (R7-30)
+m3-rule-d-hello	§7.6 line 602 (d); §6.4; G1 rule (d) derived	m3-never-announces-block-zero
+m3-rule-e-capped	§7.6 lines 602 (e), 603; G7 item 1	m3-first-resync-of-capped-period-at-most-a-plus-240
+m3-rule-f-reply	§7.6 line 606; G9 (R7-03)
+m3-rule-f-reply-stale-report-is-fresh	§7.6 line 606; G9 (R7-03); Stage E finding M3R-1 (2026-11-24)	m3-rule-f-reply
+m3-rule-g-peer-behind	§7.6 line 602 (g); G6 item 2; f08
+m3-rule-g-at-announced-block-retransmits	G6 item 2 (R7-01)	m3-rule-g-peer-behind
+m3-rule-g-retransmits-once-per-peer-resync	G6 item 2 (R7-01 re-review)	m3-rule-g-at-announced-block-retransmits
+m3-send-cap	§7.6 line 603; §7.3 step 1; §13 M-10; f01	m3-capped-is-derived-from-stored-state
+m3-capped-flag-on-every-resync-while-capped	§7.6 line 603; G4	m3-flag-iff-block-at-or-past-a-plus-240
+m3-capped-retransmits-latest-byte-identical	§7.6 lines 600, 603; G7 item 3	m3-rule-e-capped
+m3-rule-g-acts-once-in-its-block	§7.6 line 602 (g); G1; G5 last item; decisions.md 2026-11-23 M3 Stage D item 2; Stage E finding M3R-2 (2026-11-24)	m3-rule-g-peer-behind
+m3-kept-entry-reopens-and-changes-nothing	§7.4 step 7; §7.6 line 605; G13	m3-rule-f-reply
+m3-on-receipt-jump-and-skipped	§7.6 line 605; §7.5 skipped keys; f15	m3-receiver-after-two-resyncs
+m3-older-resync-finds-no-tag	§7.6 lines 604, 605; G12	m3-window-bounds
+m3-reply-fresh-or-retransmit	G9 (R7-03); f11	m3-rule-f-reply
+m3-reply-after-message-frame-is-fresh	G9 (R7-03)	m3-reply-fresh-or-retransmit
+m3-reply-fresh-when-flag-state-changed	G9 (R7-03)	m3-reply-fresh-or-retransmit
+m3-resync-seal-commits-lease-announced-and-frame	G3 (R7-01); §7.3 step 4; c1, f19
+m3-identical-retransmission-is-same-bytes	§7.6 line 600; I3	m3-resync-seal-commits-lease-announced-and-frame
+m3-boot-resync-sealed-at-load	G8 (R7-01 re-review)	m3-rule-a-boot
+m3-boot-resync-only-for-a-chain-sealed-in-before-boot	G8 (R7-05)	m3-boot-resync-sealed-at-load
+m3-capped-boot-seals-nothing	G7, G8 (R7-02); W3; §8 line 679	m3-boot-resync-sealed-at-load
+m3-capped-load-leaves-retransmission-to-poll	§7.6 line 603; G7 item 3; decisions.md 2026-11-23 M3 Stage D item 7; Stage E finding M3R-3 (2026-11-24)	m3-capped-boot-seals-nothing
+m3-deferred-boot-resync-sealed-on-release	G8 (R7-02, execution with b at 239)	m3-capped-boot-seals-nothing
+m3-resync-state-stored-and-restored	G1 (R7-06); f04, f05	m3-resync-seal-commits-lease-announced-and-frame
+m3-unknown-frame-does-not-rebuild-the-window	§7.5 Jump cap; G1, G12; plan 1.1; Stage E finding M3R-4 (2026-11-24)	m3-junk-resync-frame-derives-nothing
+m3-kept-block-stored-as-number	G1 (R7-06); §8 line 687	m3-resync-state-stored-and-restored
+m3-dropped-resync-consumes-its-entry	R7-08 (ii); §13 M-05, M-06, M-07; f14	m3-resync-plaintext-must-match-entry
+m3-capped-send-refused-without-state-change	R7-37 as reviewed (i); §13 M-10; plan 1.5 cap levels; f18	m3-send-cap
+m3-core-holds-no-message-queue	R7-37 as reviewed (i) to (iii)	m3-capped-send-refused-without-state-change
+m3-release-is-reported-to-caller	R7-37 as reviewed (iv); plan 1.5 items 2, 4	m3-core-holds-no-message-queue
+m3-capped-state-reported-at-boot	R7-37 as reviewed (iv); plan 1.5 item 3	m3-capped-boot-seals-nothing
+m3-resync-released-only-after-commit	§7.3 step 4; plan 1.5; c2	m3-resync-seal-commits-lease-announced-and-frame
+m3-failed-legacy-capped-resync-is-never-retransmitted	§7.3 step 4; G3; plan 1.9, Q-17; Stage E finding M3R-5 (2026-11-24)	m3-resync-released-only-after-commit
+m3-failed-emission-commit-still-delivers-body	plan 1.5 (B1); R7-23 (b)	m3-rule-c-report-stale
+m3-resync-seal-and-open-audited	plan 1.5 (N6); M3-F20	m3-resync-seal-commits-lease-announced-and-frame
+m3-rule-c-survives-reboot	plan 1.7 step 8 (N10); G10	m3-rule-c-report-stale
+m3-junk-resync-frame-derives-nothing	§7.5 jump cap; §7.4 step 3; M3-F10, M2R-2	m3-window-bounds
+m3-cap-liveness-exhaustive-small	R7-02 (specification of the unit); I2, I5, G4	m3-capped-fresh-only-c-e-f-with-news,m3-rule-f-reply
+m3-cap-liveness-trace-replay	R7-02 (companion unit)	m3-cap-liveness-exhaustive-small
+m3-both-capped-many-boots-then-contact-recovers	R7-02 counter-execution; W3	m3-capped-boot-seals-nothing
+m3-one-way-link-spends-at-most-rule-c-and-f	G7 (R7-02); W2	m3-capped-fresh-only-c-e-f-with-news
+m3-resync-entry-single-use	§7.6 line 600; I3 (R7-01); c1	m3-resync-seal-commits-lease-announced-and-frame
+m3-claim-1-assertion	§7.6 line 607 claim (1); I2 (R7-02)	m3-fresh-resync-headroom
+m3-power-loss-at-every-mutation	§7.3, §7.4, §8; plan 1.5 RESYNC paths	m3-resync-released-only-after-commit
+m3-extreme-values-never-panic	R9; §7.2 line 560; §7.6 lines 603 to 605; G2, G3; controller's ruling of 2026-11-23 (ack_block out of range is M-07)	m3-s13-m-07

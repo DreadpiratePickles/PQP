@@ -324,6 +324,19 @@ fn a_halted_session_sends_and_accepts_nothing() {
 
 /// §7.6 send cap, R7-37 and Q-1: a capped `send` returns `Err(Capped)`, writes
 /// nothing, and the node holds no copy: nothing is released later.
+///
+/// Adjusted for M3 under the owner's standing grant of 2026-11-22. The reason
+/// is ruling G7 item 1 with G8 (decisions.md 2026-11-23, M3 item 6: "A capped
+/// boot's `load` releases exactly one fresh frame, the flagged RESYNC at
+/// A + cap"). The capped boot now seals that rule (e) RESYNC(240). The node
+/// holds it and releases it, alone, by the boot or the first tick. M2's
+/// `take_resync` refused with M-10 there, and the node's `WaitingForPeer`
+/// output came from that refusal, so the boot no longer shows it; the capped
+/// state is read from `Err(Capped)` below. Replacement units:
+/// `m3-capped-boot-seals-nothing`, `m3-send-cap`,
+/// `m3-capped-send-refused-without-state-change`. The assertions on the
+/// message (refused, nothing written, no copy held, nothing released later)
+/// are unchanged.
 #[test]
 fn a_capped_send_is_refused_and_the_node_holds_nothing() {
     let (i, _r) = pair();
@@ -332,8 +345,10 @@ fn a_capped_send_is_refused_and_the_node_holds_nothing() {
     let hot = m2_support::hot_with_spent_block(&m2_support::hot(&store), 239, 240);
     m2_support::put_hot(&mut store, &hot);
     let (mut i, out) = boot(store.into_medium(), 8);
-    assert!(frames(&out).is_empty());
-    assert!(statuses(&out).contains(&(Some(fp(2)), Status::WaitingForPeer)));
+    let mut announced = frames(&out);
+    announced.extend(frames(&i.tick(1)));
+    assert_eq!(announced.len(), 1, "G7 item 1: one rule (e) RESYNC");
+    assert_eq!(announced[0][0], RESYNC, "the capped announcement");
 
     let writes = i.medium().mutations();
     for _ in 0..3 {

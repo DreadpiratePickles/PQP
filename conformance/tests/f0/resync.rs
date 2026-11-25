@@ -52,47 +52,70 @@ fn take_resync(
     s.take_resync::<_, Seq>(store, audit)
 }
 
-/// `n` frames from R, each received by I.
-fn r_to_i(p: &mut Pair, i: &mut Session, n: usize, tag: &str) {
+/// `n` messages from R, every frame of each received by I in order (M3:
+/// rule (b) may put a RESYNC before a message). R's and I's seals go to
+/// `audit`, so a RESYNC that I seals on receipt (rule (c)) is checked too.
+fn r_to_i(p: &mut Pair, i: &mut Session, n: usize, tag: &str, audit: &mut Events) {
     for k in 0..n {
         let body = format!("{tag} r{k}");
-        let f = one_frame(&must(
-            send_msg(&mut p.r, &mut p.sr, body.as_bytes()),
+        let frames = message_frames(&must(
+            p.r.send_message::<_, Seq>(&mut p.sr, body.as_bytes(), 0, audit, None),
             "R sends",
         ));
-        must(on_frame(i, &mut p.si, &f), "I receives");
+        forward(&frames, Some(body.as_bytes()), "I receives", |f| {
+            i.on_frame::<_, Seq>(&mut p.si, f, 0, audit, None)
+        });
     }
 }
 
-fn reboot_i(p: &mut Pair) -> Session {
+/// Power loss and boot of I, then `load` with I's seals going to `audit`
+/// (M3, G8: `load` may seal the boot RESYNC itself). Returns the session and
+/// the frames `load` released.
+fn reboot_i_with(p: &mut Pair, audit: &mut Events) -> (Session, Vec<Vec<u8>>) {
     let medium = std::mem::replace(&mut p.si, new_store(&mut rng(0x51)));
     p.si = reboot(medium, &mut p.rng);
-    must(load(&mut p.si, 0, MESHTASTIC), "load").0
+    let (s, released) = must(
+        Session::load::<_, Seq>(&mut p.si, 0, MESHTASTIC, false, audit, None),
+        "load",
+    );
+    (s, released.frames)
+}
+
+fn reboot_i(p: &mut Pair) -> Session {
+    reboot_i_with(p, &mut Events::default()).0
+}
+
+/// The RESYNCs a reboot of I hands out: those `load` released (M3) and the
+/// one `take_resync` returns (F0's legacy rule (a), or M3's rules).
+fn boot_resyncs(p: &mut Pair, audit: &mut Events, when: &str) -> (Session, Vec<Vec<u8>>) {
+    let (mut i, mut frames) = reboot_i_with(p, audit);
+    if let Some(f) = must(take_resync(&mut i, &mut p.si, audit), when) {
+        frames.push(f);
+    }
+    assert!(
+        !frames.is_empty(),
+        "{when}: a RESYNC is due after the reboot"
+    );
+    for f in &frames {
+        assert!(is_resync(f), "{when}: a reboot releases RESYNC frames only");
+    }
+    (i, frames)
 }
 
 /// The review's sequence: I's boot RESYNC announces block 1 (not entered,
 /// lease 2); I then receives 40 of R's frames, so the block it acknowledges
 /// changes; after a second reboot the boot RESYNC announces block 1 again.
 /// Its bytes must then be the first ones, or it must announce another block.
-fn review_sequence() -> (Vec<u8>, Vec<u8>, Seals) {
+fn review_sequence() -> (Vec<Vec<u8>>, Vec<Vec<u8>>, Seals) {
     let mut p = legacy_pair(MESHTASTIC);
     let mut seals = Seals::default();
     let mut audit = Events::default();
-    let mut i = reboot_i(&mut p);
-    let f1 = must(
-        take_resync(&mut i, &mut p.si, &mut audit),
-        "first boot RESYNC",
-    )
-    .expect("a RESYNC is due after the first reboot");
+    let (mut i, f1) = boot_resyncs(&mut p, &mut audit, "first boot RESYNC");
     seals.record(audit.take(), "first boot RESYNC");
-    r_to_i(&mut p, &mut i, 40, "review");
+    r_to_i(&mut p, &mut i, 40, "review", &mut audit);
+    seals.record(audit.take(), "R's 40 frames");
     drop(i);
-    let mut i = reboot_i(&mut p);
-    let f2 = must(
-        take_resync(&mut i, &mut p.si, &mut audit),
-        "second boot RESYNC",
-    )
-    .expect("a RESYNC is due after the second reboot");
+    let (_, f2) = boot_resyncs(&mut p, &mut audit, "second boot RESYNC");
     seals.record(audit.take(), "second boot RESYNC");
     (f1, f2, seals)
 }
@@ -106,32 +129,49 @@ pub fn f0_resync_entry_never_seals_two_plaintexts() {
     let (f1, f2, _) = review_sequence();
     let (tag_at, tag_len) = field_at("message", "tag");
     let tag = tag_at..tag_at + tag_len;
-    assert!(
-        f1[tag.clone()] != f2[tag.clone()] || f1 == f2,
-        "the boot RESYNC after the second reboot reuses the tag {:02x?} of the first with different bytes",
-        &f1[tag]
-    );
+    for a in &f1 {
+        for b in &f2 {
+            assert!(
+                a[tag.clone()] != b[tag.clone()] || a == b,
+                "a boot RESYNC after the second reboot reuses the tag {:02x?} of the first with different bytes",
+                &a[tag.clone()]
+            );
+        }
+    }
 
     let mut p = legacy_pair(MESHTASTIC);
     let mut seals = Seals::default();
     let mut audit = Events::default();
-    let mut i = reboot_i(&mut p);
+    let (mut i, mut boot) = reboot_i_with(&mut p, &mut audit);
     for (round, n) in [0usize, 40, 1, 31, 32, 64, 0, 40].into_iter().enumerate() {
         let when = format!("round {round}");
-        must(take_resync(&mut i, &mut p.si, &mut audit), &when);
+        if let Some(f) = must(take_resync(&mut i, &mut p.si, &mut audit), &when) {
+            boot.push(f);
+        }
         seals.record(audit.take(), &format!("{when}, boot RESYNC"));
-        r_to_i(&mut p, &mut i, n, &when);
-        let f = one_frame(&must(
+        r_to_i(&mut p, &mut i, n, &when, &mut audit);
+        seals.record(audit.take(), &format!("{when}, R's frames"));
+        let frames = message_frames(&must(
             i.send_message::<_, Seq>(&mut p.si, when.as_bytes(), 0, &mut audit, None),
             &when,
         ));
         seals.record(audit.take(), &format!("{when}, I's message"));
-        must(
-            on_frame(&mut p.r, &mut p.sr, &f),
+        // The boot RESYNCs first (R may refuse one it can no longer open,
+        // but none delivers a body), then the message frames.
+        for f in &boot {
+            if let Ok(got) = on_frame(&mut p.r, &mut p.sr, f) {
+                assert_eq!(delivered(&got), None, "{when}: a RESYNC delivers no body");
+            }
+        }
+        forward(
+            &frames,
+            Some(when.as_bytes()),
             &format!("{when}: R receives"),
+            |f| on_frame(&mut p.r, &mut p.sr, f),
         );
         drop(i);
-        i = reboot_i(&mut p);
+        (i, boot) = reboot_i_with(&mut p, &mut audit);
+        seals.record(audit.take(), &format!("{when}, reboot"));
     }
 }
 
