@@ -1,6 +1,6 @@
 # Milestones M3 (resync) and M4a (pure ratchet): Stage E independent review
 
-**Verdict: not final. PASS WITH FIXES (fixes done) is expected if the gates under "Open at pause 2026-11-25" pass; they have not finished.** Every fix is a new test. No line of `crates/cairn-core/src` was changed by this review.
+**Verdict: PASS WITH FIXES (test-only fixes, done).** The reviewer made this verdict conditional on the gates it could not finish. The maintainer, who wrote none of this code, ran them on 2026-11-25; all passed (see "Gate runs of 2026-11-25"). Every fix is a new test. No line of `crates/cairn-core/src` was changed by this review.
 
 Reviewed: branch `m3/build` at `3898b0618e6c7db91c52ed3b2f7dc6a037bc7c68` (pull request 32), M3 against `ORACLE_m3` = `873bc15`, M4a against `ORACLE_m4a` = `9f05b87`, both on `ORACLE_f0` = `7bd81dc`. Date 2026-11-24. This review re-froze `ORACLE_m3` twice: `289c53b` (five units, 76 in all), then `2d5651e` (a call to `aead::seal`, which `main` removed, becomes `try_seal`; no assertion changed). The reviewed code did not change; `main` at `24903ee` was merged in afterwards.
 
@@ -125,7 +125,7 @@ The liveness search is bounded (8 moves from 11 start states, scaled constants) 
 
 ## Gaming checks
 
-`stages/02_build/loop/m3/gaming_checks.txt` is not written yet. Checks 1, 1b, 3, 4, 5, 6 and 10 pass (10: `test-hooks` enters only from `cairn-conformance`). Checks 8 and 9 are open. Check 2 has one recorded exception: `crates/cairn-core/tests/node.rs` was adjusted (decisions.md, M3 Stage D item 8, under the owner's grant of 2026-11-22). Check 7 is O-C.
+`stages/02_build/loop/m3/gaming_checks.txt` (2026-11-25). Checks 1, 1b, 3 to 6 and 8 to 10 pass. Check 2 passes with one recorded exception: `crates/cairn-core/tests/node.rs` was adjusted (decisions.md, M3 Stage D item 8, under the owner's grant of 2026-11-22). Check 7 is O-C.
 
 ## Commands and exit statuses
 
@@ -142,9 +142,29 @@ Run on the content of this commit (the source and tests of `b836cbb` with the fi
 | `cargo fmt --check` on `conformance/` | 0 |
 | `python3.11 scripts/check_protected.py --require-core protected.sha256` | 0 |
 
-Not done here: the F0 checklist still says `pending` for its 47 units, so `make conformance-done` does not run them; `make conformance MILESTONE=f0` has not been run at this commit either. The five formerly ignored tests now run in the ordinary suite; `review_m2.rs` `e16` stays ignored (R7-09 is the owner's).
+`review_m2.rs` `e16` stays ignored (R7-09 is the owner's).
 
-## Open at pause 2026-11-25
+## Gate runs of 2026-11-25
+
+The F0 checklist is marked done as well (maintainer's decision): its 47 units pass, and `make conformance-done` now guards them.
+
+At `db3b708` (`e40dab8` with `main` merged: documents and models only), load average 90 to 165 from other work. `conformance-done` and the `cairn-core` suite also had the checklist statuses set to `done`.
+
+| Command | Result | Wall time |
+|---|---|---|
+| `make conformance MILESTONE=m3` | exit 0, 76 passed | 2,251 s |
+| `make conformance MILESTONE=m4a` | exit 0, 37 passed | 4 s |
+| `make conformance MILESTONE=f0` | exit 0, 47 passed | 559 s |
+| `cargo test ... --test m2_heap_scan` | exit 0, 3 passed | 5 s |
+| `make conformance-list MILESTONE=m3` | exit 0, pass 76 of 76 | 989 s |
+| `make conformance-list MILESTONE=m4a` | exit 0, pass 37 of 37 | 2 s |
+| `make verify` | exit 0 | 1,024 s |
+| `make conformance-done` (with F0, M3 and M4a `done`) | exit 0 | 1,585 s; 782 s of CPU |
+| `cargo test --manifest-path crates/cairn-core/Cargo.toml --locked --no-fail-fast` | exit 0, 1 ignored (`e16`) | not timed |
+
+The M3 wall times exceed plan N25's 20 minutes on the loaded machine; the CPU time of the whole of `conformance-done` is under it.
+
+## Open at pause 2026-11-25 (closed the same day, see above)
 
 Paused on the owner's instruction. `make conformance MILESTONE=m3` was killed while running; it has no result.
 
