@@ -371,6 +371,18 @@
       "test": "m3_rule_f_reply"
     },
     {
+      "deps": [
+        "m3-rule-f-reply"
+      ],
+      "id": "m3-rule-f-reply-stale-report-is-fresh",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 606; G9 (R7-03); Stage E finding M3R-1 (2026-11-24)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m3_rule_f_reply_stale_report_is_fresh"
+    },
+    {
       "deps": [],
       "id": "m3-rule-g-peer-behind",
       "iterations": 0,
@@ -439,6 +451,18 @@
       "spec_line": 0,
       "status": "pending",
       "test": "m3_capped_retransmits_latest_byte_identical"
+    },
+    {
+      "deps": [
+        "m3-rule-g-peer-behind"
+      ],
+      "id": "m3-rule-g-acts-once-in-its-block",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 602 (g); G1; G5 last item; decisions.md 2026-11-23 M3 Stage D item 2; Stage E finding M3R-2 (2026-11-24)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m3_rule_g_acts_once_in_its_block"
     },
     {
       "deps": [
@@ -574,6 +598,18 @@
       "deps": [
         "m3-capped-boot-seals-nothing"
       ],
+      "id": "m3-capped-load-leaves-retransmission-to-poll",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 603; G7 item 3; decisions.md 2026-11-23 M3 Stage D item 7; Stage E finding M3R-3 (2026-11-24)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m3_capped_load_leaves_retransmission_to_poll"
+    },
+    {
+      "deps": [
+        "m3-capped-boot-seals-nothing"
+      ],
       "id": "m3-deferred-boot-resync-sealed-on-release",
       "iterations": 0,
       "kept_commit": null,
@@ -593,6 +629,18 @@
       "spec_line": 0,
       "status": "pending",
       "test": "m3_resync_state_stored_and_restored"
+    },
+    {
+      "deps": [
+        "m3-junk-resync-frame-derives-nothing"
+      ],
+      "id": "m3-unknown-frame-does-not-rebuild-the-window",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.5 Jump cap; G1, G12; plan 1.1; Stage E finding M3R-4 (2026-11-24)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m3_unknown_frame_does_not_rebuild_the_window"
     },
     {
       "deps": [
@@ -677,6 +725,18 @@
       "spec_line": 0,
       "status": "pending",
       "test": "m3_resync_released_only_after_commit"
+    },
+    {
+      "deps": [
+        "m3-resync-released-only-after-commit"
+      ],
+      "id": "m3-failed-legacy-capped-resync-is-never-retransmitted",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.3 step 4; G3; plan 1.9, Q-17; Stage E finding M3R-5 (2026-11-24)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "m3_failed_legacy_capped_resync_is_never_retransmitted"
     },
     {
       "deps": [

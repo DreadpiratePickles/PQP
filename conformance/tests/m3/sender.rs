@@ -823,3 +823,81 @@ pub fn m3_rule_b_at_every_block_start() {
         "heard since block 3 began"
     );
 }
+
+/// Unit `m3-rule-f-reply-stale-report-is-fresh` (§7.6 line 606, as ruled by
+/// G9, R7-03). An uncapped party owes a rule (f) reply. It is F only if F is
+/// current, F.ack equals the report (both `ack_epoch` and `ack_block`) and
+/// F is unflagged; otherwise it is a fresh RESYNC carrying the report. A
+/// differing report is fresh whichever way it differs: a comparison of
+/// `ack_block` alone, or `<=` for equality, is wrong. A report of a newer
+/// epoch at the same or an older block is reached from M4b on; a lower block
+/// of the same epoch is not reachable (I4) and is checked as the rule reads.
+/// Stage E mutation P03 (finding M3R-1, 2026-11-24).
+pub fn m3_rule_f_reply_stale_report_is_fresh() {
+    let acked = 3u32;
+    // F current at block 5, reporting (0, 4), unflagged.
+    let st_cur = st_after(5, 4, false, acked);
+    let views = announced_start(5).to_vec();
+    let owed = rules(&[ResyncRule::Reply]);
+    // Equal report: F again (G9), in both current views.
+    for v in &views {
+        let d = decide_with(
+            v,
+            &st_cur,
+            owed,
+            true,
+            Report {
+                ack_epoch: 0,
+                ack_block: 4,
+            },
+            Reply,
+        );
+        assert_eq!(d, ResyncDecision::Retransmit, "{v:?}: same report: F");
+    }
+    // Differing reports: fresh, carrying the report, serving the reply rule.
+    for rep in [
+        Report {
+            ack_epoch: 0,
+            ack_block: 3,
+        }, // stale block
+        Report {
+            ack_epoch: 1,
+            ack_block: 4,
+        }, // newer epoch, same block
+        Report {
+            ack_epoch: 1,
+            ack_block: 2,
+        }, // newer epoch, older block
+        Report {
+            ack_epoch: 0,
+            ack_block: 5,
+        }, // ahead
+    ] {
+        for v in &views {
+            let d = decide_with(v, &st_cur, owed, true, rep, Reply);
+            let (_, _, r, rs) = fresh(d).unwrap_or_else(|| panic!("{rep:?}, {v:?}: fresh"));
+            assert_eq!(r, rep, "it carries the report");
+            assert!(has(rs, ResyncRule::Reply), "the reply rule is served");
+        }
+    }
+    // Not current (a message sealed since F): even an equal report is
+    // fresh, never F.
+    let st_m = st(0, Some(last(5, 0, 4, false)), true, acked);
+    for v in [at_start(5), mid(5, 3)] {
+        let d = decide_with(
+            &v,
+            &st_m,
+            owed,
+            true,
+            Report {
+                ack_epoch: 0,
+                ack_block: 4,
+            },
+            Reply,
+        );
+        assert!(
+            fresh(d).is_some(),
+            "{v:?}: not current: fresh, not F: {d:?}"
+        );
+    }
+}

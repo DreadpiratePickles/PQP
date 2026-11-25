@@ -198,6 +198,11 @@ fn m3_rule_f_reply() {
 }
 
 #[test]
+fn m3_rule_f_reply_stale_report_is_fresh() {
+    sender::m3_rule_f_reply_stale_report_is_fresh()
+}
+
+#[test]
 fn m3_rule_g_peer_behind() {
     session::m3_rule_g_peer_behind()
 }
@@ -210,6 +215,11 @@ fn m3_rule_g_at_announced_block_retransmits() {
 #[test]
 fn m3_rule_g_retransmits_once_per_peer_resync() {
     session::m3_rule_g_retransmits_once_per_peer_resync()
+}
+
+#[test]
+fn m3_rule_g_acts_once_in_its_block() {
+    session::m3_rule_g_acts_once_in_its_block()
 }
 
 #[test]
@@ -263,6 +273,11 @@ fn m3_resync_released_only_after_commit() {
 }
 
 #[test]
+fn m3_failed_legacy_capped_resync_is_never_retransmitted() {
+    session::m3_failed_legacy_capped_resync_is_never_retransmitted()
+}
+
+#[test]
 fn m3_failed_emission_commit_still_delivers_body() {
     session::m3_failed_emission_commit_still_delivers_body()
 }
@@ -283,6 +298,11 @@ fn m3_extreme_values_never_panic() {
 }
 
 #[test]
+fn m3_unknown_frame_does_not_rebuild_the_window() {
+    session::m3_unknown_frame_does_not_rebuild_the_window()
+}
+
+#[test]
 fn m3_kept_block_stored_as_number() {
     session::m3_kept_block_stored_as_number()
 }
@@ -300,6 +320,11 @@ fn m3_boot_resync_only_for_a_chain_sealed_in_before_boot() {
 #[test]
 fn m3_capped_boot_seals_nothing() {
     boot::m3_capped_boot_seals_nothing()
+}
+
+#[test]
+fn m3_capped_load_leaves_retransmission_to_poll() {
+    boot::m3_capped_load_leaves_retransmission_to_poll()
 }
 
 #[test]
