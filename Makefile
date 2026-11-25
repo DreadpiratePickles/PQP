@@ -16,6 +16,7 @@ verify:
 	cargo test --workspace --locked
 	cargo test -p cairn-primitives --features pairing-frodo --locked
 	cargo test -p cairn-core --features pairing --locked
+	cargo test -p cairn-core --features pairing,test-hooks --locked
 	cargo test --manifest-path conformance/Cargo.toml --locked --test spec_reader
 	cargo build --workspace --exclude cairn-sim --exclude cairn-accept --target riscv32imac-unknown-none-elf --locked
 	cargo build -p cairn-primitives --features pairing-frodo --target riscv32imac-unknown-none-elf --locked
@@ -23,6 +24,7 @@ verify:
 	cargo deny --locked --all-features check licenses advisories bans sources
 	cargo clippy -p cairn-primitives --all-targets --features pairing-frodo --locked -- -D warnings
 	cargo clippy -p cairn-core --all-targets --features pairing --locked -- -D warnings
+	cargo clippy -p cairn-core --all-targets --features pairing,test-hooks --locked -- -D warnings
 	python3.11 scripts/check_baremetal_graph.py
 	python3.11 scripts/check_entropy_sites.py
 	python3.11 scripts/r7_budget.py docs/spec/cairn-wire-v0.3.md

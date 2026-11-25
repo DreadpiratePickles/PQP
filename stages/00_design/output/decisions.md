@@ -786,3 +786,24 @@ The owner pasted an outside AI review (Devin) and the instruction below in chat,
 7. **Legacy calls behind `test-hooks`.** Frozen tests call them, so they stay, compiled only with that feature; a normal build has none. This crate's own tests of them are gated the same way. `make verify` does not enable the feature: two additive lines (`cargo test` and `cargo clippy` of `cairn-core` with `--features pairing,test-hooks`) are proposed for the `Makefile`, which this slice does not change. Cost if wrong: until they are added, those tests run only when someone runs them. Reversal: `git revert`.
 8. **`NewSession::take_seed` takes secrets out in place** and replaces them with zeros, and the boxed pairing machines and the effects queue are emptied that way, so that no heap copy is left (R10). Reasoned, not measured: the only heap scan (`m2_heap_scan.rs`) does not cover pairing.
 9. **A row lost or refused at this boot is listed `Lost`** by `Node::sessions`, and its stored status is unchanged.
+
+## 2026-11-25: `make accept-smoke` is a merge gate (controller, owner-delegated, reversible)
+
+**Context.** Pull request 32 (M3 and M4a) was merged with every gate of its plan green. `make accept-smoke` was not among them. It reports 0 violations at `51fc138` and one at `02a6dd2` and `16062c1` (seed 4008, 40% bursty, `ProbeNotDelivered`). Conformance units drive two sessions by hand; only this run joins two nodes through a channel that loses and reorders.
+
+**Decision.** `make accept-smoke` is run before any merge that changes `crates/`, and its result is written in the pull request. The checker, the drain, the window and the seeds are not changed to make it pass. M7-F1 is open; until it is ruled on, that one seed is the only accepted failure and the public pages name it.
+
+**Cost if wrong.** About ten minutes a merge. **Reversal:** drop the line from `docs/RESUME.md`. Adding the run to CI waits until it is green, and is proposed then.
+
+## 2026-11-25: the M7 review, and M7-F1 (controller, owner-delegated, reversible)
+
+**Context.** The independent review of the node slice (`stages/03_verify/output/m7_node_review.md`) is FAIL, on M7R-4 alone.
+
+1. **M7R-4, M7R-1, M7R-2 and M7R-3 are fixed test-first on `m7/node-ratchet`.** M7R-4 gets a unit in `conformance/tests/m2_heap_scan.rs` that arms the existing scan and drops the paired nodes, so a stale copy in the boxed session state shows when its block is freed. The allocator still inspects a block before it is freed and never after, so the ruling of 2026-11-21 is not widened.
+2. **M7R-5.** `cargo test` and `cargo clippy` of `cairn-core` with `--features pairing,test-hooks` join `make verify`.
+3. **The nine builder choices above:** 1 to 6 and 9 accepted; 7 accepted with item 2; 8 holds for freed blocks only, and its "no heap copy is left" is withdrawn for live ones until item 1 lands.
+4. **M7-F1 is a limit of the frozen specification.** Line 604 fixes the window floor at one more than the larger of b and the last accepted RESYNC block, so a message (j, 0) that overtakes RESYNC(j) makes that RESYNC unrecognisable. The code before M3 kept an old floor, which lines 585 and 604 do not allow, and so hid it. Shown by swapping the one change in both directions. It costs delivery time, not safety: no key is exposed, no entry is used twice, nothing is delivered twice. Measured with one relay that always swaps and a peer that sends less: no recovery in 12,000 rounds.
+5. **The code follows line 604.** Keeping the tag of block b cures it (0 of 1,200 conversations) but departs from the frozen text. It goes to the v0.4 list for the owner and the cryptographer, with M7R-6: I2 and claims (1) and (3) of line 607 hold at the moment a RESYNC is sealed and, under reordering, not at the moment it arrives.
+6. **The acceptance run names the limit instead of failing on it.** This replaces "that one seed is the only accepted failure" of the entry above. The drain stays as it is: 128 rounds, reordering on. A conversation counts as `OvertakenResync`, not as a violation, only if all of these hold: its only violations are `ProbeNotDelivered`; in its drain the trace shows a RESYNC of the unheard direction that arrived after a message of its own block and found no tag; and the same seed, with an identical run up to the drain, has no violation when the drain alone is delivered in order. Anything else is a violation, as before. Every such conversation is printed with its seed and counted in the cell's line. `make accept-smoke` fails unless the set is exactly the pinned one; a cell of `accept` fails above 1%.
+
+**Cost if wrong.** Item 6: a second fault that shows only under reordering and only as a lost probe, and that happens together with an overtaken RESYNC, would be counted and not fail. The pinned set and the 1% ceiling bound it. No safety check is touched. **Reversal:** make the class a violation again (`--strict`); item 1 by `git revert`.
