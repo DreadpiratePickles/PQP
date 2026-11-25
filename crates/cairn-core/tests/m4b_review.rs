@@ -382,6 +382,76 @@ fn the_ahead_window_is_that_of_the_committed_proposal() {
     assert_eq!(i.session.view().cs, 1);
 }
 
+/// Plan 1.1, §8 line 627: a step that was undone owes no cold write. The next
+/// commit (a DATA sent without a random source)
+/// programs the cold record never; the retried proposal does
+/// it once. The same for a refused acceptance.
+#[test]
+fn a_refused_step_leaves_no_cold_write_owed() {
+    let (mut i, mut r) = (Side::new(Role::I, 1), Side::new(Role::R, 2));
+    for n in 0..32u8 {
+        let frames = i.send(&[n]);
+        let back = r.take(&frames);
+        i.take(&back);
+    }
+    i.store.medium_mut().refuse_next = true;
+    assert!(i.try_send(b"refused", true).is_err());
+    let at = i.log_len();
+    let data = i.try_send(b"no source", false).unwrap().frames;
+    assert_eq!(data.last().unwrap()[0], 0x01);
+    assert_eq!(i.cold_programs(at), 0, "a DATA after an undone proposal");
+    r.take(&data);
+    let at = i.log_len();
+    let proposal = i.send(b"proposal");
+    assert!(is_rk(&proposal));
+    assert_eq!(i.cold_programs(at), 1);
+    r.store.medium_mut().refuse_next = true;
+    assert!(r.recv(proposal.last().unwrap()).is_err());
+    let at = r.log_len();
+    let data = r.send(b"still under epoch 0");
+    assert_eq!(data.last().unwrap()[0], 0x01);
+    assert_eq!(r.cold_programs(at), 0, "a DATA after an undone acceptance");
+    let at = r.log_len();
+    r.take(&proposal);
+    assert_eq!(r.cold_programs(at), 1);
+}
+
+/// G8, G14, 1.6.4: a capped proposer whose sending chain is replaced by a
+/// RESYNC under the ahead chain (not by a message) is told, once, that the
+/// cap was released.
+#[test]
+fn a_resync_that_replaces_a_capped_chain_reports_the_release() {
+    let (mut i, mut r, proposal) = proposing_i();
+    let mut capped = false;
+    for n in 0..9000u32 {
+        match i.try_send(&n.to_be_bytes(), true) {
+            Ok(_) => {}
+            Err(CoreError::Capped) => {
+                capped = true;
+                break;
+            }
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+    assert!(capped && i.session.view().capped);
+    r.take(&proposal);
+    // R sends one message that is lost and reboots, so its boot RESYNC under
+    // epoch 1 is the first frame of that chain I sees.
+    r.send(b"lost");
+    let boot = r.load().frames;
+    assert_eq!((boot.len(), boot[0][0]), (1, 0x05));
+    let released = i.recv(&boot[0]).unwrap();
+    assert_eq!(i.session.view().cs, 1);
+    assert!(!i.session.view().capped);
+    let told = released
+        .notices
+        .iter()
+        .filter(|n| matches!(n, Notice::CapReleased))
+        .count();
+    assert_eq!(told, 1, "{:?}", released.notices);
+    i.try_send(b"again", true).unwrap();
+}
+
 /// R7-26 (iii), 1.4a: a halting commit that was refused without writing leaves
 /// the session as it was; the second copy of the frame halts it.
 #[test]
