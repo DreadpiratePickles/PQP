@@ -309,3 +309,15 @@ Each new unit was checked against M3 behaviour (rule (d), G8, rule (b), item 10)
 Result on the merged code: `cargo test --manifest-path conformance/Cargo.toml --locked --test f0` gives 47 passed, 0 failed, in 77 s; `m2_heap_scan` 3 passed; `cargo test` of `cairn-core` all green No unit fails, so no F0 failure needs to be listed as one that M3 behaviour changes.
 
 **`ORACLE_f0` = `9f05b87`** ("oracle(f0, m3, m4a): re-frozen after merging main"), superseding `7bd81dc` and `730e306` (full sha `9f05b87e4eac17bb067a6bd111bff82400a2b558`). `shasum -a 256 -c stages/02_build/loop/f0/oracle.sha256` passes (23 paths).
+
+## Fourth oracle correction: the DATA_RK case at the M4b freeze (2026-11-23, branch `oracle/m4b`, by the M4b oracle author)
+
+`conformance/tests/f0/commit.rs::f0_full_session_chunk_ack_not_implemented` loses its DATA_RK frame. The CHUNK and ACK cases keep every assertion.
+- **Reason:** M4b processes DATA_RK at an `establish_full` session (§9.2 row 03). F0 ruling 8's `NotImplemented` for that frame type ends there.
+- **Replacements:** `m4-s9.2-rows-through-session` and M4a's `m4-s9.2-ratchet-03`, `-08` and `-14` to `-16`.
+- **Rulings:** listed at M4b Stage A ("M4b oracle open points", item 17), and applied at the freeze after the Stage C review ("Stage C review of the M4b oracle", item 7), both in `decisions.md`.
+- **Status:** `--test f0` passes 47 of 47 on the baseline. No safety assertion is weakened.
+
+`oracle.sha256` was regenerated (23 paths). `ORACLE_f0` moves to the M4b freeze commit, which `stages/02_build/loop/m4b/progress.md` ("Freeze") records.
+
+**`ORACLE_f0` = `8617111`** (`861711125aff54bb1c20c8909801a34820ca3b81`, "oracle(m4b, f0): frozen after review", on `oracle/m4b`). It supersedes `9f05b87`. `shasum -a 256 -c stages/02_build/loop/f0/oracle.sha256` passes (23 paths).

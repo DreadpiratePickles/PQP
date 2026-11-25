@@ -14,12 +14,12 @@ use cairn_primitives::Entropy;
 use cairn_store::{Medium, Store};
 
 use super::receive::{Receipt, Received};
-use super::sync::bit;
+use super::sync::{bit, hit_block};
 use super::Session;
 use crate::audit::{Audit, AuditEvent};
 use crate::error::{CoreError, FailureId};
 use crate::frame::{open_counted, source_fits, Entry, Plain, ResyncFields};
-use crate::resync::{self, Report, ResyncReceipt, ResyncRule, WindowHit};
+use crate::resync::{self, Report, ResyncReceipt, ResyncRule};
 
 impl Session {
     /// `budget` is how many of the four AEAD trials of §7.4 step 4 are left
@@ -36,7 +36,8 @@ impl Session {
     ) -> Result<Received, CoreError> {
         let mut tag = [0u8; 4];
         tag.copy_from_slice(frame.get(1..5).ok_or(CoreError::Reject(FailureId::M01))?);
-        let hits: Vec<WindowHit> = self.window_hits(tag).into_iter().take(budget).collect();
+        let mut hits = self.window_hits(tag);
+        hits.truncate(budget);
         let mut outcome = Received {
             trials: message_tried,
             ..Received::default()
@@ -48,10 +49,15 @@ impl Session {
             }
             return Ok(outcome);
         }
-        let entries: Vec<Entry> = hits
-            .iter()
-            .map(|hit| resync::resync_entry(&self.state.hot.recv_rsk, hit_block(*hit)))
-            .collect();
+        // Each entry is built under the `RSK` of the chain whose window held
+        // the hit (the current chain or an ahead chain, G12).
+        let mut entries: Vec<Entry> = Vec::with_capacity(hits.len());
+        for (epoch, hit) in &hits {
+            let Some((_, _, rsk)) = self.live_chain(*epoch) else {
+                return Err(CoreError::Reject(FailureId::M03));
+            };
+            entries.push(resync::resync_entry(rsk, hit_block(*hit)));
+        }
         let borrowed: Vec<&Entry> = entries.iter().collect();
         let trials = &mut outcome.trials;
         let opened = open_counted(&borrowed, frame, &mut || {
@@ -67,44 +73,44 @@ impl Session {
             Err(FailureId::M01 | FailureId::M02 | FailureId::M03) => return Ok(outcome),
             Err(other) => return Err(CoreError::Reject(other)),
         };
-        let (Some(hit), Some(entry)) = (hits.get(index).copied(), entries.get(index)) else {
+        let (Some((epoch, hit)), Some(entry)) = (hits.get(index).copied(), entries.get(index))
+        else {
             return Err(CoreError::Reject(FailureId::M03));
         };
         let entry_digest = audit.wants_digests().then(|| entry.digest());
         outcome.opened = true;
         // The frame is authentic: from here on the entry is consumed.
         if receipt.staged {
-            receipt.before = Some(self.snapshot()?);
+            receipt.undo = Some(self.undo_point()?);
         }
         let block = hit_block(hit);
+        let at = (epoch, block);
         if let Err(id) = source_fits(entry.is_resync(), ty) {
-            return self.drop_resync::<M, E>(store, block, id, receipt, audit, outcome);
+            return self.drop_resync::<M, E>(store, at, id, receipt, audit, outcome);
         }
         let fields = match Plain::parse(ty, &bytes) {
             Ok(Plain::Resync(fields)) => fields,
             Ok(_) => {
                 let id = FailureId::M05;
-                return self.drop_resync::<M, E>(store, block, id, receipt, audit, outcome);
+                return self.drop_resync::<M, E>(store, at, id, receipt, audit, outcome);
             }
             Err(id) => {
                 if id == FailureId::M06 {
                     self.count_invalid_plaintext();
                 }
-                return self.drop_resync::<M, E>(store, block, id, receipt, audit, outcome);
+                return self.drop_resync::<M, E>(store, at, id, receipt, audit, outcome);
             }
         };
-        let hot = &self.state.hot;
-        let accepted = resync::on_resync(
-            &Self::params(),
-            &hot.recv_resync,
-            hot.recv.epoch(),
-            hot.recv.current_block(),
-            hit,
-            &fields,
-        );
+        // R7-08 first, against the chain whose entry opened the frame (G13).
+        let Some((b, chain_resync, _)) = self.live_chain(epoch) else {
+            return Err(CoreError::Reject(FailureId::M03));
+        };
+        let accepted = resync::on_resync(&Self::params(), &chain_resync, epoch, b, hit, &fields);
         let (recv_resync, kind) = match accepted {
             Ok(accepted) => accepted,
-            Err(id) => return self.drop_resync::<M, E>(store, block, id, receipt, audit, outcome),
+            Err(id) => {
+                return self.drop_resync::<M, E>(store, at, id, receipt, audit, outcome);
+            }
         };
         let opened_event = |reopen_of_kept: bool, session: &Session| {
             entry_digest.map(|entry_digest| AuditEvent::Opened {
@@ -123,7 +129,7 @@ impl Session {
             if let Some(event) = opened_event(true, self) {
                 audit.event(event);
             }
-            receipt.before = None;
+            receipt.undo = None;
             if fields.capped && self.limiter.allow(self.now_ms) {
                 outcome.owed = bit(ResyncRule::Reply);
             }
@@ -132,7 +138,21 @@ impl Session {
             return Ok(outcome);
         };
         let capped_before = self.capped_now();
+        // G13: the §9.2 effect of a frame under that epoch, which may replace
+        // the sending chain, and R7-07 item 2, before the position change and
+        // the A test.
+        let outcome_of_row = self.ratchet_frame::<E>(epoch, &Plain::Resync(fields))?;
+        if let Some(cause) = Self::halt_of(outcome_of_row.as_ref()) {
+            // No row halts on RX_D; fail closed, as `receive_inner` does.
+            self.raise_opened(epoch, block);
+            return self.halt_receipt::<M, E>(store, receipt, cause, audit);
+        }
+        self.advance_recv_epoch(epoch)?;
+        if let Some(row) = outcome_of_row {
+            self.apply_ratchet(row, receipt.undo.as_mut())?;
+        }
         let owed = self.accept_fresh_resync(&fields, recv_resync, jump_to)?;
+        self.count_accepted();
         self.commit_receipt::<M, E>(store, receipt, false, audit)?;
         // After the receipt commit: "heard" (G1), the limiter reset by any
         // other authenticated frame (line 606), the audit event (N6).
@@ -199,24 +219,17 @@ impl Session {
     fn drop_resync<M: Medium, E: Entropy>(
         &mut self,
         store: &mut Store<M>,
-        block: u32,
+        (epoch, block): (u32, u32),
         id: FailureId,
         receipt: &mut Receipt,
         audit: &mut dyn Audit,
         outcome: Received,
     ) -> Result<Received, CoreError> {
-        let hot = &mut self.state.hot;
-        hot.recv_resync = resync::on_resync_entry_dropped(&hot.recv_resync, block);
+        self.raise_opened(epoch, block);
         self.commit_receipt::<M, E>(store, receipt, false, audit)?;
         if !receipt.staged && id == FailureId::M06 {
             return Ok(outcome);
         }
         Err(CoreError::Reject(id))
-    }
-}
-
-fn hit_block(hit: WindowHit) -> u32 {
-    match hit {
-        WindowHit::Fresh(block) | WindowHit::Kept(block) => block,
     }
 }

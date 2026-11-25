@@ -19,10 +19,11 @@ use zeroize::Zeroizing;
 
 use super::notice::Released;
 use super::ram::RamDelta;
-use super::{CreateAs, Session};
+use super::{ColdState, CreateAs, Session};
 use crate::audit::{Audit, AuditEvent};
 use crate::codec;
 use crate::error::{CoreError, FailureId, HaltCause, RuledFailure};
+use crate::resync::SendResyncRam;
 use crate::Fingerprint;
 
 /// One path's next records and what it releases (1.5).
@@ -45,6 +46,26 @@ pub(crate) struct Staged {
     pub(crate) release: Released,
     /// Emitted only after the commit returned `Ok` (N6).
     pub(crate) audit: Vec<AuditEvent>,
+}
+
+/// The state as it was before a call (1.5): the hot record, the cold record
+/// once the ratchet changes it, and the RAM the call changes. The records
+/// hold keys and are wiped when dropped.
+pub(crate) struct Undo {
+    hot: Zeroizing<Vec<u8>>,
+    cold: Option<Zeroizing<Vec<u8>>>,
+    sync: SendResyncRam,
+    cold_dirty: bool,
+}
+
+impl Undo {
+    /// Keep the cold record of `cold`, unless an earlier one is kept.
+    pub(super) fn save_cold(&mut self, cold: &ColdState) -> Result<(), CoreError> {
+        if self.cold.is_none() {
+            self.cold = Some(codec::encode_cold(cold)?);
+        }
+        Ok(())
+    }
 }
 
 /// Typed changes to `SessionState` (1.5, N5). Empty in F0 (module comment).
@@ -86,6 +107,35 @@ pub(crate) fn create_records<M: Medium, E: Entropy>(
 }
 
 impl Session {
+    /// The state now, to put back if this call fails before its commit.
+    pub(super) fn undo_point(&self) -> Result<Undo, CoreError> {
+        Ok(Undo {
+            hot: self.snapshot()?,
+            cold: None,
+            sync: self.sync,
+            cold_dirty: self.cold_dirty,
+        })
+    }
+
+    /// Put the state back as `undo` holds it. A copy that does not decode
+    /// (never expected: it was encoded from a valid state) halts the session
+    /// in RAM rather than leave it changed.
+    pub(super) fn roll_back(&mut self, undo: Undo) {
+        self.restore(&undo.hot);
+        if let Some(cold) = &undo.cold {
+            self.restore_cold(cold);
+        }
+        self.sync = undo.sync;
+        self.cold_dirty = undo.cold_dirty;
+    }
+
+    fn restore_cold(&mut self, before: &[u8]) {
+        match codec::decode_cold(before) {
+            Ok(cold) => self.state.cold = cold,
+            Err(_) => self.ram_halt = true,
+        }
+    }
+
     /// The only function of cairn-core outside node.rs that commits for the
     /// new API. On Ok: store committed, RAM delta applied, audit events
     /// emitted, `release` returned. On Err nothing is released and no event
@@ -118,9 +168,13 @@ impl Session {
             return Err(CoreError::Store(stopped));
         }
         let rng = if reseed { rng } else { None };
+        let wrote_cold = cold.is_some();
         let cold = cold.as_ref().map(|bytes| bytes.as_slice());
         match store.commit_session::<E>(self.index, &hot, cold, rng) {
             Ok(()) => {
+                if wrote_cold {
+                    self.cold_dirty = false;
+                }
                 self.apply_ram(ram);
                 for event in events {
                     audit.event(event);
@@ -217,16 +271,23 @@ impl Session {
         match result {
             Ok(_) => Ok(()),
             Err(error) => {
-                match codec::decode_cold(&before) {
-                    Ok(cold) => self.state.cold = cold,
-                    Err(_) => self.ram_halt = true,
-                }
+                self.restore_cold(&before);
                 Err(error)
             }
         }
     }
 
-    /// M2's commit of the hot record (legacy adapters, 1.9). `lease`, when
+    /// The cold record, only when it changed since the last commit that wrote
+    /// it (§8 commit step 2).
+    pub(super) fn changed_cold(&self) -> Result<Option<Zeroizing<Vec<u8>>>, CoreError> {
+        if !self.cold_dirty {
+            return Ok(None);
+        }
+        codec::encode_cold(&self.state.cold).map(Some)
+    }
+
+    /// M2's commit of the hot record (legacy adapters, 1.9), with the cold
+    /// record when the ratchet changed it, so the two never disagree. `lease`, when
     /// given, raises the chain's lease in RAM before the record is encoded,
     /// so this commit and every later one writes it: no later commit writes
     /// an older lease back (ruling G3, invariant I3). The lease is raised
@@ -243,12 +304,16 @@ impl Session {
             self.state.hot.send.raise_lease(lease);
         }
         let hot = codec::encode_hot(&self.state.hot)?;
+        let cold = self.changed_cold()?;
+        let cold = cold.as_ref().map(|bytes| bytes.as_slice());
         store
-            .commit_session::<E>(self.index, &hot, None, None)
+            .commit_session::<E>(self.index, &hot, cold, None)
             .map_err(|error| match error {
                 StoreError::Medium(_) => CoreError::Reject(on_medium),
                 other => CoreError::Store(other),
-            })
+            })?;
+        self.cold_dirty = false;
+        Ok(())
     }
 }
 

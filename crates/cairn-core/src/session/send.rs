@@ -8,10 +8,12 @@ use alloc::vec::Vec;
 use cairn_primitives::{CheckedEntropy, Entropy};
 use cairn_store::{Medium, SessionStatus, Store};
 
+use super::commit::Undo;
+use super::ratchet::SendPlan;
 use super::sync::{bit, has, legacy_point};
-use super::{Released, Session, DATA_RK_FIXED};
+use super::{Notice, Released, Session, DATA_RK_FIXED};
 use crate::audit::Audit;
-use crate::error::{CoreError, FailureId, HaltCause};
+use crate::error::{CoreError, FailureId};
 use crate::frame::FRAME_OVERHEAD;
 use crate::resync::{self, DecisionPoint, MessageGate, ResyncDecision, ResyncRule};
 
@@ -34,12 +36,14 @@ impl Session {
         if framed > self.profile.max_frame {
             return Err(CoreError::BodyTooLong);
         }
-        self.state.hot.send.next_position()?;
         match resync::gate(
             &Self::params(),
             &self.send_view(),
             &self.state.hot.send_resync,
         ) {
+            // R7-12: a turn holder at c = 2^32 - 1 gets `EpochLimit` from the
+            // ratchet, also when no entry is left.
+            MessageGate::Spent if self.at_epoch_limit() => Ok(()),
             MessageGate::Spent => Err(CoreError::Reject(FailureId::M10)),
             MessageGate::Capped => Err(CoreError::Capped),
             MessageGate::Open | MessageGate::Limit => Ok(()),
@@ -108,11 +112,10 @@ impl Session {
     ///
     /// # Errors
     /// `Halted`, `Pending`, `BodyEmpty`, `BodyTooLong`, `Capped`, M-10 at the
-    /// counter limit, with nothing changed; `Reject(M08)` when the commit
-    /// fails (the store is stopped), `Store(e)` when the store refused
-    /// without writing; in each case `encode_state()` is unchanged.
-    /// `NotImplemented` for a session made by `establish_full`, whose every
-    /// SEND is a row of M4's ratchet.
+    /// counter limit and at LIMIT, `EpochLimit` (R7-12), with nothing changed;
+    /// `Reject(M08)` when the commit fails (the store is stopped), `Store(e)`
+    /// when the store refused without writing; in each case `encode_state()`
+    /// is unchanged.
     pub fn send_message<M: Medium, E: Entropy>(
         &mut self,
         store: &mut Store<M>,
@@ -122,39 +125,39 @@ impl Session {
         rng: Option<&mut CheckedEntropy<E>>,
     ) -> Result<Released, CoreError> {
         self.send_check(body)?;
-        if self.is_full() {
-            return Err(CoreError::NotImplemented);
-        }
         self.tick(monotonic_ms);
-        let before = self.snapshot()?;
-        let ram = self.sync;
-        let result = self.send_staged::<M, E>(store, body, audit, rng);
-        let Err(error) = result else {
-            return result;
-        };
-        let halt = self.legacy_halt(&error);
-        self.restore(&before);
-        self.sync = ram;
-        match halt {
-            Some(id) => {
-                let cause = HaltCause::Table(id);
-                self.halt_commit::<M, E>(store, cause)?;
-                Err(CoreError::HaltedBy(cause))
-            }
-            None => Err(error),
+        let mut undo = self.undo_point()?;
+        let result = self.send_staged::<M, E>(store, body, audit, rng, &mut undo);
+        if result.is_err() {
+            self.roll_back(undo);
         }
+        // A proposal computed an ahead chain: its window is live now (G12).
+        self.ensure_window();
+        result
     }
 
+    /// Steps 4 to 7 of 1.7, on the state in place: the ratchet's SEND row,
+    /// the block-start RESYNC, the message frame, then the one commit.
     fn send_staged<M: Medium, E: Entropy>(
         &mut self,
         store: &mut Store<M>,
         body: &[u8],
         audit: &mut dyn Audit,
         rng: Option<&mut CheckedEntropy<E>>,
+        undo: &mut Undo,
     ) -> Result<Released, CoreError> {
         let wants = audit.wants_digests();
         let mut frames = Vec::new();
         let mut events = Vec::new();
+        let (seal, notice) = match self.ratchet_send(rng, Some(undo))? {
+            SendPlan::Frame { seal, notice } => (seal, notice),
+            SendPlan::Nothing(error) => {
+                return Ok(Released {
+                    notices: alloc::vec![Notice::ShowError(error)],
+                    ..Released::default()
+                });
+            }
+        };
         if self.at_block_start() {
             let owed = self.with_capped_bit(self.block_start_rules());
             match self.decide_now(owed, DecisionPoint::BlockStart) {
@@ -171,22 +174,36 @@ impl Session {
                 ResyncDecision::Retransmit | ResyncDecision::Nothing => self.entered_unannounced(),
             }
         }
-        let frame = self.seal_message(body, rng, wants, &mut events, |session, block| {
+        let frame = self.seal_message(&seal, body, wants, &mut events, |session, block| {
             // §7.3 step 2: the lease is raised before the block is derived
             // and is written by the one commit below (I3).
             session.state.hot.send.raise_lease(block.saturating_add(1));
             Ok(())
         })?;
-        self.state.hot.send_resync = resync::message_sealed(&self.state.hot.send_resync);
+        self.note_message_sealed();
         frames.push(frame);
-        let staged = self.stage_hot(frames, events, false)?;
+        let mut staged = self.stage_hot(frames, events, false)?;
+        staged.release.notices.extend(notice.map(Notice::ShowError));
         self.commit_and_release::<M, E>(store, staged, None, FailureId::M08, audit)
+    }
+
+    /// A message frame was sealed under an entry of the sending chain: m = 1
+    /// (G1) and one more for cadence (a) (R7-25).
+    fn note_message_sealed(&mut self) {
+        let hot = &mut self.state.hot;
+        hot.send_resync = resync::message_sealed(&hot.send_resync);
+        hot.counters.cadence_a = hot.counters.cadence_a.saturating_add(1);
     }
 
     /// Legacy send (M2, plan 1.9; Q-17): the message frame only. A block
     /// entry commits the lease first, then the message commit (two commits at
     /// a block entry, M2 tests e2 and f4). The RESYNC rules are the legacy
     /// `take_resync`'s, which the node calls first.
+    ///
+    /// As in M2, RAM stays ahead of the store when a commit fails; a proposal
+    /// made by the failed call stays pending, and the next commit writes the
+    /// cold record with it. At Turn/LIMIT with the RNG test failed nothing is
+    /// sealed (R7-33) and the result is M-10: this path returns no notice.
     pub fn send<M: Medium, E: Entropy>(
         &mut self,
         store: &mut Store<M>,
@@ -195,14 +212,25 @@ impl Session {
         reseed: Option<&mut CheckedEntropy<E>>,
     ) -> Result<Vec<u8>, CoreError> {
         self.send_check(body)?;
+        let at_start = self.at_block_start();
+        let mut undo = self.undo_point()?;
+        let seal = match self.ratchet_send(reseed, Some(&mut undo)) {
+            Ok(SendPlan::Frame { seal, .. }) => seal,
+            Ok(SendPlan::Nothing(_)) => return Err(CoreError::Reject(FailureId::M10)),
+            Err(error) => {
+                self.roll_back(undo);
+                return Err(error);
+            }
+        };
+        drop(undo);
         let ram = self.sync;
-        if self.at_block_start() {
+        if at_start {
             self.entered_unannounced();
         }
         let mut events = Vec::new();
         let sealed = self.seal_message(
+            &seal,
             body,
-            reseed,
             audit.wants_digests(),
             &mut events,
             |session, block| {
@@ -211,6 +239,7 @@ impl Session {
                 session.legacy_commit::<M, E>(store, Some(block.saturating_add(1)), FailureId::M08)
             },
         );
+        self.ensure_window();
         let frame = match sealed {
             Ok(frame) => frame,
             Err(error) => {
@@ -218,7 +247,7 @@ impl Session {
                 return Err(error);
             }
         };
-        self.state.hot.send_resync = resync::message_sealed(&self.state.hot.send_resync);
+        self.note_message_sealed();
         // M2 emitted these before the message commit.
         for event in events {
             audit.event(event);

@@ -1,11 +1,7 @@
 //! Behaviour of the §9 ratchet machine (plan 2026-11-21, 1.6.2), filled by M4a.
 //!
-//! The `AbsorbQueue` methods carry M2's bodies, adapted only to the
-//! two-slot layout, because the M2 tests that are still on `main`
-//! (`tests/ratchet.rs`, `tests/braid.rs`; their retirement in task C0 is
-//! parked for the owner) and the legacy ratchet use the queue. F0 Stage D
-//! owns them (they are in F0's implemented list); the F0 oracle reviewer
-//! checks they are M2's.
+//! The `AbsorbQueue` methods carry M2's bodies, adapted to the two-slot
+//! layout. F0 Stage D owns them (they are in F0's implemented list).
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -70,9 +66,15 @@ impl AbsorbQueue {
     }
 
     pub fn pop(&mut self) -> Option<(u64, SecretBytes<32>)> {
-        let item = self.slots[0].take()?;
-        self.slots[0] = self.slots[1].take();
-        Some((item.epoch, item.key))
+        let [first, second] = &mut self.slots;
+        let item = first.as_mut()?;
+        // The key is moved out and its place left zero, so that the slot this
+        // gives up holds no key (line 721: the popped key is erased).
+        let key = core::mem::replace(&mut item.key, SecretBytes::new([0u8; 32]));
+        let epoch = item.epoch;
+        core::mem::swap(first, second);
+        *second = None;
+        Some((epoch, key))
     }
 }
 
@@ -302,10 +304,13 @@ fn propose<E: Entropy>(
     let keys = epoch_keys(s_next)?;
     let rk = copy(&keys.rk);
     let absorb = absorbed.is_some();
-    let mut effects = vec![RatchetEffect::Stepped {
+    // Room for every effect: a vector that moved would free the old buffer
+    // with the new epoch's keys still in it.
+    let mut effects = Vec::with_capacity(3);
+    effects.push(RatchetEffect::Stepped {
         next_epoch: next,
         keys,
-    }];
+    });
     if let Some(item) = absorbed {
         effects.push(RatchetEffect::Popped {
             braid_epoch: item.epoch,

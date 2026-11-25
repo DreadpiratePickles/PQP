@@ -636,6 +636,81 @@ These points are not settled by the frozen specification, the rulings, or the M3
 7. **`load` and `poll` also decide rule (c) from stored state** (N10, `m3-rule-c-survives-reboot`). The reference model does not. By this argument the two agree in the states the model reaches: rule (c) can still be due at a boot or a poll there only after a capped sender with no room retransmitted F, and the decision is then the same. `m3-cap-liveness-trace-replay` checks that. `load` releases nothing on a `Retransmit` decision (item 6 of the oracle points). The trace replay accepts that.
 8. **`a_capped_send_is_refused_and_the_node_holds_nothing` (`crates/cairn-core/tests/node.rs`) is adjusted** under the owner's grant of 2026-11-22. The reason is G7 item 1 and G8 (oracle point 6): the capped boot now seals the flagged RESYNC(240), which the node holds and releases alone. The node's boot `WaitingForPeer` came from M2's M-10 refusal and is no longer shown; `node.rs` is not an M3 path. The assertions on the refused message are unchanged. Replacement units: `m3-capped-boot-seals-nothing`, `m3-send-cap`, `m3-capped-send-refused-without-state-change`. Reversal: an M6 node that shows `WaitingForPeer` from `SessionView::capped`.
 
+## 2026-11-23: M4b oracle open points (oracle author, owner-delegated under the standing delegation of 2026-11-22; each reversible)
+
+The M4b oracle (`oracle/m4b`, Stage A and B, not yet reviewed) decides the points below, each fail-closed and each pinned in a unit. The full wording, the unit that pins each one and its reversal are in `stages/02_build/loop/m4b/progress.md` ("Rulings"). The Stage C review may confirm or change them.
+
+1. `send_message` with no RNG source is a failed RNG test (R-04): DATA plus `ShowError(RatchetRngFailed)`, and the proposal stays due.
+2. A halted session's `on_frame` returns `Err(Halted)` with no tags and nothing stored, before and after a reboot (D-15).
+3. At c = 0, a frame for an epoch the session does not have is M-03 and changes nothing; `on_event` at epochs 2^32 - 1 and 2^32 - 2 is `Err(Reject(M03))`, never a panic.
+4. Late retention: a chain becomes retained when the first frame of the next epoch arrives, whenever the next secret was computed, and its retention runs its full course.
+5. A receipt releases no message frame and no notice beyond owed RESYNCs.
+6. Frames under the retained epoch count toward the 64 of line 590 (old keys are held for less time).
+7. The stored retention count is 1 in the commit of the frame that made the epoch current.
+8. The proposer's switch commit writes the cold record exactly once; a reopened kept RESYNC writes nothing.
+9. Turn at LIMIT with the RNG test failed returns `Ok` with no frames and `ShowError(RatchetRngFailed)`, nothing committed.
+10. The boot RESYNC at block 2^19 - 1 is sealed (G3 forbids only blocks 2^19 and above); after a second reboot every send is M-10. The order of Capped and Spent at (2^19, 0) is left unpinned.
+11. A halting receipt writes the hot record only. A body refused for length draws no entropy and changes nothing.
+12. R7-31's bound of 4 blocks counts from the block of the first frame that gets through, with alternating traffic after the loss.
+13. G11's "sending block 2 or more" is checked at acceptance. A chain replacement releases nothing by itself (G14).
+14. Property harness: honest traffic accepts only M-03 and M-04 on receipt; a committed `Sealed` event is one whose frame was released; "state before or after" (B6) is compared on re-encoded records, and a failed commit does not use up the cadence.
+15. `m3-cap-liveness-across-step` scales retention to 4 and searches to depth 6 from 21 start states plus 1,500 walks, not depth 8 (budget). Reversal: depth 8 with a larger budget.
+16. **Legacy code.** `ratchet/legacy.rs` is deleted in M4b, but `establish_ratcheted` and the legacy `send`/`recv` entry points stay, rebuilt on the M4a machine (plan 1.9, Q-4). The F0 halt units, `kept_derivations.rs` and `review_m2.rs` therefore keep their assertions.
+17. **One F0 adjustment, at the M4b freeze.** `f0_full_session_chunk_ack_not_implemented` loses its DATA_RK case (M4b processes DATA_RK at an `establish_full` session) and keeps its CHUNK and ACK cases with every assertion. Replacements: `m4-s9.2-rows-through-session` and M4a's rows 03, 08 and 14 to 16. `ORACLE_f0` is re-hashed in the freeze commit. No safety assertion is weakened.
+
+## 2026-11-23: Stage C review of the M4b oracle (controller, owner-delegated, reversible)
+
+The Stage C review of `oracle/m4b` (head `6e8eb29`) returned FREEZE AFTER FIXES. The controller's rulings below are owner-delegated under the standing delegation of 2026-11-22. Each is reversible. The details are in `stages/02_build/loop/m4b/progress.md` ("Stage C fixes") and `stages/02_build/loop/m3/progress.md` ("M3 erratum").
+
+1. **M3 erratum, liveness search.**
+   - **Defect:** M3's `liveness.rs` shared one seen-set across start states and never expanded a state met at the depth limit. "Depth 8 from each start" therefore did not hold.
+   - **Fix:** each state records the fewest moves at which it was expanded, and a state reached in fewer moves is expanded again. The fix is on `oracle/m3-erratum`.
+2. **M3 erratum, five adjudicated corrections** against the frozen specification (`24c5da1c…`):
+   - `m3-rule-f-reply`: line 605 moves b only when j' > b + 1, so the second flagged RESYNC is at c + 2.
+   - `m3-one-way-link-spends-at-most-rule-c-and-f`: the rule (f) RESYNC reports cap - 1.
+   - `m3-window-bounds`, session part: under G1 and G10, with L = 0, rule (c) fires at b = 256. The unit expects one unflagged RESYNC at block 1 reporting (0, 256).
+   - `m3-power-loss-at-every-mutation`: the unfaulted setup does not deliver Y's reply to X.
+   - The reference model: a seal no longer marks rule (g) as acted (line 602, G6 item 1, G1). `emit` marks it whenever (g) is owed. M4b's copy of the model gets the same fix.
+
+   - Part 3, for `m3-power-loss-at-every-mutation`, raised by the M3 implementer. A reboot of Y owes rule (a) (line 602, G8), and its report raises X's A (line 605). The script's premise that X hears nothing before its cap therefore failed under Y's fault points. Fix: Y's link to X is down until step 3; Y's frames are noted (entries counted), then lost. The holder also reboots after a failed emission commit that returns `Ok` with the store stopped (plan 1.5, B1, Q-16). No assertion and no fault point is removed, and all 417 fault points pass against `m3/build` (`b3aea0a`).
+
+   `ORACLE_m3` = `873bc15`. The M3 implementer on `m3/build` merges `oracle/m3-erratum`.
+3. **M4b liveness.**
+   - Depth 7, with the per-state depth fix.
+   - A separately named depth-8 run, `m3_cap_liveness_across_step_depth8`. It is `#[ignore]` and not in the default gate. Stage E runs it once and records its result as evidence. It needs about 12 GB and a raised state budget of 40,000,000.
+4. **Parity at the codec.**
+   - Path-ownership amendment to plan 5.2: M4b's Stage D may edit `codec.rs` `cross_check` to add the turn-parity check (M4a ruling 11).
+   - The parity unit also covers `Session::reload`, the path `Node` uses.
+5. **`EpochLimit` is final.** At Turn with c = 2^32 - 1, `view()` shows neither `limit` nor `capped`. The send is `Err(EpochLimit)` with no state change, before and after a reboot. The caller stops offering messages.
+6. **Stage E acceptance list.** These must pass unmodified after `ratchet/legacy.rs` is deleted:
+   - the F0 halt units that use the legacy ratchet: five on re-count, where the brief said four;
+   - `kept_derivations::session_proposes_on_the_33rd_frame_and_the_peer_reads_it`;
+   - `review_m2::e9_unknown_tag_frame_changes_no_state`;
+   - the three `m10_*` units of `m2_send_and_state.rs`.
+
+   The legacy `send` and `recv` call the same M4a machine and keep no copy of its decisions.
+7. **F0 adjustment applied.** `f0_full_session_chunk_ack_not_implemented` loses its DATA_RK case, as listed at Stage A (M4b oracle open points, item 17). `ORACLE_f0` is re-hashed in the M4b freeze commit.
+8. **Plan erratum (recorded, the plan is not edited).** Plan line 1169 says DATA is "refused (M-10) in Wait, Turn and Proposing". R7-33 governs: in Turn the SEND that finds LIMIT is the proposal, in Proposing each SEND repeats it, and every other frame that needs an entry is refused.
+
+## 2026-11-24: M4b oracle erratum (oracle author, owner-delegated, reversible)
+
+The M4b implementer's `BLOCKED.md` (local `m4b/build-kimi` at `e556f1a`) names two units. The oracle author, who did not write the implementation, decided both against the frozen specification (`24c5da1c…`) and the plan. Both are oracle defects. Details are in `stages/02_build/loop/m4b/progress.md` ("M4b erratum").
+
+1. **`m3-no-boot-resync-after-chain-replaced`: the reader could not read its own control.** The unit puts R's chain at block `cap + 1` = 241 (line 603, G2, G8). The reader's table stops at block 16, so the control's message could not be read whatever the implementation did.
+   - **Change:** the control alone reads its send with `read_at_block`, which adds block 241. `MSG_UPTO` and every assertion are unchanged.
+2. **`m4-power-loss-at-every-mutation`: a body that no conforming implementation can deliver.** The closing check required both last bodies to be delivered in every run. The power loss can hit the key destruction (§8 commit step 4) of that body's receipt commit.
+   - **At that call:** "Only after the commit succeeds, deliver the body" (line 579). R7-23 (b): the commit is complete only after step 4, and nothing is delivered on the strength of a failed commit. Plan 1.5: a failed receipt commit returns `Err(Reject(M09))` and releases nothing.
+   - **At the boot:** step 3 has landed, so boot step 1 (line 678) loads the new record, in which the entry is erased (line 579). §8 gives no place for an undelivered body (record contents and bound, lines 624, 625 and 687), keeping one would hold plaintext after its entry was erased (R3), and `load` delivers nothing.
+   - **At a retry:** no tag is held, so the frame is M-03 (line 575). Keeping the entry until a retry would allow a second delivery (R5).
+   - M2 (line 613) asks for at most one delivery, and the plan (4.3, `m4-power-loss-at-every-mutation`) for "no body twice", not for the delivery of every body.
+   - **Change:** a body may be missing only if its own receipt's commit stopped at step 4 (the medium's log of that call shows the hot record written and nothing completed after it) and its redelivery is M-03. Everything else in the closing check stays.
+   - **Tightened, for all bodies and not only the last two:** M-03 on redelivery after any other failure is a lost body and fails; every body taken is delivered by its send unless excused; a body is lost in exactly the runs whose fault is the key destruction of that receipt commit in the fault-free conversation (so a delivery from a failed commit fails too); 142 of 904 runs, 4 of them a last body, both counts asserted.
+   - **Also tightened:** `dead` compared the mutation counter with `>=`. `MemMedium` counts the failing mutation, plain or torn, so a call that ended just before the faulted mutation was taken as failed, and the fault at the first mutation of a commit (after the first call) was never tried. It is now `>`, so the power loss happens at every mutation, as the plan says.
+
+- **Safety assertions:** none weakened. No entry, counter or key reuse, nothing delivered twice, commit before release and deliver-nothing on error are unchanged or stronger.
+- **Not touched:** the specification, vectors, `rules.tsv`, `checklist.json`, `protected.sha256`, and the other milestones' oracles.
+- **Reversal:** revert the erratum's freeze commit and re-hash `oracle.sha256`. If the owner wants a body to survive a power loss at step 4, that is a specification change (a stored undelivered body or a different commit order).
+
 ## 2026-11-24: Owner instruction, freeze of feature work, and its scope
 
 The owner pasted an outside AI review (Devin) and the instruction below in chat, then added three sentences of his own. They are quoted because they change what the standing rules of 2026-11-21 and `docs/RESUME.md` step 3 say.
@@ -672,3 +747,28 @@ The owner pasted an outside AI review (Devin) and the instruction below in chat,
 - **C4a adopted for v0.4** (frame type inside the ciphertext), after M5; M-02 then becomes a drop that erases the entry. **C4b** specified, off by default.
 - **C5 adopted.** **C6**: rotate record slots and the case (b) key ring over a pool of at least 32 slots shared by all records, planning target five years at 1,000 frames a day (the owner has set none).
 - **Order:** M3 and M4a, M4b, then M5 in the form the answer gives; legacy paths are deleted as each replacement lands.
+
+## 2026-11-25: N25's time budget is CPU time; the gate's hang guard is raised (controller, owner-delegated, reversible)
+
+**Context.** `make conformance-list MILESTONE=m4b` was killed at the script's 3,600 s limit with no unit failing. The liveness unit alone took 3,768 s of wall time for 570 s of CPU time, on a machine at a load average of about 100 from other work (`stages/02_build/loop/m4b/progress.md`).
+
+**Decision.** (1) Plan N25's 20 minutes per milestone target and 60 minutes for `make conformance-done` are measured as CPU time (user plus system) of the test binaries, or as wall time on an otherwise idle machine. (2) `TIMEOUT_S` in `scripts/conformance_done.py` goes from 3,600 to 14,400 s. It is a guard against a hang. A target that reaches it still fails the gate, as before. (3) No search depth, state floor, seed count or assertion changes.
+
+**Cost if wrong.** A hung test blocks the gate for four hours in place of one. **Reversal:** restore 3600.0.
+
+## 2026-11-25: M4b, the eight Stage D choices and the review's open test gap (controller, owner-delegated, reversible)
+
+**Context.** `stages/02_build/loop/m4b/progress.md`, "Choices that need a ruling", and `stages/03_verify/output/rebuild_m4b_review.md`. The Stage E reviewer, a separate session, gave its view on each before this ruling and accepts all eight.
+
+1. **Accepted.** The cap of line 586 is enforced before each receipt commit. R7-09 is still the owner's, and `e16` stays ignored.
+2. **Accepted** (R7-27).
+3. **Accepted for the legacy path only** (R7-33, R-04): nothing is sealed. Removed when the node leaves that path.
+4. **Accepted for the legacy path only.** RAM ahead of the store skips entries and never reuses one (lines 569, 589). Removed with it.
+5. **Accepted** (line 590, R7-07).
+6. **Accepted** (R7-12; plan 1.5, 1.7).
+7. **Accepted** (G14, G1). A boot RESYNC owed for a replaced chain goes with the chain.
+8. **Accepted.** Gaming check 7 is run with `--no-deps` from now on. A path dependency outside the milestone's mutable paths cannot fail the milestone (N14).
+
+**M4bR-1.** Two tests are added to `conformance/tests/m2_heap_scan.rs` (the controller's file, plan Stage A item 5), with the reviewer's method: `m4b_popped_absorb_key_leaves_no_copy` and `m4b_growing_the_chain_list_leaves_no_rsk`. No existing test of the file changes, and no `unsafe` is added.
+
+**Cost if wrong.** Items 3 and 4 concern code no ratcheting session of the node runs. **Reversal:** each item alone.

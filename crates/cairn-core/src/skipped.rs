@@ -77,8 +77,12 @@ impl Skipped {
         if self.items.len() < self.items.capacity() {
             return;
         }
-        let slots = (self.items.capacity() * 2).clamp(FIRST_SLOTS, SKIPPED_CAP);
-        let mut bigger = Vec::with_capacity(slots.max(self.items.len() + 1));
+        let slots = self
+            .items
+            .capacity()
+            .saturating_mul(2)
+            .clamp(FIRST_SLOTS, SKIPPED_CAP);
+        let mut bigger = Vec::with_capacity(slots.max(self.items.len().saturating_add(1)));
         for item in &mut self.items {
             bigger.push(Item {
                 epoch: item.epoch,
@@ -111,20 +115,34 @@ impl Skipped {
         }
     }
 
-    fn evict_one(&mut self) {
-        let oldest = self.items.iter().map(|item| item.epoch).min().unwrap_or(0);
-        let mut best: Option<usize> = None;
-        for (index, item) in self.items.iter().enumerate() {
-            if item.epoch != oldest {
-                continue;
-            }
-            let replace = best.is_none_or(|at| item.counter < self.items[at].counter);
-            if replace {
-                best = Some(index);
-            }
+    /// The position of the lowest counter of the oldest epoch (line 586).
+    pub(crate) fn lowest(&self) -> Option<(u32, u32)> {
+        self.items
+            .iter()
+            .map(|item| (item.epoch, item.counter))
+            .min()
+    }
+
+    /// Erase every row of `epoch`, whose chain is erased (R7-07 item 4).
+    pub(crate) fn remove_epoch(&mut self, epoch: u32) {
+        self.remove_where(|at| at == epoch);
+    }
+
+    /// Erase every row of an epoch below `epoch` (R7-07 item 2).
+    pub(crate) fn remove_below(&mut self, epoch: u32) {
+        self.remove_where(|at| at < epoch);
+    }
+
+    fn remove_where(&mut self, gone: impl Fn(u32) -> bool) {
+        while let Some(at) = self.items.iter().position(|item| gone(item.epoch)) {
+            self.erase_at(at);
         }
-        if let Some(index) = best {
-            self.erase_at(index);
+    }
+
+    /// Erase the lowest counter of the oldest epoch (line 586).
+    fn evict_one(&mut self) {
+        if let Some((epoch, counter)) = self.lowest() {
+            self.take(epoch, counter);
         }
     }
 }

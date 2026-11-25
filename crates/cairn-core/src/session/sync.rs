@@ -37,7 +37,7 @@ pub(super) struct WindowKey {
     recv: RecvResync,
 }
 
-/// The current receive chain's window (G12), with the state it was built for.
+/// One live receive chain's window (G12), with the state it was built for.
 pub(super) struct Window {
     pub(super) key: WindowKey,
     pub(super) tags: WindowTags,
@@ -275,22 +275,29 @@ impl Session {
         Ok((frame, event))
     }
 
-    /// The window tags of the current receive chain, rebuilt when its epoch,
-    /// b, r or k changed (G12: "built once per change of b or r"). A build
-    /// that fails leaves no window: no RESYNC is recognised (fail closed).
+    /// The window tags of every live receive chain (the current one and the
+    /// ahead chains; a retained chain has no window, G14), each rebuilt when
+    /// its epoch, b, r or k changed (G12: "built once per change of b or r").
+    /// A build that fails leaves that chain without a window: no RESYNC of it
+    /// is recognised (fail closed).
     pub(super) fn ensure_window(&mut self) {
-        let hot = &self.state.hot;
-        let key = WindowKey {
-            epoch: hot.recv.epoch(),
-            b: hot.recv.current_block(),
-            recv: hot.recv_resync,
-        };
-        if self.window.as_ref().is_some_and(|w| w.key == key) {
-            return;
+        let mut old = core::mem::take(&mut self.windows);
+        let mut windows = Vec::with_capacity(old.len());
+        for (chain, recv, rsk) in self.live_chains() {
+            let key = WindowKey {
+                epoch: chain.epoch(),
+                b: chain.current_block(),
+                recv,
+            };
+            let window = match old.iter().position(|window| window.key == key) {
+                Some(at) => Some(old.swap_remove(at)),
+                None => WindowTags::build(&Self::params(), rsk, key.b, &key.recv)
+                    .ok()
+                    .map(|tags| Window { key, tags }),
+            };
+            windows.extend(window);
         }
-        self.window = WindowTags::build(&Self::params(), &hot.recv_rsk, key.b, &key.recv)
-            .ok()
-            .map(|tags| Window { key, tags });
+        self.windows = windows;
     }
 
     /// Line 589, G8, decisions.md 2026-11-23 M3 item 1: after a boot the
@@ -313,12 +320,22 @@ impl Session {
         chain.send_lease() > 0 || self.state.hot.send_resync.announced > 0
     }
 
-    /// The window's hits for `tag` (empty without a window).
-    pub(super) fn window_hits(&self, tag: [u8; 4]) -> Vec<resync::WindowHit> {
-        match &self.window {
-            Some(window) => window.tags.lookup(tag).collect(),
-            None => Vec::new(),
+    /// Every window's hits for `tag`, each with the epoch of its chain, in
+    /// table order: by epoch, then block (R7-27).
+    pub(super) fn window_hits(&self, tag: [u8; 4]) -> Vec<(u32, resync::WindowHit)> {
+        let mut out = Vec::new();
+        for window in &self.windows {
+            out.extend(window.tags.lookup(tag).map(|hit| (window.key.epoch, hit)));
         }
+        out.sort_by_key(|&(epoch, hit)| (epoch, hit_block(hit)));
+        out
+    }
+}
+
+/// The block whose resync entry a hit names.
+pub(super) fn hit_block(hit: resync::WindowHit) -> u32 {
+    match hit {
+        resync::WindowHit::Fresh(block) | resync::WindowHit::Kept(block) => block,
     }
 }
 
