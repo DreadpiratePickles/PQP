@@ -652,6 +652,36 @@ fn roles_of(x: &Side) -> Vec<(ChainRole, u32)> {
     roles(&x.stored())
 }
 
+/// G12, R7-07: a late message of the retained epoch does not touch the resync
+/// state of the current chain. The kept RESYNC of epoch 1 reopens after a
+/// message of epoch 0 from a block at or above it.
+#[test]
+fn a_late_retained_message_keeps_the_kept_resync_of_the_current_chain() {
+    let (mut i, mut r) = (Side::new(Role::I, 1), Side::new(Role::R, 2));
+    let sent: Vec<Vec<u8>> = (0..40u8)
+        .map(|n| r.send(&[n]).last().unwrap().clone())
+        .collect();
+    for (n, frame) in sent.iter().enumerate() {
+        if n != 36 {
+            i.recv(frame).unwrap();
+        }
+    }
+    let proposal = until_proposal(&mut i, &mut r);
+    r.take(&proposal);
+    let under_one = r.send(b"r1");
+    i.take(&under_one);
+    assert_eq!(roles(&i.stored()), [(ChainRole::Retained, 0)]);
+    let boot = r.load().frames;
+    assert_eq!(boot.len(), 1);
+    i.recv(&boot[0]).unwrap();
+    let kept = i.stored().hot.recv_resync.kept;
+    assert_eq!(kept, 1);
+    let late = i.recv(&sent[36]).unwrap();
+    assert_eq!(late.deliver.unwrap().as_bytes(), &[36u8]);
+    assert_eq!(i.stored().hot.recv_resync.kept, kept);
+    i.recv(&boot[0]).unwrap();
+}
+
 /// 1.5, G8: a refused acceptance puts back the RAM the switch reset. R owes
 /// its boot RESYNC (it was loaded by `reload`); the proposal it accepts is
 /// refused, so R is still in epoch 0 and its next poll owes the RESYNC.
