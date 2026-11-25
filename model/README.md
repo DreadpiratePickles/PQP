@@ -774,10 +774,10 @@ attacker, without a tag.
   from the revealed chain keys.
 - **HC2b** (control, false): epoch 1, whose step uses x_0 from R's revealed
   state; and, in scenario S_Cpre, epoch 2 when I had already drawn x_1 at t
-  (I in Proposing). So healing takes two steps after the capture, as
-  `docs/pq-claims.md` row P4 says: the first in which neither secret was
-  revealed. The scenario in which I was Proposing at t would need epoch 3 to
-  heal (two steps after t); that is not queried.
+  (I in Proposing). So healing takes two
+  steps whose secrets are drawn after the capture. From S_Cpre that is epoch
+  3, not queried here; a review scratch run found it secret if X_3 is also
+  honest, and not secret if X_3 is injected.
 - `X_reach_healing` (4, false): both parties finish their schedules in S_C
   and S_Cpre.
 
@@ -802,6 +802,14 @@ ideal authentic channel, and cryptography is perfect. Further:
   knowledge. That is an argument. In sas mode it is the existing bound.
 - **The attacker never chooses `os`** in attempts of a device with an attacker
   device (as in `pairing_lib.pvl`; it learns a fresh one).
+- **What these queries do not exercise** (independent AI review, 2026-11-25).
+  P3 stays true without the conf_I check (none, sas, kci_r; the hello confirms
+  the key), and in sas mode without the commitment or without th in RK0 and
+  the confirmations. These files are not evidence for those mechanisms. The
+  review re-ran none, sas, kci_i, kci_r, kci_sas and healing_classical with the
+  same results; secret, known_any and known_peer rest on the author's logs
+  only. Breaking ML-KEM, removing the comparison, leaking os or dropping th
+  (optical) each made the relevant queries false.
 - **P3_pq_known_peer** is restricted to runs that received the intended peer's
   key. The restriction is in the ghost flag of the events (S_PQKI), not in the
   roles.
