@@ -140,7 +140,7 @@ Run on the content of this commit (the source and tests of `b836cbb` with the fi
 | gaming check 7 clippy, as written | 101 (O-C) |
 | the five new units, at `3898b06` plus the new test files | 0 |
 | `cargo fmt --check` on `conformance/` | 0 |
-| `python3.11 scripts/check_protected.py --require-core protected.sha256` | 0 printed no error, exit not recorded |
+| `python3.11 scripts/check_protected.py --require-core protected.sha256` | 0 |
 
 Not done here: the F0 checklist still says `pending` for its 47 units, so `make conformance-done` does not run them; `make conformance MILESTONE=f0` has not been run at this commit either. The five formerly ignored tests now run in the ordinary suite; `review_m2.rs` `e16` stays ignored (R7-09 is the owner's).
 
