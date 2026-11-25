@@ -246,3 +246,37 @@ Stage E checks this with `git diff ORACLE_m4b..<tip> -- <these files>`, which mu
 The same commit re-froze F0: **`ORACLE_f0` = `8617111`** (23 paths), with the DATA_RK adjustment. `ORACLE_m3` = `873bc15` (the erratum, merged) and `ORACLE_m4a` = `9f05b87` are unchanged.
 
 Plan 5.1 has the M4b part-b tag cut later, as a merge of `rebuild/base` once M3 lands. The controller re-checks this `oracle.sha256` then.
+
+## Stage D (2026-11-24, branch `m4b/build-kimi`, base merge `3b452c3`)
+
+Two workers: the first stopped part way (`e43314a`, work in progress). The second reviewed that source, reworked it (`40aec5f`) and deleted `ratchet/legacy.rs`.
+
+### Checkpoint
+
+Every run is a debug build on a machine at load 90 to 110 shared with a mutation sweep, so wall times are far above those of an idle machine.
+
+| Milestone | Pass | Note |
+|---|---|---|
+| f0 | 47 of 47 | 1,257 s |
+| m3 | 71 of 71 | 3,254 s |
+| m4a | 37 of 37 | |
+| m4b | 51 of 54 run and passing without the liveness unit | 2 blocked (`BLOCKED.md`); `m3-cap-liveness-across-step` is recorded below |
+| cairn-core tests | pass | the three of `m4b_session.rs` included, rebuilt from clean artifacts |
+| `m2_heap_scan` | 3 of 3 | |
+
+`make conformance-list MILESTONE=m4b` did not finish: the liveness unit passes the script's 3,600 s limit at this load. Every other unit's status is in `gaming_checks.txt`. **Over budget for the controller (plan N25).**
+
+### What was wrong in the first worker's source
+
+Chains further ahead were dropped at an epoch advance; a RESYNC under an ahead chain advanced the epoch before the R7-08 checks, and an M-07 raised r on the wrong chain; a halt was applied after the epoch had advanced; the RAM resync state was not rolled back when a receive failed; a switch cleared only `boot_due`; the skipped cap did not count the retained chain; `expect` and indexing panic paths; `pending_cold` could write a stale cold record; the legacy `send` returned an empty frame at Turn/LIMIT with the RNG failed; freed heap slots held key bytes. `crates/cairn-core/tests/m4b_session.rs` (three tests) fails on that source and passes on this one.
+
+### Choices that need a ruling
+
+1. The cap of line 586 across skipped rows and the retained chain is enforced before each receipt commit (the 64 highest by epoch then counter stay). `Skipped::push` keeps R7-09 option 2.
+2. Message candidates are tried by (epoch, counter) and window hits by (epoch, block) (R7-27).
+3. Legacy `send` at Turn and LIMIT with the RNG failed returns `Reject(M10)`; a legacy R-06 halt returns `HaltedBy`.
+4. A failed legacy commit leaves RAM ahead of the store with `cold_dirty` set, so the next commit writes both records.
+5. The retention count is not raised for a session without a ratchet.
+6. A capped sender gets `Capped` before `EpochLimit`; `EpochLimit` also holds at a spent chain.
+7. A switch of the sending epoch resets every RAM field of `SendResyncRam`.
+8. Gaming check 7's literal command fails in path dependencies; it was run with `--no-deps` and `--force-warn` for the two reported lints.
