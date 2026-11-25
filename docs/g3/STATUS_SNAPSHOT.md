@@ -1,0 +1,49 @@
+# Status snapshot, 2026-11-24
+
+The live page is [docs/status.md](../../docs/status.md); this snapshot is
+the picture at G3 packaging time.
+
+## On `main` (each line checked by a separate AI session; none reviewed
+by a human cryptographer; nothing audited; nothing run on a radio)
+
+- Phase 0: repository, spec lint, threat model, spec v0.3, ProVerif
+  model, and the airtime/sim/chunk/primitives crates.
+- Store fixes and R7-40 (PR 17/22); pairing, node, provisioning, the
+  simulated demo and `make accept` (PR 23, S1); the key registry
+  contract and gossip client, local anvil only (PR 25, S6); the
+  wallet-link core — protocol, ferry, minimal BIP-174 validation, signer
+  state machine (PR 26/27, S7a); the F0 foundation — one persisted
+  state, single commit then release, strict codec v2 (PR 28).
+- Wallet-link core and registry are labelled on every page: test keys
+  and regtest only, not for real funds; the contract is unaudited (G5).
+
+## In flight
+
+- M3 resync rebuild + M4a pure ratchet (PR 32): Stage E review
+  2026-11-24; mutation sweep of 42 edits in progress.
+- M4b ratchet wired to the session: Stage D, on the M3/M4a tip with the
+  oracle frozen.
+- M5a Braid oracle: draft in progress. M5b Braid build: not started.
+- S7b wallet adapters (QR/UR, USB/BLE) + desktop demo: PR 34 green,
+  queued behind M3/M4a and M4b per the checkpoint order.
+
+## Not built
+
+- Internet carrier (S5) and specification v0.4.
+- The 10,000-per-cell acceptance run (current `make accept` is 2,000).
+- Section 16 protocol test vectors and the held-out suite.
+- The Phase 1 whole-branch review. No human cryptographer review (G3),
+  no audit (G5), nothing run on a radio.
+
+## Known spec/code gaps an AI review has already noticed
+
+(Kept honest here so the cryptographer hears them from us first.)
+
+- §7.6's literal text permits a resync entry to be used twice (open
+  question 3); the rebuild follows the revision 7 ruling.
+- The §6.3 SAS argument is not proven by the model (open question 4).
+- The forged-absorb-flag residual risk is stated, not eliminated (open
+  question 2).
+- Specification revision 6 is provisionally adopted; the owner has not
+  ratified it.
+- The store fixes merged without a fresh verdict (recorded above).
