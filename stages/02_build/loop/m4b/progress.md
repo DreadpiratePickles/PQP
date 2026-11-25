@@ -313,3 +313,43 @@ Raised by the M4b implementer (`BLOCKED.md` on local `m4b/build-kimi` at `e556f1
 `make conformance-list MILESTONE=m4b` still cannot finish at this load, because the liveness unit alone takes more than the script's 3,600 s limit. The controller decides (plan N25).
 
 **"No lease skip at load" (`move_to_lease` does nothing).** Killed by `e17_boot_resumes_at_the_leased_block` (`tests/review_m2.rs`), `f4_the_lease_of_a_later_block_is_stored_before_the_block_is_entered` (`tests/m2_send_and_state.rs`) and `a_lost_boot_resync_heals_through_rules_b_and_g` (`tests/rule_b.rs`), all M2 tests in epoch 0 on the `reload` path. New: `reload_resumes_at_the_leased_block_in_every_epoch` (`tests/m4b_session.rs`), which adds a chain a step made; red on the mutant, green without it. Through `Session::load` the mutant was not seen: the boot RESYNC `load` seals skips to the next block itself. The f0 and m3 units whose names contain boot, lease, load or reboot pass on the mutant.
+
+## Open at pause 2026-11-25
+
+Paused by the owner. All work is committed on `m4b/build-kimi`; nothing is merged to `main` and no pull request is open.
+
+**Finished, with the commit each ran at.** Since `40aec5f` the only change in `crates/*/src` is one comment in `ratchet/machine.rs` (`402ad8b`).
+
+| Gate | Commit | Result |
+|---|---|---|
+| `make verify` | `1be0b90` (before the erratum merge) | exit 0 |
+| m4b without the liveness unit | `422b9d5` (erratum merged) | 53 of 53 |
+| `m3-cap-liveness-across-step`, depth 7, alone | binary of `40aec5f`'s source, before the merge (`liveness.rs` is unchanged by it) | pass |
+| f0, m3 | source of `40aec5f`, before the merge | 47 of 47, 71 of 71 |
+| m4a, `m2_heap_scan`, cairn-core tests, `make conformance-done` | `e556f1a`, before the merge | 37 of 37, 3 of 3, exit 0, exit 0 |
+| `m4b_session` with the lease test | content of `2d89325` | 4 of 4 |
+| Gaming checks 1, 1b, 3 to 6, acceptance-list diff | `402ad8b` plus the files of `2d89325` | pass |
+
+**Not finished; claim nothing for these.**
+
+- `make verify` at `2d89325`: stopped by the pause during `cargo test -p cairn-core --features pairing`. Until then 690 tests passed and none failed; the rest of the gate did not run. A later commit changes only this file.
+- f0, m3, m4a, `m2_heap_scan` and `make conformance-done` were not rerun after the erratum merge.
+- `make conformance-list MILESTONE=m4b` never finished: the liveness unit passes the script's 3,600 s limit at load 100. Ruling owed (plan N25).
+- The ignored depth-8 run was never started. Stage E (independent review with mutation runs) has not been done. The choices listed above under "Choices that need a ruling" have no ruling.
+
+**"No lease skip at load" is killed by** `e17_boot_resumes_at_the_leased_block` (`crates/cairn-core/tests/review_m2.rs`); also by `f4_the_lease_of_a_later_block_is_stored_before_the_block_is_entered`, `a_lost_boot_resync_heals_through_rules_b_and_g` and the new `reload_resumes_at_the_leased_block_in_every_epoch` (`crates/cairn-core/tests/m4b_session.rs`). It is not seen through `Session::load`.
+
+**Remaining legacy references.** No `legacy.rs` file is left. Stale comments that still name one are in two F0-pinned files that this stage may not edit: `crates/cairn-core/src/ratchet.rs` (lines 6, 152) and `crates/cairn-core/src/resync.rs` (lines 6, 24). The legacy adapters of plan 1.9 (`establish`, `reload`, `send`, `recv`, `take_resync`, `legacy_commit`) stay on purpose until M6 moves the node.
+
+**Commands still to run** (in the worktree, one target directory per tree; do not build a copy of the tree in the same one, cargo then reuses its artifacts):
+
+```sh
+export CARGO_TARGET_DIR=/Users/bobbymeher/Documents/PQP/target/m4b-wip/final
+make verify
+cargo test --manifest-path conformance/Cargo.toml --locked --test f0
+cargo test --manifest-path conformance/Cargo.toml --locked --test m3
+cargo test --manifest-path conformance/Cargo.toml --locked --test m4a
+cargo test --manifest-path conformance/Cargo.toml --locked --test m2_heap_scan
+make conformance-done
+cargo test --manifest-path conformance/Cargo.toml --locked --test m4b   # 54; about 30 minutes or more under load
+```
