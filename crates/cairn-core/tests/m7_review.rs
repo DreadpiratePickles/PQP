@@ -371,3 +371,248 @@ fn a_record_that_names_another_peer_is_not_served() {
     );
     assert!(feed(&mut i, &genuine).is_empty());
 }
+
+/// §7.4: a frame one session opened is not offered to the sessions after it
+/// in the table, whatever tags they hold.
+#[test]
+fn a_frame_one_session_opened_is_not_tried_in_another() {
+    let (mut i, _) = boot(medium(), 1);
+    let (mut a, _) = boot(medium(), 1_000);
+    let (mut b, _) = boot(medium(), 2_000);
+    for (node, n) in [(&mut a, 2u8), (&mut b, 3u8)] {
+        let hello = i
+            .install_session(seed(Role::I, 1, n), InstallStatus::Paired)
+            .unwrap();
+        node.install_session(seed(Role::R, 1, n), InstallStatus::Pending)
+            .unwrap();
+        feed(node, &frames(&hello));
+    }
+    // a's frames 0..31 are delivered; frame 32 starts with no RESYNC due
+    // before it was sent by a that heard i, and carries the colliding tag.
+    let mut frame = Vec::new();
+    for n in 0..3u8 {
+        let out = a.send(&fp(1), &[n]).unwrap();
+        frame = frames(&out).last().unwrap().clone();
+        if n < 2 {
+            feed(&mut i, &frames(&out));
+        }
+    }
+    let tag: [u8; 4] = frame[1..5].try_into().unwrap();
+    let mut store = store_of(i.into_medium().reboot());
+    edit_stored(&mut store, 1, |state| {
+        state.hot.skipped.push(0, 0, junk(tag, 0));
+    });
+    let (mut i, _) = boot(store.into_medium(), 60);
+    let counts = counting(&mut i);
+    assert_eq!(delivered(&i.on_carrier(&frame)), vec![(fp(2), vec![2])]);
+    assert_eq!(counts.borrow().trials, 1);
+}
+
+/// Q-3 pacing with a timer that went back: the interval restarts, it does not
+/// block (the node's `gap_passed`).
+#[test]
+fn a_timer_that_went_back_does_not_block_a_held_boot_resync() {
+    let (mut i, _) = boot(medium(), 1);
+    for n in [2u8, 3, 4] {
+        let hello = i
+            .install_session(seed(Role::I, 1, n), InstallStatus::Paired)
+            .unwrap();
+        assert_eq!(frames(&hello).len(), 1);
+        i.send(&fp(n), b"x").unwrap();
+    }
+    let (mut i, out) = reboot(i, 70);
+    assert_eq!(carriers(&out).len(), 1);
+    assert_eq!(carriers(&i.tick(100 * GAP_MS)).len(), 1);
+    assert_eq!(carriers(&i.tick(1)).len(), 1);
+}
+
+/// Q-10: a stored halt is mirrored into the table at the boot that finds it.
+#[test]
+fn a_halt_found_at_boot_is_mirrored_into_the_table() {
+    let (i, _r) = pair();
+    let mut store = store_of(i.into_medium().reboot());
+    edit_stored(&mut store, 0, |state| state.hot.counters.halted = true);
+    let (i, out) = boot(store.into_medium(), 93);
+    assert!(statuses(&out).contains(&(Some(fp(2)), Status::RePairInPerson)));
+    assert!(frames(&out).is_empty());
+    assert_eq!(rows(&i), vec![(fp(2), SessionStatus::Halted)]);
+    let store = store_of(i.into_medium().reboot());
+    let listed: Vec<_> = store.table().entries.iter().flatten().collect();
+    assert_eq!(listed, vec![&(fp(2), SessionStatus::Halted)]);
+}
+
+/// §10.3, R7-26 (iii): a halt whose commit failed halts in RAM; the node lists
+/// the row as Halted although the table cannot say so, and sends nothing.
+#[test]
+fn a_halt_that_could_not_be_stored_is_listed() {
+    let (mut i, frame, _) = held_and_halting();
+    let at = i.medium().mutations();
+    i.medium_mut().fail_at(at, false);
+    let out = i.on_carrier(&frame);
+    assert!(delivered(&out).is_empty());
+    assert!(
+        rows(&i).contains(&(fp(2), SessionStatus::Halted)),
+        "{out:?}"
+    );
+    assert!(i.send(&fp(2), b"x").is_err());
+}
+
+/// M-08 at boot (R7-22, §8): a boot RESYNC whose commit failed takes the
+/// session out of service for this boot. It is not lost and is not shown so.
+#[test]
+fn a_failed_boot_resync_commit_is_not_a_lost_session() {
+    let mut seen = 0;
+    for k in 0..12 {
+        let (i, _r) = pair();
+        let mut medium = i.into_medium().reboot();
+        medium.fail_at(medium.mutations() + k, false);
+        let Ok((i, out)) = N::boot(medium, SeqEntropy { next: 95 }, config()) else {
+            continue;
+        };
+        assert!(
+            !statuses(&out).contains(&(Some(fp(2)), Status::SessionLost)),
+            "k {k}: {out:?}"
+        );
+        assert_eq!(rows(&i), vec![(fp(2), SessionStatus::Paired)], "k {k}");
+        if statuses(&out).contains(&(Some(fp(2)), Status::StoreError)) {
+            assert!(frames(&out).is_empty(), "k {k}");
+            seen += 1;
+        }
+    }
+    assert!(seen > 0, "no cut met the boot RESYNC's commit");
+}
+
+/// Q-3: while its boot RESYNC is held, a session's owed frames wait with it:
+/// `tick` sends nothing for it inside the gap.
+#[test]
+fn a_held_session_is_not_polled() {
+    let (mut i, _) = boot(medium(), 1);
+    let (mut r, _) = boot(medium(), 1_000);
+    // Two sessions before the one with `fp(2)`: the first boot RESYNC leaves
+    // at boot, the second at the first tick, the third is held for the gap.
+    for n in [3u8, 4, 2] {
+        let hello = i
+            .install_session(seed(Role::I, 1, n), InstallStatus::Paired)
+            .unwrap();
+        if n == 2 {
+            r.install_session(seed(Role::R, 1, 2), InstallStatus::Pending)
+                .unwrap();
+            feed(&mut r, &frames(&hello));
+        }
+        i.send(&fp(n), b"x").unwrap();
+    }
+    // R stands at its send cap: its RESYNC is flagged and jumps I's window,
+    // which owes a fresh reply (rules (c) and (f)).
+    let mut store = store_of(r.into_medium().reboot());
+    edit_stored(&mut store, 0, |state| {
+        state.hot.send = cairn_core::SendChain::restored(
+            0,
+            240,
+            0,
+            Vec::new(),
+            SecretBytes::new([9; 32]),
+            false,
+            240,
+        );
+    });
+    let (mut r, out) = boot(store.into_medium(), 96);
+    let mut flagged = frames(&out);
+    flagged.extend(frames(&r.tick(100_000)));
+    assert!(!flagged.is_empty());
+    let skip = Rc::new(Cell::new(None));
+    let medium = Flaky {
+        inner: i.into_medium().reboot(),
+        skip: skip.clone(),
+    };
+    let (mut i, out) = FN::boot(medium, SeqEntropy { next: 97 }, config()).unwrap();
+    assert_eq!(carriers(&out)[0].0, fp(3));
+    assert_eq!(carriers(&i.tick(GAP_MS))[0].0, fp(4));
+    // The receipt commits; the reply's commit is refused.
+    skip.set(Some(1));
+    let out = i.on_carrier(&flagged[0]);
+    assert!(carriers(&out).is_empty(), "{out:?}");
+    assert!(statuses(&out).contains(&(Some(fp(2)), Status::StoreError)));
+    skip.set(None);
+    let inside = i.tick(GAP_MS + GAP_MS / 2);
+    assert!(carriers(&inside).is_empty(), "inside the gap: {inside:?}");
+    let after = carriers(&i.tick(10 * GAP_MS));
+    assert_eq!(after.len(), 2, "the held one, then the reply: {after:?}");
+}
+
+/// M-08: a RESYNC whose commit was refused leaves no trace in RAM. The hello
+/// refused at the save is sealed anew, in the same block, by the next tick;
+/// R opens it, and a power loss then reuses nothing.
+#[test]
+fn a_refused_hello_is_sealed_anew_and_opens() {
+    let skip = Rc::new(Cell::new(None));
+    let mut i = flaky(&skip, 1);
+    let (mut r, _) = boot(medium(), 1_000);
+    r.install_session(seed(Role::R, 1, 2), InstallStatus::Pending)
+        .unwrap();
+    skip.set(Some(2));
+    let out = i
+        .install_session(seed(Role::I, 1, 2), InstallStatus::Paired)
+        .unwrap();
+    assert!(frames(&out).is_empty());
+    skip.set(None);
+    let hello = frames(&i.tick(1_000));
+    assert_eq!(hello.len(), 1);
+    let out = feed(&mut r, &hello);
+    assert!(statuses(&out).contains(&(Some(fp(1)), Status::Paired)));
+    let medium = i.into_medium().inner.reboot();
+    let (_, out) = boot(medium, 98);
+    let again = frames(&out);
+    assert_eq!(again.len(), 1);
+    assert_ne!(again, hello);
+    feed(&mut r, &again);
+    assert!(
+        frames(&out)[0][1..5] != hello[0][1..5],
+        "an entry was reused"
+    );
+}
+
+/// M-08, plan 1.4a: a store that stopped is not tried again. The call that
+/// stopped it says M-08; every later one is `Store`, and `tick` repeats no
+/// status.
+#[test]
+fn a_stopped_store_is_refused_and_shown_once() {
+    let (mut i, _r) = pair();
+    let at = i.medium().mutations();
+    i.medium_mut().fail_at(at, false);
+    assert_eq!(i.send(&fp(2), b"x"), Err(CoreError::Reject(FailureId::M08)));
+    for _ in 0..3 {
+        assert!(matches!(i.send(&fp(2), b"x"), Err(CoreError::Store(_))));
+        assert!(i.tick(100_000).is_empty());
+    }
+    assert_eq!(i.medium().mutations(), at + 1);
+}
+
+/// §9.1: R waits holding `x_0`; a seed of R without it makes no session, and
+/// nothing is written.
+#[test]
+fn a_seed_of_r_without_its_ratchet_secret_is_refused() {
+    let (mut r, _) = boot(medium(), 1_000);
+    let writes = r.medium().mutations();
+    let mut seed = seed(Role::R, 1, 2);
+    seed.x0_secret = None;
+    assert!(r.install_session(seed, InstallStatus::Pending).is_err());
+    assert_eq!(r.medium().mutations(), writes);
+    assert!(rows(&r).is_empty());
+}
+
+/// R7-11 at the node: the DATA_RK limit (its 32-byte key and absorb byte, §7.1)
+/// holds for every body. One byte over
+/// it is refused with nothing written; the limit itself is sent.
+#[test]
+fn the_body_limit_of_the_node_is_the_proposal_limit() {
+    let (mut i, mut r) = pair();
+    let limit = config().profile.max_frame - cairn_core::frame::FRAME_OVERHEAD - 33;
+    let writes = i.medium().mutations();
+    assert_eq!(
+        i.send(&fp(2), &vec![7; limit + 1]),
+        Err(CoreError::BodyTooLong)
+    );
+    assert_eq!(i.medium().mutations(), writes);
+    let out = i.send(&fp(2), &vec![7; limit]).unwrap();
+    assert_eq!(delivered(&feed(&mut r, &frames(&out))).len(), 1);
+}
