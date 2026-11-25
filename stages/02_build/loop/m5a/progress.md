@@ -196,3 +196,9 @@ The review's four non-blocking observations (O1 plan citation drift to line 778 
 ## Stage B results after the fix (2026-11-24)
 
 `cargo test --manifest-path conformance/Cargo.toml --locked --test m5a --no-fail-fast`: 2 passed, 78 failed, 0 ignored (the two pins pass; the 78 stop at their first `on_event` with `NotImplemented`, before any hot assertion). `make conformance-list MILESTONE=m5a`: pass 2, not-implemented 73, fail 5, missing 0. `cargo fmt --check` clean; clippy reports nothing in `tests/m5a*`.
+
+## Stage C verdict and freeze (2026-11-24)
+
+Stage C review (`stages/03_verify/output/rebuild_m5a_oracle_review.md`): one required fix (ruling 10 unpinned); the author's fix `fad92ae` was re-reviewed by the same reviewer: **PASS** (verdict appended to the review file). `origin/main` merged for `make braid-pin` (M5-PIN, PR 35). This commit freezes the oracle.
+
+**`ORACLE_m5a`** = the freeze commit on `oracle/m5a-draft`, superseding nothing (first freeze). `oracle.sha256` covers the 7 paths of `oracle_files.txt`; checklist baseline remains `73046bbf82d2163a47c88115883b26a6a113e0fa`.
