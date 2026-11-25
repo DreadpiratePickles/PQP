@@ -4,8 +4,14 @@
 
 pub mod checker;
 pub mod driver;
+pub mod limits;
+pub mod overtaken;
 pub mod scenario;
 
 pub use checker::{check, Event, Violation};
-pub use driver::{pairing_mode, run, Mode, Outcome, Stats};
+pub use driver::{
+    classify_run, pairing_mode, run, run_with, Drain, DrainFault, Mode, Outcome, Stats,
+};
+pub use limits::Limits;
+pub use overtaken::{classify, overtaken, Class, NotOvertaken, Seal, Trace};
 pub use scenario::{generate, Cell, Scenario, Step};

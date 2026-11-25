@@ -140,19 +140,22 @@ conformance-list:
 # Simulated two-device conversations (crates/cairn-accept). Not part of
 # `verify`. Each run exits 0 only with zero violations. `accept-smoke` is 200
 # conversations in each of four cells with fixed seeds; `accept` is 2,000.
+# A conversation of the class OvertakenResync (crates/cairn-accept/README.md,
+# M7-F1) is printed and counted, not a violation: `accept-smoke` fails unless
+# their seeds are exactly the pinned ones, a cell of `accept` fails above 1%.
 ACCEPT = cargo run --release -p cairn-accept --bin accept --locked --
 
 demo:
 	cargo run --release -p cairn-accept --bin demo --locked
 
 accept-smoke:
-	$(ACCEPT) --conversations 200 --base-seed 1000 --loss 20 --model independent
-	$(ACCEPT) --conversations 200 --base-seed 2000 --loss 20 --model bursty
-	$(ACCEPT) --conversations 200 --base-seed 3000 --loss 40 --model independent
-	$(ACCEPT) --conversations 200 --base-seed 4000 --loss 40 --model bursty
+	$(ACCEPT) --conversations 200 --base-seed 1000 --loss 20 --model independent --expect-overtaken none
+	$(ACCEPT) --conversations 200 --base-seed 2000 --loss 20 --model bursty --expect-overtaken none
+	$(ACCEPT) --conversations 200 --base-seed 3000 --loss 40 --model independent --expect-overtaken none
+	$(ACCEPT) --conversations 200 --base-seed 4000 --loss 40 --model bursty --expect-overtaken 4008
 
 accept:
-	$(ACCEPT) --conversations 2000 --base-seed 10000 --loss 20 --model independent
-	$(ACCEPT) --conversations 2000 --base-seed 20000 --loss 20 --model bursty
-	$(ACCEPT) --conversations 2000 --base-seed 30000 --loss 40 --model independent
-	$(ACCEPT) --conversations 2000 --base-seed 40000 --loss 40 --model bursty
+	$(ACCEPT) --conversations 2000 --base-seed 10000 --loss 20 --model independent --max-overtaken-percent 1
+	$(ACCEPT) --conversations 2000 --base-seed 20000 --loss 20 --model bursty --max-overtaken-percent 1
+	$(ACCEPT) --conversations 2000 --base-seed 30000 --loss 40 --model independent --max-overtaken-percent 1
+	$(ACCEPT) --conversations 2000 --base-seed 40000 --loss 40 --model bursty --max-overtaken-percent 1
