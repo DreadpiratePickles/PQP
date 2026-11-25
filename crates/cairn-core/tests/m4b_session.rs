@@ -1,0 +1,207 @@
+//! M4b session wiring, beyond the oracle: which chains survive an epoch
+//! advance (R7-07 item 2), and what a frame dropped or halted under an ahead
+//! chain changes (R7-08 (ii), R7-26 (i)). Keys are read from the stored
+//! records, so every frame a test seals is one the peer could have sent.
+#![forbid(unsafe_code)]
+
+use cairn_core::session::{ChainRole, SessionState};
+use cairn_core::{
+    codec, resync_entry, seal_frame, CoreError, EntryRef, FailureId, FullSeed, HaltCause, NoAudit,
+    Plain, RatchetState, Released, ResyncFields, Role, Session, Skipped, MESHTASTIC,
+};
+use cairn_primitives::{x25519, CheckedEntropy, Entropy, PrimError, SecretBytes};
+use cairn_store::mem::MemMedium;
+use cairn_store::Store;
+
+struct SeqEntropy {
+    next: u128,
+}
+
+impl Entropy for SeqEntropy {
+    fn fill(&mut self, out: &mut [u8]) -> Result<(), PrimError> {
+        self.next += 1;
+        let bytes = self.next.to_le_bytes();
+        for (i, byte) in out.iter_mut().enumerate() {
+            *byte = bytes[i % 16] ^ (i as u8);
+        }
+        Ok(())
+    }
+}
+
+struct Side {
+    store: Store<MemMedium>,
+    session: Session,
+    rng: CheckedEntropy<SeqEntropy>,
+}
+
+impl Side {
+    fn new(role: Role) -> Self {
+        let mut rng = CheckedEntropy::new(SeqEntropy { next: 1 });
+        let (x0, x0_public) =
+            x25519::keygen(&mut CheckedEntropy::new(SeqEntropy { next: 50 })).unwrap();
+        let mut store = Store::format_keeping(MemMedium::new(8, 16), &mut rng).unwrap();
+        let seed = FullSeed {
+            role,
+            s0: SecretBytes::new([0x31; 32]),
+            th: [3; 32],
+            fp_i: [1; 32],
+            fp_r: [2; 32],
+            x0_public,
+            x0_secret: (role == Role::R).then_some(x0),
+            b_init: SecretBytes::new([0x32; 32]),
+        };
+        let peer = match role {
+            Role::I => [2; 32],
+            Role::R => [1; 32],
+        };
+        let session =
+            Session::establish_full(&mut store, 0, peer, seed, MESHTASTIC, false, &mut rng)
+                .unwrap();
+        Side {
+            store,
+            session,
+            rng,
+        }
+    }
+
+    fn send(&mut self, body: &[u8]) -> Vec<Vec<u8>> {
+        self.session
+            .send_message(&mut self.store, body, 0, &mut NoAudit, Some(&mut self.rng))
+            .unwrap()
+            .frames
+    }
+
+    fn recv(&mut self, frame: &[u8]) -> Result<Released, CoreError> {
+        self.session
+            .on_frame(&mut self.store, frame, 0, &mut NoAudit, Some(&mut self.rng))
+    }
+
+    fn take(&mut self, frames: &[Vec<u8>]) {
+        for frame in frames {
+            self.recv(frame).unwrap();
+        }
+    }
+
+    fn stored(&self) -> SessionState {
+        let (hot, cold) = self.store.load_session(0).unwrap();
+        codec::decode_state(&hot, &cold).unwrap()
+    }
+}
+
+/// `from` sends until its frame is a DATA_RK; everything before it reaches
+/// `to`. Returns the frames of the proposing send, not delivered.
+fn until_proposal(from: &mut Side, to: &mut Side) -> Vec<Vec<u8>> {
+    for n in 0..40u8 {
+        let frames = from.send(&[n, 1]);
+        if frames.last().unwrap()[0] == 0x02 {
+            return frames;
+        }
+        to.take(&frames);
+    }
+    panic!("no proposal");
+}
+
+/// I proposes epoch 1 and R accepts; R holds epoch 0 current and 1 ahead.
+fn stepped_to_one() -> (Side, Side) {
+    let (mut i, mut r) = (Side::new(Role::I), Side::new(Role::R));
+    let proposal = until_proposal(&mut i, &mut r);
+    r.take(&proposal);
+    assert_eq!(r.session.view().cs, 1);
+    (i, r)
+}
+
+fn roles(state: &SessionState) -> Vec<(ChainRole, u32)> {
+    let others = state.hot.others.iter();
+    others.map(|o| (o.role, o.chain.epoch())).collect()
+}
+
+#[test]
+fn a_chain_further_ahead_survives_an_epoch_advance() {
+    let (mut i, mut r) = stepped_to_one();
+    // R's frames under 1 make I switch; R proposes epoch 2. I's frames under
+    // 1 do not reach R yet, so R holds two ahead chains.
+    let first = r.send(b"r1");
+    i.take(&first);
+    let under_one = i.send(b"i under 1");
+    let proposal = until_proposal(&mut r, &mut i);
+    assert_eq!(
+        roles(&r.stored()),
+        [(ChainRole::Ahead, 1), (ChainRole::Ahead, 2)]
+    );
+    // I answers under 2 after accepting; R reads epoch 1 first.
+    i.take(&proposal);
+    let under_two = i.send(b"i under 2");
+    r.take(&under_one);
+    assert_eq!(r.stored().hot.recv.epoch(), 1);
+    assert_eq!(
+        roles(&r.stored()),
+        [(ChainRole::Retained, 0), (ChainRole::Ahead, 2)]
+    );
+    assert_eq!(r.session.view().ratchet, Some(RatchetState::Proposing));
+    r.take(&under_two);
+    let view = r.session.view();
+    assert_eq!((view.ratchet, view.cs), (Some(RatchetState::Wait), 2));
+    assert_eq!(roles(&r.stored()), [(ChainRole::Retained, 1)]);
+}
+
+#[test]
+fn a_resync_dropped_under_an_ahead_chain_raises_r_of_that_chain_only() {
+    let (_, mut r) = stepped_to_one();
+    let before = r.stored();
+    let ahead = before.hot.others.first().unwrap();
+    let (_, rsk) = ahead.resync.as_ref().unwrap();
+    let fields = ResyncFields {
+        epoch: 9, // not the epoch of the key it is sealed under: M-07
+        block: 5,
+        ack_epoch: 0,
+        ack_block: 0,
+        capped: false,
+    };
+    let frame = seal_frame(resync_entry(rsk, 5), &Plain::Resync(fields)).unwrap();
+    assert!(matches!(
+        r.recv(&frame),
+        Err(CoreError::Reject(FailureId::M07))
+    ));
+    let after = r.stored();
+    assert_eq!(after.hot.recv.epoch(), 0);
+    assert_eq!(after.hot.recv_resync, before.hot.recv_resync);
+    assert_eq!(roles(&after), roles(&before));
+    let part = after.hot.others.first().unwrap().resync.as_ref().unwrap().0;
+    assert_eq!((part.opened, part.kept), (5, 0));
+    assert_eq!(after.hot.counters, before.hot.counters);
+    assert!(matches!(
+        r.recv(&frame),
+        Err(CoreError::Reject(FailureId::M03))
+    ));
+}
+
+#[test]
+fn a_halt_under_an_ahead_chain_consumes_the_entry_and_nothing_else() {
+    // I is Proposing; a DATA_RK under 1 with absorb = 1 and an empty queue is
+    // Proposing/RX_P(c+1), whose Wait row fails its guard: R-02.
+    let (mut i, _r) = stepped_to_one();
+    let mut before = i.stored();
+    let at = EntryRef { ahead: 0, index: 7 };
+    let ahead = before.hot.others.first_mut().unwrap();
+    let entry = ahead.chain.take(at, &mut Skipped::new()).unwrap();
+    let (_, x) = x25519::keygen(&mut CheckedEntropy::new(SeqEntropy { next: 90 })).unwrap();
+    let frame = seal_frame(
+        entry,
+        &Plain::DataRk {
+            ratchet_pk: x,
+            absorb: true,
+            body: b"never".to_vec(),
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        i.recv(&frame),
+        Err(CoreError::HaltedBy(HaltCause::Table(FailureId::R02)))
+    ));
+    // The stored state is the one before, less the entry, plus Halted.
+    before.hot.counters.halted = true;
+    let want = codec::encode_state(&before).unwrap();
+    let got = i.store.load_session(0).unwrap();
+    assert_eq!(want.0.as_slice(), got.0.as_slice());
+    assert_eq!(want.1.as_slice(), got.1.as_slice());
+}
