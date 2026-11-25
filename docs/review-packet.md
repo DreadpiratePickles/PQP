@@ -43,19 +43,19 @@ Outside scope: side channels, fault injection, flash image rollback (no monotoni
 
 [pq-claims.md](pq-claims.md) has one row per property, with the model query it rests on and the state of the code. In short:
 
-- Rest on a model query, within bounds: content secrecy of a recorded optical pairing (P1), authentication of DATA frames in classical epoch 0, given that the pairing gave both peers one secret root (P2), forward secrecy in epoch 0 (P3), recovery against a passive quantum attacker (P5).
-- Argued only: SAS pairing (P1s, P2s), agreement against an attacker who has broken X25519 (P2p, P2s), certificates (P2k), recovery against a classical attacker (P4).
+- Rest on a model query, within bounds: content secrecy of a recorded optical pairing (P1), authentication of DATA frames in classical epoch 0, given that the pairing gave both peers one secret root (P2), forward secrecy in epoch 0 (P3), pairing agreement with X25519 broken (P2p while the optical secret is unseen; P2s with the six-digit comparison taken as ideal), recovery against a passive attacker, classical (P4) or quantum (P5).
+- Argued only: secrecy of a recorded SAS pairing (P1s), the six-digit bound itself (P2s), certificates (P2k).
 - Not provided: metadata (P6, P6c), recovery against an attacker who injects (P5i), rollback detection (P7).
 - In code, recovery after capture does not work today: the ratchet and the Braid failed review and are being rebuilt.
 
-**A gap we found while writing the claims.** The agreement query P3 was run with X25519 sound and the lattice schemes broken, the opposite of the attacker the project is about. Queries with ML-KEM as the only sound family are being run; the results will be added to [model/README.md](../model/README.md), whatever they are.
+**A gap we found while writing the claims, and closed within bounds.** The agreement query P3 had only been run with X25519 sound and the lattice schemes broken, the opposite of the attacker the project is about. On 2026-11-24 it was run with ML-KEM as the only sound family: true with the optical secret unseen, true in SAS mode with an ideal comparison. With the optical secret seen, an attacker who controls the link can complete a pairing under its **own** identity, with nothing broken (`P3_pq_known_any` is false; the threat model states this), but not as the intended peer (`P3_pq_known_peer` is true). Only the identity shown to the user tells the two apart. A classical-only healing query was added as well. Files, bounds and results: [model/README.md](../model/README.md), "Post-quantum agreement and classical-only healing".
 
 ## 4. The symbolic model and its bounds
 
 ProVerif 2.05. [model/README.md](../model/README.md) states every abstraction. The ones most likely to matter:
 
 - Perfect primitives. X25519 as a KEM in the pairing files. X-Wing modelled internally.
-- Pairing: unbounded sessions, but certificates abstracted, SAS comparison an authentic channel (the 10^-6 bound is argued in §6.3), attacker-device attempts in one orientation and optical mode only, no SAS secrecy query. X25519 broken and ML-KEM sound is not among the agreement scenarios (section 3).
+- Pairing: unbounded sessions, but certificates abstracted, SAS comparison an authentic channel (the 10^-6 bound is argued in §6.3), attacker-device attempts in one orientation and optical mode only, no SAS secrecy query. In the new agreement files (section 3): A always initiator, and no attacker-device attempts in the SAS and stolen-key files.
 - Messages: classical epoch 0 only, three blocks of two entries, distinct tags, no power loss, no resync (§7.6).
 - Healing: one session per scenario, fixed schedules, at most two epochs and three classical steps, no injection of re-key objects until the epoch completes.
 - Absorb queue: modelled with the one-byte flag and attacker-chosen flags (`healing_queue.pv`), capacity two.
