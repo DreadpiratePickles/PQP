@@ -1,11 +1,7 @@
 //! Behaviour of the §9 ratchet machine (plan 2026-11-21, 1.6.2), filled by M4a.
 //!
-//! The `AbsorbQueue` methods carry M2's bodies, adapted only to the
-//! two-slot layout, because the M2 tests that are still on `main`
-//! (`tests/ratchet.rs`, `tests/braid.rs`; their retirement in task C0 is
-//! parked for the owner) and the legacy ratchet use the queue. F0 Stage D
-//! owns them (they are in F0's implemented list); the F0 oracle reviewer
-//! checks they are M2's.
+//! The `AbsorbQueue` methods carry M2's bodies, adapted to the two-slot
+//! layout. F0 Stage D owns them (they are in F0's implemented list).
 
 use alloc::vec;
 use alloc::vec::Vec;
