@@ -1,0 +1,38 @@
+# Post-quantum agreement and classical-only healing; written from the logs of scripts/check_model.py run
+# (one invocation per file, at most two in parallel); one line per model file and query ID:
+# file, ID, ProVerif results in order, wall seconds for the file.
+# checker verdict against model/expected_pq.json: MATCH
+# Wall times come from a machine with a load average of about 90 to 155 from unrelated work on 10 cores.
+# The 3600 s budget was applied to CPU time (ulimit -t 3600; wall limit 14400 s). CPU seconds per file:
+# pairing_p3_pq_known_any.pv 1206.3 s CPU, log sha256 babc5fba19ece4235ef574fb6c9e10e1cd821f5df5ee75a2d0eea56dbc261ee5
+# pairing_p3_pq_known_peer.pv 1154.8 s CPU, log sha256 bece3e0d4ebc2fcc7e3bf029c715759174190749fcb238935755e67e34e6e95b
+# pairing_p3_pq_secret.pv 1031.0 s CPU, log sha256 26697969252bb64ae05eaacc312bb3c09b510300fa5eb5d023833ff7f1e4293c
+# pairing_p3_pq_sas.pv 108.2 s CPU, log sha256 6638196f2e918f138162cc177ca5649480ff811d5e83dbbc77b3cc9b9e7a101a
+# pairing_p3_pq_none.pv 9.5 s CPU, log sha256 e46a17878e9327ac1f29c6bfb6934bc52ec3588795fad1d99d3d590336c21440
+# pairing_p3_pq_kci_i.pv 102.1 s CPU, log sha256 128ccd50771c1e29f1f942b8bdad68642af23bdf4b2978d3c8ad2309343fe1be
+# pairing_p3_pq_kci_r.pv 101.7 s CPU, log sha256 55faadaaa209251d169ac094b534e5b8a81a8b87ec273755220339809d024de2
+# pairing_p3_pq_kci_sas.pv 131.7 s CPU, log sha256 5b107934dd896409361614fd89a3bd75874522218c8865f7d5194bca7ce617b2
+# healing_classical.pv 1.5 s CPU, log sha256 a21ef14a494f551283e80da12b70b8171d6e816bdf85a12ebcb9151d7d6cfd19
+pairing_p3_pq_known_any.pv P3_pq_known_any false,false 7218.4 s
+pairing_p3_pq_known_any.pv X_reach_pairing false,false 7218.4 s
+pairing_p3_pq_known_peer.pv P3_pq_known_peer true,true 3371.1 s
+pairing_p3_pq_known_peer.pv X_reach_pairing false,false 3371.1 s
+pairing_p3_pq_secret.pv P3_pq_secret true,true 1879.6 s
+pairing_p3_pq_secret.pv X_reach_pairing false,false 1879.6 s
+pairing_p3_pq_sas.pv P3_pq_sas true,true 846.7 s
+pairing_p3_pq_sas.pv X_reach_pairing false,false 846.7 s
+pairing_p3_pq_none.pv P3_pq_none true,true 66.7 s
+pairing_p3_pq_none.pv X_reach_pairing false,false 66.7 s
+pairing_p3_pq_kci_i.pv P3_pq_kci_i true 703.7 s
+pairing_p3_pq_kci_i.pv X_kci_trivial false 703.7 s
+pairing_p3_pq_kci_i.pv X_reach_pairing false,false 703.7 s
+pairing_p3_pq_kci_r.pv P3_pq_kci_r true 703.1 s
+pairing_p3_pq_kci_r.pv X_kci_trivial false 703.1 s
+pairing_p3_pq_kci_r.pv X_reach_pairing false,false 703.1 s
+pairing_p3_pq_kci_sas.pv P3_pq_kci_sas true,true 763.5 s
+pairing_p3_pq_kci_sas.pv X_reach_pairing false,false 763.5 s
+healing_classical.pv HC1a true,true 23.1 s
+healing_classical.pv HC1b true,true 23.1 s
+healing_classical.pv HC2 false,false 23.1 s
+healing_classical.pv HC2b false,false,false,false 23.1 s
+healing_classical.pv X_reach_healing false,false,false,false 23.1 s

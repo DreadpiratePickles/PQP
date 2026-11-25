@@ -686,3 +686,174 @@ not the MACs, supplies authenticity in this model.
   secret. No §9.2 row halts on this.
 - That the protocol is secure: the results are ProVerif results for this
   symbolic model with the bounds above.
+
+## Post-quantum agreement and classical-only healing
+
+Added on 2026-11-24 for the gaps in `docs/pq-claims.md`: P3 (§6.6) had been
+checked only with X25519 sound, and no query covered healing by the classical
+ratchet alone. Run with `make model-pq` (ProVerif from the path, or
+`PROVERIF=/path/to/proverif`); it is not part of `make model` or
+`make verify`. It checks against `model/expected_pq.json` and, only on MATCH,
+writes `model/results_pq.txt`. No earlier `.pv`, `.pvl` or expected file was
+changed.
+
+### Files
+
+`pairing_pq_lib.pvl` is `pairing_lib.pvl` plus five scenarios (S_PQK, S_PQKI,
+S_PQO, S_PQS, S_PQN), their P3 ghost flags and the `os` leak for the first two
+(`diff` shows everything that differs). In the first four ML-KEM is the only
+sound family; in S_PQN no family is sound.
+
+| File | Query ID | os | Attacker also |
+|---|---|---|---|
+| `pairing_p3_pq_known_any.pv` | P3_pq_known_any | known | attacker-device attempts; the received key may be any |
+| `pairing_p3_pq_known_peer.pv` | P3_pq_known_peer | known | as above; P3 claimed for runs that received the intended peer's key (the wording P2a and P2b already use) |
+| `pairing_p3_pq_secret.pv` | P3_pq_secret | secret | attacker-device attempts; any key |
+| `pairing_p3_pq_sas.pv` | P3_pq_sas | sas mode | in-person attempts only, comparison as today; any key |
+| `pairing_p3_pq_none.pv` | P3_pq_none | secret | every KEM family broken; attacker-device attempts; any key |
+| `pairing_p3_pq_kci_i.pv` | P3_pq_kci_i, control X_kci_trivial | known | A's static X-Wing secret (key-compromise impersonation, compromised party as I) |
+| `pairing_p3_pq_kci_r.pv` | P3_pq_kci_r, control X_kci_trivial | known | B's static X-Wing secret (compromised party as R) |
+| `pairing_p3_pq_kci_sas.pv` | P3_pq_kci_sas | sas mode | both static X-Wing secrets (a superset of either) |
+| `healing_classical.pv` | HC1a, HC1b, HC2, HC2b | | |
+
+P3 is the two injective agreements of §6.6, unchanged in wording:
+every flagged Done of I has its own Pending save of R, and every flagged
+promotion of R its own Done of I, with equal mode, th, fp_I, fp_R and RK0.
+Every pairing file has two reachability checks (`X_reach_pairing`: I's Done
+and R's promotion, expected false).
+
+### Result that is false, and what it means
+
+`P3_pq_known_any` is **false** in both directions, expected so in
+`expected_pq.json` and kept as a control. ProVerif finds the trace for each:
+
+1. I starts an in-person attempt whose `os` the attacker has (S_PQK). I sends
+   flight 1.
+2. The attacker answers with a flight 2 that carries **its own** static X-Wing
+   key as the certificate, its own ciphertexts to I's static and ephemeral
+   keys, and zero n_R. I accepts any certificate (the model abstracts §5's
+   signature check and PEER_VERDICT as accept).
+3. I encapsulates to the attacker's key in flight 3. The attacker decapsulates,
+   and knows every other component (`os` too), so it computes RK0 and conf_R.
+4. I reaches Done with fp_R = the attacker's fingerprint; no R ever saved such
+   a session. The mirror trace has the attacker play I towards R.
+
+Reading: not an attack on P3 as §6.6 states it. P3 is
+stated for an attacker that never holds the controller link, through which the
+optical secret travels; `os` is therefore secret there (P3_pq_secret, true).
+Against an attacker who has seen the QR code, it is a real limitation of the
+design, not a model artefact: anyone who holds `os` can pair as **itself**,
+and then only the identity the phone shows (PEER_CERT) tells the user who it
+is. It needs no broken KEM: the attacker encapsulates to I's keys itself and
+decapsulates with its own (an argument from the trace; a run with every family
+sound was not made). What the attacker cannot
+do with X25519 and FrodoKEM broken is pass as the intended peer, whose static
+ML-KEM-768 key it does not hold: P3_pq_known_peer, true. That statement is
+weaker than P3, and it is a separate query, not a replacement: it says nothing
+about which key a user accepts.
+
+The control X_kci_trivial is false for the same kind of reason: with A's
+static secret the attacker can play A towards B (kci_i); with B's it can play B
+towards A (kci_r). That is not key-compromise impersonation; the queries in
+the other direction are, and are true.
+
+### Classical-only healing (`healing_classical.pv`)
+
+§9.1 with every absorb flag 0, no Braid epoch, X25519 sound and the
+commutation equation (as healing.pv). Reveal: one full state of each party at
+t in epoch 0 (R holds x_0, I is on turn). Fresh x_1 (I), x_2 (R), x_3 (I) are
+drawn after t. Proposals carry the epoch they are under (as
+healing_queue.pv). Each party reads only honest proposals until it has
+completed the first post-capture step in each direction (I: accepted X_2;
+R: accepted X_1 and proposed X_2); after that it accepts any proposal from the
+attacker, without a tag.
+
+- **HC1a, HC1b** (true): the first i2r (HC1a) and r2i (HC1b) entry of epoch 2
+  and of epoch 3, in either party's view, is secret.
+- **HC2** (control, false): no step after the reveal; the next entries follow
+  from the revealed chain keys.
+- **HC2b** (control, false): epoch 1, whose step uses x_0 from R's revealed
+  state; and, in scenario S_Cpre, epoch 2 when I had already drawn x_1 at t
+  (I in Proposing). So healing takes two
+  steps whose secrets are drawn after the capture. From S_Cpre that is epoch
+  3, not queried here; a review scratch run found it secret if X_3 is also
+  honest, and not secret if X_3 is injected.
+- `X_reach_healing` (4, false): both parties finish their schedules in S_C
+  and S_Cpre.
+
+Mutation check (scratch copy, not committed): with I reading X_2 from the
+attacker's channel instead of the honest table, HC1a and HC1b are all false,
+so the passive condition is what they rest on.
+
+### Bounds and weakenings
+
+Those of `pairing_lib.pvl` and `healing.pv` above hold unchanged. In
+particular: X25519 is the KEM abstraction of `pairing_lib.pvl` in the pairing
+files (broken or sound by scenario; here always broken, `brk_x25519`), the
+certificates and their signatures are abstracted, the SAS comparison is an
+ideal authentic channel, and cryptography is perfect. Further:
+
+- **One orientation.** A is the initiator and B the responder in every file;
+  no role-mixed run was made.
+- **Attacker-device attempts** are in known_any, known_peer, secret and none.
+  In the KCI files and in sas mode they are not: the optical KCI files give
+  the attacker `os` in every in-person attempt, so an attempt "with an
+  attacker device" would be an in-person attempt with the same attacker
+  knowledge. That is an argument. In sas mode it is the existing bound.
+- **The attacker never chooses `os`** in attempts of a device with an attacker
+  device (as in `pairing_lib.pvl`; it learns a fresh one).
+- **What these queries do not exercise** (independent AI review, 2026-11-25).
+  P3 stays true without the conf_I check (none, sas, kci_r; the hello confirms
+  the key), and in sas mode without the commitment or without th in RK0 and
+  the confirmations. These files are not evidence for those mechanisms. The
+  review re-ran none, sas, kci_i, kci_r, kci_sas and healing_classical with the
+  same results; secret, known_any and known_peer rest on the author's logs
+  only. Breaking ML-KEM, removing the comparison, leaking os or dropping th
+  (optical) each made the relevant queries false.
+- **P3_pq_known_peer** is restricted to runs that received the intended peer's
+  key. The restriction is in the ghost flag of the events (S_PQKI), not in the
+  roles.
+- **KCI.** The static X-Wing secret is the pair (ML-KEM-768 secret, X25519
+  secret) of the model's X-Wing. KCI for the optical mode with `os` **secret**
+  is not a separate file: P3_pq_none gives the attacker every KEM secret that
+  matters through the broken forms, an argument, not a run.
+- **Healing.** One session per scenario, one schedule (I proposes first), first
+  entry of each chain, no tags on proposals (the attacker injects more than it
+  could), no all-zero or low-order X25519 rejection, no RESYNC or halt logic,
+  no Braid objects.
+
+### Results
+
+The recorded run: branch `model/pq-agreement`, ProVerif 2.05, each file by its
+own `scripts/check_model.py run`, at most two in parallel, 2026-11-24 20:11
+to 23:09 local time. The machine was shared: load average about 90 to 155 on
+10 cores from unrelated work, so a process got 5 to 60 percent of a core. The 3600 s
+budget was therefore applied to **CPU time** (`ulimit -t 3600`, with a
+wall limit of 14,400 s); every file finished, none was stopped, none gave
+"cannot be proved". `make model-pq` itself uses a wall budget of 3600 s per
+file: on this load it would have stopped P3_pq_known_any (7,218 s wall);
+raise `MODEL_PQ_TIMEOUT_S` on a busy machine. The combined log
+(`target/model/pq/run.log`) was checked by the checker's `check` mode: MATCH.
+It is not committed; its per-file hashes are in `results_pq.txt`.
+
+| File | Query | Result | CPU s | Wall s |
+|---|---|---|---:|---:|
+| `pairing_p3_pq_known_any.pv` | P3_pq_known_any (2) | false, false (control; traces found) | 1206.3 | 7218.4 |
+| `pairing_p3_pq_known_peer.pv` | P3_pq_known_peer (2) | true, true | 1154.8 | 3371.1 |
+| `pairing_p3_pq_secret.pv` | P3_pq_secret (2) | true, true | 1031.0 | 1879.6 |
+| `pairing_p3_pq_sas.pv` | P3_pq_sas (2) | true, true | 108.2 | 846.7 |
+| `pairing_p3_pq_none.pv` | P3_pq_none (2) | true, true | 9.5 | 66.7 |
+| `pairing_p3_pq_kci_i.pv` | P3_pq_kci_i; X_kci_trivial | true; false | 102.1 | 703.7 |
+| `pairing_p3_pq_kci_r.pv` | P3_pq_kci_r; X_kci_trivial | true; false | 101.7 | 703.1 |
+| `pairing_p3_pq_kci_sas.pv` | P3_pq_kci_sas (2) | true, true | 131.7 | 763.5 |
+| `healing_classical.pv` | HC1a, HC1b (4); HC2 (2), HC2b (4) | true; false | 1.5 | 23.1 |
+
+All 20 reachability sub-queries were reachable (false, as expected): 2 per
+pairing file and 4 in `healing_classical.pv`.
+
+### What this does not show
+
+Anything about real cryptography; the 20-bit SAS bound; role confusion with
+both roles at once in these scenarios; an attacker that injects before a party
+has completed the second post-capture step; healing schedules other than the
+one above; that a user notices which identity the phone shows.

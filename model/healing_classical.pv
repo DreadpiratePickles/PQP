@@ -1,0 +1,226 @@
+(* Cairn symbolic model: classical-only healing (specification §9, "Argued,
+   not shown" until now): recovery after a one-time capture of both states
+   when X25519 is sound and no Braid key is absorbed. Primitives, the §9.1
+   derivations, the reveal and the honest-frames table are those of
+   healing.pv. See model/README.md for the schedule and bounds. *)
+
+free c: channel.
+
+(* ======================= Primitives ======================= *)
+
+(* §1 HKDF-Expand; §4.2 generic combiner (one hash over all its inputs). *)
+fun hexpand(bitstring, bitstring): bitstring.
+fun combine(bitstring, bitstring, bitstring): bitstring.     (* label, ctx, components *)
+
+(* X25519 with the commutation equation, as healing.pv (not the KEM
+   abstraction of pairing_lib.pvl). Sound: no secret is output except in the
+   reveal. *)
+type G.
+const g: G [data].
+fun exp(G, bitstring): G.
+equation forall x: bitstring, y: bitstring; exp(exp(g, x), y) = exp(exp(g, y), x).
+
+(* §10.1 the initial Braid authenticator, part of the revealed state. *)
+fun kdf_auth_init(bitstring): bitstring.
+
+(* Ghost encryption for secrecy queries. *)
+fun senc(bitstring, bitstring): bitstring.
+reduc forall k: bitstring, m: bitstring; sdec(k, senc(k, m)) = m.
+
+(* §3 labels; classical epochs. No Braid epoch exists in this file, so every
+   absorb flag is 0 and e_abs is 0 (ZERO). *)
+const L_classical_root, L_braid_init, L_ratchet_root, L_chain_i2r, L_chain_r2i,
+      L_resync_i2r, L_resync_r2i, L_step, L_msg: bitstring.
+const C0, C1, C2, C3: bitstring.
+const ZERO, I0: bitstring.
+const ABSORB0: bitstring.
+const DATA_RK_T: bitstring.
+
+(* Scenarios.
+   S_C:    reveal at t in epoch 0 (I's turn); then I proposes epoch 1, R epoch
+           2, I epoch 3, every proposal with absorb = 0 and a fresh X25519
+           secret drawn after t.
+   S_C0:   as S_C up to the reveal, and no classical step after it (control).
+   S_Cpre: reveal at t after I has proposed epoch 1 (I in Proposing), so I's
+           x_1 predates t and is in I's state; then R proposes epoch 2 with a
+           fresh x_2 (control). *)
+const S_C, S_C0, S_Cpre: bitstring.
+
+(* Network: honest proposals go to this table and to the attacker. Until a
+   party has completed the first post-capture step in each direction (I: has
+   accepted X_2; R: has accepted X_1 and proposed X_2), it reads proposals
+   only from the table, so the attacker reads, drops, delays, reorders and
+   replays but injects and modifies nothing. After that it reads from c, so
+   any proposal may be injected, unauthenticated (§9.2 would also require a
+   valid tag under the sender's chain, which the model leaves out). A proposal
+   carries the classical epoch c it is "under" (§9.2 "Frame under c"), standing
+   for which chain's tag matched, as in healing_queue.pv. *)
+table net(bitstring, bitstring).    (* scenario, frame *)
+
+event ReachI(bitstring).
+event ReachR(bitstring).
+
+free SEC_i2r_2, SEC_i2r_3, SEC_r2i_2, SEC_r2i_3,
+     SEC_i2r_1, SEC_r2i_1,
+     SEC_i2r_0, SEC_r2i_0,
+     SEC_pre_i2r_2, SEC_pre_r2i_2, NO_SEC: bitstring [private].
+
+(* ======================= Queries ======================= *)
+
+query x: bitstring;
+  (* QUERY HC1a *)
+  (* X25519 sound, no Braid key absorbed, passive attacker until the first post-capture step in each direction completes: the first i2r entry of epoch 2 (the epoch of the second such step), in both parties' views, is secret. *)
+  attacker(SEC_i2r_2);
+  (* QUERY HC1a *)
+  (* ... and of epoch 3, with X_3 injectable. *)
+  attacker(SEC_i2r_3);
+  (* QUERY HC1b *)
+  (* As HC1a, the first r2i entry of epoch 2. *)
+  attacker(SEC_r2i_2);
+  (* QUERY HC1b *)
+  (* ... and of epoch 3. *)
+  attacker(SEC_r2i_3);
+  (* QUERY HC2 *)
+  (* Control, expected false: no step after the reveal, so the next i2r entry is derivable from the revealed chain key. *)
+  attacker(SEC_i2r_0);
+  (* QUERY HC2 *)
+  (* ... and the next r2i entry. *)
+  attacker(SEC_r2i_0);
+  (* QUERY HC2b *)
+  (* Control, expected false: the X25519 secret of one side of the step predates the reveal: epoch 1's step uses R's x_0, which is in R's revealed state, so the first i2r entry of epoch 1 is derivable. *)
+  attacker(SEC_i2r_1);
+  (* QUERY HC2b *)
+  (* ... and the first r2i entry. *)
+  attacker(SEC_r2i_1);
+  (* QUERY HC2b *)
+  (* Control, expected false: I proposed epoch 1 before the reveal, so x_1 is in I's revealed state and R's step to epoch 2 (with a fresh x_2) heals nothing: the first i2r entry of epoch 2 is derivable. *)
+  attacker(SEC_pre_i2r_2);
+  (* QUERY HC2b *)
+  (* ... and the first r2i entry of epoch 2. *)
+  attacker(SEC_pre_r2i_2);
+  (* QUERY X_reach_healing *)
+  (* Model sanity check (not a specification query; expected false): I completes its whole schedule in S_C. *)
+  event(ReachI(S_C));
+  (* QUERY X_reach_healing *)
+  (* ... and R in S_C. *)
+  event(ReachR(S_C));
+  (* QUERY X_reach_healing *)
+  (* ... and I in S_Cpre. *)
+  event(ReachI(S_Cpre));
+  (* QUERY X_reach_healing *)
+  (* ... and R in S_Cpre. *)
+  event(ReachR(S_Cpre)).
+
+(* ======================= Derivations ======================= *)
+
+(* §9.1 values derived from an epoch secret S_c; §7.2 first entry of a chain. *)
+letfun rk_of(s: bitstring) = hexpand(s, L_ratchet_root).
+letfun ck_i2r(s: bitstring) = hexpand(s, L_chain_i2r).
+letfun ck_r2i(s: bitstring) = hexpand(s, L_chain_r2i).
+letfun first_entry(ck: bitstring) = hexpand(ck, (L_msg, I0)).
+
+(* §9.1 S_(c+1) = Combine("cairn/v1/ratchet/step", ..., ctx = u32(c+1) || u64(0),
+   [("root", RK_c), ("x25519", dh, X_(c+1), X_c)]) with absorb = 0. *)
+letfun step(c1: bitstring, rk: bitstring, dh: G, xnew: G, xold: G) =
+  combine(L_step, (c1, ZERO), (rk, dh, xnew, xold)).
+
+(* §7.7, §8: the values derived from S_c that a party holds in epoch c. *)
+letfun epoch_state(s: bitstring) =
+  (ck_i2r(s), ck_r2i(s), hexpand(s, L_resync_i2r), hexpand(s, L_resync_r2i)).
+
+(* ======================= I ======================= *)
+
+let HealI(scn: bitstring, rk_pair: bitstring, X0: G, sec_i2r_1: bitstring, sec_r2i_1: bitstring,
+          sec_i2r_2: bitstring, sec_r2i_2: bitstring, sec_i2r_3: bitstring, sec_r2i_3: bitstring) =
+  let s0 = hexpand(rk_pair, L_classical_root) in
+  let au0 = kdf_auth_init(hexpand(rk_pair, L_braid_init)) in
+  if scn = S_Cpre then (
+    (* §9.2 Turn, SEND before t: propose epoch 1 (x_1 drawn before t), state
+       Proposing: RK_0 erased, epoch 0 and epoch 1 chains, RK_1 and x_1 held.
+       The proposal itself goes out after t: R receives it after t. *)
+    new x1: bitstring;
+    let s1 = step(C1, rk_of(s0), exp(X0, x1), exp(g, x1), X0) in
+    phase 1;
+    out(c, (epoch_state(s0), rk_of(s1), epoch_state(s1), x1, au0));
+    insert net(scn, (DATA_RK_T, C0, exp(g, x1), ABSORB0)); out(c, (DATA_RK_T, C0, exp(g, x1), ABSORB0));
+    (* §9.2 Proposing -> Wait -> RX_P(1, X2, 0) *)
+    get net(=scn, (=DATA_RK_T, =C1, X2: G, =ABSORB0)) in
+    let s2 = step(C2, rk_of(s1), exp(X2, x1), X2, exp(g, x1)) in
+    out(c, senc(first_entry(ck_i2r(s2)), sec_i2r_2));
+    out(c, senc(first_entry(ck_r2i(s2)), sec_r2i_2));
+    event ReachI(scn)
+  ) else (
+    (* the reveal at time t: one full state, epoch 0, I's turn *)
+    phase 1;
+    out(c, (rk_of(s0), epoch_state(s0), au0));
+    if scn = S_C0 then (
+      out(c, senc(first_entry(ck_i2r(s0)), SEC_i2r_0));
+      out(c, senc(first_entry(ck_r2i(s0)), SEC_r2i_0))
+    ) else (
+      (* §9.2 Turn, SEND: propose epoch 1, absorb = 0 *)
+      new x1: bitstring;
+      let s1 = step(C1, rk_of(s0), exp(X0, x1), exp(g, x1), X0) in
+      insert net(scn, (DATA_RK_T, C0, exp(g, x1), ABSORB0)); out(c, (DATA_RK_T, C0, exp(g, x1), ABSORB0));
+      out(c, senc(first_entry(ck_i2r(s1)), sec_i2r_1));
+      out(c, senc(first_entry(ck_r2i(s1)), sec_r2i_1));
+      (* §9.2 Wait: RX_P(1, X2, 0) *)
+      get net(=scn, (=DATA_RK_T, =C1, X2: G, =ABSORB0)) in
+        let s2 = step(C2, rk_of(s1), exp(X2, x1), X2, exp(g, x1)) in
+      out(c, senc(first_entry(ck_i2r(s2)), sec_i2r_2));
+      out(c, senc(first_entry(ck_r2i(s2)), sec_r2i_2));
+      (* both directions have stepped, from here injection is allowed. §9.2
+         Turn, SEND: propose epoch 3 *)
+      new x3: bitstring;
+      let s3 = step(C3, rk_of(s2), exp(X2, x3), exp(g, x3), X2) in
+      out(c, (DATA_RK_T, C2, exp(g, x3), ABSORB0));
+      out(c, senc(first_entry(ck_i2r(s3)), sec_i2r_3));
+      out(c, senc(first_entry(ck_r2i(s3)), sec_r2i_3));
+      event ReachI(scn)
+    )
+  ).
+
+(* ======================= R ======================= *)
+
+let HealR(scn: bitstring, rk_pair: bitstring, x0: bitstring, sec_i2r_1: bitstring, sec_r2i_1: bitstring,
+          sec_i2r_2: bitstring, sec_r2i_2: bitstring, sec_i2r_3: bitstring, sec_r2i_3: bitstring) =
+  let s0 = hexpand(rk_pair, L_classical_root) in
+  let au0 = kdf_auth_init(hexpand(rk_pair, L_braid_init)) in
+  let X0 = exp(g, x0) in
+  phase 1;
+  (* the reveal at t: R's full state, epoch 0, which includes x_0 (§9.1) *)
+  out(c, (rk_of(s0), epoch_state(s0), au0, x0));
+  if scn <> S_C0 then
+  (* §9.2 Wait, RX_P(0, X1, 0): S_1, erase x_0 and RK_0 *)
+  get net(=scn, (=DATA_RK_T, =C0, X1: G, =ABSORB0)) in
+  let s1 = step(C1, rk_of(s0), exp(X1, x0), X1, X0) in
+  out(c, senc(first_entry(ck_i2r(s1)), sec_i2r_1));
+  out(c, senc(first_entry(ck_r2i(s1)), sec_r2i_1));
+  (* §9.2 Turn (cs = 1), SEND: propose epoch 2, absorb = 0 *)
+  new x2: bitstring;
+  let s2 = step(C2, rk_of(s1), exp(X1, x2), exp(g, x2), X1) in
+  insert net(scn, (DATA_RK_T, C1, exp(g, x2), ABSORB0)); out(c, (DATA_RK_T, C1, exp(g, x2), ABSORB0));
+  out(c, senc(first_entry(ck_i2r(s2)), sec_i2r_2));
+  out(c, senc(first_entry(ck_r2i(s2)), sec_r2i_2));
+  if scn = S_Cpre then event ReachR(scn) else
+  (* §9.2 Proposing, RX_P(2, X3, 0): the proposal may come from the attacker *)
+  in(c, (=DATA_RK_T, =C2, X3: G, =ABSORB0));
+  let s3 = step(C3, rk_of(s2), exp(X3, x2), X3, exp(g, x2)) in
+  out(c, senc(first_entry(ck_i2r(s3)), sec_i2r_3));
+  out(c, senc(first_entry(ck_r2i(s3)), sec_r2i_3));
+  event ReachR(scn).
+
+(* ======================= Scenarios ======================= *)
+
+(* One session per scenario, from a pairing root rk_pair shared by I and R and
+   secret before t; x_0 is R's epoch-0 ratchet secret (§6.2). *)
+let Scenario(scn: bitstring, sec_i2r_1: bitstring, sec_r2i_1: bitstring, sec_i2r_2: bitstring,
+             sec_r2i_2: bitstring, sec_i2r_3: bitstring, sec_r2i_3: bitstring) =
+  new rk_pair: bitstring; new x0: bitstring;
+  out(c, exp(g, x0));
+  HealI(scn, rk_pair, exp(g, x0), sec_i2r_1, sec_r2i_1, sec_i2r_2, sec_r2i_2, sec_i2r_3, sec_r2i_3)
+  | HealR(scn, rk_pair, x0, sec_i2r_1, sec_r2i_1, sec_i2r_2, sec_r2i_2, sec_i2r_3, sec_r2i_3).
+
+process
+    Scenario(S_C, SEC_i2r_1, SEC_r2i_1, SEC_i2r_2, SEC_r2i_2, SEC_i2r_3, SEC_r2i_3)
+  | Scenario(S_C0, NO_SEC, NO_SEC, NO_SEC, NO_SEC, NO_SEC, NO_SEC)
+  | Scenario(S_Cpre, NO_SEC, NO_SEC, SEC_pre_i2r_2, SEC_pre_r2i_2, NO_SEC, NO_SEC)
