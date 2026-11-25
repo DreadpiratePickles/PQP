@@ -478,6 +478,38 @@ fn a_record_without_a_ratchet_is_not_served_and_not_deleted() {
     }
 }
 
+/// A boot RESYNC still held (Q-3) goes with its session when it is deleted:
+/// no frame of a deleted session is released later.
+#[test]
+fn a_held_boot_resync_goes_with_its_deleted_session() {
+    let (mut i, mut r) = pair();
+    let (mut third, _) = boot(medium(), 2_000);
+    let hello = i
+        .install_session(seed(Role::I, 1, 3), InstallStatus::Paired)
+        .unwrap();
+    third
+        .install_session(seed(Role::R, 1, 3), InstallStatus::Pending)
+        .unwrap();
+    feed(&mut third, &frames(&hello));
+    feed(&mut r, &frames(&i.send(&fp(2), b"a").unwrap()));
+    feed(&mut third, &frames(&i.send(&fp(3), b"b").unwrap()));
+    for delete in [false, true] {
+        let (again, out) = reboot(i, 90 + u128::from(delete));
+        i = again;
+        assert_eq!(carriers(&out).len(), 1);
+        assert_eq!(carriers(&out)[0].0, fp(2), "the first is released at boot");
+        if delete {
+            i.delete_session(&fp(3)).unwrap();
+        }
+        let later: Vec<_> = [10 * GAP_MS, 20 * GAP_MS]
+            .into_iter()
+            .flat_map(|t| carriers(&i.tick(t)))
+            .filter(|(peer, _)| *peer == fp(3))
+            .collect();
+        assert_eq!(later.len(), usize::from(!delete));
+    }
+}
+
 // ----------------------------------------------------------- CHUNK and ACK
 
 /// CHUNK and ACK belong to the Braid (M5, not built). A genuine one, sealed

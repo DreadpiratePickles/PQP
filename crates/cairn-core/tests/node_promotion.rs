@@ -11,9 +11,10 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use cairn_core::node::{InstallStatus, Node, Output, Status};
-use cairn_core::Role;
+use cairn_core::{codec, resync_entry, seal_frame, Plain, ResyncFields, Role};
+use cairn_primitives::CheckedEntropy;
 use cairn_store::mem::MemMedium;
-use cairn_store::{Medium, MediumError, RecordSlot, SessionStatus, SlotAddr, KEY_SLOT_LEN};
+use cairn_store::{Medium, MediumError, RecordSlot, SessionStatus, SlotAddr, Store, KEY_SLOT_LEN};
 use node_support::{boot, config, delivered, fp, frames, medium, seed, statuses, SeqEntropy};
 
 /// `MemMedium` that refuses key-slot programs: a commit then fails before
@@ -171,5 +172,81 @@ fn a_refused_promotion_commit_keeps_the_session_silent_until_it_is_retried() {
             assert_eq!(delivered(&got), vec![(fp(2), b"now".to_vec())]);
             assert_eq!(listed(r).0, SessionStatus::Paired);
         }
+    }
+}
+
+/// Pending R and what I needs: its node and its stored state's RESYNC key.
+fn pending(skip: &Rc<Cell<Option<u32>>>) -> (FN, node_support::N) {
+    let flaky = Flaky {
+        inner: medium(),
+        skip: skip.clone(),
+    };
+    let (mut r, _) = FN::boot(flaky, SeqEntropy { next: 1_000 }, config()).unwrap();
+    let (mut i, _) = boot(medium(), 1);
+    i.install_session(seed(Role::I, 1, 2), InstallStatus::Paired)
+        .unwrap();
+    r.install_session(seed(Role::R, 1, 2), InstallStatus::Pending)
+        .unwrap();
+    (r, i)
+}
+
+/// A send is the retry too: the table commit comes before its frames.
+#[test]
+fn a_send_after_a_refused_promotion_commits_the_table_first() {
+    let skip = Rc::new(Cell::new(None));
+    let (mut r, mut i) = pending(&skip);
+    let first = frames(&i.send(&fp(2), b"first").unwrap());
+    skip.set(Some(1));
+    let out = take(&mut r, &first);
+    assert!(!statuses(&out).contains(&(Some(fp(1)), Status::Paired)));
+    skip.set(None);
+    let out = r.send(&fp(1), b"now").unwrap();
+    assert_eq!(
+        statuses(&out).first(),
+        Some(&(Some(fp(1)), Status::Paired)),
+        "{out:?}"
+    );
+    assert_eq!(listed(r).0, SessionStatus::Paired);
+}
+
+/// The promoting frame is a capped RESYNC, which calls for a reply (§7.6 rule
+/// (f)). With the table commit refused the reply is not released; with it
+/// accepted it is.
+#[test]
+fn the_reply_to_a_promoting_frame_waits_for_the_table_commit() {
+    for refuse in [true, false] {
+        let skip = Rc::new(Cell::new(None));
+        let (mut r, i) = pending(&skip);
+        let mut rng = CheckedEntropy::new(SeqEntropy { next: 50_000 });
+        let store = Store::boot(i.into_medium().reboot(), &mut rng).unwrap().0;
+        let (hot, cold) = store.load_session(0).unwrap();
+        let state = codec::decode_state(&hot, &cold).unwrap();
+        let plain = Plain::Resync(ResyncFields {
+            epoch: 0,
+            block: 1,
+            ack_epoch: 0,
+            ack_block: 0,
+            capped: true,
+        });
+        let frame = seal_frame(resync_entry(&state.hot.send_rsk, 1), &plain).unwrap();
+        // Programs 0 and 1 are the receipt's and the reply's; the table's is
+        // next.
+        if refuse {
+            skip.set(Some(2));
+        }
+        let out = take(&mut r, &[frame]);
+        assert_eq!(frames(&out).len(), usize::from(!refuse), "{out:?}");
+        assert_eq!(
+            statuses(&out).contains(&(Some(fp(1)), Status::StoreError)),
+            refuse,
+            "{out:?}"
+        );
+        skip.set(None);
+        let want = if refuse {
+            SessionStatus::Pending
+        } else {
+            SessionStatus::Paired
+        };
+        assert_eq!(listed(r).0, want);
     }
 }
