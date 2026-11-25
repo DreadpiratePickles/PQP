@@ -62,3 +62,9 @@ RESULT not event(ReachI(S_CHAIN)) is false.
 RESULT not event(ReachR(S_CHAIN)) is false.
 RESULT not event(ReachI(S_LATE)) is false.
 RESULT not event(ReachR(S_LATE)) is false.
+
+== model/proposals/absorb_v03.pv sha256 393a80e28119ef0afc431ab35b9c017b1a5222e09b38ab831e2645e63d31b453
+RESULT not (event(AbsI2(S_Q,E2)) && event(AbsR2(S_Q,E1))) is false.
+
+== model/proposals/absorb_c2.pv sha256 4ab3e2f772549a1fa709295095b05351fdbb868325e4442836afb88722eecc03
+RESULT not (event(AbsI2(S_Q,E2)) && event(AbsR2(S_Q,E1))) is false.

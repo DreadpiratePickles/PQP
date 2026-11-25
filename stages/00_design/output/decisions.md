@@ -580,9 +580,9 @@ The owner pasted an outside AI review (Devin) and the instruction below in chat,
 
 **Decisions on the v0.4 proposal (`docs/spec/proposals/v0.4-simplification.md`).**
 
-- **C1 stopped as written; C1a put to the cryptographer.** The models in `model/proposals/` show three properties that C1 loses (L1, L2, L3 there). No M5 code is written until the question is answered. Cost if wrong: M5 waits. Reversal: run M5a Stage D against the frozen oracle.
-- **C2 adopted for v0.4**, implemented after M4 lands on v0.3. C2b (mandatory absorption) is not adopted. Reversal: keep the flag.
+- **C1 stopped as written; C1a put to the cryptographer.** The models in `model/proposals/` show three properties that C1 loses (L1, L2, L3 there): defence in depth and key confirmation, not healing itself. No M5 code is written until the question is answered. Cost if wrong: M5 waits. Reversal: run M5a Stage D against the frozen oracle.
+- **C2 withdrawn** (first recorded as adopted, changed the same evening after an independent review): naming the epoch does not close the divergent-queue case, because a state-copy holder rewrites the field, and a reduced model reaches the divergent state with and without it. C2b (mandatory absorption) stays an open idea. No code. Reversal: a model in which C2 helps.
 - **C3 held for the cryptographer**; if adopted, optical pairing only. The decision of 2026-11-22 to keep FrodoKEM stands until then.
-- **C4a adopted for v0.4** (frame type inside the ciphertext). **C4b** specified, off by default.
-- **C5 adopted.** **C6**: rotate record slots and the case (b) key ring over at least 32 slots, planning target five years at 1,000 frames a day (the owner has set none).
-- **Order:** M3 and M4a, M4b, then C2, then M5 in the form the answer gives; legacy paths are deleted as each replacement lands.
+- **C4a adopted for v0.4** (frame type inside the ciphertext), after M5; M-02 then becomes a drop that erases the entry. **C4b** specified, off by default.
+- **C5 adopted.** **C6**: rotate record slots and the case (b) key ring over a pool of at least 32 slots shared by all records, planning target five years at 1,000 frames a day (the owner has set none).
+- **Order:** M3 and M4a, M4b, then M5 in the form the answer gives; legacy paths are deleted as each replacement lands.

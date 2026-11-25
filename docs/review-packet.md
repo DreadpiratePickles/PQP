@@ -12,7 +12,7 @@ Two people meet, their nodes pair over USB or Bluetooth, and afterwards exchange
 Pairing (§6)   RK0 = Combine( optical secret, X-Wing to each static key, X-Wing ephemeral,
                               ML-KEM-1024 ephemeral, FrodoKEM-1344 ephemeral ; transcript )
                conf_I, conf_R = HMAC under a key from RK0
-Epoch c (§9)   S_(c+1) = Combine( RK_c, X25519(fresh, fresh) [, K_pq(e) ] );  RK, two chains, two resync keys from S
+Epoch c (§9)   S_(c+1) = Combine( RK_c, X25519(x_(c+1), X_c) [, K_pq(e) ] );  RK, two chains, two resync keys from S
 Chain (§7)     BK_(j+1) = Expand(BK_j);  32 entries (key, nonce, 4-byte tag) per block; one entry per frame
 Frame (§7.1)   type(1) || tag(4) || AES-256-GCM-SIV(key, nonce, AAD = type || tag)
 Re-key (§10)   ML-KEM Braid, its four objects erasure-coded into CHUNK frames, each inside an ordinary frame
@@ -43,7 +43,7 @@ Outside scope: side channels, fault injection, flash image rollback (no monotoni
 
 [pq-claims.md](pq-claims.md) has one row per property, with the model query it rests on and the state of the code. In short:
 
-- Rest on a model query, within bounds: content secrecy of a recorded optical pairing (P1), frame authentication in classical epoch 0 (P2), forward secrecy in epoch 0 (P3), recovery against a passive quantum attacker (P5).
+- Rest on a model query, within bounds: content secrecy of a recorded optical pairing (P1), authentication of DATA frames in classical epoch 0, given that the pairing gave both peers one secret root (P2), forward secrecy in epoch 0 (P3), recovery against a passive quantum attacker (P5).
 - Argued only: SAS pairing (P1s, P2s), agreement against an attacker who has broken X25519 (P2p, P2s), certificates (P2k), recovery against a classical attacker (P4).
 - Not provided: metadata (P6, P6c), recovery against an attacker who injects (P5i), rollback detection (P7).
 - In code, recovery after capture does not work today: the ratchet and the Braid failed review and are being rebuilt.
@@ -55,7 +55,7 @@ Outside scope: side channels, fault injection, flash image rollback (no monotoni
 ProVerif 2.05. [model/README.md](../model/README.md) states every abstraction. The ones most likely to matter:
 
 - Perfect primitives. X25519 as a KEM in the pairing files. X-Wing modelled internally.
-- Pairing: unbounded sessions, but certificates abstracted, SAS comparison an authentic channel (the 10^-6 bound is argued in §6.3), attacker-device attempts in one orientation.
+- Pairing: unbounded sessions, but certificates abstracted, SAS comparison an authentic channel (the 10^-6 bound is argued in §6.3), attacker-device attempts in one orientation and optical mode only, no SAS secrecy query. X25519 broken and ML-KEM sound is not among the agreement scenarios (section 3).
 - Messages: classical epoch 0 only, three blocks of two entries, distinct tags, no power loss, no resync (§7.6).
 - Healing: one session per scenario, fixed schedules, at most two epochs and three classical steps, no injection of re-key objects until the epoch completes.
 - Absorb queue: modelled with the one-byte flag and attacker-chosen flags (`healing_queue.pv`), capacity two.
@@ -69,23 +69,23 @@ Full text: [v0.4-simplification.md](spec/proposals/v0.4-simplification.md). Noth
 
 | Item | Change | Our view |
 |---|---|---|
-| C1 | Plain ML-KEM-768 rekey instead of the Braid | Stopped: loses three properties (below) |
+| C1 | Plain ML-KEM-768 rekey instead of the Braid | Stopped: loses defence in depth and key confirmation, not healing itself (below) |
 | C1a | C1 with the Braid's authenticator kept | Looks simpler at the same properties; question 5 |
-| C2 | Name the absorbed epoch in the proposal (7 bytes) | Closes silent divergence, not suppression |
+| C2 | Name the absorbed epoch in the proposal (7 bytes) | Withdrawn: a state-copy holder rewrites it, and the divergent state stays reachable |
 | C3 | Pairing without FrodoKEM and ML-KEM-1024 (18 KB instead of 64 KB) | Undecided: drops the only unstructured-lattice KEM |
-| C4 | Frame type inside the ciphertext; optional padding | Adopt the first; padding costs about 25% airtime |
+| C4 | Frame type inside the ciphertext; optional padding | Adopt the first; padding costs about 25% airtime on an assumed message mix |
 | C5 | State that carriers reveal who talks | Adopt |
 | C6 | Rotate flash slots | The present layout lasts about half a year at 1,000 frames a day, under assumed endurance |
 
-**C1 and C1a.** Re-key objects already travel inside frames whose keys descend from the post-quantum pairing root, so an outsider cannot inject them, and an attacker with a full state copy holds the authenticator too. From that, C1 argued the Braid's MACs add nothing. Our models say otherwise: for an attacker who holds chain keys but not the cold state (L1), in the window after an epoch completes and before it is absorbed (L2), and for agreement on the key (L3, implicit rejection means a wrong ciphertext still yields a key). Results: [model/proposals/README.md](../model/proposals/README.md). C1a sends `ek || MAC` and `ct || MAC`, the second under the authenticator updated with the new key, and gives the same model results as the Braid at 2,336 bytes instead of 2,368, with two objects instead of four and a standard ML-KEM interface.
+**C1 and C1a.** Re-key objects already travel inside frames whose keys descend from the post-quantum pairing root, so an outsider cannot inject them, and an attacker with a full state copy holds the authenticator too. From that, C1 argued the Braid's MACs add nothing. Our models say otherwise: for an attacker who holds chain keys but not the cold state (L1), in the window after an epoch completes and before it is absorbed (L2), and for the ek sender's agreement on the key (L3, implicit rejection means a wrong ciphertext still yields a key). How serious: healing (H1a, H1b) is true for C1 as well; under L1 the absorbing epoch stays secret because `RK` is not a chain key; under L2 the session stays secret if `K_pq(1)` is absorbed, and if absorption is suppressed the Braid does not heal either. The ek receiver's confirmation is an ACK under chain keys, forgeable by this attacker in all three variants. Results: [model/proposals/README.md](../model/proposals/README.md). C1a sends `ek || MAC` and `ct || MAC`, the second under the authenticator updated with the new key, and gives the same model results as the Braid at 2,336 bytes instead of 2,368, with two objects instead of four and a standard ML-KEM interface.
 
 ## 6. Questions
 
 1. **The chunked Braid.** Does carrying the Braid in chunks, each inside its own authenticated frame, keep the properties the Braid text argues for? Cairn departs from it in eight declared places (§10, start). ([§10](spec/cairn-wire-v0.3.md#10-ml-kem-braid), [§11](spec/cairn-wire-v0.3.md#11-chunk-header))
-2. **The absorb flag.** A holder of a full state copy can forge the one-byte flag and leave the two queues naming different keys, with no MAC failure and no halt. Is stating that limit enough? Does C2 help enough to be worth it, and is C2b (mandatory absorption) the right next step?
+2. **The absorb flag.** A holder of a full state copy can forge the one-byte flag and leave the two queues naming different keys, with no MAC failure and no halt. Is stating that limit enough? We first thought naming the epoch (C2) would help; our model says not. Is C2b (mandatory absorption once a key is confirmed) the right direction?
 3. **The resync rules (§7.6).** One reviewer found a path in which the literal text permits a resync entry to be used twice. The rebuild follows a recorded ruling. Is the ruling right?
 4. **SAS pairing (§6.3).** Commit-then-reveal, six digits, salt over flights 1 and 2. Is the argument sound? Is the SAS mode worth keeping, given that it has no optical secret?
-5. **Is C1a sound?** Specifically: (a) is there a property of the Braid, beyond L1 to L3, that a plain rekey with an authenticator loses in this setting; (b) is it right to key the ciphertext MAC with the authenticator already updated by the decapsulated key, given implicit rejection; (c) should a failed MAC halt the session, when someone holding chain keys can cause it?
+5. **Is C1a sound?** Specifically: (a) is there a property of the Braid, beyond L1 to L3, that a plain rekey with an authenticator loses in this setting; (b) is it right to key the ciphertext MAC with the authenticator already updated by the decapsulated key, given implicit rejection; (c) should a failed MAC halt the session, when someone holding chain keys can cause it? On (b): none of our queries distinguishes the updated authenticator from the old one.
 
 Smaller questions: the combiner (§4.2) puts every secret into IKM with a zero salt and relies on HMAC-SHA-256 as a random function of the whole input; is that acceptable? Is a 4-byte derived tag per frame, looked up before decryption with at most four trials, acceptable?
 

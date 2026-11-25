@@ -13,8 +13,11 @@ Owner's instructions: see "2026-11-24: Owner instruction" in `stages/00_design/o
 
 - `docs/pq-claims.md`, `docs/spec/proposals/v0.4-simplification.md`, `docs/review-packet.md`, `model/proposals/` (three ProVerif files, run and recorded), README "Parked", decisions, RESUME.
 - C1 checked rather than assumed: it loses L1, L2, L3; C1a keeps them in the model.
+- Independent review of the documents (Opus, read-only): reproduced all 57 model results; 6 wrong, 11 misleading, 3 missing. All applied. The largest: C2 does not close what was claimed and is withdrawn.
 - Found while writing pq-claims: no P3 query has X25519 broken, and no classical-only healing query. An agent is writing them (`model/pq-agreement`).
 
 ## Status block
 
 See the end of this file; updated at each checkpoint.
+
+The owner later the same evening re-stated the standing maintainer mandate in chat: work to completion, pause only for human-only actions (credentials, billing, destructive or publishing actions, genuine product trade-offs), no unrequested features, keep repository memory.
