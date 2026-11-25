@@ -72,8 +72,9 @@ impl Ep {
     }
 }
 
-/// Highest block of a message chain the reader searches (every unit stays
-/// far below it).
+/// Highest block of a message chain the reader searches (every unit stays far
+/// below it, except the control of `m3-no-boot-resync-after-chain-replaced`,
+/// which reads block 241 with `read_at_block`).
 const MSG_UPTO: u32 = 16;
 /// Highest resync block the reader searches (window tops of 256 plus margin).
 const RS_UPTO: u32 = 320;
@@ -194,6 +195,22 @@ fn read_plain(dir: &str, eps: &[Ep], frame: &[u8]) -> (Read, Vec<u8>) {
         }
     }
     (Read::Unknown, Vec::new())
+}
+
+/// `read`, and for a frame it does not know, a message of block `j` of epoch
+/// `e` (a block above `MSG_UPTO`).
+fn read_at_block(dir: &str, e: &Ep, j: u32, frame: &[u8]) -> Read {
+    let known = read(dir, &[*e], frame);
+    if known != Read::Unknown {
+        return known;
+    }
+    for i in 0..m3s::entries_per_block() as u8 {
+        let entry = Entry::from_bytes(&msg_entry(&e.ck(dir), j, i), false);
+        if let Ok((_, ty, _)) = open_frame(&[&entry], frame) {
+            return Read::Msg { c: e.c, ty, j, i };
+        }
+    }
+    Read::Unknown
 }
 
 pub fn read(dir: &str, eps: &[Ep], frame: &[u8]) -> Read {
@@ -946,11 +963,14 @@ pub fn m3_no_boot_resync_after_chain_replaced() {
         &[d.e0],
         &must(poll(&mut d.r), "control: poll"),
     ));
-    seen.extend(reads(
-        "r2i",
-        &[d.e0],
-        &must(send(&mut d.r, b"after"), "control: send"),
-    ));
+    // R's chain stands at block `lease`, above the reader's table (erratum of
+    // 2026-11-24).
+    let sent = must(send(&mut d.r, b"after"), "control: send");
+    seen.extend(
+        sent.frames
+            .iter()
+            .map(|f| read_at_block("r2i", &d.e0, lease, f)),
+    );
     let first_msg = seen
         .iter()
         .position(|r| matches!(r, Read::Msg { .. }))

@@ -665,3 +665,22 @@ The Stage C review of `oracle/m4b` (head `6e8eb29`) returned FREEZE AFTER FIXES.
    The legacy `send` and `recv` call the same M4a machine and keep no copy of its decisions.
 7. **F0 adjustment applied.** `f0_full_session_chunk_ack_not_implemented` loses its DATA_RK case, as listed at Stage A (M4b oracle open points, item 17). `ORACLE_f0` is re-hashed in the M4b freeze commit.
 8. **Plan erratum (recorded, the plan is not edited).** Plan line 1169 says DATA is "refused (M-10) in Wait, Turn and Proposing". R7-33 governs: in Turn the SEND that finds LIMIT is the proposal, in Proposing each SEND repeats it, and every other frame that needs an entry is refused.
+
+## 2026-11-24: M4b oracle erratum (oracle author, owner-delegated, reversible)
+
+The M4b implementer's `BLOCKED.md` (local `m4b/build-kimi` at `e556f1a`) names two units. The oracle author, who did not write the implementation, decided both against the frozen specification (`24c5da1c…`) and the plan. Both are oracle defects. Details are in `stages/02_build/loop/m4b/progress.md` ("M4b erratum").
+
+1. **`m3-no-boot-resync-after-chain-replaced`: the reader could not read its own control.** The unit puts R's chain at block `cap + 1` = 241 (line 603, G2, G8). The reader's table stops at block 16, so the control's message could not be read whatever the implementation did.
+   - **Change:** the control alone reads its send with `read_at_block`, which adds block 241. `MSG_UPTO` and every assertion are unchanged.
+2. **`m4-power-loss-at-every-mutation`: a body that no conforming implementation can deliver.** The closing check required both last bodies to be delivered in every run. The power loss can hit the key destruction (§8 commit step 4) of that body's receipt commit.
+   - **At that call:** "Only after the commit succeeds, deliver the body" (line 579). R7-23 (b): the commit is complete only after step 4, and nothing is delivered on the strength of a failed commit. Plan 1.5: a failed receipt commit returns `Err(Reject(M09))` and releases nothing.
+   - **At the boot:** step 3 has landed, so boot step 1 (line 678) loads the new record, in which the entry is erased (line 579). §8 gives no place for an undelivered body (record contents and bound, lines 624, 625 and 687), keeping one would hold plaintext after its entry was erased (R3), and `load` delivers nothing.
+   - **At a retry:** no tag is held, so the frame is M-03 (line 575). Keeping the entry until a retry would allow a second delivery (R5).
+   - M2 (line 613) asks for at most one delivery, and the plan (4.3, `m4-power-loss-at-every-mutation`) for "no body twice", not for the delivery of every body.
+   - **Change:** a body may be missing only if its own receipt's commit stopped at step 4 (the medium's log of that call shows the hot record written and nothing completed after it) and its redelivery is M-03. Everything else in the closing check stays.
+   - **Tightened, for all bodies and not only the last two:** M-03 on redelivery after any other failure is a lost body and fails; every body taken is delivered by its send unless excused; a body is lost in exactly the runs whose fault is the key destruction of that receipt commit in the fault-free conversation (so a delivery from a failed commit fails too); 142 of 904 runs, 4 of them a last body, both counts asserted.
+   - **Also tightened:** `dead` compared the mutation counter with `>=`. `MemMedium` counts the failing mutation, plain or torn, so a call that ended just before the faulted mutation was taken as failed, and the fault at the first mutation of a commit (after the first call) was never tried. It is now `>`, so the power loss happens at every mutation, as the plan says.
+
+- **Safety assertions:** none weakened. No entry, counter or key reuse, nothing delivered twice, commit before release and deliver-nothing on error are unchanged or stronger.
+- **Not touched:** the specification, vectors, `rules.tsv`, `checklist.json`, `protected.sha256`, and the other milestones' oracles.
+- **Reversal:** revert the erratum's freeze commit and re-hash `oracle.sha256`. If the owner wants a body to survive a power loss at step 4, that is a specification change (a stored undelivered body or a different commit order).

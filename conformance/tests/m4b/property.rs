@@ -27,6 +27,7 @@ use cairn_core::{
 };
 use cairn_primitives::hash::sha256;
 use cairn_primitives::x25519;
+use cairn_store::mem::MemOp;
 
 use crate::f0s::{self, Events, Rng, Seq, St};
 use crate::m4as;
@@ -1431,6 +1432,15 @@ pub fn m4_reboot_after_step_keeps_session() {
 /// repeated as its holder would (a send whose call failed released nothing and
 /// is offered again; a frame whose receipt failed is delivered again; a key
 /// whose placement did not land is placed again).
+///
+/// Erratum of 2026-11-24 (decisions.md). Every body a party takes is
+/// delivered, with one exception the specification makes unavoidable: the
+/// receipt commit failed at §8 commit step 4 (the key destruction, after the
+/// new hot record landed). That commit is not complete (R7-23 (b)), so nothing
+/// is delivered (line 579, R9); the boot loads the new record (line 678),
+/// where the entry is erased, so the frame delivered again is M-03; and no §8
+/// record holds an undelivered body (line 687). M2 (line 613) asks for at most
+/// one delivery. `lost` holds such a body's receiver.
 struct Script {
     n: [Node; 2],
     seals: Seals,
@@ -1440,6 +1450,48 @@ struct Script {
     fired: bool,
     sent: u64,
     label: String,
+    /// The last failed receipt stopped at step 4 of its one commit.
+    at_step_4: bool,
+    /// Receivers of the bodies lost to a receipt that failed at step 4.
+    lost: Vec<usize>,
+    /// (party, mutation index) of the key destruction of each receipt commit
+    /// that delivered a body with no power loss.
+    destructions: Vec<(usize, u64)>,
+}
+
+/// The hot record of session 0: `record_id` 2s + 1 (§8 "Records", line 624).
+const HOT_ID: u16 = 1;
+
+/// Whether `op` is the complete write of the session's hot record (step 3).
+fn hot_landed(op: &MemOp) -> bool {
+    matches!(
+        op,
+        MemOp::WriteRecord {
+            record_id: HOT_ID,
+            complete: true,
+            ..
+        }
+    )
+}
+
+/// Whether a failed call that logged `ops` stopped at step 4 of its first
+/// commit: the hot record landed, once, and after it nothing completed (at
+/// most the key destruction, torn).
+fn stopped_at_step_4(ops: &[MemOp]) -> bool {
+    match ops.iter().position(hot_landed) {
+        Some(at) => match &ops[at + 1..] {
+            [] => true,
+            [op] => matches!(
+                op,
+                MemOp::DestroyKeySlot {
+                    complete: false,
+                    ..
+                }
+            ),
+            _ => false,
+        },
+        None => false,
+    }
 }
 
 impl Script {
@@ -1459,13 +1511,43 @@ impl Script {
             fired: false,
             sent: 0,
             label,
+            at_step_4: false,
+            lost: Vec::new(),
+            destructions: Vec::new(),
         }
     }
 
-    /// Whether `x`'s medium has failed (the mutation counter reached the
-    /// failing one, which is not counted unless torn).
+    /// Whether `x`'s medium has failed: the failing mutation was tried. The
+    /// medium counts it, plain or torn, so the counter is then past its index;
+    /// a counter equal to the index means that every mutation before it
+    /// succeeded and the failing one is still to come.
     fn dead(&self, x: usize) -> bool {
-        matches!(self.armed, Some((y, at)) if y == x && !self.fired && self.n[x].mutations() >= at)
+        matches!(self.armed, Some((y, at)) if y == x && !self.fired && self.n[x].mutations() > at)
+    }
+
+    /// The key destruction (step 4) of the first commit of a call of `y` that
+    /// began at mutation `from` and log length `log`, with no fault.
+    fn note_destruction(&mut self, y: usize, from: u64, log: usize) {
+        let ops = &self.n[y].store.medium().op_log()[log..];
+        assert_eq!(
+            ops.len() as u64,
+            self.n[y].mutations() - from,
+            "one log entry per mutation"
+        );
+        let at = ops
+            .iter()
+            .position(hot_landed)
+            .expect("a delivered body was committed first (line 579)")
+            + 1;
+        assert!(
+            matches!(
+                ops.get(at),
+                Some(MemOp::DestroyKeySlot { complete: true, .. })
+            ),
+            "§8 commit step 4 follows step 3: {:?}",
+            ops.get(at)
+        );
+        self.destructions.push((y, from + at as u64));
     }
 
     /// The power loss of `x` and its boot; `load`'s frames are delivered.
@@ -1497,10 +1579,15 @@ impl Script {
                 self.n[y].name(),
                 f0s::frame_type(&frame)
             );
+            let from_mutation = self.n[y].mutations();
+            let log = self.n[y].store.medium().op_log().len();
             let result = self.n[y].recv(&frame);
             let dead = self.dead(y);
             match result {
                 Ok(got) => {
+                    if self.armed.is_none() && got.deliver.is_some() {
+                        self.note_destruction(y, from_mutation, log);
+                    }
                     self.seals.note(self.n[y].audit.take(), &got.frames, &what);
                     self.bodies.delivered(y, &got, &what);
                     if !dead {
@@ -1515,6 +1602,7 @@ impl Script {
                 Err(CoreError::NotImplemented) => panic!("{what}: NotImplemented"),
                 Err(_) if dead => {
                     let _ = self.n[y].audit.take();
+                    self.at_step_4 = stopped_at_step_4(&self.n[y].store.medium().op_log()[log..]);
                     self.lose_power(y);
                     // The carrier delivers the frame again.
                     q.push_front((from, frame, true));
@@ -1522,6 +1610,14 @@ impl Script {
                 }
                 Err(CoreError::Reject(FailureId::M03)) if again || f0s::is_resync(&frame) => {
                     let _ = self.n[y].audit.take();
+                    if again && !f0s::is_resync(&frame) {
+                        assert!(
+                            self.at_step_4,
+                            "{what}: M-03 after a receipt whose commit did not fail at \
+                             its key destruction: the body is lost"
+                        );
+                        self.lost.push(y);
+                    }
                 }
                 Err(e) => panic!("{what}: {e:?}"),
             }
@@ -1532,7 +1628,8 @@ impl Script {
     }
 
     /// `x` sends a new body (offered again after a failed call); its frames
-    /// are delivered. Returns the frames of the send that was taken.
+    /// are delivered, and the body with them unless its receipt failed at step
+    /// 4 (see `Script`). Returns the frames of the send that was taken.
     fn send(&mut self, x: usize) -> Vec<Vec<u8>> {
         self.sent += 1;
         let body = format!("{} body {}", self.n[x].name(), self.sent).into_bytes();
@@ -1548,7 +1645,15 @@ impl Script {
                     if dead {
                         self.lose_power(x);
                     }
+                    let lost = self.lost.len();
                     self.deliver(frames.iter().cloned().map(|f| (x, f)).collect());
+                    let excused = self.lost[lost..].contains(&(1 - x));
+                    assert_eq!(
+                        self.bodies.delivered[1 - x].contains(&body),
+                        !excused,
+                        "{what}: the body is delivered, unless its receipt failed at the \
+                         key destruction (then it must not be)"
+                    );
                     return frames;
                 }
                 Err(CoreError::NotImplemented) => panic!("{what}: NotImplemented"),
@@ -1633,12 +1738,13 @@ impl Script {
             );
         }
         for x in [0, 1] {
-            let before = self.bodies.count;
+            let before = (self.bodies.count, self.lost.len());
             self.send(x);
+            let lost = self.lost.len() - before.1;
             assert_eq!(
-                self.bodies.count,
-                before + 1,
-                "{}: a last body from {x} is delivered",
+                self.bodies.count + lost,
+                before.0 + 1,
+                "{}: a last body from {x} is delivered, or lost with its receipt's commit",
                 self.label
             );
         }
@@ -1670,7 +1776,10 @@ impl Script {
 /// pairs one entry digest with two frame digests (no entry reused, as
 /// `conformance/tests/f0/resync.rs` `Seals` checks), no body is delivered
 /// twice or without having been sent, nothing halts, and both parties reach
-/// cs 3.
+/// cs 3. A body is lost exactly in the runs whose power loss is the key
+/// destruction (§8 commit step 4) of that body's receipt commit, as the
+/// fault-free conversation placed it (erratum of 2026-11-24, see `Script`):
+/// in no other run, and never more than one.
 pub fn m4_power_loss_at_every_mutation() {
     let t = Instant::now();
     let mut reference = Script::new(None, "reference".into());
@@ -1684,6 +1793,26 @@ pub fn m4_power_loss_at_every_mutation() {
         "reference conversation: mutations I {} R {}",
         total[0], total[1]
     );
+    assert!(reference.lost.is_empty(), "no power loss, no body lost");
+    assert_eq!(
+        reference.destructions.len(),
+        reference.bodies.count,
+        "one receipt commit per body"
+    );
+    let destructions: HashSet<(usize, u64)> = reference
+        .destructions
+        .iter()
+        .map(|&(x, at)| (x, at - m0[x]))
+        .collect();
+    // The last body to each party: the last receipt of that party.
+    let last: HashSet<(usize, u64)> = (0..2)
+        .map(|x| {
+            let at = destructions.iter().filter(|d| d.0 == x).map(|d| d.1).max();
+            (x, at.expect("each party received a body"))
+        })
+        .collect();
+    let mut lost_runs = 0usize;
+    let mut lost_last_runs = 0usize;
     let mut runs = 0u64;
     for x in 0..2 {
         for k in 0..total[x] {
@@ -1692,9 +1821,34 @@ pub fn m4_power_loss_at_every_mutation() {
                 let mut s = Script::new(Some((x, k, torn)), label.clone());
                 s.run();
                 assert!(s.fired, "{label}: the power loss happened");
+                let expected = if destructions.contains(&(x, k)) {
+                    vec![x]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(
+                    s.lost, expected,
+                    "{label}: a body is lost exactly when the power loss is the key \
+                     destruction of its receipt commit"
+                );
+                lost_runs += s.lost.len();
+                lost_last_runs += usize::from(!s.lost.is_empty() && last.contains(&(x, k)));
                 runs += 1;
             }
         }
     }
-    println!("power loss: {runs} runs, {:?}", t.elapsed());
+    assert_eq!(
+        lost_runs,
+        2 * destructions.len(),
+        "one run plain and one torn per receipt commit of a body"
+    );
+    assert_eq!(
+        lost_last_runs, 4,
+        "the last body to each party, plain and torn"
+    );
+    println!(
+        "power loss: {runs} runs, {lost_runs} lost a body at its receipt's key \
+         destruction ({lost_last_runs} of them a last body), {:?}",
+        t.elapsed()
+    );
 }
