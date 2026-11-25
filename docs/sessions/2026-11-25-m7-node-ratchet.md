@@ -52,3 +52,4 @@ Claude Opus 5.5, as a subagent of the maintainer session.
 - Base check: `2d44889` fails the same smoke cell at the same seed 4008.
 - Gates at `c9b2016`: all exit 0 except `accept-smoke` (2, M7-F1); table in
   `stages/02_build/loop/m7/progress.md`. `make verify` run last (below).
+- `make verify` at `72c5d5b`: exit 0 (run once). Pushed after `make push-check`.

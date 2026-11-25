@@ -79,4 +79,4 @@ the same cause is inferred from the same violation and not traced.
 | `oracle.sha256` f0, m3, m4a, m4b; `check_protected.py` | 0 | |
 | `make accept-smoke` | **2** | 1 of 800, seed 4008, M7-F1 |
 | `make demo` | 0 | |
-| `make verify` | see the session log | |
+| `make verify` at `72c5d5b` | 0 | run once |
