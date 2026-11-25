@@ -280,3 +280,22 @@ Chains further ahead were dropped at an epoch advance; a RESYNC under an ahead c
 6. A capped sender gets `Capped` before `EpochLimit`; `EpochLimit` also holds at a spent chain.
 7. A switch of the sending epoch resets every RAM field of `SendResyncRam`.
 8. Gaming check 7's literal command fails in path dependencies; it was run with `--no-deps` and `--force-warn` for the two reported lints.
+
+## M4b erratum (2026-11-24)
+
+Raised by the M4b implementer (`BLOCKED.md` on local `m4b/build-kimi` at `e556f1a`; `origin/m4b/build-kimi` is three commits behind it). Decided by the oracle author, who did not write the implementation. The ruling, with spec lines and reversal, is in `stages/00_design/output/decisions.md` ("2026-11-24: M4b oracle erratum").
+
+1. **`m3-no-boot-resync-after-chain-replaced`.** Oracle defect. The control's message is in block 241 and the reader's table stops at block 16. The control alone now uses `read_at_block`; no assertion changed.
+2. **`m4-power-loss-at-every-mutation`.** Oracle defect. A receipt commit that fails at its key destruction delivers nothing (line 579, R7-23 (b)), and the boot loads a record without the entry, so no conforming implementation can deliver the body. A body may be missing only then, and its redelivery must be M-03. Tightened: the rule holds for every body, the set of fault points that lose a body must equal the fault-free conversation's receipt key destructions, and `dead` is `>` (a fault at the first mutation of a commit is now tried).
+
+**Evidence.** In copies of the tree at `e556f1a` outside the repository, with only the two amended files replaced:
+
+- **Unmutated:** both units pass. 904 runs (I 225 and R 227 mutations, plain and torn), 142 lose a body (71 receipts, plain and torn), 4 of them a last body; 511 s on a loaded machine.
+- **Mutants, unit 1** (all fail): boot RESYNC kept due after the chain is replaced; the new chain's first frame at (1, 0); no deferred boot RESYNC in the control.
+- **Mutants, unit 2** (all fail): two commits before delivery (a body lost at an earlier mutation, I 104); a failed key destruction ignored and the body delivered; a failed receipt commit delivered; a body dropped in epoch 3 with no fault; frames of a failed send commit released.
+- **Survivor:** "no lease skip at load" passes unit 2, before and after this erratum by reasoning: commits precede every release (line 569), so the lease is a second barrier (line 589) and is not this unit's subject.
+- **Baseline** (this branch): both units stay red, `NotImplemented`, at `m3/support.rs:598` (unchanged) and `m4b/property.rs:1659` (was `:1554` in the Stage B table).
+
+`rules.tsv`, `checklist.json`, `oracle_files.txt` and `protected.sha256` are unchanged. `oracle.sha256` covers the same 10 paths.
+
+**Erratum re-freeze: `ORACLE_m4b` = `eea9a14`** (`eea9a14a7884d89c3616c50b662516f35dc09284`, "oracle(m4b): erratum, control reader and bodies lost at key destruction", on `oracle/m4b-erratum`). It supersedes `8617111`. `oracle.sha256` covers the same 10 paths and checks clean. `ORACLE_f0` (`8617111`), `ORACLE_m3` (`873bc15`) and `ORACLE_m4a` (`9f05b87`) are unchanged.
