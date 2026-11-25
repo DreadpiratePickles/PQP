@@ -18,7 +18,6 @@ use crate::resync::{
     self, DecisionPoint, LastResync, RecvResync, Report, ResyncDecision, ResyncParams, ResyncRule,
     RuleSet, SendResyncRam, SendView, WindowTags, RESYNC_FRAME_LEN,
 };
-use crate::session::ChainRole;
 use crate::Role;
 
 /// The bit of `rule` in a [`RuleSet`] (decisions.md 2026-11-23, M3 item 3).
@@ -38,7 +37,7 @@ pub(super) struct WindowKey {
     recv: RecvResync,
 }
 
-/// The current receive chain's window (G12), with the state it was built for.
+/// One live receive chain's window (G12), with the state it was built for.
 pub(super) struct Window {
     pub(super) key: WindowKey,
     pub(super) tags: WindowTags,
@@ -276,57 +275,27 @@ impl Session {
         Ok((frame, event))
     }
 
-    /// The window tags of every live receive chain (the current one first,
-    /// then the ahead chains), each rebuilt when the chain's epoch, b, r or k
-    /// changes (G12: "built once per change of b or r"; each live chain holds a
-    /// window, and a retained chain holds none, G14). A build that fails
-    /// leaves that chain without a window: its RESYNCs are not recognised
-    /// (fail closed).
+    /// The window tags of every live receive chain (the current one and the
+    /// ahead chains; a retained chain has no window, G14), each rebuilt when
+    /// its epoch, b, r or k changed (G12: "built once per change of b or r").
+    /// A build that fails leaves that chain without a window: no RESYNC of it
+    /// is recognised (fail closed).
     pub(super) fn ensure_window(&mut self) {
-        let hot = &self.state.hot;
-        // (key, chain): `usize::MAX` names the current receive chain, else an
-        // index into `hot.others`.
-        let mut want: Vec<(WindowKey, usize)> = Vec::new();
-        want.push((
-            WindowKey {
-                epoch: hot.recv.epoch(),
-                b: hot.recv.current_block(),
-                recv: hot.recv_resync,
-            },
-            usize::MAX,
-        ));
-        for (index, other) in hot.others.iter().enumerate() {
-            if other.role == ChainRole::Ahead {
-                if let Some((recv, _)) = &other.resync {
-                    want.push((
-                        WindowKey {
-                            epoch: other.chain.epoch(),
-                            b: other.chain.current_block(),
-                            recv: *recv,
-                        },
-                        index,
-                    ));
-                }
-            }
-        }
         let mut old = core::mem::take(&mut self.windows);
-        let mut windows = Vec::with_capacity(want.len());
-        for (key, index) in want {
-            let window = match old.iter().position(|window| window.key == key) {
-                Some(at) => Some(old.remove(at)),
-                None => {
-                    let rsk = match index {
-                        usize::MAX => &hot.recv_rsk,
-                        at => &hot.others[at].resync.as_ref().expect("ahead chain").1,
-                    };
-                    WindowTags::build(&Self::params(), rsk, key.b, &key.recv)
-                        .ok()
-                        .map(|tags| Window { key, tags })
-                }
+        let mut windows = Vec::with_capacity(old.len());
+        for (chain, recv, rsk) in self.live_chains() {
+            let key = WindowKey {
+                epoch: chain.epoch(),
+                b: chain.current_block(),
+                recv,
             };
-            if let Some(window) = window {
-                windows.push(window);
-            }
+            let window = match old.iter().position(|window| window.key == key) {
+                Some(at) => Some(old.swap_remove(at)),
+                None => WindowTags::build(&Self::params(), rsk, key.b, &key.recv)
+                    .ok()
+                    .map(|tags| Window { key, tags }),
+            };
+            windows.extend(window);
         }
         self.windows = windows;
     }
@@ -351,14 +320,22 @@ impl Session {
         chain.send_lease() > 0 || self.state.hot.send_resync.announced > 0
     }
 
-    /// Every window's hits for `tag`, each with the epoch of the chain whose
-    /// window held it (empty without a window).
+    /// Every window's hits for `tag`, each with the epoch of its chain, in
+    /// table order: by epoch, then block (R7-27).
     pub(super) fn window_hits(&self, tag: [u8; 4]) -> Vec<(u32, resync::WindowHit)> {
         let mut out = Vec::new();
         for window in &self.windows {
             out.extend(window.tags.lookup(tag).map(|hit| (window.key.epoch, hit)));
         }
+        out.sort_by_key(|&(epoch, hit)| (epoch, hit_block(hit)));
         out
+    }
+}
+
+/// The block whose resync entry a hit names.
+pub(super) fn hit_block(hit: resync::WindowHit) -> u32 {
+    match hit {
+        resync::WindowHit::Fresh(block) | resync::WindowHit::Kept(block) => block,
     }
 }
 

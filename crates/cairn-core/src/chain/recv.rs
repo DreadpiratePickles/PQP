@@ -5,7 +5,8 @@ use alloc::vec::Vec;
 use cairn_primitives::SecretBytes;
 
 use super::{
-    counter_at, derive_entries, expand32, EntryRef, ENTRIES_PER_BLOCK, MAX_BLOCK, MAX_JUMP,
+    counter_at, derive_entries, expand32, EntryRef, BLOCK_EXPANDS, ENTRIES_PER_BLOCK, MAX_BLOCK,
+    MAX_JUMP,
 };
 use crate::error::{CoreError, FailureId};
 use crate::frame::{remove_wiped, Entry};
@@ -41,6 +42,22 @@ impl RecvChain {
         Ok(chain)
     }
 
+    /// A chain without entries whose keys are zero: what is left in a slot a
+    /// chain was moved out of.
+    pub(crate) fn blank() -> Self {
+        Self {
+            epoch: 0,
+            b: 0,
+            stored: Vec::new(),
+            stored_index: Vec::new(),
+            bk_b1: SecretBytes::new([0u8; 32]),
+            ram: Vec::new(),
+            ram_index: Vec::new(),
+            bk_b2: SecretBytes::new([0u8; 32]),
+            expands: 0,
+        }
+    }
+
     /// Restore the stored half. RAM for `b+1` is derived again (§7.5).
     ///
     /// Refused as a record that does not parse (S-02): a block at or beyond
@@ -53,7 +70,7 @@ impl RecvChain {
         stored_index: Vec<u8>,
         bk_b1: SecretBytes<32>,
     ) -> Result<Self, CoreError> {
-        let ordered = stored_index.windows(2).all(|pair| pair[0] < pair[1]);
+        let ordered = stored_index.is_sorted_by(|low, high| low < high);
         let in_block = stored_index
             .last()
             .is_none_or(|last| *last < ENTRIES_PER_BLOCK);
@@ -76,7 +93,7 @@ impl RecvChain {
     }
 
     fn derive_initial(&mut self) -> Result<(), CoreError> {
-        self.expands += u64::from(ENTRIES_PER_BLOCK) + 1;
+        self.expands = self.expands.saturating_add(BLOCK_EXPANDS);
         let (entries, bk1) = derive_entries(&self.bk_b1)?;
         self.stored = entries;
         self.stored_index = (0..ENTRIES_PER_BLOCK).collect();
@@ -92,7 +109,7 @@ impl RecvChain {
             self.ram_index = Vec::new();
             return Ok(());
         }
-        self.expands += u64::from(ENTRIES_PER_BLOCK) + 1;
+        self.expands = self.expands.saturating_add(BLOCK_EXPANDS);
         let (entries, bk2) = derive_entries(&self.bk_b1)?;
         self.ram = entries;
         self.ram_index = (0..ENTRIES_PER_BLOCK).collect();
@@ -216,19 +233,22 @@ impl RecvChain {
         if block <= self.b.saturating_add(1) {
             return Ok(());
         }
-        let distance = block - self.b;
+        let distance = block.saturating_sub(self.b);
         if distance > MAX_JUMP {
             return Err(CoreError::Reject(FailureId::M07));
         }
         // Everything that can fail is derived before anything is changed.
-        let steps = distance - 2;
+        let steps = distance.saturating_sub(2);
         let mut walked: Option<SecretBytes<32>> = None;
         for _ in 0..steps {
             let from = walked.as_ref().unwrap_or(&self.bk_b2);
             walked = Some(expand32(from, LABEL_CHAIN_NEXT.as_bytes())?);
         }
         let (entries, next) = derive_entries(walked.as_ref().unwrap_or(&self.bk_b2))?;
-        self.expands += u64::from(steps) + u64::from(ENTRIES_PER_BLOCK) + 1;
+        self.expands = self
+            .expands
+            .saturating_add(u64::from(steps))
+            .saturating_add(BLOCK_EXPANDS);
         Self::park_block(
             self.epoch,
             self.b,
@@ -248,6 +268,27 @@ impl RecvChain {
         self.stored_index = (0..ENTRIES_PER_BLOCK).collect();
         self.bk_b1 = next;
         self.fill_ram()
+    }
+
+    /// How many unused entries of block `b` are stored (line 590: a retained
+    /// chain's count toward the skipped-key cap).
+    pub(crate) fn stored_count(&self) -> usize {
+        self.stored.len()
+    }
+
+    /// The counter of the lowest unused entry of block `b`.
+    pub(crate) fn lowest_stored(&self) -> Option<u32> {
+        let index = self.stored_index.first()?;
+        Some(counter_at(self.b, *index))
+    }
+
+    /// Erase the entry `lowest_stored` names, where it lies (line 586).
+    pub(crate) fn erase_lowest_stored(&mut self) {
+        if let Some(entry) = self.stored.first_mut() {
+            entry.wipe();
+            remove_wiped(&mut self.stored, 0);
+            remove_wiped(&mut self.stored_index, 0);
+        }
     }
 
     /// The stored half, for the hot record: entries of block `b` with their

@@ -14,12 +14,12 @@ use cairn_primitives::Entropy;
 use cairn_store::{Medium, Store};
 
 use super::receive::{Receipt, Received};
-use super::sync::bit;
+use super::sync::{bit, hit_block};
 use super::Session;
 use crate::audit::{Audit, AuditEvent};
 use crate::error::{CoreError, FailureId};
 use crate::frame::{open_counted, source_fits, Entry, Plain, ResyncFields};
-use crate::resync::{self, Report, ResyncReceipt, ResyncRule, WindowHit};
+use crate::resync::{self, Report, ResyncReceipt, ResyncRule};
 
 impl Session {
     /// `budget` is how many of the four AEAD trials of §7.4 step 4 are left
@@ -34,10 +34,10 @@ impl Session {
         message_tried: usize,
         receipt: &mut Receipt,
     ) -> Result<Received, CoreError> {
-        self.pending_cold = None;
         let mut tag = [0u8; 4];
         tag.copy_from_slice(frame.get(1..5).ok_or(CoreError::Reject(FailureId::M01))?);
-        let hits: Vec<(u32, WindowHit)> = self.window_hits(tag).into_iter().take(budget).collect();
+        let mut hits = self.window_hits(tag);
+        hits.truncate(budget);
         let mut outcome = Received {
             trials: message_tried,
             ..Received::default()
@@ -53,7 +53,7 @@ impl Session {
         // the hit (the current chain or an ahead chain, G12).
         let mut entries: Vec<Entry> = Vec::with_capacity(hits.len());
         for (epoch, hit) in &hits {
-            let Some(rsk) = self.chain_rsk(*epoch) else {
+            let Some((_, _, rsk)) = self.live_chain(*epoch) else {
                 return Err(CoreError::Reject(FailureId::M03));
             };
             entries.push(resync::resync_entry(rsk, hit_block(*hit)));
@@ -81,58 +81,36 @@ impl Session {
         outcome.opened = true;
         // The frame is authentic: from here on the entry is consumed.
         if receipt.staged {
-            receipt.before = Some(self.snapshot()?);
-            receipt.before_cold = Some(crate::codec::encode_cold(&self.state.cold)?);
+            receipt.undo = Some(self.undo_point()?);
         }
         let block = hit_block(hit);
+        let at = (epoch, block);
         if let Err(id) = source_fits(entry.is_resync(), ty) {
-            return self.drop_resync::<M, E>(store, block, id, receipt, audit, outcome);
+            return self.drop_resync::<M, E>(store, at, id, receipt, audit, outcome);
         }
         let fields = match Plain::parse(ty, &bytes) {
             Ok(Plain::Resync(fields)) => fields,
             Ok(_) => {
                 let id = FailureId::M05;
-                return self.drop_resync::<M, E>(store, block, id, receipt, audit, outcome);
+                return self.drop_resync::<M, E>(store, at, id, receipt, audit, outcome);
             }
             Err(id) => {
                 if id == FailureId::M06 {
                     self.count_invalid_plaintext();
                 }
-                return self.drop_resync::<M, E>(store, block, id, receipt, audit, outcome);
+                return self.drop_resync::<M, E>(store, at, id, receipt, audit, outcome);
             }
         };
-        // A frame under a chain of an epoch above the current is taken there
-        // first: the chain becomes current (R7-07 item 2), the ratchet's row
-        // 15 adopts the proposal when Proposing (G13's switch-first order),
-        // and only then the RESYNC's own fields are read.
-        if epoch > self.state.hot.recv.epoch() {
-            let Some(at) = self
-                .state
-                .hot
-                .others
-                .iter()
-                .position(|other| other.chain.epoch() == epoch)
-            else {
-                return Err(CoreError::Reject(FailureId::M03));
-            };
-            self.advance_recv_epoch(at);
-            self.ratchet_switch_for(epoch)?;
-            if self.state.cold.ratchet.is_some() {
-                self.pending_cold = Some(crate::codec::encode_cold(&self.state.cold)?);
-            }
-        }
-        let hot = &self.state.hot;
-        let accepted = resync::on_resync(
-            &Self::params(),
-            &hot.recv_resync,
-            hot.recv.epoch(),
-            hot.recv.current_block(),
-            hit,
-            &fields,
-        );
+        // R7-08 first, against the chain whose entry opened the frame (G13).
+        let Some((b, chain_resync, _)) = self.live_chain(epoch) else {
+            return Err(CoreError::Reject(FailureId::M03));
+        };
+        let accepted = resync::on_resync(&Self::params(), &chain_resync, epoch, b, hit, &fields);
         let (recv_resync, kind) = match accepted {
             Ok(accepted) => accepted,
-            Err(id) => return self.drop_resync::<M, E>(store, block, id, receipt, audit, outcome),
+            Err(id) => {
+                return self.drop_resync::<M, E>(store, at, id, receipt, audit, outcome);
+            }
         };
         let opened_event = |reopen_of_kept: bool, session: &Session| {
             entry_digest.map(|entry_digest| AuditEvent::Opened {
@@ -151,7 +129,7 @@ impl Session {
             if let Some(event) = opened_event(true, self) {
                 audit.event(event);
             }
-            receipt.before = None;
+            receipt.undo = None;
             if fields.capped && self.limiter.allow(self.now_ms) {
                 outcome.owed = bit(ResyncRule::Reply);
             }
@@ -160,10 +138,21 @@ impl Session {
             return Ok(outcome);
         };
         let capped_before = self.capped_now();
+        // G13: the §9.2 effect of a frame under that epoch, which may replace
+        // the sending chain, and R7-07 item 2, before the position change and
+        // the A test.
+        let outcome_of_row = self.ratchet_frame::<E>(epoch, &Plain::Resync(fields))?;
+        if let Some(cause) = Self::halt_of(outcome_of_row.as_ref()) {
+            // No row halts on RX_D; fail closed, as `receive_inner` does.
+            self.raise_opened(epoch, block);
+            return self.halt_receipt::<M, E>(store, receipt, cause, audit);
+        }
+        self.advance_recv_epoch(epoch)?;
+        if let Some(row) = outcome_of_row {
+            self.apply_ratchet(row, receipt.undo.as_mut())?;
+        }
         let owed = self.accept_fresh_resync(&fields, recv_resync, jump_to)?;
-        // A fresh RESYNC is an accepted frame: it counts toward the 64 that
-        // end retention (a reopened kept RESYNC, above, commits nothing).
-        self.count_retained_frame();
+        self.count_accepted();
         self.commit_receipt::<M, E>(store, receipt, false, audit)?;
         // After the receipt commit: "heard" (G1), the limiter reset by any
         // other authenticated frame (line 606), the audit event (N6).
@@ -230,24 +219,17 @@ impl Session {
     fn drop_resync<M: Medium, E: Entropy>(
         &mut self,
         store: &mut Store<M>,
-        block: u32,
+        (epoch, block): (u32, u32),
         id: FailureId,
         receipt: &mut Receipt,
         audit: &mut dyn Audit,
         outcome: Received,
     ) -> Result<Received, CoreError> {
-        let hot = &mut self.state.hot;
-        hot.recv_resync = resync::on_resync_entry_dropped(&hot.recv_resync, block);
+        self.raise_opened(epoch, block);
         self.commit_receipt::<M, E>(store, receipt, false, audit)?;
         if !receipt.staged && id == FailureId::M06 {
             return Ok(outcome);
         }
         Err(CoreError::Reject(id))
-    }
-}
-
-fn hit_block(hit: WindowHit) -> u32 {
-    match hit {
-        WindowHit::Fresh(block) | WindowHit::Kept(block) => block,
     }
 }

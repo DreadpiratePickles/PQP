@@ -15,9 +15,9 @@
 //!   zeroizing copy of the encoded hot record and decodes that copy back on
 //!   failure (decision of 2026-11-23 in `stages/00_design/output/decisions.md`);
 //! - the legacy adapters of 1.9 (`establish`, `establish_ratcheted`, `reload`,
-//!   `send`, `recv`, `take_resync`), which keep M2's commits (M2's ratchet
-//!   types moved to `ratchet_legacy` until M4 replaces them). From M3 both
-//!   families run the §7.6 machine of `crate::resync` over the stored resync
+//!   `send`, `recv`, `take_resync`), which keep M2's commits. Both families
+//!   run the one §9 machine of `crate::ratchet` (`session/ratchet.rs`), and
+//!   both run the §7.6 machine of `crate::resync` over the stored resync
 //!   fields (`session/sync.rs`); the legacy `take_resync` evaluates its rules
 //!   (Q-17, decisions.md 2026-11-23, M3 item 10).
 
@@ -41,13 +41,14 @@ use crate::profile::Profile;
 use crate::ratchet::{AbsorbQueue, OwnSecret, RatchetCold, RatchetState};
 use crate::resync::{RecvResync, ReplyLimiter, SendResync, SendResyncRam};
 use crate::skipped::Skipped;
-use ratchet::Seal;
 use crate::{Dir, Fingerprint, Role};
 use commit::{CreateHow, Staged, StateDelta};
 use ram::RamDelta;
+use ratchet::Seal;
 
 mod commit;
 mod compose;
+mod epochs;
 mod notice;
 mod ram;
 mod ratchet;
@@ -112,10 +113,11 @@ pub struct Session {
     /// Line 606, R7-24: RAM only, restarts at boot.
     limiter: ReplyLimiter,
     now_ms: u64,
-    /// M4b: the cold record a legacy commit must also write (the ratchet
-    /// changed it). Set by `ratchet_send`/`ratchet_receive` on the legacy
-    /// paths; consumed by `legacy_commit`. RAM only.
-    pending_cold: Option<zeroize::Zeroizing<Vec<u8>>>,
+    /// The ratchet changed the cold state since the last commit that wrote
+    /// the cold record: the next commit writes it with the hot record. RAM
+    /// only; it stays set only while a failed legacy commit leaves RAM ahead
+    /// of the store.
+    cold_dirty: bool,
 }
 
 /// How a new session's records enter the store.
@@ -238,10 +240,6 @@ fn establish_ratchet(
     }
 }
 
-/// The ratchet is the stored `state.cold.ratchet`, driven by the M4a machine
-/// of `session/ratchet.rs`; M4b keeps no RAM copy of its decisions
-/// (decisions.md 2026-11-23, Stage C item 6: the legacy `send`/`recv` call the
-/// same M4a machine as the new API).
 impl Session {
     /// The session around `state`, with fresh RAM.
     fn from_state(
@@ -264,7 +262,7 @@ impl Session {
             windows: Vec::new(),
             limiter: ReplyLimiter::new(),
             now_ms: 0,
-            pending_cold: None,
+            cold_dirty: false,
         };
         session.ensure_window();
         session
@@ -500,7 +498,7 @@ impl Session {
     /// lies and erasing it. The ratchet already ran (`ratchet_send`); this
     /// only seals what it decided. `events` gets `BlockEntered` and `Sealed`,
     /// in that order, for the caller to emit.
-    pub(super) fn seal_message(
+    fn seal_message(
         &mut self,
         seal: &Seal,
         body: &[u8],
@@ -536,9 +534,6 @@ impl Session {
                     seal_with(entry, FrameType::DataRk, &plaintext)?
                 }
                 Seal::Data => seal_with(entry, FrameType::Data, body)?,
-                // The callers return before sealing when the machine seals
-                // nothing (Turn at LIMIT, RNG failed); unreachable here.
-                Seal::None => return Err(CoreError::Reject(FailureId::M10)),
             };
             (frame, wants_digests.then(|| entry.digest()))
         };
@@ -677,7 +672,8 @@ impl Session {
         Ok((session, released))
     }
 
-    /// The hot-only commit of the state now, releasing `frames` (1.5).
+    /// The commit of the state now, releasing `frames` (1.5): the hot record,
+    /// and the cold record when the ratchet changed it.
     pub(super) fn stage_hot(
         &self,
         frames: Vec<Vec<u8>>,
@@ -686,7 +682,7 @@ impl Session {
     ) -> Result<Staged, CoreError> {
         Ok(Staged {
             hot: codec::encode_hot(&self.state.hot)?,
-            cold: None,
+            cold: self.changed_cold()?,
             delta: StateDelta {},
             ram: RamDelta::none(),
             reseed: false,
@@ -796,7 +792,7 @@ impl Session {
         // repeat, 1.6.4). At c = 2^32 - 1 the refusal is `EpochLimit`, not
         // LIMIT, so a spent Turn chain there shows no limit either.
         let limit = match self.state.hot.send.next_position() {
-            Err(_) => !self.send_is_epoch_limit(),
+            Err(_) => !self.at_epoch_limit(),
             Ok((block, _, _)) => {
                 block.saturating_add(1) >= MAX_BLOCK && ratchet == Some(RatchetState::Wait)
             }
