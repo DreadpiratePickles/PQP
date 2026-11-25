@@ -263,3 +263,5 @@ Raised by the M4b implementer (`BLOCKED.md` on local `m4b/build-kimi` at `e556f1
 - **Baseline** (this branch): both units stay red, `NotImplemented`, at `m3/support.rs:598` (unchanged) and `m4b/property.rs:1659` (was `:1554` in the Stage B table).
 
 `rules.tsv`, `checklist.json`, `oracle_files.txt` and `protected.sha256` are unchanged. `oracle.sha256` covers the same 10 paths.
+
+**Erratum re-freeze: `ORACLE_m4b` = `eea9a14`** (`eea9a14a7884d89c3616c50b662516f35dc09284`, "oracle(m4b): erratum, control reader and bodies lost at key destruction", on `oracle/m4b-erratum`). It supersedes `8617111`. `oracle.sha256` covers the same 10 paths and checks clean. `ORACLE_f0` (`8617111`), `ORACLE_m3` (`873bc15`) and `ORACLE_m4a` (`9f05b87`) are unchanged.
