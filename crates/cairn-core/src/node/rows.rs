@@ -22,6 +22,12 @@ pub(super) struct Row {
     /// Time of the last frame released for the row, for the pacing of a
     /// capped session; `None` before the first.
     pub(super) last_frame_ms: Option<u64>,
+    /// The table commit of this row's promotion succeeded and RESULT paired
+    /// was not output yet (§6.4).
+    pub(super) promotion_owed: bool,
+    /// A RESYNC commit refused with nothing written was shown (M-08), and no
+    /// poll of this row has succeeded since.
+    pub(super) refusal_shown: bool,
 }
 
 /// A boot RESYNC, sealed and committed at boot, not yet released (Q-3).
@@ -225,8 +231,8 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         if let Some(row) = self.rows.get_mut(index) {
             *row = Row {
                 session: Some(session),
-                lost: false,
                 last_frame_ms,
+                ..Row::default()
             };
         }
         Ok(outputs)

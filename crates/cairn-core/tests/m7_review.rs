@@ -1,7 +1,7 @@
 //! Independent review of the M7 slice "node on the ratcheting session"
 //! (`stages/03_verify/output/m7_node_review.md`). Each test names the
-//! specification text, the mutation it kills, or the open finding (M7R-n) it
-//! reproduces; a reproduction is ignored and fails until the finding is fixed.
+//! specification text, the mutation it kills, or the finding (M7R-n) it
+//! reproduces. M7R-1 to M7R-3 are fixed; their reproductions run unchanged.
 #![forbid(unsafe_code)]
 
 mod node_support;
@@ -124,7 +124,6 @@ fn flaky(skip: &Rc<Cell<Option<u32>>>, start: u128) -> FN {
 /// its own reason (here an empty body), the outputs of the promotion are
 /// dropped with the error. The table says Paired, so nothing sends them again.
 #[test]
-#[ignore = "M7R-1: RESULT paired is lost when the retrying send is refused"]
 fn a_promotion_committed_by_a_refused_send_is_still_shown() {
     let skip = Rc::new(Cell::new(None));
     let mut r = flaky(&skip, 1_000);
@@ -198,7 +197,6 @@ fn held_and_halting() -> (N, Vec<u8>, Vec<Output>) {
 /// accepted": a boot RESYNC still held when the session halts is released
 /// later by `tick`.
 #[test]
-#[ignore = "M7R-2: a held boot RESYNC of a session that halted is sent"]
 fn a_held_boot_resync_of_a_halted_session_is_not_sent() {
     let (mut i, frame, out) = held_and_halting();
     assert_eq!(carriers(&out).len(), 1, "one released, one held");
@@ -217,7 +215,6 @@ fn a_held_boot_resync_of_a_halted_session_is_not_sent() {
 /// written (`CoreError::Store`, 1.4a: the store goes on) is not shown by
 /// `tick`.
 #[test]
-#[ignore = "M7R-3: a commit refused in tick is not shown"]
 fn a_resync_commit_refused_in_tick_is_shown() {
     let skip = Rc::new(Cell::new(None));
     let mut i = flaky(&skip, 1);
@@ -234,6 +231,89 @@ fn a_resync_commit_refused_in_tick_is_shown() {
         statuses(&out).contains(&(Some(fp(2)), Status::StoreError)),
         "M-08 not shown: {out:?}"
     );
+}
+
+// ------------------------------------------------- tests of the three fixes
+
+/// I's first message, and R (Pending) that accepted it while its table commit
+/// was refused: the session is Paired in RAM, the table still says Pending.
+fn promoted_in_ram_only(skip: &Rc<Cell<Option<u32>>>) -> FN {
+    let mut r = flaky(skip, 1_000);
+    let (mut i, _) = boot(medium(), 1);
+    i.install_session(seed(Role::I, 1, 2), InstallStatus::Paired)
+        .unwrap();
+    r.install_session(seed(Role::R, 1, 2), InstallStatus::Pending)
+        .unwrap();
+    skip.set(Some(1));
+    for frame in frames(&i.send(&fp(2), b"first").unwrap()) {
+        let shown = statuses(&r.on_carrier(&frame));
+        assert!(!shown.contains(&(Some(fp(1)), Status::Paired)));
+    }
+    r
+}
+
+fn count(outputs: &[Output], status: Status) -> usize {
+    let shown = statuses(outputs);
+    shown
+        .iter()
+        .filter(|s| **s == (Some(fp(1)), status))
+        .count()
+}
+
+/// M7R-1: what a promotion shows comes after its commit, once.
+#[test]
+fn a_late_promotion_is_shown_once_and_after_its_commit() {
+    let skip = Rc::new(Cell::new(None));
+    let mut r = promoted_in_ram_only(&skip);
+    // The commit is still refused: nothing is shown.
+    skip.set(Some(0));
+    assert!(r.send(&fp(1), b"").is_err());
+    assert_eq!(count(&r.tick(1), Status::Paired), 0);
+    // Now it succeeds, in a send that is refused for its own reason.
+    skip.set(None);
+    assert_eq!(r.send(&fp(1), b""), Err(CoreError::BodyEmpty));
+    assert_eq!(r.send(&fp(1), b""), Err(CoreError::BodyEmpty));
+    let out = r.send(&fp(1), b"now").unwrap();
+    assert_eq!(count(&out, Status::Paired), 1);
+    assert_eq!(statuses(&out)[0], (Some(fp(1)), Status::Paired));
+    for t in [10, 100_000] {
+        assert_eq!(count(&r.tick(t), Status::Paired), 0);
+    }
+    let out = r.send(&fp(1), b"again").unwrap();
+    assert_eq!(count(&out, Status::Paired), 0);
+}
+
+/// M7R-1: a session deleted before its promotion was shown shows none, nor
+/// does the one installed after it.
+#[test]
+fn a_promotion_of_a_deleted_session_is_not_shown() {
+    let skip = Rc::new(Cell::new(None));
+    let mut r = promoted_in_ram_only(&skip);
+    skip.set(None);
+    assert_eq!(r.send(&fp(1), b""), Err(CoreError::BodyEmpty));
+    r.delete_session(&fp(1)).unwrap();
+    assert_eq!(count(&r.tick(10), Status::Paired), 0);
+    r.install_session(seed(Role::R, 1, 2), InstallStatus::Pending)
+        .unwrap();
+    assert_eq!(count(&r.tick(20), Status::Paired), 0);
+}
+
+/// M7R-3: a refusal that repeats is shown once, and the frame goes out when its
+/// commit succeeds.
+#[test]
+fn a_repeated_refusal_in_tick_is_shown_once() {
+    let skip = Rc::new(Cell::new(None));
+    let mut i = flaky(&skip, 1);
+    skip.set(Some(2));
+    i.install_session(seed(Role::I, 1, 2), InstallStatus::Paired)
+        .unwrap();
+    let refused = (Some(fp(2)), Status::StoreError);
+    assert_eq!(statuses(&i.tick(1_000)), vec![refused]);
+    assert_eq!(i.tick(2_000), vec![]);
+    skip.set(None);
+    let out = i.tick(3_000);
+    assert_eq!(frames(&out).len(), 1, "the hello, once its commit succeeds");
+    assert!(statuses(&out).is_empty());
 }
 
 // --------------------------------------------- tests that hold mutations

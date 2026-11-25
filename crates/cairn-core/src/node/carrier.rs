@@ -119,39 +119,51 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             }
             // While the table still says Pending the reply is withheld (a lost
             // RESYNC): a Pending session sends no frame.
-            if self.finish_promotion(index, peer, outputs).is_err() {
+            if self.finish_promotion(index).is_err() {
                 may_send = false;
                 outputs.push(shown(peer, Status::StoreError));
             }
+            self.show_promotion(index, peer, outputs);
         }
         if may_send {
             self.release(index, peer, frames, outputs);
         }
     }
 
-    /// Q-5: the table commit that follows a session's own promotion, and the
-    /// RESULT paired to R's phone (§6.4 Session status). Nothing to do when
-    /// the table agrees with the session. A session whose table commit failed
-    /// sends nothing until a later call's commit succeeds.
-    fn finish_promotion(
-        &mut self,
-        index: usize,
-        peer: Fingerprint,
-        outputs: &mut Vec<Output>,
-    ) -> Result<(), CoreError> {
+    /// Q-5: the table commit that follows a session's own promotion. Nothing to
+    /// do when the table agrees with the session. A session whose table commit
+    /// failed sends nothing until a later call's commit succeeds. What the
+    /// promotion shows is owed from then on ([`Self::show_promotion`]): the
+    /// call that committed it may still fail for a reason of its own.
+    fn finish_promotion(&mut self, index: usize) -> Result<(), CoreError> {
         let listed = self.entry(index).map(|(_, status)| status);
         let session = self.session(index).map(Session::status);
         if listed != Some(SessionStatus::Pending) || session != Some(SessionStatus::Paired) {
             return Ok(());
         }
         self.promote(index)?;
+        if let Some(row) = self.rows.get_mut(index) {
+            row.promotion_owed = true;
+        }
+        Ok(())
+    }
+
+    /// The RESULT paired to R's phone (§6.4 Session status), once, after the
+    /// table commit of the promotion. Gone with the row when the session is
+    /// deleted or replaced.
+    fn show_promotion(&mut self, index: usize, peer: Fingerprint, outputs: &mut Vec<Output>) {
+        let Some(row) = self.rows.get_mut(index) else {
+            return;
+        };
+        if !core::mem::take(&mut row.promotion_owed) {
+            return;
+        }
         outputs.push(shown(peer, Status::Paired));
         #[cfg(feature = "pairing")]
         outputs.push(Output::Controller(
             crate::controller::ControllerMsg::Result(crate::controller::PairResult::Paired)
                 .encode(),
         ));
-        Ok(())
     }
 
     /// Frames of row `index`, each already committed. A boot RESYNC still held
@@ -188,16 +200,20 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         }
     }
 
-    /// The next held boot RESYNC (Q-3).
+    /// The next held boot RESYNC (Q-3). One of a session that halted since it
+    /// was sealed is dropped (line 894: no frame is sent).
     pub(super) fn release_next_held(&mut self, outputs: &mut Vec<Output>) {
-        let Some(held) = self.held.pop_front() else {
+        while let Some(held) = self.held.pop_front() {
+            if self.session(held.index).is_none_or(Session::halted) {
+                continue;
+            }
+            self.note_frame(held.index);
+            outputs.push(Output::Carrier {
+                peer: held.peer,
+                frame: held.frame,
+            });
             return;
-        };
-        self.note_frame(held.index);
-        outputs.push(Output::Carrier {
-            peer: held.peer,
-            frame: held.frame,
-        });
+        }
     }
 
     /// Send `body` to `peer` (§7.3, §9.2): the ratchet's SEND row, the RESYNC
@@ -215,11 +231,11 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// [`CoreError::EpochLimit`] at the last epoch (re-pair in person); R-04
     /// when the message could only go out as a proposal and the RNG test
     /// failed; M-08 when a commit fails. In each case the node keeps no copy
-    /// of the body (Q-1) and outputs nothing.
+    /// of the body (Q-1) and outputs nothing; a promotion this call committed
+    /// first is shown by the next `tick` or `send` that outputs.
     pub fn send(&mut self, peer: &Fingerprint, body: &[u8]) -> Result<Vec<Output>, CoreError> {
         let index = self.send_row_of(peer).ok_or(CoreError::UnknownPeer)?;
-        let mut outputs = Vec::new();
-        self.finish_promotion(index, *peer, &mut outputs)?;
+        self.finish_promotion(index)?;
         let session = self
             .rows
             .get_mut(index)
@@ -237,14 +253,18 @@ impl<M: Medium, E: Entropy> Node<M, E> {
                 return Err(error);
             }
         };
+        let mut notices = Vec::new();
         for notice in released.notices {
-            self.show(*peer, notice, &mut outputs);
+            self.show(*peer, notice, &mut notices);
         }
         if released.frames.is_empty() {
             // Turn at LIMIT with the RNG test failed (R7-33): nothing was
             // sealed, so the message was not taken.
             return Err(CoreError::Reject(FailureId::R04));
         }
+        let mut outputs = Vec::new();
+        self.show_promotion(index, *peer, &mut outputs);
+        outputs.append(&mut notices);
         self.release(index, *peer, released.frames, &mut outputs);
         Ok(outputs)
     }
@@ -270,6 +290,9 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     }
 
     fn poll_row(&mut self, index: usize, outputs: &mut Vec<Output>) {
+        if let Some((peer, _)) = self.entry(index) {
+            self.show_promotion(index, peer, outputs);
+        }
         // A boot RESYNC comes before any other frame of its session.
         if self.held.iter().any(|held| held.index == index) {
             return;
@@ -290,9 +313,10 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             return;
         }
         let peer = session.peer();
-        if self.finish_promotion(index, peer, outputs).is_err() {
+        if self.finish_promotion(index).is_err() {
             return;
         }
+        self.show_promotion(index, peer, outputs);
         let Some(session) = self
             .rows
             .get_mut(index)
@@ -302,6 +326,9 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         };
         match session.poll::<M, E>(&mut self.store, self.now_ms, &mut *self.audit, None) {
             Ok(released) => {
+                if let Some(row) = self.rows.get_mut(index) {
+                    row.refusal_shown = false;
+                }
                 for notice in released.notices {
                     self.show(peer, notice, outputs);
                 }
@@ -311,6 +338,15 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             // store refuses every later call with `Store`.
             Err(CoreError::Reject(FailureId::M08)) => {
                 outputs.push(shown(peer, Status::StoreError));
+            }
+            // M-08 too: the commit was refused with nothing written (1.4a) and
+            // the store goes on. Shown once, until a poll succeeds.
+            Err(CoreError::Store(_)) if self.store.poisoned().is_none() => {
+                if let Some(row) = self.rows.get_mut(index) {
+                    if !core::mem::replace(&mut row.refusal_shown, true) {
+                        outputs.push(shown(peer, Status::StoreError));
+                    }
+                }
             }
             Err(_) => {}
         }
@@ -322,6 +358,7 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         if !self.session(index).is_some_and(|session| session.halted()) {
             return;
         }
+        self.show_promotion(index, peer, outputs);
         outputs.push(shown(peer, Status::RePairInPerson));
         if self.mirror(index).is_err() {
             outputs.push(shown(peer, Status::StoreError));
