@@ -2,7 +2,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use cairn_core::Dir;
+use cairn_core::ratchet::turn_holder;
+use cairn_core::{Dir, Role};
+
+/// §9.1 cadence (a): the turn holder proposes once it has sealed 32 frames
+/// under its sending epoch (`cairn-core`, `ratchet/machine.rs`,
+/// `CADENCE_FRAMES`). Message seals only: the 33rd is the proposal.
+pub const CADENCE_FRAMES: u64 = 32;
 
 /// What the driver observed, in order. `node` is 0 (I) or 1 (R).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,6 +46,9 @@ pub enum Event {
     Delivered { to: u8, body: Vec<u8> },
     /// A frame was handed to a channel, by `send_checked` or not.
     Frame { checked: bool },
+    /// The sending epoch of node `node`'s session, when it changed and once at
+    /// the end of the conversation.
+    Epoch { node: u8, cs: u32 },
     /// A session was reported halted or lost.
     Halted { node: u8 },
     /// Frames the channels refused as oversize (zero is required).
@@ -97,6 +106,16 @@ pub enum Violation {
     SessionHalted {
         node: u8,
     },
+    /// The turn holder of `epoch` sealed more frames under it than the cadence
+    /// allows before a proposal, its probe (the last of them) reached the
+    /// peer, and the peer is still not past `epoch`.
+    NeverStepped {
+        epoch: u32,
+    },
+    /// A node's sending epoch went back.
+    EpochWentBack {
+        node: u8,
+    },
     Oversize(u64),
     UncheckedSend,
     Livelock,
@@ -132,6 +151,8 @@ pub fn check(events: &[Event]) -> Vec<Violation> {
     // `Opened` events of the current call of each node not yet matched by a
     // Deliver of that call.
     let mut opened = [0u64; 2];
+    let mut epochs = [0u32; 2];
+    let mut per_epoch: HashMap<(u8, u32), u64> = HashMap::new();
     for event in events {
         match event {
             Event::ResyncSealed {
@@ -162,6 +183,7 @@ pub fn check(events: &[Event]) -> Vec<Violation> {
                 epoch,
                 counter,
             } => {
+                *per_epoch.entry((*node & 1, *epoch)).or_default() += 1;
                 if !sealed.insert((*node, *session, dir_code(*dir), *epoch, *counter)) {
                     out.push(Violation::SealedTwice {
                         node: *node,
@@ -207,6 +229,13 @@ pub fn check(events: &[Event]) -> Vec<Violation> {
                     out.push(Violation::UncheckedSend);
                 }
             }
+            Event::Epoch { node, cs } => {
+                let at = &mut epochs[usize::from(*node & 1)];
+                if *cs < *at {
+                    out.push(Violation::EpochWentBack { node: *node });
+                }
+                *at = *cs;
+            }
             Event::Halted { node } => out.push(Violation::SessionHalted { node: *node }),
             Event::Oversize(n) => {
                 if *n != 0 {
@@ -225,6 +254,19 @@ pub fn check(events: &[Event]) -> Vec<Violation> {
                     let body = &probes[&from];
                     if !delivered.contains(&(1 - (from & 1), body.clone())) {
                         out.push(Violation::ProbeNotDelivered { from });
+                        continue;
+                    }
+                    let epoch = epochs[usize::from(from & 1)];
+                    let holder = match turn_holder(epoch) {
+                        Role::I => 0,
+                        Role::R => 1,
+                    };
+                    let frames = per_epoch.get(&(from & 1, epoch)).copied();
+                    if from & 1 == holder
+                        && frames.is_some_and(|n| n > CADENCE_FRAMES)
+                        && epochs[usize::from(1 - (from & 1))] <= epoch
+                    {
+                        out.push(Violation::NeverStepped { epoch });
                     }
                 }
             }

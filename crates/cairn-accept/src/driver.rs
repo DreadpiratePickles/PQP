@@ -19,7 +19,7 @@ use rand_chacha::ChaCha8Rng;
 
 pub use cairn_core::controller::Mode;
 
-use crate::checker::{check, Event, Violation};
+use crate::checker::{check, Event, Violation, CADENCE_FRAMES};
 use crate::scenario::{Scenario, Step};
 
 const GAP_MS: u64 = 1_000;
@@ -62,6 +62,12 @@ pub struct Stats {
     pub reboots: u64,
     pub power_losses: u64,
     pub frames: u64,
+    /// Ratchet steps both sides completed (§9): the lower of the two final
+    /// sending epochs.
+    pub steps: u64,
+    /// I sealed more message frames under epoch 0 than the §9.1 cadence lets
+    /// pass without a proposal: this conversation must step.
+    pub long: bool,
     /// Drain rounds (one message per side each) before both had heard the other.
     pub drain_rounds: u64,
 }
@@ -136,6 +142,7 @@ struct Driver {
     next_idx: [u32; 2],
     oversize_old: u64,
     arrived: u64,
+    epochs: [u32; 2],
 }
 
 fn channels(seed: u64, loss: LossModel, dup_ppm: u32) -> [Channel; 2] {
@@ -277,7 +284,30 @@ impl Driver {
         if store_failed {
             self.reboot(side);
         }
+        self.watch_epoch(side);
         result.map(|_| ())
+    }
+
+    /// The session's sending epoch, recorded when it changed.
+    fn watch_epoch(&mut self, side: usize) {
+        let Some(cs) = self.epoch(side) else {
+            return;
+        };
+        if cs != self.epochs[side] {
+            self.epochs[side] = cs;
+            self.events.push(Event::Epoch {
+                node: side as u8,
+                cs,
+            });
+            self.say(|| format!("      ratchet: {} is in epoch {cs}", name(side)));
+        }
+    }
+
+    fn epoch(&self, side: usize) -> Option<u32> {
+        let peer = self.fps[1 - side];
+        let rows = self.nodes[side].as_ref()?.sessions();
+        let row = rows.into_iter().find(|row| row.peer == peer)?;
+        Some(row.view?.cs)
     }
 
     fn handle(&mut self, side: usize, outputs: &[Output]) {
@@ -535,7 +565,7 @@ impl Driver {
                 if node
                     .sessions()
                     .iter()
-                    .any(|(_, s)| matches!(s, SessionStatus::Halted | SessionStatus::Lost))
+                    .any(|row| matches!(row.status, SessionStatus::Halted | SessionStatus::Lost))
                 {
                     self.events.push(Event::Halted { node: side as u8 });
                 }
@@ -543,6 +573,14 @@ impl Driver {
         }
         let oversize = self.oversize_old + self.chans[0].oversize() + self.chans[1].oversize();
         self.events.push(Event::Oversize(oversize));
+        for side in 0..2 {
+            if let Some(cs) = self.epoch(side) {
+                self.events.push(Event::Epoch {
+                    node: side as u8,
+                    cs,
+                });
+            }
+        }
         self.events.push(Event::DrainEnd);
     }
 }
@@ -679,7 +717,10 @@ fn setup(driver: &mut Driver, mode: Mode) -> Result<(), String> {
     let (Some(fi), Some(fr)) = (nodes[0].fingerprint(), nodes[1].fingerprint()) else {
         return Err("a node lost its fingerprint".into());
     };
-    let paired = |n: &N, peer| n.sessions() == vec![(peer, SessionStatus::Paired)];
+    let paired = |n: &N, peer| {
+        let rows = n.sessions().into_iter().map(|row| (row.peer, row.status));
+        rows.eq([(peer, SessionStatus::Paired)])
+    };
     if got[0].contains(&PairResult::Failed) || got[1].contains(&PairResult::Failed) {
         return Err(format!("RESULT failed (I {:?}, R {:?})", got[0], got[1]));
     }
@@ -724,6 +765,7 @@ pub fn run(scenario: &Scenario, verbose: bool) -> Outcome {
         next_idx: [0; 2],
         oversize_old: 0,
         arrived: 0,
+        epochs: [0; 2],
     };
     if let Err(reason) = setup(&mut driver, mode) {
         driver.say(|| format!("-- PAIRING FAILED: {reason}"));
@@ -733,6 +775,18 @@ pub fn run(scenario: &Scenario, verbose: bool) -> Outcome {
         driver.drain(scenario.seed ^ 0xD4A1_4E00);
     }
     let violations = check(&driver.events);
+    driver.stats.steps = u64::from(driver.epochs[0].min(driver.epochs[1]));
+    let first = driver.events.iter().filter(|event| {
+        matches!(
+            event,
+            Event::Sealed {
+                node: 0,
+                epoch: 0,
+                ..
+            }
+        )
+    });
+    driver.stats.long = first.count() as u64 > CADENCE_FRAMES;
     Outcome {
         events: driver.events,
         violations,

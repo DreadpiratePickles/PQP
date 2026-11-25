@@ -1,7 +1,8 @@
 //! Smoke runs of the driver, and the failing cases `accept` found.
 #![forbid(unsafe_code)]
 
-use cairn_accept::{generate, run, Cell};
+use cairn_accept::{generate, run, Cell, Scenario, Step};
+use cairn_sim::LossModel;
 
 fn smoke(cell: Cell, base: u64, n: u64) {
     for seed in base..base + n {
@@ -41,6 +42,37 @@ fn twenty_conversations_at_20_percent_loss_are_clean() {
     );
 }
 
+/// The checker sees the ratchet move: a conversation of 400 messages at 20%
+/// loss with two power losses on each side steps at least three times in each
+/// direction (epochs are made by I and R in turn).
+#[test]
+fn a_long_conversation_steps_three_times_in_each_direction() {
+    let mut steps = Vec::new();
+    for n in 0..400usize {
+        if n % 100 == 50 {
+            steps.push(Step::PowerLoss {
+                side: (n / 100 % 2) as u8,
+                after: 3,
+                torn: n > 200,
+            });
+        }
+        steps.push(Step::Send {
+            side: (n % 2) as u8,
+            len: 8 + n % 90,
+        });
+    }
+    let scenario = Scenario {
+        seed: 77,
+        loss: LossModel::Independent { loss_ppm: 200_000 },
+        duplicate_ppm: 20_000,
+        steps,
+    };
+    let outcome = run(&scenario, false);
+    assert_eq!(outcome.violations, vec![]);
+    assert!(outcome.stats.long);
+    assert!(outcome.stats.steps >= 6, "{} steps", outcome.stats.steps);
+}
+
 #[test]
 fn a_conversation_is_deterministic_for_its_seed() {
     let cell = Cell {
@@ -76,4 +108,16 @@ fn probe_not_delivered_seed_5000_loss20_bursty() {
 #[test]
 fn probe_not_delivered_seed_5201_loss40_independent() {
     must_be_clean(5201, 40, false);
+}
+
+/// Open finding M7-F1 (`stages/02_build/loop/m7/progress.md`): in the drain the
+/// channel puts each of R's four RESYNCs behind the message sent with it. I has
+/// then moved to that block and the RESYNC finds no tag (spec 7.6, receiver
+/// window), so rule (g) never acts at I, which is beyond R's look-ahead. The
+/// same happens at `2d44889`, before this slice (`rule_b.rs`,
+/// `a_link_that_swaps_each_resync_with_its_message_heals`).
+#[test]
+#[ignore = "open finding M7-F1: a RESYNC overtaken by its message"]
+fn probe_not_delivered_seed_4008_loss40_bursty() {
+    must_be_clean(4008, 40, true);
 }

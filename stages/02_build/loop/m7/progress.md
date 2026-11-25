@@ -39,3 +39,25 @@ fail (table in the session log).
 `pairing,test-hooks`; `make conformance MILESTONE=f0|m3|m4a|m4b`;
 `--test m2_heap_scan`; `make accept-smoke`; `make demo`; bare-metal builds;
 the four `oracle.sha256`; `make verify` once, in the background.
+
+## Open finding M7-F1 (not caused by this slice; needs a ruling)
+
+`make accept-smoke` fails: cell 40% bursty, seed 4008, `ProbeNotDelivered`
+from I; the other 799 conversations are clean. Cause: a RESYNC and the message
+released with it leave together. If the radio swaps them, the message opens
+first and moves b to its block; the RESYNC's entry is then at or below the
+window floor (line 604) and is dropped (M-03). In the drain of this seed all
+four of R's RESYNCs are swapped, so I never learns that it is two blocks ahead
+(rule (g)) and R, which cannot open I's frames, never hears it. By the rules it
+ends at the send cap (240 blocks), whose RESYNC travels alone (not tested). The frozen spec and
+the M3 oracle fix this behaviour; the same script fails at `2d44889`
+(`rule_b.rs`, ignored test). Neither the check, the drain nor the window was
+changed. Options for a ruling: accept as latency and run the drain in order;
+a node that spaces a RESYNC from its message; a v0.4 window that keeps the
+entry of the current block's RESYNC until it is used.
+
+Rate, measured: 1,000 conversations of the 40% bursty cell, seeds 50000 to
+50999, same checker. `2d44889`: 8 conversations with `ProbeNotDelivered` (and
+nothing else). This branch: 3 (50055, 50243, 50726; nothing else), all three
+among the 8. Only seed 4008 was traced to its cause; that the three others have
+the same cause is inferred from the same violation and not traced.

@@ -192,3 +192,38 @@ fn a_livelock_and_a_failed_boot_are_reported() {
         vec![Violation::Livelock, Violation::BootFailed { node: 0 }]
     );
 }
+
+/// 33 frames of the turn holder under epoch 0, the last of them its probe,
+/// which the peer delivered: the 33rd is the proposal, so a peer that is still
+/// in epoch 0 never stepped. With 32 frames none is due.
+#[test]
+fn a_conversation_long_enough_that_never_steps_is_reported() {
+    let stream = |frames: u32, r_epoch: u32| {
+        let mut events = clean();
+        // `clean` seals counters 1 and 2 for I, the second its probe.
+        for n in 2..frames {
+            events.insert(0, sealed(0, Dir::I2R, n + 100));
+        }
+        let at = events.len() - 1;
+        events.insert(at, Event::Epoch { node: 0, cs: 0 });
+        events.insert(
+            at + 1,
+            Event::Epoch {
+                node: 1,
+                cs: r_epoch,
+            },
+        );
+        check(&events)
+    };
+    assert_eq!(stream(33, 0), vec![Violation::NeverStepped { epoch: 0 }]);
+    assert_eq!(stream(33, 1), vec![]);
+    assert_eq!(stream(32, 0), vec![]);
+}
+
+#[test]
+fn an_epoch_that_goes_back_is_reported() {
+    let mut events = clean();
+    events.insert(0, Event::Epoch { node: 1, cs: 2 });
+    events.insert(1, Event::Epoch { node: 1, cs: 1 });
+    assert_eq!(check(&events), vec![Violation::EpochWentBack { node: 1 }]);
+}

@@ -39,3 +39,13 @@ Claude Opus 5.5, as a subagent of the maintainer session.
 | `wiring_pair` `sixty_four_sessions_...` | the R seed carries `x_0` | a FullSeed for R needs it |
 | `m2_support` | stored-record helpers moved to `hot_bytes` | the node tests use them in both builds |
 | cairn-accept `demo` | 75 messages each way in place of 10 | long enough for two steps |
+
+## Acceptance and M7-F1
+
+- `cairn-accept` now counts ratchet steps per conversation and fails a cell
+  whose long conversations never step. `make demo` exit 0, 2 steps.
+- `make accept-smoke` exit 2: one `ProbeNotDelivered` (40% bursty, seed 4008).
+  Not caused by the slice: the same script fails at `2d44889`, and over 1,000
+  conversations of that cell the base has 8 such and this branch 3 (a subset).
+  Details and options in `stages/02_build/loop/m7/progress.md`, M7-F1.
+- M7-F1 is open and needs a ruling; no check was weakened for it.
