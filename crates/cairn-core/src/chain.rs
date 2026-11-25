@@ -23,6 +23,8 @@ pub use recv::RecvChain;
 
 /// Entries derived from one block key (§2 "Message keys per block").
 pub const ENTRIES_PER_BLOCK: u8 = 32;
+/// The `Expand` calls that derive one block: its entries and the next key.
+const BLOCK_EXPANDS: u64 = ENTRIES_PER_BLOCK as u64 + 1;
 /// Block index must stay below this (§7.2: `j < 2^19`).
 pub const MAX_BLOCK: u32 = 1 << 19;
 /// A RESYNC may move `b` this many blocks: the receiver window holds resync
@@ -58,7 +60,7 @@ fn expand32(key: &SecretBytes<32>, info: &[u8]) -> Result<SecretBytes<32>, CoreE
 /// `entry(j, i) = Expand(BK_j, "cairn/v1/msg" || u8(i), 48)` for `i = 0..31`,
 /// and `BK_(j+1) = Expand(BK_j, "cairn/v1/chain/next", 32)` (§7.2).
 fn derive_entries(bk: &SecretBytes<32>) -> Result<(Vec<Entry>, SecretBytes<32>), CoreError> {
-    let mut info = Vec::with_capacity(LABEL_MSG.len() + 1);
+    let mut info = Vec::with_capacity(LABEL_MSG.len().saturating_add(1));
     info.extend_from_slice(LABEL_MSG.as_bytes());
     // The capacity is exact, so filling the vector never moves it.
     let mut entries = Vec::with_capacity(usize::from(ENTRIES_PER_BLOCK));
@@ -209,7 +211,7 @@ impl SendChain {
         // `pending_bk` is the key of `block` in both cases: a block that was
         // never entered, or the one after a block whose entries are all used.
         let (entries, next) = derive_entries(&self.pending_bk)?;
-        self.expands += u64::from(ENTRIES_PER_BLOCK) + 1;
+        self.expands = self.expands.saturating_add(BLOCK_EXPANDS);
         // Both assignments drop the old value in place, which wipes it there.
         self.pending_bk = next;
         self.entries = entries;
@@ -258,7 +260,7 @@ impl SendChain {
         }
         if !self.entered {
             let next = expand32(&self.pending_bk, LABEL_CHAIN_NEXT.as_bytes())?;
-            self.expands += 1;
+            self.expands = self.expands.saturating_add(1);
             self.pending_bk = next;
         }
         // Dropping the entries wipes each one where it lies.

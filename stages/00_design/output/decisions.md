@@ -550,6 +550,167 @@ After the S7a slice review's two non-blocking gaps:
 14. **A ferry is bound to the session instance.** `ferry_for` binds the ferry to the peer and to the session's pairing transcript hash `th` (§6), read through a new read-only `Node::session_th` (and `Session::transcript_hash`, from the cold record). `th` is public (§9 keeps it with `fp_I` and `fp_R` as the session's public pairing values) and new at every pairing run, so a re-pair with the same peer, whose session starts again at epoch 0, block 0 and so reuses low ids, is told apart from the old session. A ferry whose `th` no longer matches the node's is stale: `send_due` sends and acks nothing of it (`SendStop::Stale`), and the new `adapters::node::receive`, which hands one frame to the node and the peer's bodies to the ferry, feeds it nothing; a frame that changes the session (a promotion) is fed to no ferry. Both replace a stale ferry with a fresh `ferry_for` of the current session; its queued messages are reported `Failed`, and a signer drops the request on its screen and returns to Idle, so a Confirm of it signs nothing. With no session at all the stale ferry stays refused. `Ferry::on_body` and `Signer::on_body` take the session the body came under (`Node::session_th` read right after `on_carrier`; `None` for a carrier with no Cairn session) and refuse, with `FerryError::Stale` and no change, a body whose session is not the ferry's, so a direct caller cannot feed a stale ferry either (PR #27 review). Why: fail closed without a nonce layer. Reversal: a session instance carried in `Output::Deliver`, or an application nonce.
 15. **A signer reboot may show a retransmitted request again; documented as safe, not persisted.** Delivered ids stay in RAM. If the signer reboots before its Done reaches the wallet, the wallet's retransmission is delivered to the new ferry and the request is shown a second time. That is safe: the signer signs only on a Confirm, after `Shown`, that names this display's request id and PSBT digest (ruling 7), so nothing is signed without a fresh confirm, and the response, if the user confirms, is the same PSBT signed with RFC 6979 nonces. Persisting the last delivered id was not chosen: it adds a flash write per message, a new failure path, and must itself be bound to the session; and it would leave a wallet whose response was lost in the reboot waiting for an answer that never comes, where a second display lets the user answer again. The same holds on the wallet side: after a wallet reboot a response may be delivered twice, with the same content, and the wallet matches it by request id. Within one ferry's life nothing is delivered twice. With it, an ack bitmap is the receiver's current state: when the acks the sender holds and a new partial ack together cover every piece, the receiver has lost pieces it acked before (a reboot, or reassembly dropped when idle), so the sender takes that bitmap as what is held and sends the rest again; before, it counted every piece acked and waited for a Done forever. Reversal: a platform hook that persists the last delivered id with the session's `th`.
 
+## 2026-11-23: M3 and M4a oracle open points (oracle author, owner-delegated under the standing delegation of 2026-11-22; each reversible)
+
+Decided as a defence-systems engineer would: fail closed, the simplest auditable option. The Stage C reviewer of each oracle may reverse any of them before the freeze. The units that pin each point are named in `stages/02_build/loop/m3/progress.md` and `stages/02_build/loop/m4a/progress.md`.
+
+**M3 (resync, §7.6, rulings Part 3).**
+
+1. **From M3 on, `load` resumes a sending chain at `(send_lease, 0)`.** This applies to a chain that sealed any frame before the boot (line 589: "On boot, a sender resumes at block `send_lease` ... skipping the rest of the block it was in"; G8). If the sender is not capped, the boot RESYNC at `send_lease` is sealed and committed by `load`, and that commit writes the move. If the sender is capped, nothing is committed, the move is held in RAM, and the next commit writes it. No entry the store still holds is ever used after the boot. This supersedes F0 open point 6, which was right for F0 because F0 seals no RESYNC (B4). Reversal: keep the stored position. That would break line 589 and make `CappedAtLoad` (`send_lease >= A + 240`) disagree with G2 at load.
+2. **`SessionView.capped` follows G2.** The session is capped when its next message entry is the first entry of a block n >= A + 240. G2 is read on the state as committed. Right after `load` the next entry is `(send_lease, 0)` (point 1), so `capped` then equals the formula `send_lease >= A + 240` in the protected doc of `session/state.rs`. On a running session the two can differ: after RESYNC(A + 239) the chain stands at `(A + 239, 0)` with `send_lease = A + 240`, and it is not capped (4.2 `m3-capped-state-reported-at-boot`). The units assert G2. The doc's formula is read as its at-load form. A one-line doc clarification in the protected file is left to the controller. Reversal: the formula everywhere, which would refuse a send that G2 allows.
+3. **`RuleSet` bit n is the n-th `ResyncRule` variant in declaration order (`1 << (rule as u8)`).** Plan 1.6.1 says only "one bit per ResyncRule".
+4. **`decide` receives each owed rule twice:** as a `RuleSet` bit and in the matching `SendResyncRam` field (`boot_due`, `reply_owed`, `rule_g_owed`, and `heard` as the session holds it). This means either reading of the interface sees the rule. `decide` ignores rule (b) at block 0 even when the bit is passed (G6 item 1, G6.1).
+5. **Decision points.** Rule (a) is decided at `Load`. Rules (b), (d) and (g) are decided at `BlockStart`. Rules (c) and (f) are decided at `Reply`. Rule (e) and the capped retransmission are decided at `Poll`. Rule (d) is also decided at `Poll`, because G1 says it is "due while the chain of epoch 0 on I has sealed nothing" and §6.4 sends the hello at Done, before any user frame. So a fresh I's `poll` (and the legacy `take_resync`) seals RESYNC(1), and I's first message is then (1, 0) with no second hello. A fresh R's `poll` seals nothing. The ignored M2 tests that M3 must turn green (`e14`, `v11`) take a fresh I's first RESYNC from `take_resync` and read the same way. Rule (e), on filling block A + 239, is sealed by the next `poll` or the next emission commit, not inside the commit of the 32nd send.
+6. **A capped boot.** When the sender has no capped announcement yet, `load` releases exactly one fresh frame: the flagged RESYNC at `send_lease` (rule (e)), which also discharges rule (a) (W3, G8). When the sender already has a capped announcement, `load` releases nothing fresh and commits nothing; it returns at most F, byte-identical.
+7. **Rejects and drops are `Err(Reject(id))`, M-03 included.** This is as in F0. A drop of a frame opened by a resync entry commits exactly the consumed state: the floor r is raised to the entry's block (R7-08 (ii)), and nothing else changes.
+8. **`v08_message_and_resync_candidates_share_four_trials` and `rule_b.rs::a_reopened_kept_resync_is_not_heard` are adjusted to G6.1** under the standing grant of 2026-11-22. Each took a RESYNC announcing block 1 from `take_resync` on a fresh party that owes none under G6.1: R has no hello, and v08's I sends nothing first and is not the node's hello path. Each now has the party first send one block of frames, which are never delivered, so rule (b) owes RESYNC(1) at the start of block 1. That holds on F0, and under M3 with item 10. If Q-17's recommendation were adopted instead, v08's RESYNC(1) would be I's kept hello, with the same tag. The assertions are unchanged, and both tests pass on F0 and must pass after M3.
+9. **The Q-18 heap-scan test `m3_refused_body_leaves_no_marker`** is in `conformance/tests/m2_heap_scan.rs` and holds the file's `SCAN_LOCK`. Its body is on the stack. Five sends that are refused with `Err(Capped)`, three polls and dropping the session must free no heap block that holds the 16-byte marker. It passes on F0 (F0 already refuses and holds no queue), and it guards M3 against adding one.
+10. **Q-17 is decided: the legacy `send` keeps plan 1.9's row and seals only the message frame, and the RESYNC rules are evaluated by the legacy `take_resync`.** At a block start, `take_resync` evaluates the rules that `send_message` would evaluate there ((a), (b), (d), (g)); elsewhere it evaluates the `Poll` rules. It seals at most one RESYNC and commits it before returning. This means the node's order (`take_resync`, then `send`, `node.rs`) releases `[RESYNC?, message]` as line 567 requires ("If the §7.6 rules call for a RESYNC at this block, send it first"). `send_message`, which production code moves to, applies every rule in one commit (plan 1.7 step 7). Why not the recommendation (legacy `send` calls `send_message` and keeps the RESYNC for the next `take_resync`):
+    - The node calls `take_resync` before `send`, so a kept RESYNC(j) would go out one send after its message (j, 0).
+    - By then the peer stands at b = j, so the RESYNC finds no tag (G12: the window starts at max(b, r) + 1) and is lost.
+    - A static trace finds about 30 verified M2 tests whose positions shift by one block (I's hello at send), listed in `stages/02_build/loop/m3/progress.md`.
+
+    The legacy API is for tests only (1.9). Reversal: adopt the recommendation together with a `Node` change to `send_message` and the adjustments listed in that file.
+
+**M4a (classical ratchet machine, §9.2).** These are the eleven rulings of `stages/02_build/loop/m4a/progress.md` ("Rulings"), in short:
+
+1. A halting row is `Ok(RatchetOutcome)` whose only effect is `Halt(cause)`. Every change field is `None` and `pop` is false.
+2. Fields left unchanged are `None`, including `state` for a row that stays in its state.
+3. Every accepted frame (RX_D, accepted RX_P, the echo rows) carries exactly one `Deliver`.
+4. `Popped { braid_epoch }` is present if and only if `pop` is true, on both sides. It names the oldest queued key's epoch.
+5. An accepted proposal emits `Switched { cs: c + 1 }` with `cs: Some(c + 1)`. A SEND never switches.
+6. The RNG test has failed when `rng_ok` is false, when `rng` is `None`, or when the checked source refuses. Each case gives R-04 (`SendData` plus `ShowError(RatchetRngFailed)`, no change). With `rng_ok` false nothing is drawn.
+7. LIMIT in each state:
+   - Turn at LIMIT with the RNG test failed gives only `ShowError`.
+   - Turn at LIMIT at c = 2^32 - 1 gives `Refuse(RePairInPerson)`.
+   - Proposing at LIMIT repeats `SendProposal`.
+   - Wait at LIMIT gives `Refuse(WaitingForPeer)`.
+8. An event under an epoch that has no row of the state is `Err(Reject(M03))` (line 757).
+9. The guards are checked in the order R-06, then R-02, then R-03.
+10. A Halted `RatchetCold.state` returns `Err(Halted)` for every event, before any other check.
+11. A stored state on the wrong turn parity (line 701) is `Err(Reject(S02))`. This is checked after the Halted check.
+
+## 2026-11-23: Stage C review of the M3 and M4a oracles (controller, owner-delegated, reversible)
+
+The Stage C review of `oracle/m3-m4a` (head `d505c6b`) returned FREEZE AFTER FIXES. It confirmed four of the oracle author's rulings above: M3 item 10 (Q-17), item 5 (the hello at `poll`), item 1 (`load` resumes at `send_lease`) and M4a item 11. The controller's rulings below are owner-delegated under the standing delegation of 2026-11-22. Each is reversible by the owner. The units that pin them are named in `stages/02_build/loop/m3/progress.md` ("Stage C fixes").
+
+1. **An out-of-range `ack_block` is M-07 and fails closed.** A RESYNC whose `ack_block` is 2^19 or more is dropped as M-07, and its entry is consumed (r is raised to the entry's block, R7-08 (ii)). Nothing else changes, and A is not raised. Line 605 lists only the epoch and block checks, but no chain can report a block at or past 2^19 (line 560). So such a report is a forgery or damage, and it must never reach the cap arithmetic. All `resync::*` arithmetic is exact: `is_capped` is `n >= A + 240` over the integers, so a wrapping form such as `n >= A.wrapping_add(240)` is a defect. `on_peer_ack` never raises A from an out-of-range report. Unit: `m3-extreme-values-never-panic`. Reversal: accept the report and clamp A. That would let one forged frame cap or release a sender.
+2. **Liveness bound: a deviation from R7-02's literal bound.** R7-02 asks for every move sequence to block 2 x cap. That needs a bounded-network abstraction, which is an owner question (listed in M3 `progress.md`). `m3-cap-liveness-exhaustive-small` therefore searches:
+   - every sequence of at most 8 moves, with no sending block above 2 x cap, from 11 start states, which include states just after a release and inside a second capped period;
+   - 600 seeded random walks to 5 x cap.
+
+   The walks have coverage floors at about half of what the reference model reaches, so a search that stops looking fails. Reversal: the full fixpoint search, once the abstraction is ruled on.
+3. **`opt-level = 2` for the conformance tests (N25).** `conformance/Cargo.toml` gains `[profile.test.package."*"] opt-level = 2`, as N25 names it. It also gains the same setting for `cairn-conformance` itself, because `"*"` covers dependencies only. Overflow checks and debug assertions stay on. The target is about 1.5 minutes per run of the liveness unit. This is a manifest change to an F0 oracle file, covered by the F0 re-hash. Reversal: remove both sections and narrow the search.
+4. **The protected doc of `SessionView::capped` follows G2.** `crates/cairn-core/src/session/state.rs` now says the level is G2's: the next message entry is the first entry of a block n >= A + 240, and right after `load` that is `send_lease >= A + 240`. This settles M3 item 2. `state.rs` is an F0 oracle file (`stages/02_build/loop/f0/oracle_files.txt`), not one of `protected.sha256`'s paths, so the F0 re-hash covers it. Reversal: restore the old wording. The units assert G2 either way.
+5. **The ten F0 units that M3 behaviour breaks are adjusted now**, under the owner's grant of 2026-11-22, and `ORACLE_f0` is re-hashed. The reason for each unit is in `stages/02_build/loop/f0/progress.md` ("Second oracle correction"). Each adjusted unit passes on the current code and is written to hold under M3 (rule (d), G8). Two strengthenings are the review's:
+   - `f0-power-loss-at-every-mutation` also forwards the frames that `load` releases in `reboot_node`.
+   - `f0-ram-equals-store-after-failed-commit` also asserts that the store after `load` equals the expected state plus exactly the G3 boot seal.
+
+   No safety assertion is weakened.
+6. **M4b tracking.** The 12 rulings Part 3 units moved to M4, case (vii) of `m3-release-is-reported-to-caller`, the Part 4 units for M4b, and the codec's S-02 check of turn parity (M4a item 11) are listed in `stages/02_build/loop/m4a/progress.md` ("M4b tracking list").
+7. **Reconciliation with F0's final oracle (`7bd81dc`, PR #28).** The coordinator asked for it on the merge of `main`. The ten M3-driven adjustments and the seven Stage E units are both kept. One new unit breaks under M3: `f0-resync-entry-never-seals-two-plaintexts`. Under G8, `load` seals the boot RESYNC itself, and rule (b) adds RESYNCs to R's sends. It is adjusted under the owner's grant of 2026-11-22: `load`'s seals are recorded, a reboot's RESYNCs are those of `load` plus `take_resync`, and every frame is forwarded. The property is unchanged, and the unit now records more seals. Its M3 successor, over M3's resync paths, is `m3-resync-entry-single-use`. That unit now reads every committed `Sealed` event of both parties and runs the review's reboot sequence through M3's API. Reasons, one per unit, are in `stages/02_build/loop/f0/progress.md` ("Reconciliation with `main`").
+
+## 2026-11-23: M4a Stage D open points (M4a implementer, owner-delegated under the standing delegation of 2026-11-22; each reversible, each fails closed)
+
+These cover points that neither the frozen specification nor the M4a oracle's eleven rulings (above) fix. The code is `crates/cairn-core/src/ratchet/machine.rs`. No M4a unit depends on items 1 to 3 going either way.
+
+1. **A stored state without the fields its rows read is `Err(Reject(S02))`.** These are Wait without `own` (`x_c`), Turn without `peer_x` (`X_c`), and Proposing without `own` or `peer_x`. The check runs with the turn-parity check of M4a item 11, after the Halted check and before any row. Nothing is drawn or computed. A stored `X_c` whose X25519 output with the drawn `x_(c+1)` is all zero is also `Err(Reject(S02))`, with nothing sent and nothing changed. Such an `X_c` passed no guard of line 737, so the record is damaged. Why: such records can only come from damage or forgery (S-02, R9). Reversal: check each field only in the row that reads it.
+2. **Proposing/RX_P(c+1) lists its effects in table order.** Line 750 reads "cs := c+1; then apply the Wait row". The effects are therefore `Switched { cs: c + 1 }`, then the Wait row's `Stepped { c + 2 }`, `Switched { cs: c + 2 }`, `Popped` (if a = 1) and `Deliver`. The last `Switched` equals `outcome.cs`. If the Wait row halts (R-06, R-02, R-03), the outcome is only `Halt` (M4a item 1), with no `Switched { c + 1 }`. Why: the session sees both chain replacements in the order the table gives them. Reversal: emit only `Switched { cs: c + 2 }`, which the unit also allows.
+3. **At c = 2^32 - 1, Turn/SEND without LIMIT sends DATA and shows no RNG error, even when the RNG test has failed.** R7-12 says no proposal is due there, and R-04 applies only "when a proposal is due" (line 1039). With LIMIT, M4a item 7 already gives `Refuse(RePairInPerson)` and no RNG error. Reversal: also show `ShowError(RatchetRngFailed)`.
+
+## 2026-11-23: M3 Stage D open points (M3 implementer, owner-delegated under the standing delegation of 2026-11-22; each reversible, each fails closed)
+
+These points are not settled by the frozen specification, the rulings, or the M3 oracle's items 1 to 10 and Stage C items 1 to 7 above. The code is in `crates/cairn-core/src/resync/{sender,receiver}.rs` and `crates/cairn-core/src/session/{sync,send,compose,window,receive}.rs`. Five frozen units were raised as contradicting other frozen units and the reference model. The coordinator adjudicated them against the frozen spec. Four oracle units were wrong (`m3-rule-f-reply`, `m3-one-way-link-spends-at-most-rule-c-and-f`, `m3-window-bounds`, `m3-power-loss-at-every-mutation`), and the reference model was wrong on rule (g) (item 2). The erratum on `oracle/m3-erratum` corrects both.
+
+1. **`resync::gate` never returns `MessageGate::Limit`.** It returns `Spent` from block 2^19 on, then `Capped`, then `Open`, as the reference model does (`model.rs`, `Model::gate`). The trace replay compares the two. LIMIT (R7-33) is a state of M4's ratchet, read from the position by `SessionView::limit`; an `establish` session has no ratchet. Reversal: return `Limit` at block 2^19 - 1 once M4b's session reads it.
+2. **Reversed (2026-11-23, coordinator's adjudication against the frozen spec): "the block for which rule (g) has already acted" (G1) is set only when rule (g) itself acts.** The marker is set when a fresh RESYNC is sealed with rule (g) among its rules, or when (g) is deferred to the next block start. An F that serves (g) (G6 item 2, capped or at (a, 0)) settles it without moving the marker. A RESYNC sealed for another rule does not mark (g) as acted, and a pending (g) stays pending. The earlier ruling set the marker on every seal. It copied the reference model's `World::seal`, which the erratum on `oracle/m3-erratum` corrects. Reasons:
+   - rule (g) acts once per block (line 602);
+   - G6 item 1 deliberately leaves (g) out of what a seal satisfies;
+   - G1 names the field for rule (g) alone.
+
+   `m3-rule-g-peer-behind` pins it. Reversal: none intended. The earlier reading contradicts the spec.
+3. **The legacy receive path keeps what a receipt owes for the next `take_resync`.** Plan 1.9's `recv` and `receive` (the node's) cannot release frames. Rules (c) and (f) are kept as `RuleSet` bits in RAM, rule (g) waits for the next block start, and the next `take_resync` decides them. Under item 10 that is the call before the node's next `send`. They are cleared after any decision, so nothing is owed forever. Reversal: none needed once the node moves to `on_frame` (M6).
+4. **The window is recognised by every frame type** (§7.4 step 3, after the message entries, sharing the four trials). `candidate_count` therefore counts window tags for every type, not only RESYNC. A DATA frame under a resync entry is M-05 and consumes the entry (`m3-dropped-resync-consumes-its-entry`, `v11`).
+5. **A reopened kept RESYNC emits `Opened { reopen_of_kept: true }` at once.** It has no commit to wait for, because it changes nothing (G13). A fresh RESYNC's `Opened` comes after its receipt commit, and the reply's `Sealed` after the emission commit (N6). The legacy `take_resync` keeps M2's order and emits `Sealed` before its commit.
+6. **A failed commit of a legacy `take_resync` puts the state back.** The RESYNC was never released, so it is never sent again (finding 6), and the store has stopped. M2 kept the raised lease in RAM; a lower RAM lease can only re-seal under a stopped store, whose commit fails before any release.
+7. **`load` and `poll` also decide rule (c) from stored state** (N10, `m3-rule-c-survives-reboot`). The reference model does not. By this argument the two agree in the states the model reaches: rule (c) can still be due at a boot or a poll there only after a capped sender with no room retransmitted F, and the decision is then the same. `m3-cap-liveness-trace-replay` checks that. `load` releases nothing on a `Retransmit` decision (item 6 of the oracle points). The trace replay accepts that.
+8. **`a_capped_send_is_refused_and_the_node_holds_nothing` (`crates/cairn-core/tests/node.rs`) is adjusted** under the owner's grant of 2026-11-22. The reason is G7 item 1 and G8 (oracle point 6): the capped boot now seals the flagged RESYNC(240), which the node holds and releases alone. The node's boot `WaitingForPeer` came from M2's M-10 refusal and is no longer shown; `node.rs` is not an M3 path. The assertions on the refused message are unchanged. Replacement units: `m3-capped-boot-seals-nothing`, `m3-send-cap`, `m3-capped-send-refused-without-state-change`. Reversal: an M6 node that shows `WaitingForPeer` from `SessionView::capped`.
+
+## 2026-11-23: M4b oracle open points (oracle author, owner-delegated under the standing delegation of 2026-11-22; each reversible)
+
+The M4b oracle (`oracle/m4b`, Stage A and B, not yet reviewed) decides the points below, each fail-closed and each pinned in a unit. The full wording, the unit that pins each one and its reversal are in `stages/02_build/loop/m4b/progress.md` ("Rulings"). The Stage C review may confirm or change them.
+
+1. `send_message` with no RNG source is a failed RNG test (R-04): DATA plus `ShowError(RatchetRngFailed)`, and the proposal stays due.
+2. A halted session's `on_frame` returns `Err(Halted)` with no tags and nothing stored, before and after a reboot (D-15).
+3. At c = 0, a frame for an epoch the session does not have is M-03 and changes nothing; `on_event` at epochs 2^32 - 1 and 2^32 - 2 is `Err(Reject(M03))`, never a panic.
+4. Late retention: a chain becomes retained when the first frame of the next epoch arrives, whenever the next secret was computed, and its retention runs its full course.
+5. A receipt releases no message frame and no notice beyond owed RESYNCs.
+6. Frames under the retained epoch count toward the 64 of line 590 (old keys are held for less time).
+7. The stored retention count is 1 in the commit of the frame that made the epoch current.
+8. The proposer's switch commit writes the cold record exactly once; a reopened kept RESYNC writes nothing.
+9. Turn at LIMIT with the RNG test failed returns `Ok` with no frames and `ShowError(RatchetRngFailed)`, nothing committed.
+10. The boot RESYNC at block 2^19 - 1 is sealed (G3 forbids only blocks 2^19 and above); after a second reboot every send is M-10. The order of Capped and Spent at (2^19, 0) is left unpinned.
+11. A halting receipt writes the hot record only. A body refused for length draws no entropy and changes nothing.
+12. R7-31's bound of 4 blocks counts from the block of the first frame that gets through, with alternating traffic after the loss.
+13. G11's "sending block 2 or more" is checked at acceptance. A chain replacement releases nothing by itself (G14).
+14. Property harness: honest traffic accepts only M-03 and M-04 on receipt; a committed `Sealed` event is one whose frame was released; "state before or after" (B6) is compared on re-encoded records, and a failed commit does not use up the cadence.
+15. `m3-cap-liveness-across-step` scales retention to 4 and searches to depth 6 from 21 start states plus 1,500 walks, not depth 8 (budget). Reversal: depth 8 with a larger budget.
+16. **Legacy code.** `ratchet/legacy.rs` is deleted in M4b, but `establish_ratcheted` and the legacy `send`/`recv` entry points stay, rebuilt on the M4a machine (plan 1.9, Q-4). The F0 halt units, `kept_derivations.rs` and `review_m2.rs` therefore keep their assertions.
+17. **One F0 adjustment, at the M4b freeze.** `f0_full_session_chunk_ack_not_implemented` loses its DATA_RK case (M4b processes DATA_RK at an `establish_full` session) and keeps its CHUNK and ACK cases with every assertion. Replacements: `m4-s9.2-rows-through-session` and M4a's rows 03, 08 and 14 to 16. `ORACLE_f0` is re-hashed in the freeze commit. No safety assertion is weakened.
+
+## 2026-11-23: Stage C review of the M4b oracle (controller, owner-delegated, reversible)
+
+The Stage C review of `oracle/m4b` (head `6e8eb29`) returned FREEZE AFTER FIXES. The controller's rulings below are owner-delegated under the standing delegation of 2026-11-22. Each is reversible. The details are in `stages/02_build/loop/m4b/progress.md` ("Stage C fixes") and `stages/02_build/loop/m3/progress.md` ("M3 erratum").
+
+1. **M3 erratum, liveness search.**
+   - **Defect:** M3's `liveness.rs` shared one seen-set across start states and never expanded a state met at the depth limit. "Depth 8 from each start" therefore did not hold.
+   - **Fix:** each state records the fewest moves at which it was expanded, and a state reached in fewer moves is expanded again. The fix is on `oracle/m3-erratum`.
+2. **M3 erratum, five adjudicated corrections** against the frozen specification (`24c5da1c…`):
+   - `m3-rule-f-reply`: line 605 moves b only when j' > b + 1, so the second flagged RESYNC is at c + 2.
+   - `m3-one-way-link-spends-at-most-rule-c-and-f`: the rule (f) RESYNC reports cap - 1.
+   - `m3-window-bounds`, session part: under G1 and G10, with L = 0, rule (c) fires at b = 256. The unit expects one unflagged RESYNC at block 1 reporting (0, 256).
+   - `m3-power-loss-at-every-mutation`: the unfaulted setup does not deliver Y's reply to X.
+   - The reference model: a seal no longer marks rule (g) as acted (line 602, G6 item 1, G1). `emit` marks it whenever (g) is owed. M4b's copy of the model gets the same fix.
+
+   - Part 3, for `m3-power-loss-at-every-mutation`, raised by the M3 implementer. A reboot of Y owes rule (a) (line 602, G8), and its report raises X's A (line 605). The script's premise that X hears nothing before its cap therefore failed under Y's fault points. Fix: Y's link to X is down until step 3; Y's frames are noted (entries counted), then lost. The holder also reboots after a failed emission commit that returns `Ok` with the store stopped (plan 1.5, B1, Q-16). No assertion and no fault point is removed, and all 417 fault points pass against `m3/build` (`b3aea0a`).
+
+   `ORACLE_m3` = `873bc15`. The M3 implementer on `m3/build` merges `oracle/m3-erratum`.
+3. **M4b liveness.**
+   - Depth 7, with the per-state depth fix.
+   - A separately named depth-8 run, `m3_cap_liveness_across_step_depth8`. It is `#[ignore]` and not in the default gate. Stage E runs it once and records its result as evidence. It needs about 12 GB and a raised state budget of 40,000,000.
+4. **Parity at the codec.**
+   - Path-ownership amendment to plan 5.2: M4b's Stage D may edit `codec.rs` `cross_check` to add the turn-parity check (M4a ruling 11).
+   - The parity unit also covers `Session::reload`, the path `Node` uses.
+5. **`EpochLimit` is final.** At Turn with c = 2^32 - 1, `view()` shows neither `limit` nor `capped`. The send is `Err(EpochLimit)` with no state change, before and after a reboot. The caller stops offering messages.
+6. **Stage E acceptance list.** These must pass unmodified after `ratchet/legacy.rs` is deleted:
+   - the F0 halt units that use the legacy ratchet: five on re-count, where the brief said four;
+   - `kept_derivations::session_proposes_on_the_33rd_frame_and_the_peer_reads_it`;
+   - `review_m2::e9_unknown_tag_frame_changes_no_state`;
+   - the three `m10_*` units of `m2_send_and_state.rs`.
+
+   The legacy `send` and `recv` call the same M4a machine and keep no copy of its decisions.
+7. **F0 adjustment applied.** `f0_full_session_chunk_ack_not_implemented` loses its DATA_RK case, as listed at Stage A (M4b oracle open points, item 17). `ORACLE_f0` is re-hashed in the M4b freeze commit.
+8. **Plan erratum (recorded, the plan is not edited).** Plan line 1169 says DATA is "refused (M-10) in Wait, Turn and Proposing". R7-33 governs: in Turn the SEND that finds LIMIT is the proposal, in Proposing each SEND repeats it, and every other frame that needs an entry is refused.
+
+## 2026-11-24: M4b oracle erratum (oracle author, owner-delegated, reversible)
+
+The M4b implementer's `BLOCKED.md` (local `m4b/build-kimi` at `e556f1a`) names two units. The oracle author, who did not write the implementation, decided both against the frozen specification (`24c5da1c…`) and the plan. Both are oracle defects. Details are in `stages/02_build/loop/m4b/progress.md` ("M4b erratum").
+
+1. **`m3-no-boot-resync-after-chain-replaced`: the reader could not read its own control.** The unit puts R's chain at block `cap + 1` = 241 (line 603, G2, G8). The reader's table stops at block 16, so the control's message could not be read whatever the implementation did.
+   - **Change:** the control alone reads its send with `read_at_block`, which adds block 241. `MSG_UPTO` and every assertion are unchanged.
+2. **`m4-power-loss-at-every-mutation`: a body that no conforming implementation can deliver.** The closing check required both last bodies to be delivered in every run. The power loss can hit the key destruction (§8 commit step 4) of that body's receipt commit.
+   - **At that call:** "Only after the commit succeeds, deliver the body" (line 579). R7-23 (b): the commit is complete only after step 4, and nothing is delivered on the strength of a failed commit. Plan 1.5: a failed receipt commit returns `Err(Reject(M09))` and releases nothing.
+   - **At the boot:** step 3 has landed, so boot step 1 (line 678) loads the new record, in which the entry is erased (line 579). §8 gives no place for an undelivered body (record contents and bound, lines 624, 625 and 687), keeping one would hold plaintext after its entry was erased (R3), and `load` delivers nothing.
+   - **At a retry:** no tag is held, so the frame is M-03 (line 575). Keeping the entry until a retry would allow a second delivery (R5).
+   - M2 (line 613) asks for at most one delivery, and the plan (4.3, `m4-power-loss-at-every-mutation`) for "no body twice", not for the delivery of every body.
+   - **Change:** a body may be missing only if its own receipt's commit stopped at step 4 (the medium's log of that call shows the hot record written and nothing completed after it) and its redelivery is M-03. Everything else in the closing check stays.
+   - **Tightened, for all bodies and not only the last two:** M-03 on redelivery after any other failure is a lost body and fails; every body taken is delivered by its send unless excused; a body is lost in exactly the runs whose fault is the key destruction of that receipt commit in the fault-free conversation (so a delivery from a failed commit fails too); 142 of 904 runs, 4 of them a last body, both counts asserted.
+   - **Also tightened:** `dead` compared the mutation counter with `>=`. `MemMedium` counts the failing mutation, plain or torn, so a call that ended just before the faulted mutation was taken as failed, and the fault at the first mutation of a commit (after the first call) was never tried. It is now `>`, so the power loss happens at every mutation, as the plan says.
+
+- **Safety assertions:** none weakened. No entry, counter or key reuse, nothing delivered twice, commit before release and deliver-nothing on error are unchanged or stronger.
+- **Not touched:** the specification, vectors, `rules.tsv`, `checklist.json`, `protected.sha256`, and the other milestones' oracles.
+- **Reversal:** revert the erratum's freeze commit and re-hash `oracle.sha256`. If the owner wants a body to survive a power loss at step 4, that is a specification change (a stored undelivered body or a different commit order).
+
 ## 2026-11-24: Owner instruction, freeze of feature work, and its scope
 
 The owner pasted an outside AI review (Devin) and the instruction below in chat, then added three sentences of his own. They are quoted because they change what the standing rules of 2026-11-21 and `docs/RESUME.md` step 3 say.
@@ -586,3 +747,28 @@ The owner pasted an outside AI review (Devin) and the instruction below in chat,
 - **C4a adopted for v0.4** (frame type inside the ciphertext), after M5; M-02 then becomes a drop that erases the entry. **C4b** specified, off by default.
 - **C5 adopted.** **C6**: rotate record slots and the case (b) key ring over a pool of at least 32 slots shared by all records, planning target five years at 1,000 frames a day (the owner has set none).
 - **Order:** M3 and M4a, M4b, then M5 in the form the answer gives; legacy paths are deleted as each replacement lands.
+
+## 2026-11-25: N25's time budget is CPU time; the gate's hang guard is raised (controller, owner-delegated, reversible)
+
+**Context.** `make conformance-list MILESTONE=m4b` was killed at the script's 3,600 s limit with no unit failing. The liveness unit alone took 3,768 s of wall time for 570 s of CPU time, on a machine at a load average of about 100 from other work (`stages/02_build/loop/m4b/progress.md`).
+
+**Decision.** (1) Plan N25's 20 minutes per milestone target and 60 minutes for `make conformance-done` are measured as CPU time (user plus system) of the test binaries, or as wall time on an otherwise idle machine. (2) `TIMEOUT_S` in `scripts/conformance_done.py` goes from 3,600 to 14,400 s. It is a guard against a hang. A target that reaches it still fails the gate, as before. (3) No search depth, state floor, seed count or assertion changes.
+
+**Cost if wrong.** A hung test blocks the gate for four hours in place of one. **Reversal:** restore 3600.0.
+
+## 2026-11-25: M4b, the eight Stage D choices and the review's open test gap (controller, owner-delegated, reversible)
+
+**Context.** `stages/02_build/loop/m4b/progress.md`, "Choices that need a ruling", and `stages/03_verify/output/rebuild_m4b_review.md`. The Stage E reviewer, a separate session, gave its view on each before this ruling and accepts all eight.
+
+1. **Accepted.** The cap of line 586 is enforced before each receipt commit. R7-09 is still the owner's, and `e16` stays ignored.
+2. **Accepted** (R7-27).
+3. **Accepted for the legacy path only** (R7-33, R-04): nothing is sealed. Removed when the node leaves that path.
+4. **Accepted for the legacy path only.** RAM ahead of the store skips entries and never reuses one (lines 569, 589). Removed with it.
+5. **Accepted** (line 590, R7-07).
+6. **Accepted** (R7-12; plan 1.5, 1.7).
+7. **Accepted** (G14, G1). A boot RESYNC owed for a replaced chain goes with the chain.
+8. **Accepted.** Gaming check 7 is run with `--no-deps` from now on. A path dependency outside the milestone's mutable paths cannot fail the milestone (N14).
+
+**M4bR-1.** Two tests are added to `conformance/tests/m2_heap_scan.rs` (the controller's file, plan Stage A item 5), with the reviewer's method: `m4b_popped_absorb_key_leaves_no_copy` and `m4b_growing_the_chain_list_leaves_no_rsk`. No existing test of the file changes, and no `unsafe` is added.
+
+**Cost if wrong.** Items 3 and 4 concern code no ratcheting session of the node runs. **Reversal:** each item alone.

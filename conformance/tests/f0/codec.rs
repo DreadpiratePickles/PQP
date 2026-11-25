@@ -552,29 +552,36 @@ mod at {
     pub const SEND_COUNT: usize = 47;
 }
 
-/// Unit `f0-hot-prefix-is-m2-layout`.
+/// Unit `f0-hot-prefix-is-m2-layout`. R sends, I receives: a fresh I's first
+/// send starts at (1, 0) under rule (d) (M3), R's stays at (0, 0). Rule (b)
+/// may put RESYNC(1) before R's message (1, 0); every frame is delivered in
+/// order, and the RESYNC changes no position of I (1 is b + 1).
 pub fn f0_hot_prefix_is_m2_layout() {
     let mut p = legacy_pair(MESHTASTIC);
     let skip = [3u32, 5];
     for n in 0..40u32 {
         let body = format!("m{n}");
-        let frame = one_frame(&must(
-            send_msg(&mut p.i, &mut p.si, body.as_bytes()),
+        let frames = message_frames(&must(
+            send_msg(&mut p.r, &mut p.sr, body.as_bytes()),
             "send",
         ));
-        if !skip.contains(&n) {
-            must(on_frame(&mut p.r, &mut p.sr, &frame), "on_frame");
+        if skip.contains(&n) {
+            assert_eq!(frames.len(), 1, "a skipped send is a message in block 0");
+        } else {
+            forward(&frames, Some(body.as_bytes()), "on_frame", |f| {
+                on_frame(&mut p.i, &mut p.si, f)
+            });
         }
     }
-    let (hot, _) = records(&p.si, 0);
+    let (hot, _) = records(&p.sr, 0);
     assert_eq!(hot[0], 2, "version byte 2");
     assert_eq!(be32(&hot, at::SEND_BLOCK), 1, "block after 40 sends");
     assert_eq!(hot[at::SEND_INDEX], 8, "index after 40 sends");
     assert_eq!(hot[at::SEND_ENTERED], 1, "entered");
     assert_eq!(be32(&hot, at::SEND_LEASE), 2, "lease of block 1");
     assert_eq!(hot[at::SEND_COUNT], 24, "unused entries of block 1");
-    // R's hot record ends with the skipped count and rows (epoch, counter, entry).
-    let (rhot, _) = records(&p.sr, 0);
+    // I's hot record ends with the skipped count and rows (epoch, counter, entry).
+    let (rhot, _) = records(&p.si, 0);
     let row = record_bounds().skipped_row;
     let start = rhot.len() - 1 - skip.len() * row;
     assert_eq!(usize::from(rhot[start]), skip.len(), "skipped count");
@@ -584,7 +591,7 @@ pub fn f0_hot_prefix_is_m2_layout() {
         assert_eq!(be32(&rhot, at + 4), *n, "skipped counter");
         assert_eq!(
             &rhot[at + 8..at + row],
-            &spec_entry("i2r", 0, *n as u8),
+            &spec_entry("r2i", 0, *n as u8),
             "skipped entry"
         );
     }
@@ -981,18 +988,19 @@ pub fn f0_load_out_of_service_session_is_refused_alone() {
             what,
         )
         .0;
-        let f = one_frame(&must(
+        // Session 0 on A is I: its first send may carry the rule (d) hello
+        // first (M3); every frame reaches `bs[0]` in order.
+        let frames = message_frames(&must(
             s0.send_message::<_, Seq>(&mut a, b"to b0", 0, &mut NoAuditSink, None),
             what,
         ));
-        let got = must(on_frame(&mut n.bs[0], &mut n.b, &f), what);
-        assert_eq!(delivered(&got).as_deref(), Some(&b"to b0"[..]), "{what}");
-        let f = one_frame(&must(send_msg(&mut n.bs[2], &mut n.b, b"to a2"), what));
-        let got = must(
-            s2.on_frame::<_, Seq>(&mut a, &f, 0, &mut NoAuditSink, None),
-            what,
-        );
-        assert_eq!(delivered(&got).as_deref(), Some(&b"to a2"[..]), "{what}");
+        forward(&frames, Some(&b"to b0"[..]), what, |f| {
+            on_frame(&mut n.bs[0], &mut n.b, f)
+        });
+        let frames = message_frames(&must(send_msg(&mut n.bs[2], &mut n.b, b"to a2"), what));
+        forward(&frames, Some(&b"to a2"[..]), what, |f| {
+            s2.on_frame::<_, Seq>(&mut a, f, 0, &mut NoAuditSink, None)
+        });
         assert_eq!(
             writes_for(&a.medium().inner.op_log()[mark..], &[hot_id(1), cold_id(1)]),
             0,

@@ -11,26 +11,23 @@
 use alloc::vec::Vec;
 use cairn_primitives::Entropy;
 use cairn_store::{Medium, SessionStatus, Store};
-use zeroize::Zeroizing;
 
+use super::commit::Undo;
 use super::Session;
 use crate::audit::{Audit, AuditEvent};
-use crate::chain::{EntryRef, MAX_BLOCK};
+use crate::chain::{EntryRef, ENTRIES_PER_BLOCK};
 use crate::error::{CoreError, FailureId, HaltCause};
-use crate::frame::{
-    open_counted, source_fits, Entry, FrameType, Plain, FRAME_OVERHEAD, MAX_CANDIDATES,
-};
+use crate::frame::{open_counted, Entry, FrameType, Plain, FRAME_OVERHEAD, MAX_CANDIDATES};
+use crate::resync;
 use crate::{Dir, Role};
-
-use super::resync_legacy::ResyncAccept;
 
 /// A held message entry, named without borrowing it.
 #[derive(Clone, Copy)]
 enum Held {
     /// In the current receive chain.
     Live(EntryRef),
-    /// In the other receive chain a ratchet step computed (§9.1).
-    Next(EntryRef),
+    /// In the retained chain or an ahead chain, named by its epoch (R7-07).
+    Other(u32, EntryRef),
     /// A skipped key (§7.5).
     Skipped { epoch: u32, counter: u32 },
 }
@@ -50,15 +47,20 @@ pub(crate) struct Received {
     pub(crate) promoted: bool,
     /// AEAD-Open calls run for this frame.
     pub(crate) trials: usize,
+    /// The §7.6 rules the receipt left owed (`RuleSet` bits): emitted by
+    /// `on_frame`, kept for `take_resync` by the legacy path.
+    pub(super) owed: u8,
+    /// The receipt commit ended a capped period (1.5 item 2, `CapReleased`).
+    pub(super) cap_released: bool,
 }
 
 /// How one receipt commits: M2's commit, or the staged commit of 1.5. A
-/// staged receipt holds the hot record as it was before the frame until its
-/// commit succeeded; `None` after that, so a later error (M-05 after the
-/// consuming commit, a stored halt) puts nothing back.
-struct Receipt {
-    staged: bool,
-    before: Option<Zeroizing<Vec<u8>>>,
+/// staged receipt holds the state as it was before the frame until its commit
+/// succeeded; `None` after that, so a later error (M-05 after the consuming
+/// commit, a stored halt) puts nothing back.
+pub(super) struct Receipt {
+    pub(super) staged: bool,
+    pub(super) undo: Option<Undo>,
 }
 
 impl Session {
@@ -83,7 +85,12 @@ impl Session {
             return Ok(None);
         }
         // Step 2 (M-02), before the tag table is consulted.
-        if FrameType::from_code(frame[0]).is_none() {
+        if frame
+            .first()
+            .copied()
+            .and_then(FrameType::from_code)
+            .is_none()
+        {
             return Ok(None);
         }
         // Step 3: every held message entry, in table order, at most four.
@@ -92,23 +99,21 @@ impl Session {
             .map(|received| received.body)
     }
 
+    /// The window's held tags (§7.4 step 3: every frame type looks them up,
+    /// after the message entries), at most `limit`.
+    fn window_count(&self, tag: [u8; 4], limit: usize) -> usize {
+        self.window_hits(tag).len().min(limit)
+    }
+
     /// How many held entries of this session carry `tag`: message entries,
-    /// and for a RESYNC type the resync window (§7.4 step 3). Changes nothing
+    /// then the resync window (§7.4 step 3), at most four. Changes nothing
     /// and runs no AEAD. A halted or lost session holds none.
-    pub(crate) fn candidate_count(&self, tag: [u8; 4], ty: FrameType) -> usize {
+    pub(crate) fn candidate_count(&self, tag: [u8; 4], _ty: FrameType) -> usize {
         if self.refuses_all() {
             return 0;
         }
-        let mut count = self.message_candidates(tag, MAX_CANDIDATES).len();
-        if ty == FrameType::Resync && count < MAX_CANDIDATES {
-            count += self
-                .window
-                .tags()
-                .iter()
-                .filter(|(held, _)| *held == tag)
-                .count();
-        }
-        count
+        let count = self.message_candidates(tag, MAX_CANDIDATES).len();
+        count.saturating_add(self.window_count(tag, MAX_CANDIDATES.saturating_sub(count)))
     }
 
     /// Every tag of a held message entry and of the resync window, in table
@@ -116,14 +121,13 @@ impl Session {
     pub(super) fn held_tags(&self) -> Vec<[u8; 4]> {
         let hot = &self.state.hot;
         let mut tags: Vec<[u8; 4]> = hot.recv.held().map(|(_, entry)| entry.tag()).collect();
-        for chain in self.next_recv.iter() {
-            tags.extend(chain.held().map(|(_, entry)| entry.tag()));
-        }
         for other in &hot.others {
             tags.extend(other.chain.held().map(|(_, entry)| entry.tag()));
         }
         tags.extend(hot.skipped.held().map(|(_, _, entry)| entry.tag()));
-        tags.extend(self.window.tags().iter().map(|(tag, _)| *tag));
+        for window in &self.windows {
+            tags.extend(window.tags.all().map(|(tag, _)| tag));
+        }
         tags
     }
 
@@ -137,11 +141,13 @@ impl Session {
         audit: &mut dyn Audit,
         budget: usize,
     ) -> Result<Received, CoreError> {
-        self.receive_mode::<M, E>(store, frame, audit, budget, false)
+        let received = self.receive_mode::<M, E>(store, frame, audit, budget, false)?;
+        self.defer(received.owed);
+        Ok(received)
     }
 
     /// [`Session::receive`], staged (1.5) when `staged`: on any error before
-    /// the receipt commit succeeded, the hot state is what it was.
+    /// the receipt commit succeeded, the state is what it was.
     pub(super) fn receive_mode<M: Medium, E: Entropy>(
         &mut self,
         store: &mut Store<M>,
@@ -150,16 +156,15 @@ impl Session {
         budget: usize,
         staged: bool,
     ) -> Result<Received, CoreError> {
-        let mut receipt = Receipt {
-            staged,
-            before: None,
-        };
+        let mut receipt = Receipt { staged, undo: None };
+        self.ensure_window();
         let result = self.receive_inner::<M, E>(store, frame, audit, budget, &mut receipt);
         if result.is_err() {
-            if let Some(before) = receipt.before.take() {
-                self.restore(&before);
+            if let Some(undo) = receipt.undo.take() {
+                self.roll_back(undo);
             }
         }
+        self.ensure_window();
         result
     }
 
@@ -177,39 +182,42 @@ impl Session {
         if frame.len() > self.profile.max_frame || frame.len() < FRAME_OVERHEAD {
             return Ok(Received::default());
         }
-        let Some(ty) = FrameType::from_code(frame[0]) else {
+        let Some(ty) = frame.first().copied().and_then(FrameType::from_code) else {
             return Ok(Received::default());
         };
         let budget = budget.min(MAX_CANDIDATES);
-        let mut tag = [0u8; 4];
-        tag.copy_from_slice(&frame[1..5]);
+        let Some(Ok(tag)) = frame.get(1..5).map(<[u8; 4]>::try_from) else {
+            return Ok(Received::default());
+        };
         let mut trials = 0usize;
         let (opened, tried) = {
             let candidates = self.message_candidates(tag, budget);
             let entries: Vec<&Entry> = candidates.iter().map(|candidate| candidate.1).collect();
             // Step 4: one AeadTrial event per AEAD-Open that is run.
             let result = open_counted(&entries, frame, &mut || {
-                trials += 1;
+                trials = trials.saturating_add(1);
                 audit.event(AuditEvent::AeadTrial);
             });
             match result {
-                Ok((index, _, bytes)) => {
-                    let (held, entry) = candidates[index];
-                    let digest = audit.wants_digests().then(|| entry.digest());
-                    (Some((held, digest, bytes)), candidates.len())
-                }
+                Ok((index, _, bytes)) => match candidates.get(index) {
+                    Some(&(held, entry)) => {
+                        let digest = audit.wants_digests().then(|| entry.digest());
+                        (Some((held, digest, bytes)), candidates.len())
+                    }
+                    None => (None, candidates.len()),
+                },
                 Err(_) => (None, candidates.len()),
             }
         };
         let Some((held, entry_digest, bytes)) = opened else {
-            if ty == FrameType::Resync && tried < budget {
+            if tried < budget {
                 // Resync entries come after message entries in table order and
-                // share the four trials.
-                return self.recv_resync::<M, E>(
+                // share the four trials (§7.4 step 3, every frame type).
+                return self.recv_window::<M, E>(
                     store,
                     frame,
                     audit,
-                    budget - tried,
+                    budget.saturating_sub(tried),
                     tried,
                     receipt,
                 );
@@ -226,7 +234,7 @@ impl Session {
         };
         // The frame is authentic: from here on the entry is consumed.
         if receipt.staged {
-            receipt.before = Some(self.snapshot()?);
+            receipt.undo = Some(self.undo_point()?);
         }
         let mut outcome = Received {
             opened: true,
@@ -254,27 +262,37 @@ impl Session {
             }
             Err(other) => return Err(CoreError::Reject(other)),
         };
-        // Step 7: erase, update, commit, and only then deliver.
+        // Step 7. The ratchet's row first (1.7 step 5): it is pure, so a halt
+        // changes nothing but the consumed entry and Halted (R7-26 (i)).
         let (epoch, counter) = self.position_of(held);
-        self.erase(held)?;
-        if let Err(error) = self.note_message::<E>(epoch, &plain) {
-            let Some(id) = self.legacy_halt(&error) else {
-                return Err(error);
-            };
-            // R7-26 (i): the receipt commit consumes the entry and stores
-            // Halted; nothing else of the frame is applied.
-            self.state.hot.counters.halted = true;
-            self.commit_receipt::<M, E>(store, receipt, true, audit)?;
-            return Err(if receipt.staged {
-                CoreError::HaltedBy(HaltCause::Table(id))
-            } else {
-                CoreError::Reject(id)
-            });
+        let row = self.ratchet_frame::<E>(epoch, &plain)?;
+        if let Some(cause) = Self::halt_of(row.as_ref()) {
+            self.erase(held)?;
+            return self.halt_receipt::<M, E>(store, receipt, cause, audit);
         }
-        self.window.drop_kept();
-        self.limiter.reset();
-        self.heard_this_block = true;
+        let capped_before = self.capped_now();
+        // Then the entry where it is held, R7-07 item 2, and the row's
+        // effects, which may replace the sending chain (G14).
+        self.erase(held)?;
+        self.advance_recv_epoch(epoch)?;
+        if let Some(row) = row {
+            self.apply_ratchet(row, receipt.undo.as_mut())?;
+        }
+        if epoch == self.state.hot.recv.epoch() {
+            // G12 (R7-29): k is cleared by a frame of block k or later.
+            let block = counter
+                .checked_div(u32::from(ENTRIES_PER_BLOCK))
+                .unwrap_or(0);
+            let hot = &mut self.state.hot;
+            hot.recv_resync = resync::on_message_frame(&hot.recv_resync, block);
+        }
+        self.count_accepted();
         self.commit_receipt::<M, E>(store, receipt, false, audit)?;
+        // After the receipt commit: "heard" (G1), the limiter reset by any
+        // other authenticated frame (line 606), then what the frame owes.
+        self.sync.heard = true;
+        self.limiter.reset();
+        outcome.owed = self.receipt_rules(0);
         if let Some(entry_digest) = entry_digest {
             audit.event(AuditEvent::Opened {
                 session: self.peer,
@@ -286,139 +304,53 @@ impl Session {
                 entry_digest,
             });
         }
+        // 1.5 item 2: only a frame that replaced the sending chain can have
+        // released the cap here; the caller checks its last commit too.
+        outcome.cap_released = capped_before && !self.capped_now();
         outcome.accepted = true;
         outcome.promoted = self.promote();
         outcome.body = plain.take_body();
         Ok(outcome)
     }
 
+    /// R7-26 (i): the receipt commit that stores Halted, its entry already
+    /// consumed by the caller. The new API reports `HaltedBy`, the legacy path
+    /// M2's `Reject` of the row. R-06 has no `FailureId` (R7-12) and reports
+    /// `HaltedBy` on both.
+    pub(super) fn halt_receipt<M: Medium, E: Entropy>(
+        &mut self,
+        store: &mut Store<M>,
+        receipt: &mut Receipt,
+        cause: HaltCause,
+        audit: &mut dyn Audit,
+    ) -> Result<Received, CoreError> {
+        self.state.hot.counters.halted = true;
+        self.commit_receipt::<M, E>(store, receipt, true, audit)?;
+        self.status = SessionStatus::Halted;
+        Err(match cause {
+            HaltCause::Table(id) if !receipt.staged => CoreError::Reject(id),
+            cause => CoreError::HaltedBy(cause),
+        })
+    }
+
     /// The receipt commit: M2's for the legacy path, `commit_and_release`
-    /// for a staged one (whose snapshot is dropped once it succeeded).
-    fn commit_receipt<M: Medium, E: Entropy>(
+    /// for a staged one (whose undo is dropped once it succeeded). The
+    /// skipped-key cap holds in every record it writes.
+    pub(super) fn commit_receipt<M: Medium, E: Entropy>(
         &mut self,
         store: &mut Store<M>,
         receipt: &mut Receipt,
         halts: bool,
         audit: &mut dyn Audit,
     ) -> Result<(), CoreError> {
+        self.enforce_skipped_cap();
         if !receipt.staged {
             return self.legacy_commit::<M, E>(store, None, FailureId::M09);
         }
         let staged = self.stage_hot(Vec::new(), Vec::new(), halts)?;
         self.commit_and_release::<M, E>(store, staged, None, FailureId::M09, audit)?;
-        receipt.before = None;
-        if halts {
-            self.status = SessionStatus::Halted;
-        }
+        receipt.undo = None;
         Ok(())
-    }
-
-    /// `budget` is how many of the four AEAD trials of §7.4 step 4 are left
-    /// after the message entries that matched the tag; `message_tried` is how
-    /// many message entries of this session were tried before (M-04 count).
-    fn recv_resync<M: Medium, E: Entropy>(
-        &mut self,
-        store: &mut Store<M>,
-        frame: &[u8],
-        audit: &mut dyn Audit,
-        budget: usize,
-        message_tried: usize,
-        receipt: &mut Receipt,
-    ) -> Result<Received, CoreError> {
-        let mut tag = [0u8; 4];
-        tag.copy_from_slice(&frame[1..5]);
-        let mut blocks = Vec::new();
-        for (held, block) in self.window.tags() {
-            if held == tag && blocks.len() < budget {
-                blocks.push(block);
-            }
-        }
-        let mut outcome = Received {
-            trials: message_tried,
-            ..Received::default()
-        };
-        if blocks.is_empty() {
-            if message_tried > 0 {
-                // Message entries were tried and none opened: M-04.
-                self.count_aead_failure();
-            }
-            return Ok(outcome);
-        }
-        let entries: Vec<Entry> = blocks
-            .iter()
-            .map(|block| self.window.entry(*block))
-            .collect();
-        let borrowed: Vec<&Entry> = entries.iter().collect();
-        let trials = &mut outcome.trials;
-        let opened = open_counted(&borrowed, frame, &mut || {
-            *trials += 1;
-            audit.event(AuditEvent::AeadTrial);
-        });
-        let (index, ty, bytes) = match opened {
-            Ok(opened) => opened,
-            Err(FailureId::M04) => {
-                self.count_aead_failure();
-                return Ok(outcome);
-            }
-            Err(FailureId::M01 | FailureId::M02 | FailureId::M03) => return Ok(outcome),
-            Err(other) => return Err(CoreError::Reject(other)),
-        };
-        outcome.opened = true;
-        if let Err(id) = source_fits(entries[index].is_resync(), ty) {
-            return Err(CoreError::Reject(id));
-        }
-        let plain = match Plain::parse(ty, &bytes) {
-            Ok(plain) => plain,
-            Err(FailureId::M06) => {
-                self.count_invalid_plaintext();
-                return Ok(outcome);
-            }
-            Err(other) => return Err(CoreError::Reject(other)),
-        };
-        let crate::frame::Plain::Resync(fields) = plain else {
-            return Ok(outcome);
-        };
-        let hot = &self.state.hot;
-        if fields.epoch != hot.recv.epoch() || fields.block >= MAX_BLOCK {
-            return Err(CoreError::Reject(FailureId::M07));
-        }
-        if receipt.staged {
-            receipt.before = Some(self.snapshot()?);
-        }
-        if fields.block > self.state.hot.recv.current_block().saturating_add(1) {
-            let hot = &mut self.state.hot;
-            hot.recv.jump_to(fields.block, &mut hot.skipped)?;
-        }
-        let kind = self.window.accept(fields.block);
-        self.window
-            .set_receive_block(self.state.hot.recv.current_block());
-        let (sending_epoch, sending_block, _) = self.state.hot.send.position();
-        self.control
-            .on_peer_ack(fields.ack_epoch, fields.ack_block, sending_epoch);
-        self.control.note_peer_behind(
-            sending_block,
-            fields.ack_block,
-            fields.ack_epoch == sending_epoch,
-        );
-        // Ruling G1: a reopened kept RESYNC is not "heard" for rule (b).
-        if kind == ResyncAccept::Fresh {
-            self.heard_this_block = true;
-        }
-        if fields.capped {
-            let reply =
-                kind != ResyncAccept::RetransmissionOfKept || self.limiter.allow(self.now_ms);
-            if reply {
-                self.control.mark_reply();
-            }
-        }
-        if kind != ResyncAccept::RetransmissionOfKept {
-            self.commit_receipt::<M, E>(store, receipt, false, audit)?;
-        }
-        if kind != ResyncAccept::Unknown {
-            outcome.accepted = true;
-            outcome.promoted = self.promote();
-        }
-        Ok(outcome)
     }
 
     /// §6.4, §7.4 step 7: a Pending session becomes Paired on the first frame
@@ -432,7 +364,7 @@ impl Session {
     }
 
     /// The direction of the frames this party receives.
-    fn receive_dir(&self) -> Dir {
+    pub(super) fn receive_dir(&self) -> Dir {
         match self.role() {
             Role::I => Dir::R2I,
             Role::R => Dir::I2R,
@@ -447,30 +379,35 @@ impl Session {
         self.diagnostics.invalid_plaintexts = self.diagnostics.invalid_plaintexts.saturating_add(1);
     }
 
-    /// Held message entries whose tag is `tag`, in table order (current chain:
-    /// block b, look-ahead; the other receive chain; skipped keys), cut at
-    /// `limit`, at most the four candidates of §7.4 step 4.
+    /// Held message entries whose tag is `tag`, held and skipped together, in
+    /// table order: by epoch, then counter (R7-27); cut at `limit`, at most
+    /// the four candidates of §7.4 step 4.
     fn message_candidates(&self, tag: [u8; 4], limit: usize) -> Vec<(Held, &Entry)> {
         let hot = &self.state.hot;
         let live = hot
             .recv
             .held()
             .map(|(reference, entry)| (Held::Live(reference), entry));
-        let next = self
-            .next_recv
-            .iter()
-            .flat_map(|chain| chain.held())
-            .map(|(reference, entry)| (Held::Next(reference), entry));
+        let others = hot.others.iter().flat_map(|other| {
+            let epoch = other.chain.epoch();
+            other
+                .chain
+                .held()
+                .map(move |(reference, entry)| (Held::Other(epoch, reference), entry))
+        });
         let skipped = hot
             .skipped
             .held()
             .map(|(epoch, counter, entry)| (Held::Skipped { epoch, counter }, entry));
         // Tags travel in clear (§7.1); comparing them is not a secret comparison.
-        live.chain(next)
+        let mut found: Vec<(Held, &Entry)> = live
+            .chain(others)
             .chain(skipped)
             .filter(|(_, entry)| entry.tag() == tag)
-            .take(limit.min(MAX_CANDIDATES))
-            .collect()
+            .collect();
+        found.sort_by_key(|(held, _)| self.position_of(*held));
+        found.truncate(limit.min(MAX_CANDIDATES));
+        found
     }
 
     /// Classical epoch and message counter of a held entry.
@@ -478,27 +415,30 @@ impl Session {
         let recv = &self.state.hot.recv;
         match held {
             Held::Live(reference) => (recv.epoch(), recv.counter_of(reference)),
-            Held::Next(reference) => match &self.next_recv {
-                Some(chain) => (chain.epoch(), chain.counter_of(reference)),
-                None => (recv.epoch(), 0),
-            },
+            Held::Other(epoch, reference) => {
+                let chain = self.state.hot.others.iter().map(|other| &other.chain);
+                let counter = chain
+                    .filter(|chain| chain.epoch() == epoch)
+                    .map(|chain| chain.counter_of(reference))
+                    .next();
+                (epoch, counter.unwrap_or(0))
+            }
             Held::Skipped { epoch, counter } => (epoch, counter),
         }
     }
 
-    /// Erase the entry that opened a frame. An entry of the other receive
-    /// chain makes that chain the current one, as the ratchet expects; this is
-    /// the only place the two are exchanged, and it runs after an AEAD success.
+    /// Erase the entry that opened a frame, in the chain that holds it. Runs
+    /// after an AEAD success only.
     fn erase(&mut self, held: Held) -> Result<(), CoreError> {
         let hot = &mut self.state.hot;
         match held {
             Held::Live(reference) => hot.recv.take(reference, &mut hot.skipped).map(drop),
-            Held::Next(reference) => {
-                let Some(next) = self.next_recv.as_mut() else {
-                    return Err(CoreError::Reject(FailureId::M03));
-                };
-                core::mem::swap(&mut hot.recv, next);
-                hot.recv.take(reference, &mut hot.skipped).map(drop)
+            Held::Other(epoch, reference) => {
+                let found = hot.others.iter_mut().find(|o| o.chain.epoch() == epoch);
+                match found {
+                    Some(other) => other.chain.take(reference, &mut hot.skipped).map(drop),
+                    None => Err(CoreError::Reject(FailureId::M03)),
+                }
             }
             Held::Skipped { epoch, counter } => {
                 if hot.skipped.take(epoch, counter) {

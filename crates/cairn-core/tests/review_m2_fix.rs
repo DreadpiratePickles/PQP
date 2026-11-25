@@ -327,10 +327,18 @@ fn v08_message_and_resync_candidates_share_four_trials() {
         put_hot(&mut sr, &crafted);
         let mut sr = reboot(sr, &mut rng);
         let mut r = reload(&sr);
+        // Adjusted for M3 (ruling G6.1, owner's standing grant of 2026-11-22):
+        // no rule (b) RESYNC at block 0, so a fresh I owes none before it
+        // sends. I sends one block of frames (never delivered) first; the
+        // RESYNC announcing block 1 is then owed either way: by rule (b) at
+        // the start of block 1 when I began at (0, 0), or as the hello of
+        // rule (d) that the legacy `send` keeps for `take_resync` (plan
+        // Q-17) when I began at block 1. The assertions below are unchanged.
+        frames_from(&mut i, &mut si, 32);
         let resync = i
             .take_resync::<_, SeqEntropy>(&mut si, &mut NoAudit)
             .unwrap()
-            .expect("a quiet block start announces block 1");
+            .expect("a RESYNC announcing block 1 (rule (b) or rule (d))");
         assert_eq!((resync[0], &resync[1..5]), (0x05, &tag[..]));
         let writes = sr.medium().mutations();
         let (out, lookups, trials) = recv_counted(&mut r, &mut sr, &resync);
@@ -360,7 +368,6 @@ fn v08_message_and_resync_candidates_share_four_trials() {
 /// frames (M2-F3) and A kept in RAM only, a sender that the peer has
 /// acknowledged far past block 240 must still be able to send after a reboot.
 #[test]
-#[ignore = "M2R-1: resync rebuild (rulings R7-06, R7-02)"]
 fn v09_a_sender_past_block_240_can_still_send_after_a_reboot() {
     let (mut rng, mut si, mut i, mut sr, mut r) = pair();
     let mut sent = 0usize;
@@ -405,7 +412,6 @@ fn v09_a_sender_past_block_240_can_still_send_after_a_reboot() {
 /// window's derivations, so this is measured by time instead: 2,000 unknown
 /// RESYNC-type frames against 2,000 unknown DATA-type frames.
 #[test]
-#[ignore = "M2R-2 / M3-F10: resync rebuild"]
 fn v10_an_unknown_resync_type_frame_costs_about_what_an_unknown_data_frame_costs() {
     let (_rng, _si, _i, mut sr, mut r) = pair();
     let mut cost = |ty: u8| {
@@ -431,7 +437,6 @@ fn v10_an_unknown_resync_type_frame_costs_about_what_an_unknown_data_frame_costs
 /// under a held resync entry is authentic. It costs one trial, is dropped, and
 /// consumes the resync entry, so the genuine RESYNC for that block finds no tag.
 #[test]
-#[ignore = "M2-F7 other half (M-05): resync rebuild (rulings R7-06, R7-02)"]
 fn v11_a_message_type_under_a_resync_entry_is_m05_and_consumes_the_entry() {
     let rsk: [u8; 32] = expand(&SECRET, b"cairn/v1/resync/i2r");
     let (_rng, mut si, mut i, mut sr, mut r) = pair();

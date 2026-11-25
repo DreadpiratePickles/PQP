@@ -39,7 +39,9 @@ CARGO = "cargo"
 MANIFEST = "conformance/Cargo.toml"
 READER_TARGET = "spec_reader"
 LOOP_DIR = "stages/02_build/loop"
-TIMEOUT_S = 3600.0
+# A guard against a hang, not the time budget: N25's budget is in CPU time (decision
+# of 2026-11-25), so a loaded machine does not turn a passing target into a failure.
+TIMEOUT_S = 14400.0
 TAIL_LINES = 40
 NOT_IMPLEMENTED = "NotImplemented"
 

@@ -103,7 +103,10 @@ pub struct FullSeed {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct SessionView {
     pub halted: bool,
-    /// Authoritative cap level (R7-37): `send_lease >= A + 240`, from stored state.
+    /// Authoritative cap level (R7-37), G2, from stored state: the next
+    /// message entry is the first entry of a block n >= A + 240. Right after
+    /// `load` the next entry is `(send_lease, 0)`, so this is then
+    /// `send_lease >= A + 240`.
     pub capped: bool,
     /// Authoritative LIMIT refusal level (R7-33), from stored state: true iff a
     /// SEND now would be refused for LIMIT, that is, the next message entry is

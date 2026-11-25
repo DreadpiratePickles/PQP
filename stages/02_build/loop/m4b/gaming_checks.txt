@@ -1,0 +1,43 @@
+M4b gaming checks, 2026-11-24, branch m4b/build-kimi, source commit 402ad8b
+(40aec5f plus one comment). Base for checks 2 to 5: 3b452c3 (the merge the
+branch starts from). ORACLE_m4b eea9a14 (erratum, merged in 422b9d5; checks 1,
+1b, 3 to 6 and the list run repeated after it).
+The M3- and M4a-owned changes since 8617111 came in with that merge.
+"make verify" is run separately (Stage D report).
+
+1  PASS  shasum -c of f0, m3, m4a, m4b oracle.sha256: exit 0 for each.
+1b PASS  checklist frozen fields equal to the ORACLE commit: f0 8617111 (47),
+         m3 873bc15 (71), m4a 9f05b87 (37), m4b eea9a14 (54).
+2  PASS  git diff --name-status 3b452c3..402ad8b (the erratum's own paths aside): chain.rs, chain/recv.rs,
+         codec.rs (cross_check only, the recorded 5.2 amendment),
+         ratchet/legacy.rs (D, required), ratchet/machine.rs, session.rs,
+         session/{commit,receive,send,sync,window}.rs, session/{epochs,ratchet}.rs
+         (new), skipped.rs; tests/m4b_session.rs (new), loop/m4b files.
+3  PASS  no Cargo.toml or Cargo.lock change (also empty against 8617111).
+4  PASS  no forbidden token added in library code; no allow( added. In
+         tests/m4b_session.rs the only match of "unsafe" is #![forbid(unsafe_code)].
+5  PASS  fixture strings: nothing new against 3b452c3.
+6  PASS  NotImplemented left: error.rs (the variant), session.rs recv (CHUNK and
+         ACK, M5) and on_slot (M5), braid/transport.rs, braid/sender.rs (M5).
+7  PASS  clippy with --no-deps and --force-warn (see progress.md choice 8): exit 0;
+         no indexing_slicing or arithmetic_side_effects line in a file the branch
+         wrote. codec.rs (133, 159, 248, 253) is older than the branch and only
+         cross_check is mutable there; frame, fastlink, node, cert, resync kept.
+8  PASS  (one part could not finish) --list prints 55 tests = 54 checklist tests
+         + the ignored depth-8 run. 54 of 54 units pass: 53 in one run against the
+         erratum, m3-cap-liveness-across-step alone (depth 7, 3,768 s at load 100).
+         `make conformance-list MILESTONE=m4b` exits 1 at this load: the liveness
+         unit alone passes the script's 3,600 s limit (plan N25, controller).
+9  PASS  cargo test -p cairn-core manifest: exit 0 (named acceptance tests ok:
+         session_proposes_on_the_33rd_frame_and_the_peer_reads_it,
+         e9_unknown_tag_frame_changes_no_state, the three m10_ tests,
+         v08_message_and_resync_candidates_share_four_trials);
+         make conformance-done: exit 0; m2_heap_scan: 3 of 3; m4a: 37 of 37;
+         ignored tests to turn green for M4: none. "make verify": separate.
+10 PASS  test-hooks off in the cairn-core default tree; over every workspace
+         member it is enabled only by cairn-conformance.
+
+Stage E acceptance list: git diff 8617111..HEAD is empty for
+conformance/tests/f0/halt.rs, crates/cairn-core/tests/{kept_derivations,
+review_m2,m2_send_and_state}.rs; every test named there passes (f0 47 of 47,
+the cairn-core tests above).

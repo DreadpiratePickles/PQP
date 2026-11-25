@@ -1,24 +1,49 @@
-//! Behaviour of the §7.6 receiver and its window (plan 2026-11-21, 1.6.1).
-//! Filled by M3. Functions that cannot return `Result` return the placeholder
-//! their doc comment names; no caller relies on it before M3.
+//! Behaviour of the §7.6 receiver and its window (plan 2026-11-21, 1.6.1;
+//! rulings G12, G13, R7-04, R7-08, R7-29, R7-36). Pure functions; block
+//! arithmetic is exact (`u64`), so no input panics or wraps.
 
+use alloc::vec::Vec;
 use cairn_primitives::SecretBytes;
 
-use super::{RecvResync, ResyncParams, ResyncReceipt, WindowHit, WindowTags};
+use super::sender::wide;
+use super::{resync_entry, RecvResync, ResyncParams, ResyncReceipt, WindowHit, WindowTags};
 use crate::error::{CoreError, FailureId};
 use crate::frame::ResyncFields;
 
 impl WindowTags {
+    /// G12: the tags of `resync_entry(j)` for j from w = max(b, r) + 1 to
+    /// min(b + window, max_block - 1), and of k while k is set (k is below w
+    /// whenever the record is valid; a k inside the fresh range is not added
+    /// twice). One derivation per tag, nothing else.
     pub fn build(
-        _p: &ResyncParams,
-        _rsk: &SecretBytes<32>,
-        _b: u32,
-        _st: &RecvResync,
+        p: &ResyncParams,
+        rsk: &SecretBytes<32>,
+        b: u32,
+        st: &RecvResync,
     ) -> Result<Self, CoreError> {
-        Err(CoreError::NotImplemented)
+        let from = wide(b.max(st.opened), 1);
+        let to = wide(b, p.window).min(u64::from(p.max_block).saturating_sub(1));
+        let mut tags = Vec::new();
+        let mut expands = 0u64;
+        let mut j = from;
+        while j <= to {
+            let Ok(block) = u32::try_from(j) else {
+                break;
+            };
+            tags.push((resync_entry(rsk, block).tag(), WindowHit::Fresh(block)));
+            expands = expands.saturating_add(1);
+            j = j.saturating_add(1);
+        }
+        let kept = u64::from(st.kept);
+        if st.kept != 0 && kept < from && st.kept < p.max_block {
+            tags.push((resync_entry(rsk, st.kept).tag(), WindowHit::Kept(st.kept)));
+            expands = expands.saturating_add(1);
+        }
+        Ok(Self { tags, expands })
     }
 
     pub fn lookup(&self, tag: [u8; 4]) -> impl Iterator<Item = WindowHit> + '_ {
+        // Tags travel in clear (§7.1); comparing them is not a secret comparison.
         self.tags
             .iter()
             .filter(move |(held, _)| *held == tag)
@@ -37,28 +62,76 @@ impl WindowTags {
     pub fn expands(&self) -> u64 {
         self.expands
     }
+
+    /// Every held tag, fresh blocks first, then k (§7.4 step 3 table order).
+    pub(crate) fn all(&self) -> impl Iterator<Item = ([u8; 4], WindowHit)> + '_ {
+        self.tags.iter().copied()
+    }
 }
 
-/// M3 fills it.
+/// R7-08 (i) and Stage C ruling 1, then line 605 (position) and G1 (r, k).
+/// `Err` is M-07; the caller consumes the entry either way. A hit the window
+/// could not have produced (a fresh block at or below w - 1 or beyond the top,
+/// or a kept block that is not k) is M-07 too: fail closed.
 pub(super) fn on_resync(
-    _p: &ResyncParams,
-    _st: &RecvResync,
-    _chain_epoch: u32,
-    _b: u32,
-    _hit: WindowHit,
-    _fields: &ResyncFields,
+    p: &ResyncParams,
+    st: &RecvResync,
+    chain_epoch: u32,
+    b: u32,
+    hit: WindowHit,
+    fields: &ResyncFields,
 ) -> Result<(RecvResync, ResyncReceipt), FailureId> {
-    // `FailureId` has no "not implemented"; M-07 is the refusal this returns
-    // until M3, and the session skeleton never calls it.
-    Err(FailureId::M07)
+    let block = match hit {
+        WindowHit::Fresh(j) | WindowHit::Kept(j) => j,
+    };
+    if fields.epoch != chain_epoch
+        || fields.block != block
+        || fields.block >= p.max_block
+        || fields.ack_block >= p.max_block
+    {
+        return Err(FailureId::M07);
+    }
+    match hit {
+        WindowHit::Kept(j) => {
+            if j == 0 || j != st.kept {
+                return Err(FailureId::M07);
+            }
+            Ok((*st, ResyncReceipt::ReopenedKept))
+        }
+        WindowHit::Fresh(j) => {
+            let floor = u64::from(b.max(st.opened));
+            let top = wide(b, p.window);
+            let at = u64::from(j);
+            if at <= floor || at > top {
+                return Err(FailureId::M07);
+            }
+            let jump_to = (at > wide(b, 1)).then_some(j);
+            Ok((
+                RecvResync {
+                    opened: st.opened.max(j),
+                    kept: j,
+                },
+                ResyncReceipt::Accepted { jump_to },
+            ))
+        }
+    }
 }
 
-/// Placeholder until M3: `st` unchanged.
-pub(super) fn on_resync_entry_dropped(st: &RecvResync, _block: u32) -> RecvResync {
-    *st
+/// R7-08 (ii): an M-05, M-06 or M-07 drop of a frame opened by a resync
+/// entry raises r to that entry's block (w passes it); k stays.
+pub(super) fn on_resync_entry_dropped(st: &RecvResync, block: u32) -> RecvResync {
+    RecvResync {
+        opened: st.opened.max(block),
+        kept: st.kept,
+    }
 }
 
-/// Placeholder until M3: `st` unchanged.
-pub(super) fn on_message_frame(st: &RecvResync, _frame_block: u32) -> RecvResync {
-    *st
+/// G12 (R7-29): a message frame from block `frame_block` clears k only if
+/// `frame_block >= k`.
+pub(super) fn on_message_frame(st: &RecvResync, frame_block: u32) -> RecvResync {
+    let clear = st.kept != 0 && frame_block >= st.kept;
+    RecvResync {
+        opened: st.opened,
+        kept: if clear { 0 } else { st.kept },
+    }
 }

@@ -15,13 +15,13 @@
 //!   zeroizing copy of the encoded hot record and decodes that copy back on
 //!   failure (decision of 2026-11-23 in `stages/00_design/output/decisions.md`);
 //! - the legacy adapters of 1.9 (`establish`, `establish_ratcheted`, `reload`,
-//!   `send`, `recv`, `take_resync`), which keep M2's commits and RAM (the
-//!   resync and ratchet types moved to `resync_legacy` and `ratchet_legacy`)
-//!   until M3 and M4 replace them. A legacy session's version-2 resync fields
-//!   keep their initial values; its resync state stays in RAM, as in M2.
+//!   `send`, `recv`, `take_resync`), which keep M2's commits. Both families
+//!   run the one §9 machine of `crate::ratchet` (`session/ratchet.rs`), and
+//!   both run the §7.6 machine of `crate::resync` over the stored resync
+//!   fields (`session/sync.rs`); the legacy `take_resync` evaluates its rules
+//!   (Q-17, decisions.md 2026-11-23, M3 item 10).
 
 use alloc::boxed::Box;
-use alloc::vec;
 use alloc::vec::Vec;
 use cairn_primitives::hash::sha256;
 use cairn_primitives::{hkdf_expand_sha256, CheckedEntropy, Entropy, SecretBytes};
@@ -32,39 +32,31 @@ use crate::audit::{Audit, AuditEvent};
 use crate::braid::{self, BraidCold, BraidHot};
 use crate::chain::{counter_at, RecvChain, SendChain, MAX_BLOCK};
 use crate::codec;
-use crate::error::{CoreError, FailureId, HaltCause};
-use crate::frame::{seal_frame, seal_with, FrameType, Plain, FRAME_OVERHEAD};
+use crate::error::{CoreError, FailureId};
+use crate::frame::{seal_with, FrameType, FRAME_OVERHEAD};
 use crate::labels::{
     LABEL_CHAIN_I2R, LABEL_CHAIN_R2I, LABEL_RATCHET_ROOT, LABEL_RESYNC_I2R, LABEL_RESYNC_R2I,
 };
 use crate::profile::Profile;
 use crate::ratchet::{AbsorbQueue, OwnSecret, RatchetCold, RatchetState};
-use crate::resync::{self, RecvResync, ReplyLimiter, ResyncRule, SendResync};
+use crate::resync::{RecvResync, ReplyLimiter, SendResync, SendResyncRam};
 use crate::skipped::Skipped;
 use crate::{Dir, Fingerprint, Role};
 use commit::{CreateHow, Staged, StateDelta};
 use ram::RamDelta;
-use ratchet_legacy::{Ratchet, RatchetEffect, RatchetEvent};
-use resync_legacy::{ResyncSend, ResyncWindow, USER_AHEAD};
-
-/// M2's ratchet types (B4), declared here so that M4 deletes them without
-/// touching the protected `ratchet.rs`.
-#[path = "ratchet/legacy.rs"]
-#[allow(dead_code)] // moved verbatim (B4): items retired tests used, until M4
-pub(crate) mod ratchet_legacy;
-/// M2's resync types (plan 2026-11-21, 1.6 "The legacy move", B4), declared
-/// here so that M3 deletes them without touching the protected `resync.rs`.
-#[path = "resync/legacy.rs"]
-#[allow(dead_code)] // moved verbatim (B4): items retired tests used, until M3
-pub(crate) mod resync_legacy;
+use ratchet::Seal;
 
 mod commit;
 mod compose;
+mod epochs;
 mod notice;
 mod ram;
+mod ratchet;
 mod receive;
 mod send;
 mod state;
+mod sync;
+mod window;
 
 pub use notice::{Body, Notice, Released, ShowError};
 pub use state::{
@@ -74,7 +66,7 @@ pub use state::{
 
 /// §7.1 "DATA_RK plaintext": `ratchet_pk` (32) and `absorb` (1) before the
 /// body. R7-11 (D-16): every body is limited as if it were sent in DATA_RK.
-const DATA_RK_FIXED: usize = 32 + 1;
+pub(super) const DATA_RK_FIXED: usize = 32 + 1;
 
 pub struct SessionSeed {
     pub role: Role,
@@ -106,20 +98,26 @@ pub struct Session {
     state: Box<SessionState>,
     /// R7-26 (iii): a halting commit failed; the session is halted in RAM.
     ram_halt: bool,
-    // Legacy RAM (M2), until M3 and M4.
-    control: ResyncSend,
-    window: ResyncWindow,
+    /// G1 RAM of the current sending chain ("Not stored"): boot RESYNC due,
+    /// "heard", the rule (g) block and whether rule (g) waits for the next
+    /// block start. Rebuilt at load.
+    sync: SendResyncRam,
+    /// Rules (c) and (f) a legacy receipt left owed for the next
+    /// `take_resync` (`RuleSet` bits; Q-17). RAM only.
+    deferred: u8,
+    /// The window tags of every live receive chain, current first, then the
+    /// ahead chains (G12: each live chain holds a window; a retained chain
+    /// has none, G14); line 604 "Tags are kept in RAM". Each carries the
+    /// state its chain was built for.
+    windows: Vec<sync::Window>,
+    /// Line 606, R7-24: RAM only, restarts at boot.
     limiter: ReplyLimiter,
-    heard_this_block: bool,
     now_ms: u64,
-    ratchet: Option<Ratchet>,
-    absorb: AbsorbQueue,
-    next_recv: Option<RecvChain>,
-    next_send: Option<SecretBytes<32>>,
-    /// `(epoch, block)` of the last RESYNC sealed, RAM only. A block whose
-    /// resync entry was used is not a block start for a second RESYNC (§7.6:
-    /// "Each resync entry is therefore used for at most one plaintext").
-    resync_sent: Option<(u32, u32)>,
+    /// The ratchet changed the cold state since the last commit that wrote
+    /// the cold record: the next commit writes it with the hot record. RAM
+    /// only; it stays set only while a failed legacy commit leaves RAM ahead
+    /// of the store.
+    cold_dirty: bool,
 }
 
 /// How a new session's records enter the store.
@@ -242,32 +240,6 @@ fn establish_ratchet(
     }
 }
 
-/// M2's RAM ratchet for a session made by `establish_ratcheted` (no Braid),
-/// rebuilt from its cold record. A session made by `establish_full` has none:
-/// its ratchet is M4's.
-fn legacy_ratchet(cold: &ColdState) -> Option<Ratchet> {
-    if cold.braid.is_some() {
-        return None;
-    }
-    let r = cold.ratchet.as_ref()?;
-    let (peer_public, own) = match (&r.own, r.peer_x) {
-        (Some(own), _) => (own.public, Some(copy_secret(&own.x))),
-        (None, Some(x)) => (x, None),
-        (None, None) => ([0u8; 32], None),
-    };
-    Some(Ratchet::from_cold(
-        cold.role,
-        r.state,
-        r.cs,
-        copy_secret(&r.rk),
-        peer_public,
-        own,
-        cold.fp_i,
-        cold.fp_r,
-        cold.th,
-    ))
-}
-
 impl Session {
     /// The session around `state`, with fresh RAM.
     fn from_state(
@@ -277,11 +249,7 @@ impl Session {
         status: SessionStatus,
         peer: Fingerprint,
     ) -> Self {
-        let window = ResyncWindow::new(
-            state.hot.recv.current_block(),
-            copy_secret(&state.hot.recv_rsk),
-        );
-        Self {
+        let mut session = Self {
             diagnostics: Diagnostics::default(),
             profile,
             index,
@@ -289,20 +257,18 @@ impl Session {
             peer,
             state: Box::new(state),
             ram_halt: false,
-            control: ResyncSend::new(),
-            window,
+            sync: SendResyncRam::default(),
+            deferred: 0,
+            windows: Vec::new(),
             limiter: ReplyLimiter::new(),
-            heard_this_block: false,
             now_ms: 0,
-            ratchet: None,
-            absorb: AbsorbQueue::new(),
-            next_recv: None,
-            next_send: None,
-            resync_sent: None,
-        }
+            cold_dirty: false,
+        };
+        session.ensure_window();
+        session
     }
 
-    fn role(&self) -> Role {
+    pub(super) fn role(&self) -> Role {
         self.state.cold.role
     }
 
@@ -313,12 +279,12 @@ impl Session {
     }
 
     /// Halted or lost: no frame is sent or accepted (§10.3).
-    fn refuses_all(&self) -> bool {
+    pub(super) fn refuses_all(&self) -> bool {
         self.halted() || self.status == SessionStatus::Lost
     }
 
     /// Made by `establish_full`: its ratchet and Braid are M4's and M5's.
-    fn is_full(&self) -> bool {
+    pub(super) fn is_full(&self) -> bool {
         self.state.cold.braid.is_some()
     }
 
@@ -440,29 +406,37 @@ impl Session {
             status: SessionStatus::Paired,
             how: CreateAs::Fresh,
         };
-        let mut session = Self::establish_records(store, create, state, profile, rng)?;
-        session.ratchet = legacy_ratchet(&session.state.cold);
-        Ok(session)
+        Self::establish_records(store, create, state, profile, rng)
     }
 
     /// M2's reload (legacy, used by `Node`): the records through the
-    /// version-2 decoder, then the sending chain moved to its lease as M2 did.
+    /// version-2 decoder, the sending chain resumed at `(send_lease, 0)` in
+    /// RAM and the boot RESYNC due (G8). Seals nothing: the node's
+    /// `take_resync` seals the boot RESYNC.
     pub fn reload<M: Medium>(
         store: &Store<M>,
         index: u8,
         profile: Profile,
     ) -> Result<Self, CoreError> {
         let (hot, cold) = commit::read_records(store, index)?;
-        let mut state = codec::decode_state(&hot, &cold)?;
+        let state = codec::decode_state(&hot, &cold)?;
         drop((hot, cold));
-        while state.hot.send.position().1 < state.hot.send.send_lease() {
-            state.hot.send.skip_to_next_block()?;
-        }
         let status = stored_status(store, index, &state);
         let peer = peer_of(&state.cold);
         let mut session = Self::from_state(state, profile, index, status, peer);
-        session.control.mark_boot();
+        session.boot()?;
         Ok(session)
+    }
+
+    /// G1 RAM at boot: the boot RESYNC due if the chain sealed anything
+    /// (G8), "heard" false; the chain resumes at `(send_lease, 0)` (line 589;
+    /// decisions.md 2026-11-23, M3 item 1), in RAM until the next commit.
+    fn boot(&mut self) -> Result<(), CoreError> {
+        self.sync = SendResyncRam {
+            boot_due: self.boot_due_at_load(),
+            ..SendResyncRam::default()
+        };
+        self.move_to_lease()
     }
 
     /// Monotonic time for the reply limiter only. A repeated, earlier or wrapped value grants no extra reply.
@@ -505,197 +479,38 @@ impl Session {
         self.state.cold.th
     }
 
-    /// §7.6 rule (d): I's first frame under a new session is a RESYNC.
-    pub(crate) fn mark_hello(&mut self) {
-        self.control.mark_hello();
-    }
+    /// §7.6 rule (d): I's first frame under a new session is a RESYNC. From
+    /// M3 the rule is derived from stored state (G1: "due while the chain of
+    /// epoch 0 on I has sealed nothing"), so this changes nothing; the node
+    /// keeps calling it before its `take_resync`.
+    pub(crate) fn mark_hello(&mut self) {}
 
     pub fn expands(&self) -> u64 {
-        self.state.hot.send.expands() + self.state.hot.recv.expands()
+        self.state
+            .hot
+            .send
+            .expands()
+            .saturating_add(self.state.hot.recv.expands())
     }
 
-    /// A RESYNC the rules require, committed before it is returned (legacy).
-    /// `Session::send` is unchanged so an epoch-0 DATA send stays a DATA frame.
-    /// The node calls this first.
-    pub fn take_resync<M: Medium, E: Entropy>(
+    /// §7.3 steps 2 to 4 in place: entering the block (`enter` runs first,
+    /// with the block number), sealing `seal` under the front entry where it
+    /// lies and erasing it. The ratchet already ran (`ratchet_send`); this
+    /// only seals what it decided. `events` gets `BlockEntered` and `Sealed`,
+    /// in that order, for the caller to emit.
+    fn seal_message(
         &mut self,
-        store: &mut Store<M>,
-        audit: &mut dyn Audit,
-    ) -> Result<Option<Vec<u8>>, CoreError> {
-        if self.refuses_all() {
-            return Err(CoreError::Halted);
-        }
-        if self.status == SessionStatus::Pending {
-            return Err(CoreError::Pending);
-        }
-        let (epoch, block, _) = self.state.hot.send.position();
-        // §7.6 "At the start of a block (i = 0)": the next entry is entry 0 of
-        // a block, either one not entered yet or the one after a block whose
-        // 32 entries are all used. A block a RESYNC has announced is not a
-        // start for a second one. At the counter limit it is not a start.
-        let (next_block, at_start) = match self.state.hot.send.next_position() {
-            Ok((next, _, enters)) => (next, enters && self.resync_sent != Some((epoch, next))),
-            Err(_) => (block, false),
-        };
-        let rule = self.control.due(
-            at_start,
-            self.heard_this_block,
-            self.state.hot.recv.current_block(),
-        );
-        let Some(rule) = rule else {
-            if self.control.is_capped() {
-                return Ok(self.control.retransmit().map(|frame| frame.to_vec()));
-            }
-            return Ok(None);
-        };
-        let current = if at_start { next_block } else { block };
-        // A block this boot has not entered may be one an earlier boot
-        // entered and announced: blocks below the stored lease may hold a
-        // RESYNC sealed under their deterministic entry, and a second one
-        // with other fields would reuse that entry's nonce (ruling 6 as
-        // amended, unit `f0-resync-entry-never-seals-two-plaintexts`). So the
-        // announced block is at least the lease, as M2's reload skipped to it.
-        let mut announce = resync::block_to_announce(current, at_start);
-        if !self.state.hot.send.entered() {
-            announce = announce.max(self.state.hot.send.send_lease());
-        }
-        while self.state.hot.send.position().1 < announce {
-            self.state.hot.send.skip_to_next_block()?;
-        }
-        let fresh_headroom = self.control.is_capped()
-            && matches!(
-                rule,
-                ResyncRule::Capped | ResyncRule::Reply | ResyncRule::ReportStale
-            );
-        if !self.control.may_enter(announce, fresh_headroom) {
-            return Err(CoreError::Reject(FailureId::M10));
-        }
-        if !self.state.hot.send.entered() {
-            let lease = announce.saturating_add(1);
-            self.legacy_commit::<M, E>(store, Some(lease), FailureId::M08)?;
-        }
-        // Ruling G1: "heard" is false at each block entry; sealing this
-        // RESYNC enters block `announce`.
-        self.heard_this_block = false;
-        let epoch = self.state.hot.send.position().0;
-        let plain = Plain::Resync(crate::frame::ResyncFields {
-            epoch,
-            block: announce,
-            ack_epoch: self.state.hot.recv.epoch(),
-            ack_block: self.state.hot.recv.current_block(),
-            capped: self.control.flag_byte() == 1,
-        });
-        let entry = resync::resync_entry(&self.state.hot.send_rsk, announce);
-        let entry_digest = audit.wants_digests().then(|| entry.digest());
-        let frame = seal_frame(entry, &plain)?;
-        // A fresh seal only: a retransmission above returns the kept frame
-        // and emits nothing (S1 review N1). Emitted whether or not the commit
-        // below succeeds, as for message frames.
-        if let Some(entry_digest) = entry_digest {
-            audit.event(AuditEvent::Sealed {
-                session: self.peer,
-                dir: self.dir(),
-                epoch,
-                counter: announce,
-                resync: true,
-                entry_digest,
-                frame_digest: sha256(&[&frame]),
-            });
-        }
-        self.resync_sent = Some((epoch, announce));
-        self.legacy_commit::<M, E>(store, None, FailureId::M08)?;
-        // Kept for retransmission only once committed: a frame whose commit
-        // failed is never sent again (finding 6).
-        self.control
-            .note_sent(rule, self.state.hot.recv.current_block(), frame.clone());
-        Ok(Some(frame))
-    }
-
-    /// The refusals of a send that come before any change (§7.3 step 1,
-    /// M-10, R7-37 item 1), without changing anything: halted or lost, then
-    /// Pending, then the body (R7-11: the DATA_RK limit for every body), then
-    /// the counter limit and the send cap.
-    pub(crate) fn send_check(&self, body: &[u8]) -> Result<(), CoreError> {
-        if self.refuses_all() {
-            return Err(CoreError::Halted);
-        }
-        if self.status == SessionStatus::Pending {
-            return Err(CoreError::Pending);
-        }
-        if body.is_empty() {
-            return Err(CoreError::BodyEmpty);
-        }
-        let framed = body.len().saturating_add(FRAME_OVERHEAD + DATA_RK_FIXED);
-        if framed > self.profile.max_frame {
-            return Err(CoreError::BodyTooLong);
-        }
-        // §7.3 step 1, M-10: the counter limit and the send cap of §7.6 are
-        // checked before anything changes, in RAM or in the store.
-        let (block, _, enters) = self.state.hot.send.next_position()?;
-        if enters && !self.control.may_enter(block, false) {
-            return Err(CoreError::Capped);
-        }
-        Ok(())
-    }
-
-    /// Legacy send (M2): a block entry commits the lease first, then the
-    /// message commit (two commits at a block entry, M2 tests e2 and f4).
-    pub fn send<M: Medium, E: Entropy>(
-        &mut self,
-        store: &mut Store<M>,
+        seal: &Seal,
         body: &[u8],
-        audit: &mut dyn Audit,
-        reseed: Option<&mut CheckedEntropy<E>>,
-    ) -> Result<Vec<u8>, CoreError> {
-        self.send_check(body)?;
-        let mut events = Vec::new();
-        let frame = self.seal_message(
-            body,
-            reseed,
-            audit.wants_digests(),
-            &mut events,
-            |session, block| {
-                // §7.3 step 2: the lease of the block about to be entered is
-                // in the store before the block is derived.
-                session.legacy_commit::<M, E>(store, Some(block.saturating_add(1)), FailureId::M08)
-            },
-        )?;
-        // M2 emitted these before the message commit.
-        for event in events {
-            audit.event(event);
-        }
-        self.legacy_commit::<M, E>(store, None, FailureId::M08)?;
-        Ok(frame)
-    }
-
-    /// §7.3 steps 2 to 4 in place: M2's ratchet SEND, entering the block
-    /// (`enter` runs first, with the block number), sealing under the front
-    /// entry where it lies and erasing it. `events` gets `BlockEntered` and
-    /// `Sealed`, in that order, for the caller to emit.
-    fn seal_message<E: Entropy>(
-        &mut self,
-        body: &[u8],
-        reseed: Option<&mut CheckedEntropy<E>>,
         wants_digests: bool,
         events: &mut Vec<AuditEvent>,
         enter: impl FnOnce(&mut Self, u32) -> Result<(), CoreError>,
     ) -> Result<Vec<u8>, CoreError> {
-        let mut plain_rk: Option<([u8; 32], bool)> = None;
-        if let Some(mut ratchet) = self.ratchet.take() {
-            let effects = ratchet.on_event(RatchetEvent::Send, &mut self.absorb, reseed);
-            self.ratchet = Some(ratchet);
-            self.apply_ratchet(effects?, &mut plain_rk)?;
-        }
         let dir = self.dir();
         let epoch = self.state.hot.send.position().0;
         let (block, index, enters) = self.state.hot.send.next_position()?;
         if enters {
             enter(self, block)?;
-            // Ruling G1: "heard" (rule (b)) is false at each block entry. A
-            // block a RESYNC announced was entered when that RESYNC was sealed.
-            if self.resync_sent != Some((epoch, block)) {
-                self.heard_this_block = false;
-            }
         }
         let (frame, entry_digest) = {
             let (entry, entered) = self.state.hot.send.front()?;
@@ -707,17 +522,18 @@ impl Session {
                     block,
                 });
             }
-            let frame = match plain_rk {
-                Some((ratchet_pk, absorb)) => {
+            let frame = match seal {
+                Seal::Rk { x, absorb } => {
                     // DATA_RK plaintext: ratchet_pk, absorb, body (§7.1).
-                    let mut plaintext =
-                        Zeroizing::new(Vec::with_capacity(DATA_RK_FIXED + body.len()));
-                    plaintext.extend_from_slice(&ratchet_pk);
-                    plaintext.push(u8::from(absorb));
+                    let mut plaintext = Zeroizing::new(Vec::with_capacity(
+                        DATA_RK_FIXED.saturating_add(body.len()),
+                    ));
+                    plaintext.extend_from_slice(x);
+                    plaintext.push(u8::from(*absorb));
                     plaintext.extend_from_slice(body);
                     seal_with(entry, FrameType::DataRk, &plaintext)?
                 }
-                None => seal_with(entry, FrameType::Data, body)?,
+                Seal::Data => seal_with(entry, FrameType::Data, body)?,
             };
             (frame, wants_digests.then(|| entry.digest()))
         };
@@ -736,110 +552,7 @@ impl Session {
         Ok(frame)
     }
 
-    /// The halt M2's ratchet reached, if it did (§9.2 rows that halt).
-    fn legacy_halt(&self, error: &CoreError) -> Option<FailureId> {
-        match error {
-            CoreError::Reject(id) if self.status == SessionStatus::Halted => Some(*id),
-            _ => None,
-        }
-    }
-
-    fn apply_ratchet(
-        &mut self,
-        effects: Vec<RatchetEffect>,
-        plain_rk: &mut Option<([u8; 32], bool)>,
-    ) -> Result<(), CoreError> {
-        for effect in effects {
-            match effect {
-                RatchetEffect::SendData { .. } => {}
-                RatchetEffect::SendProposal { x, absorb, .. } => *plain_rk = Some((x, absorb)),
-                RatchetEffect::NewEpoch(keys, epoch) => self.install_epoch(keys, epoch)?,
-                RatchetEffect::Deliver => {}
-                RatchetEffect::Halt(id) => {
-                    self.status = SessionStatus::Halted;
-                    return Err(CoreError::Reject(id));
-                }
-                RatchetEffect::Refuse => {}
-            }
-        }
-        Ok(())
-    }
-
-    fn install_epoch(
-        &mut self,
-        keys: crate::ratchet::EpochKeys,
-        epoch: u32,
-    ) -> Result<(), CoreError> {
-        let (send_key, recv_key, send_rsk) = match self.role() {
-            Role::I => (keys.ck_i2r, keys.ck_r2i, keys.rsk_i2r),
-            Role::R => (keys.ck_r2i, keys.ck_i2r, keys.rsk_r2i),
-        };
-        self.state.hot.send_rsk = send_rsk;
-        if self
-            .ratchet
-            .as_ref()
-            .is_some_and(|ratchet| ratchet.sending_epoch() == epoch)
-        {
-            self.state.hot.send = SendChain::new(epoch, send_key);
-            self.next_recv = Some(RecvChain::new(epoch, recv_key)?);
-        } else {
-            self.next_send = Some(send_key);
-            self.next_recv = Some(RecvChain::new(epoch, recv_key)?);
-        }
-        Ok(())
-    }
-
-    fn note_message<E: Entropy>(&mut self, epoch: u32, plain: &Plain) -> Result<(), CoreError> {
-        let Some(mut ratchet) = self.ratchet.take() else {
-            return Ok(());
-        };
-        let effects = match plain {
-            Plain::DataRk {
-                ratchet_pk, absorb, ..
-            } => ratchet.on_event::<E>(
-                RatchetEvent::RxProposal {
-                    epoch,
-                    x: ratchet_pk,
-                    absorb: *absorb,
-                },
-                &mut self.absorb,
-                None,
-            ),
-            _ => ratchet.on_event::<E>(RatchetEvent::RxData { epoch }, &mut self.absorb, None),
-        };
-        self.ratchet = Some(ratchet);
-        self.apply_ratchet(effects?, &mut None)?;
-        if self
-            .ratchet
-            .as_ref()
-            .is_some_and(|ratchet| ratchet.sending_epoch() == epoch)
-        {
-            if let Some(key) = self.next_send.take() {
-                self.state.hot.send = SendChain::new(epoch, key);
-            }
-            if self
-                .next_recv
-                .as_ref()
-                .is_some_and(|chain| chain.epoch() == epoch)
-            {
-                if let Some(chain) = self.next_recv.take() {
-                    self.state.hot.recv = chain;
-                }
-            } else if self.state.hot.recv.epoch() == epoch {
-                self.next_recv = None;
-            }
-        }
-        if self
-            .ratchet
-            .as_ref()
-            .is_some_and(|ratchet| ratchet.state() == RatchetState::Halted)
-        {
-            self.status = SessionStatus::Halted;
-        }
-        Ok(())
-    }
-
-    fn dir(&self) -> Dir {
+    pub(super) fn dir(&self) -> Dir {
         match self.role() {
             Role::I => Dir::I2R,
             Role::R => Dir::R2I,
@@ -847,14 +560,14 @@ impl Session {
     }
 
     /// A zeroizing copy of the hot record of the state now (1.5, F0 staging).
-    fn snapshot(&self) -> Result<Zeroizing<Vec<u8>>, CoreError> {
+    pub(super) fn snapshot(&self) -> Result<Zeroizing<Vec<u8>>, CoreError> {
         codec::encode_hot(&self.state.hot)
     }
 
     /// Put the hot state back as `before` holds it. A copy that does not
     /// decode (never expected: it was encoded from a valid state) halts the
     /// session in RAM rather than leave it changed.
-    fn restore(&mut self, before: &[u8]) {
+    pub(super) fn restore(&mut self, before: &[u8]) {
         match codec::decode_hot(before) {
             Ok(hot) => self.state.hot = hot,
             Err(_) => self.ram_halt = true,
@@ -912,21 +625,27 @@ impl Session {
         Self::establish_records(store, create, state, profile, rng)
     }
 
-    /// F0: seals nothing; `CappedAtLoad`, `HaltedAtLoad`. M3: G8 boot RESYNC.
-    /// Refuses an out-of-service index alone (1.4a). `rng` is never drawn from
-    /// by an ordinary commit; it gives `E` a value (Section 8 item 2).
+    /// G8: a chain that sealed anything before the boot resumes at
+    /// `(send_lease, 0)` and, if not capped, seals its boot RESYNC there,
+    /// committed before it is released; a capped chain without a capped
+    /// announcement seals its rule (e) RESYNC instead (G7 item 1), and one
+    /// with a capped announcement releases nothing. `CappedAtLoad`,
+    /// `HaltedAtLoad` (seals nothing). Refuses an out-of-service index alone
+    /// (1.4a). `rng` is never drawn from by an ordinary commit; it gives `E`
+    /// a value (Section 8 item 2).
     ///
     /// # Errors
     /// `Store(e)` for a record the store does not hand out (lost, out of
     /// service, unavailable, unreadable); `Reject(S02)` for records that do
     /// not decode or fail the cross-record checks. No session is created and
-    /// nothing is written.
+    /// nothing is written. `Reject(M08)` or `Store(e)` when the commit of the
+    /// boot RESYNC fails; nothing is released.
     pub fn load<M: Medium, E: Entropy>(
         store: &mut Store<M>,
         index: u8,
         profile: Profile,
         _busy_mesh: bool,
-        _audit: &mut dyn Audit,
+        audit: &mut dyn Audit,
         _rng: Option<&mut CheckedEntropy<E>>,
     ) -> Result<(Session, Released), CoreError> {
         let (hot, cold) = commit::read_records(store, index)?;
@@ -938,82 +657,24 @@ impl Session {
         }
         let peer = peer_of(&state.cold);
         let mut session = Self::from_state(state, profile, index, status, peer);
-        session.control.mark_boot();
-        session.ratchet = legacy_ratchet(&session.state.cold);
+        session.boot()?;
         let mut released = Released::default();
         if session.halted() {
             released.notices.push(Notice::HaltedAtLoad);
-        } else if session.capped_level() {
+            return Ok((session, released));
+        }
+        if session.capped_level() {
             released.notices.push(Notice::CappedAtLoad);
+        }
+        if session.status != SessionStatus::Pending {
+            released.frames = session.boot_resync::<M, E>(store, audit)?;
         }
         Ok((session, released))
     }
 
-    /// One user message (§7.3), released after the one commit that records
-    /// it (1.5). F0 seals no RESYNC (B4).
-    ///
-    /// # Errors
-    /// `Halted`, `Pending`, `BodyEmpty`, `BodyTooLong`, `Capped`, M-10 at the
-    /// counter limit, with nothing changed; `Reject(M08)` when the commit
-    /// fails (the store is stopped), `Store(e)` when the store refused
-    /// without writing; in each case `encode_state()` is unchanged.
-    /// `NotImplemented` for a session made by `establish_full`, whose every
-    /// SEND is a row of M4's ratchet.
-    pub fn send_message<M: Medium, E: Entropy>(
-        &mut self,
-        store: &mut Store<M>,
-        body: &[u8],
-        monotonic_ms: u64,
-        audit: &mut dyn Audit,
-        rng: Option<&mut CheckedEntropy<E>>,
-    ) -> Result<Released, CoreError> {
-        self.send_check(body)?;
-        if self.is_full() {
-            return Err(CoreError::NotImplemented);
-        }
-        self.tick(monotonic_ms);
-        let before = self.snapshot()?;
-        let mut events = Vec::new();
-        let sealed = self.seal_message(
-            body,
-            rng,
-            audit.wants_digests(),
-            &mut events,
-            |session, block| {
-                // §7.3 step 2: the lease is raised before the block is
-                // derived and is written by the one commit below (I3).
-                session.state.hot.send.raise_lease(block.saturating_add(1));
-                Ok(())
-            },
-        );
-        let frame = match sealed {
-            Ok(frame) => frame,
-            Err(error) => {
-                let halt = self.legacy_halt(&error);
-                self.restore(&before);
-                return match halt {
-                    Some(id) => {
-                        let cause = HaltCause::Table(id);
-                        self.halt_commit::<M, E>(store, cause)?;
-                        Err(CoreError::HaltedBy(cause))
-                    }
-                    None => Err(error),
-                };
-            }
-        };
-        let result = self
-            .stage_hot(vec![frame], events, false)
-            .and_then(|staged| {
-                self.commit_and_release::<M, E>(store, staged, None, FailureId::M08, audit)
-            });
-        if result.is_err() {
-            self.restore(&before);
-        }
-        result
-    }
-
-    /// The hot-only commit of the state now, releasing `frames` (1.5).
-    fn stage_hot(
+    /// The commit of the state now, releasing `frames` (1.5): the hot record,
+    /// and the cold record when the ratchet changed it.
+    pub(super) fn stage_hot(
         &self,
         frames: Vec<Vec<u8>>,
         audit: Vec<AuditEvent>,
@@ -1021,7 +682,7 @@ impl Session {
     ) -> Result<Staged, CoreError> {
         Ok(Staged {
             hot: codec::encode_hot(&self.state.hot)?,
-            cold: None,
+            cold: self.changed_cold()?,
             delta: StateDelta {},
             ram: RamDelta::none(),
             reseed: false,
@@ -1063,10 +724,10 @@ impl Session {
         let Some(ty) = frame.first().copied().and_then(FrameType::from_code) else {
             return Err(CoreError::Reject(FailureId::M02));
         };
-        // At a session of `establish_full`, a proposal is M4's ratchet row
-        // and CHUNK and ACK are M5's (controller ruling 8 of 2026-11-23):
-        // refused before the lookup, so no entry is consumed.
-        let later_milestone = matches!(ty, FrameType::DataRk | FrameType::Chunk | FrameType::Ack);
+        // CHUNK and ACK are M5's (controller ruling 8 of 2026-11-23): refused
+        // before the lookup, so no entry is consumed. DATA_RK is M4b's ratchet
+        // proposal row.
+        let later_milestone = matches!(ty, FrameType::Chunk | FrameType::Ack);
         if later_milestone && self.is_full() {
             return Err(CoreError::NotImplemented);
         }
@@ -1086,6 +747,14 @@ impl Session {
             released.notices.push(Notice::PromoteToPaired);
         }
         released.deliver = received.body.map(Body::new);
+        // 1.7 receive step 12: the emission commit, after the receipt's.
+        self.emit::<M, E>(store, received.owed, audit, &mut released);
+        // 1.5 item 2: capped before the call, not after its last successful
+        // commit (an emission may cap the session again).
+        if received.cap_released && !self.capped_now() {
+            released.notices.push(Notice::CapReleased);
+        }
+        self.ensure_window();
         Ok(released)
     }
 
@@ -1102,30 +771,15 @@ impl Session {
         Err(CoreError::NotImplemented)
     }
 
-    /// Owed RESYNCs, capped retransmission.
-    pub fn poll<M: Medium, E: Entropy>(
-        &mut self,
-        _store: &mut Store<M>,
-        _monotonic_ms: u64,
-        _audit: &mut dyn Audit,
-        _rng: Option<&mut CheckedEntropy<E>>,
-    ) -> Result<Released, CoreError> {
-        if self.refuses_all() {
-            return Err(CoreError::Halted);
-        }
-        Err(CoreError::NotImplemented)
-    }
-
     /// RAM DUE (R7-16). Placeholder until M5: does nothing.
     pub fn request_healing(&mut self) {}
 
     /// R7-37 item 3: `send_lease >= A + 240` for the current sending chain,
-    /// from stored state (G2).
+    /// from stored state (G2 right after a load), in exact arithmetic.
     fn capped_level(&self) -> bool {
         let hot = &self.state.hot;
-        // `send_lease >= A + 240` is `send_lease > A + USER_AHEAD` (239).
         u64::from(hot.send.send_lease())
-            > u64::from(hot.send_resync.acked).saturating_add(u64::from(USER_AHEAD))
+            >= u64::from(hot.send_resync.acked).saturating_add(u64::from(Self::params().cap))
     }
 
     /// The levels of 1.5 read from the state this session holds.
@@ -1133,16 +787,19 @@ impl Session {
         let cold = &self.state.cold;
         let ratchet = cold.ratchet.as_ref().map(|r| r.state);
         // R7-33: the next message entry at or past block 2^19 - 1, and either
-        // Wait or no entry of that block left (a spent chain has none).
+        // Wait or no entry of that block left; false in Turn and in Proposing
+        // while entries of that block remain (a SEND is the proposal or its
+        // repeat, 1.6.4). At c = 2^32 - 1 the refusal is `EpochLimit`, not
+        // LIMIT, so a spent Turn chain there shows no limit either.
         let limit = match self.state.hot.send.next_position() {
-            Err(_) => true,
+            Err(_) => !self.at_epoch_limit(),
             Ok((block, _, _)) => {
                 block.saturating_add(1) >= MAX_BLOCK && ratchet == Some(RatchetState::Wait)
             }
         };
         SessionView {
             halted: self.halted(),
-            capped: self.capped_level(),
+            capped: self.capped_now(),
             limit,
             ratchet,
             cs: cold.ratchet.as_ref().map_or(0, |r| r.cs),
@@ -1180,7 +837,7 @@ impl Session {
     pub fn test_halt_now<M: Medium, E: Entropy>(
         &mut self,
         store: &mut Store<M>,
-        cause: HaltCause,
+        cause: crate::error::HaltCause,
         _rng: Option<&mut CheckedEntropy<E>>,
     ) -> Result<(), CoreError> {
         if self.refuses_all() {

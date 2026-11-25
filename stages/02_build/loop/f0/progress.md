@@ -244,3 +244,80 @@ Green, and checked to kill their mutation (each source edit applied locally, the
 ## Stage D after the second re-freeze (2026-11-23, `ORACLE_f0` = `7bd81dc`)
 
 - Merged `origin/f0/oracle-fix-2`. Finding 1: `take_resync` announces at least `send_lease` when the current block is not entered (ruling 6 amended in `decisions.md`). Ruling 8: CHUNK and ACK at an `establish_full` session return `NotImplemented` before the tag lookup, as DATA_RK does. Finding 6: the RESYNC frame is kept for retransmission only after its commit succeeds.
+
+## Third oracle correction and re-freeze: the M3-driven adjustments (2026-11-23, branch `oracle/m3-m4a`, by the M3 oracle author)
+
+This correction comes from the Stage C review of the M3 and M4a oracles (FREEZE AFTER FIXES). The ruling is the 2026-11-23 entry "Stage C review of the M3 and M4a oracles (controller, owner-delegated, reversible)", items 3 to 5, in `stages/00_design/output/decisions.md`, under the owner's grant of 2026-11-22.
+
+Two M3 behaviours break ten F0 units:
+- **Rule (d):** a fresh I's first `send_message` releases `[RESYNC(1), DATA(1, 0)]`.
+- **G8:** `load` commits a boot RESYNC for a chain that sealed before the boot.
+
+Each adjusted unit passes on the current code and is written to hold under M3. No safety assertion is weakened: no counter, entry or key reuse; nothing delivered twice; commit before release; R9 deliver-nothing. `oracle_files.txt` is unchanged by this correction (23 paths after the merge of `origin/main`, below), and `oracle.sha256` is regenerated from it. `protected.sha256` lists none of the changed files and is unchanged.
+
+Changed tests, one line each:
+- `f0-no-release-before-commit-send` and `f0-no-release-before-commit-receive` (`commit.rs`, `warm`): `warm` delivers every released frame in order. Every frame before the last must be a RESYNC and deliver nothing, and the last must deliver the body. Reason: rule (d).
+- `f0-ram-equals-store-after-failed-commit` (`commit.rs`): the decoded records after `Store::boot` and before `load` must equal the expected state. Reason: G8, `load` may commit a boot RESYNC. The new `assert_load_effect` then checks `load` itself:
+  - If `load` released nothing, the store must be unchanged.
+  - If it released one frame, that frame must be RESYNC(j) at j = the stored `send_lease`, byte-equal to the frame the test seals under `resync_entry(RSK, j)`.
+  - In that case the store must equal the expected state plus exactly the G3 seal (`send_lease` j + 1, a = j, F = the frame, m = 0, chain at (j, 0), with block j's key from the spec derivation), and RAM must equal the store.
+
+  This strengthening was asked for by the review.
+- `f0-read-error-during-commit-is-failed-commit` (`commit.rs`): `warm`; the stored records are compared before the final `load`, and then `assert_load_effect` runs. Reason: the final `load` may commit a boot RESYNC.
+- `f0-audit-events-only-after-commit` (`commit.rs`): the per-send counts take only `Sealed { resync: false }`. The uniqueness check runs over every `Sealed` digest, and `load` is now audited, so boot RESYNC entries are covered too. Reason: rule (d) and G8 add resync seals.
+- `f0-power-loss-at-every-mutation` (`commit.rs`, `Conversation::{exchange, reboot_node}`): every frame is forwarded in order, including the frames that `load` releases in `reboot_node` (the review's addition). RESYNCs released by a receipt go back to the sender, with a depth guard of 16. Seals are keyed by sender, kind and tag. So a second plaintext under a resync entry fails, and a byte-identical retransmission does not. "A body delivered twice" and "a body sent after the reboot was not delivered" are unchanged, and the doc comment no longer says "no RESYNC sealed". Reason: rule (d) and G8.
+- `f0-legacy-adapters-equivalent` (`commit.rs`): pair b delivers every frame of `send_message`. Pair a, in the node's order, calls `take_resync` before each `send` and delivers its RESYNC first, which must deliver nothing. The frame sequences and the records are compared byte for byte. Reason: rule (d) and M3 item 10. There is one exception, for the baseline only: on I's first send, when pair b released the message alone (F0), pair a skips `take_resync`, because M2's legacy rule (b) at block 0 would return RESYNC(1) there. Under M3 the first send carries the hello, so the exception never applies. `m3-rule-d-hello` covers a missing hello.
+- `f0-epoch0-send-body-limit` (`commit.rs`): on the `send_message` half, the last frame must be DATA of length overhead + limit, and every frame before it a RESYNC. Every size assertion is kept. Reason: rule (d).
+- `f0-hot-prefix-is-m2-layout` (`codec.rs`): R sends the 40 frames and I receives them, every frame delivered in order, with n = 3 and 5 skipped as before. The asserted values (block 1, index 8, entered, lease 2, count 24) are now R's, and I's skipped rows are checked against `spec_entry("r2i", 0, n)`. Reason: rule (d) shifts I's positions by one block.
+- `f0-cold-written-only-on-change` (`support::deliver`): `deliver` forwards every frame in order and checks that the last one delivers the body. `deliver` has no other user. Reason: rule (d).
+- `f0-load-out-of-service-session-is-refused-alone` (`codec.rs`): every frame of session 0's first `send_message` goes to `bs[0]`, and the body must be delivered. The leg from `bs[2]` to `s2` uses the same helper. Reason: rule (d); session 0 on node A is I.
+- `support.rs`: new helpers `type_code` (read from the spec's "Frame types" table), `frame_type`, `is_resync`, `message_frames` and `forward`. Nothing existing was removed.
+
+Other F0 oracle files changed with this re-hash:
+- `crates/cairn-core/src/session/state.rs`: the doc of `SessionView::capped` now states G2 (decisions.md item 4 of the entry above). Doc only.
+- `conformance/Cargo.toml`: `opt-level = 2` for the test profile (N25; item 3).
+
+Result on the current code: `cargo test --manifest-path conformance/Cargo.toml --locked --test f0` gives 41 passed, 0 failed, in 79 s at `opt-level = 2` (about 13.5 minutes before, in the debug profile). `m2_heap_scan` gives 3 passed.
+
+Not exercised yet: the boot-RESYNC branch of `assert_load_effect` never runs on today's code, because F0's `load` seals nothing. It runs from M3 Stage D on. Its frame and chain construction was checked once against the legacy `take_resync`, in a temporary test that has since been removed.
+
+A first freeze on this branch, `730e306` ("oracle(f0, m3, m4a): frozen after review"), was made before F0's second re-freeze (`7bd81dc`, above) reached `main`. It is superseded by the reconciliation below.
+
+### Reconciliation with `main` (PR #28, `72d08c2`; `ORACLE_f0` `7bd81dc`)
+
+`origin/main` was merged into `oracle/m3-m4a`. Both sides of `decisions.md` and of this file are kept. The ten M3-driven adjustments above and the seven units of the Stage E review are all kept. The adjustments merged cleanly with main's changes to `commit.rs` and `codec.rs`, including main's `take_resync`, which announces at least `send_lease` when the current block is not entered.
+
+Each new unit was checked against M3 behaviour (rule (d), G8, rule (b), item 10):
+- `f0-resync-entry-never-seals-two-plaintexts` (`f0/resync.rs`): adjusted. Under M3 it breaks in three ways:
+  - `load` seals the boot RESYNC itself (G8), so a following `take_resync` may return nothing, and `.expect("a RESYNC is due")` fails.
+  - R's 33rd send releases `[RESYNC(1), DATA]` (rule (b)), which `one_frame` refuses.
+  - `load` used `NoAudit`, so its seals would escape the check.
+
+  Now:
+  - `load` runs with the unit's audit sink, so its seals are recorded.
+  - A reboot's RESYNCs are the ones `load` released plus the one `take_resync` returns, and there must be at least one.
+  - The tag check compares every pair across the two reboots.
+  - Every frame of a send is forwarded with `message_frames` and `forward`, and the seals of R's sends and of I's receipts are recorded too.
+  - In the sweep, the boot RESYNCs are offered to R before I's message. R may refuse a stale one, but none delivers a body.
+
+  The property is unchanged and covers more seals. The M3 successor of this property, over M3's resync paths, is `m3-resync-entry-single-use`. It now also reads every committed `Sealed` event (entry digest to frame digest) of both parties, including those of `load`. It first runs this unit's review sequence through M3's API: the hello by `poll`, the reboot, 40 of R's frames, the reboot, then the 0/40/1/31/32/64/0/40 sweep with polls, sends and reboots.
+- `f0-failed-resync-commit-is-never-retransmitted`: holds under M3, unchanged. A fresh I has sealed nothing, so `load` seals nothing. `take_resync` then seals the hello (item 5), which the unit's `fail_at` covers.
+- `f0-refused-commit-is-store-error`: unchanged. After `warm`, I's next send is mid-block (no hello, no rule (b)), so `one_frame` holds.
+- `f0-halt-hook-commit-failure-is-ram-halt`: unchanged. The pair never sealed, so `load` seals nothing; a halted session seals nothing (G8).
+- `f0-cold-braid-parity`, `f0-cold-v2-strict` (versions 0, 1, 3) and `f0-full-session-chunk-ack-not-implemented`: unchanged. These are codec and `establish_full` paths, which M3 does not change.
+
+Result on the merged code: `cargo test --manifest-path conformance/Cargo.toml --locked --test f0` gives 47 passed, 0 failed, in 77 s; `m2_heap_scan` 3 passed; `cargo test` of `cairn-core` all green No unit fails, so no F0 failure needs to be listed as one that M3 behaviour changes.
+
+**`ORACLE_f0` = `9f05b87`** ("oracle(f0, m3, m4a): re-frozen after merging main"), superseding `7bd81dc` and `730e306` (full sha `9f05b87e4eac17bb067a6bd111bff82400a2b558`). `shasum -a 256 -c stages/02_build/loop/f0/oracle.sha256` passes (23 paths).
+
+## Fourth oracle correction: the DATA_RK case at the M4b freeze (2026-11-23, branch `oracle/m4b`, by the M4b oracle author)
+
+`conformance/tests/f0/commit.rs::f0_full_session_chunk_ack_not_implemented` loses its DATA_RK frame. The CHUNK and ACK cases keep every assertion.
+- **Reason:** M4b processes DATA_RK at an `establish_full` session (§9.2 row 03). F0 ruling 8's `NotImplemented` for that frame type ends there.
+- **Replacements:** `m4-s9.2-rows-through-session` and M4a's `m4-s9.2-ratchet-03`, `-08` and `-14` to `-16`.
+- **Rulings:** listed at M4b Stage A ("M4b oracle open points", item 17), and applied at the freeze after the Stage C review ("Stage C review of the M4b oracle", item 7), both in `decisions.md`.
+- **Status:** `--test f0` passes 47 of 47 on the baseline. No safety assertion is weakened.
+
+`oracle.sha256` was regenerated (23 paths). `ORACLE_f0` moves to the M4b freeze commit, which `stages/02_build/loop/m4b/progress.md` ("Freeze") records.
+
+**`ORACLE_f0` = `8617111`** (`861711125aff54bb1c20c8909801a34820ca3b81`, "oracle(m4b, f0): frozen after review", on `oracle/m4b`). It supersedes `9f05b87`. `shasum -a 256 -c stages/02_build/loop/f0/oracle.sha256` passes (23 paths).

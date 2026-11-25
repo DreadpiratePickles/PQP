@@ -1,0 +1,887 @@
+{
+  "baseline": "edc4d7d22b36ce319799c3dd980e7945d4ad2e93",
+  "milestone": "m3",
+  "units": [
+    {
+      "deps": [],
+      "id": "m3-s13-m-07",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a713 M-07",
+      "spec_line": 1032,
+      "status": "done",
+      "test": "m3_s13_m_07"
+    },
+    {
+      "deps": [],
+      "id": "m3-never-announces-block-zero",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 600; G3, G5 (R7-01)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_never_announces_block_zero"
+    },
+    {
+      "deps": [
+        "m3-never-announces-block-zero"
+      ],
+      "id": "m3-mid-block-skips-to-next",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 600; G5",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_mid_block_skips_to_next"
+    },
+    {
+      "deps": [
+        "m3-mid-block-skips-to-next"
+      ],
+      "id": "m3-fresh-resync-at-announced-block-moves-on",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "G5 (R7-01); f03, e14",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_fresh_resync_at_announced_block_moves_on"
+    },
+    {
+      "deps": [],
+      "id": "m3-capped-is-derived-from-stored-state",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 603; G2 (R7-02); v04",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_capped_is_derived_from_stored_state"
+    },
+    {
+      "deps": [
+        "m3-capped-is-derived-from-stored-state"
+      ],
+      "id": "m3-flag-iff-block-at-or-past-a-plus-240",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 603; G4 (R7-02)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_flag_iff_block_at_or_past_a_plus_240"
+    },
+    {
+      "deps": [
+        "m3-flag-iff-block-at-or-past-a-plus-240"
+      ],
+      "id": "m3-first-resync-of-capped-period-at-most-a-plus-240",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "I5, G7 item 1 (R7-02)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_first_resync_of_capped_period_at_most_a_plus_240"
+    },
+    {
+      "deps": [
+        "m3-flag-iff-block-at-or-past-a-plus-240"
+      ],
+      "id": "m3-fresh-resync-headroom",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 603; G7 item 2 (R7-02); I2",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_fresh_resync_headroom"
+    },
+    {
+      "deps": [
+        "m3-fresh-resync-headroom"
+      ],
+      "id": "m3-capped-fresh-only-c-e-f-with-news",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 603; G7 (R7-02)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_capped_fresh_only_c_e_f_with_news"
+    },
+    {
+      "deps": [
+        "m3-fresh-resync-at-announced-block-moves-on"
+      ],
+      "id": "m3-no-resync-at-2-pow-19",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.2 line 560; G3 (R7-01 check 2, R7-33)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_no_resync_at_2_pow_19"
+    },
+    {
+      "deps": [
+        "m3-never-announces-block-zero"
+      ],
+      "id": "m3-one-resync-serves-several-rules",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "G5 last item, G6 item 1 (R7-01, R7-02)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_one_resync_serves_several_rules"
+    },
+    {
+      "deps": [],
+      "id": "m3-rule-b-not-at-block-zero",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 602 (b); G6 item 1 (R7-01)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_rule_b_not_at_block_zero"
+    },
+    {
+      "deps": [],
+      "id": "m3-on-receipt-raises-a-only-for-current-epoch",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 lines 603, 605; R7-06",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_on_receipt_raises_a_only_for_current_epoch"
+    },
+    {
+      "deps": [
+        "m3-rule-b-not-at-block-zero"
+      ],
+      "id": "m3-rule-b-at-every-block-start",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 602 (b); G1 heard; S1 finding (origin/s1/rule-b 1bacee9)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_rule_b_at_every_block_start"
+    },
+    {
+      "deps": [],
+      "id": "m3-entry-derivation",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 595",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_entry_derivation"
+    },
+    {
+      "deps": [
+        "m3-entry-derivation"
+      ],
+      "id": "m3-window-bounds",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 604; G12; R7-04, R7-08 (ii), R7-36; f16, f20",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_window_bounds"
+    },
+    {
+      "deps": [
+        "m3-window-bounds"
+      ],
+      "id": "m3-window-stops-at-last-block",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "G12; R7-36",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_window_stops_at_last_block"
+    },
+    {
+      "deps": [],
+      "id": "m3-receiver-after-two-resyncs",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 605; R7-01 check 1",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_receiver_after_two_resyncs"
+    },
+    {
+      "deps": [],
+      "id": "m3-resync-plaintext-must-match-entry",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 605; R7-08 (i); \u00a713 M-07",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_resync_plaintext_must_match_entry"
+    },
+    {
+      "deps": [
+        "m3-window-bounds"
+      ],
+      "id": "m3-jump-walk-bound",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 lines 604, 605; R7-04",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_jump_walk_bound"
+    },
+    {
+      "deps": [],
+      "id": "m3-late-frame-does-not-drop-kept-entry",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 604; G12; R7-29 (W5)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_late_frame_does_not_drop_kept_entry"
+    },
+    {
+      "deps": [],
+      "id": "m3-kept-entry-dropped-by-frame-at-or-after-its-block",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 604; G12; R7-29",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_kept_entry_dropped_by_frame_at_or_after_its_block"
+    },
+    {
+      "deps": [],
+      "id": "m3-limiter-schedule",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 606 (Decision r3); c4",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_limiter_schedule"
+    },
+    {
+      "deps": [
+        "m3-limiter-schedule"
+      ],
+      "id": "m3-timer-anomalies",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 606; R7-24; f10, f10b, c3",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_timer_anomalies"
+    },
+    {
+      "deps": [
+        "m3-timer-anomalies"
+      ],
+      "id": "m3-timer-two-backward-steps",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-24",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_timer_two_backward_steps"
+    },
+    {
+      "deps": [
+        "m3-limiter-schedule"
+      ],
+      "id": "m3-limiter-resets-on-other-frame",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 606; G13; f12",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_limiter_resets_on_other_frame"
+    },
+    {
+      "deps": [
+        "m3-limiter-schedule"
+      ],
+      "id": "m3-limiter-ram-only",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 606 (Decision r4, S3)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_limiter_ram_only"
+    },
+    {
+      "deps": [],
+      "id": "m3-rule-a-boot",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 602 (a); G8 (R7-01, R7-02)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_rule_a_boot"
+    },
+    {
+      "deps": [
+        "m3-rule-b-at-every-block-start"
+      ],
+      "id": "m3-rule-b-quiet-block",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 602 (b); G1, G6; f06, f07",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_rule_b_quiet_block"
+    },
+    {
+      "deps": [],
+      "id": "m3-rule-c-report-stale",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 602 (c); G10 (R7-30)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_rule_c_report_stale"
+    },
+    {
+      "deps": [
+        "m3-never-announces-block-zero"
+      ],
+      "id": "m3-rule-d-hello",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 602 (d); \u00a76.4; G1 rule (d) derived",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_rule_d_hello"
+    },
+    {
+      "deps": [
+        "m3-first-resync-of-capped-period-at-most-a-plus-240"
+      ],
+      "id": "m3-rule-e-capped",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 lines 602 (e), 603; G7 item 1",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_rule_e_capped"
+    },
+    {
+      "deps": [],
+      "id": "m3-rule-f-reply",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 606; G9 (R7-03)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_rule_f_reply"
+    },
+    {
+      "deps": [
+        "m3-rule-f-reply"
+      ],
+      "id": "m3-rule-f-reply-stale-report-is-fresh",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 606; G9 (R7-03); Stage E finding M3R-1 (2026-11-24)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_rule_f_reply_stale_report_is_fresh"
+    },
+    {
+      "deps": [],
+      "id": "m3-rule-g-peer-behind",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 602 (g); G6 item 2; f08",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_rule_g_peer_behind"
+    },
+    {
+      "deps": [
+        "m3-rule-g-peer-behind"
+      ],
+      "id": "m3-rule-g-at-announced-block-retransmits",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "G6 item 2 (R7-01)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_rule_g_at_announced_block_retransmits"
+    },
+    {
+      "deps": [
+        "m3-rule-g-at-announced-block-retransmits"
+      ],
+      "id": "m3-rule-g-retransmits-once-per-peer-resync",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "G6 item 2 (R7-01 re-review)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_rule_g_retransmits_once_per_peer_resync"
+    },
+    {
+      "deps": [
+        "m3-capped-is-derived-from-stored-state"
+      ],
+      "id": "m3-send-cap",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 603; \u00a77.3 step 1; \u00a713 M-10; f01",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_send_cap"
+    },
+    {
+      "deps": [
+        "m3-flag-iff-block-at-or-past-a-plus-240"
+      ],
+      "id": "m3-capped-flag-on-every-resync-while-capped",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 603; G4",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_capped_flag_on_every_resync_while_capped"
+    },
+    {
+      "deps": [
+        "m3-rule-e-capped"
+      ],
+      "id": "m3-capped-retransmits-latest-byte-identical",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 lines 600, 603; G7 item 3",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_capped_retransmits_latest_byte_identical"
+    },
+    {
+      "deps": [
+        "m3-rule-g-peer-behind"
+      ],
+      "id": "m3-rule-g-acts-once-in-its-block",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 602 (g); G1; G5 last item; decisions.md 2026-11-23 M3 Stage D item 2; Stage E finding M3R-2 (2026-11-24)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_rule_g_acts_once_in_its_block"
+    },
+    {
+      "deps": [
+        "m3-rule-f-reply"
+      ],
+      "id": "m3-kept-entry-reopens-and-changes-nothing",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.4 step 7; \u00a77.6 line 605; G13",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_kept_entry_reopens_and_changes_nothing"
+    },
+    {
+      "deps": [
+        "m3-receiver-after-two-resyncs"
+      ],
+      "id": "m3-on-receipt-jump-and-skipped",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 605; \u00a77.5 skipped keys; f15",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_on_receipt_jump_and_skipped"
+    },
+    {
+      "deps": [
+        "m3-window-bounds"
+      ],
+      "id": "m3-older-resync-finds-no-tag",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 lines 604, 605; G12",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_older_resync_finds_no_tag"
+    },
+    {
+      "deps": [
+        "m3-rule-f-reply"
+      ],
+      "id": "m3-reply-fresh-or-retransmit",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "G9 (R7-03); f11",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_reply_fresh_or_retransmit"
+    },
+    {
+      "deps": [
+        "m3-reply-fresh-or-retransmit"
+      ],
+      "id": "m3-reply-after-message-frame-is-fresh",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "G9 (R7-03)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_reply_after_message_frame_is_fresh"
+    },
+    {
+      "deps": [
+        "m3-reply-fresh-or-retransmit"
+      ],
+      "id": "m3-reply-fresh-when-flag-state-changed",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "G9 (R7-03)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_reply_fresh_when_flag_state_changed"
+    },
+    {
+      "deps": [],
+      "id": "m3-resync-seal-commits-lease-announced-and-frame",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "G3 (R7-01); \u00a77.3 step 4; c1, f19",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_resync_seal_commits_lease_announced_and_frame"
+    },
+    {
+      "deps": [
+        "m3-resync-seal-commits-lease-announced-and-frame"
+      ],
+      "id": "m3-identical-retransmission-is-same-bytes",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 600; I3",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_identical_retransmission_is_same_bytes"
+    },
+    {
+      "deps": [
+        "m3-rule-a-boot"
+      ],
+      "id": "m3-boot-resync-sealed-at-load",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "G8 (R7-01 re-review)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_boot_resync_sealed_at_load"
+    },
+    {
+      "deps": [
+        "m3-boot-resync-sealed-at-load"
+      ],
+      "id": "m3-boot-resync-only-for-a-chain-sealed-in-before-boot",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "G8 (R7-05)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_boot_resync_only_for_a_chain_sealed_in_before_boot"
+    },
+    {
+      "deps": [
+        "m3-boot-resync-sealed-at-load"
+      ],
+      "id": "m3-capped-boot-seals-nothing",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "G7, G8 (R7-02); W3; \u00a78 line 679",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_capped_boot_seals_nothing"
+    },
+    {
+      "deps": [
+        "m3-capped-boot-seals-nothing"
+      ],
+      "id": "m3-capped-load-leaves-retransmission-to-poll",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 603; G7 item 3; decisions.md 2026-11-23 M3 Stage D item 7; Stage E finding M3R-3 (2026-11-24)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_capped_load_leaves_retransmission_to_poll"
+    },
+    {
+      "deps": [
+        "m3-capped-boot-seals-nothing"
+      ],
+      "id": "m3-deferred-boot-resync-sealed-on-release",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "G8 (R7-02, execution with b at 239)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_deferred_boot_resync_sealed_on_release"
+    },
+    {
+      "deps": [
+        "m3-resync-seal-commits-lease-announced-and-frame"
+      ],
+      "id": "m3-resync-state-stored-and-restored",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "G1 (R7-06); f04, f05",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_resync_state_stored_and_restored"
+    },
+    {
+      "deps": [
+        "m3-junk-resync-frame-derives-nothing"
+      ],
+      "id": "m3-unknown-frame-does-not-rebuild-the-window",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.5 Jump cap; G1, G12; plan 1.1; Stage E finding M3R-4 (2026-11-24)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_unknown_frame_does_not_rebuild_the_window"
+    },
+    {
+      "deps": [
+        "m3-resync-state-stored-and-restored"
+      ],
+      "id": "m3-kept-block-stored-as-number",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "G1 (R7-06); \u00a78 line 687",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_kept_block_stored_as_number"
+    },
+    {
+      "deps": [
+        "m3-resync-plaintext-must-match-entry"
+      ],
+      "id": "m3-dropped-resync-consumes-its-entry",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-08 (ii); \u00a713 M-05, M-06, M-07; f14",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_dropped_resync_consumes_its_entry"
+    },
+    {
+      "deps": [
+        "m3-send-cap"
+      ],
+      "id": "m3-capped-send-refused-without-state-change",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-37 as reviewed (i); \u00a713 M-10; plan 1.5 cap levels; f18",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_capped_send_refused_without_state_change"
+    },
+    {
+      "deps": [
+        "m3-capped-send-refused-without-state-change"
+      ],
+      "id": "m3-core-holds-no-message-queue",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-37 as reviewed (i) to (iii)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_core_holds_no_message_queue"
+    },
+    {
+      "deps": [
+        "m3-core-holds-no-message-queue"
+      ],
+      "id": "m3-release-is-reported-to-caller",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-37 as reviewed (iv); plan 1.5 items 2, 4",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_release_is_reported_to_caller"
+    },
+    {
+      "deps": [
+        "m3-capped-boot-seals-nothing"
+      ],
+      "id": "m3-capped-state-reported-at-boot",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-37 as reviewed (iv); plan 1.5 item 3",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_capped_state_reported_at_boot"
+    },
+    {
+      "deps": [
+        "m3-resync-seal-commits-lease-announced-and-frame"
+      ],
+      "id": "m3-resync-released-only-after-commit",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.3 step 4; plan 1.5; c2",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_resync_released_only_after_commit"
+    },
+    {
+      "deps": [
+        "m3-resync-released-only-after-commit"
+      ],
+      "id": "m3-failed-legacy-capped-resync-is-never-retransmitted",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.3 step 4; G3; plan 1.9, Q-17; Stage E finding M3R-5 (2026-11-24)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_failed_legacy_capped_resync_is_never_retransmitted"
+    },
+    {
+      "deps": [
+        "m3-rule-c-report-stale"
+      ],
+      "id": "m3-failed-emission-commit-still-delivers-body",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.5 (B1); R7-23 (b)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_failed_emission_commit_still_delivers_body"
+    },
+    {
+      "deps": [
+        "m3-resync-seal-commits-lease-announced-and-frame"
+      ],
+      "id": "m3-resync-seal-and-open-audited",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.5 (N6); M3-F20",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_resync_seal_and_open_audited"
+    },
+    {
+      "deps": [
+        "m3-rule-c-report-stale"
+      ],
+      "id": "m3-rule-c-survives-reboot",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan 1.7 step 8 (N10); G10",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_rule_c_survives_reboot"
+    },
+    {
+      "deps": [
+        "m3-window-bounds"
+      ],
+      "id": "m3-junk-resync-frame-derives-nothing",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.5 jump cap; \u00a77.4 step 3; M3-F10, M2R-2",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_junk_resync_frame_derives_nothing"
+    },
+    {
+      "deps": [
+        "m3-capped-fresh-only-c-e-f-with-news",
+        "m3-rule-f-reply"
+      ],
+      "id": "m3-cap-liveness-exhaustive-small",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-02 (specification of the unit); I2, I5, G4",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_cap_liveness_exhaustive_small"
+    },
+    {
+      "deps": [
+        "m3-cap-liveness-exhaustive-small"
+      ],
+      "id": "m3-cap-liveness-trace-replay",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-02 (companion unit)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_cap_liveness_trace_replay"
+    },
+    {
+      "deps": [
+        "m3-capped-boot-seals-nothing"
+      ],
+      "id": "m3-both-capped-many-boots-then-contact-recovers",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-02 counter-execution; W3",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_both_capped_many_boots_then_contact_recovers"
+    },
+    {
+      "deps": [
+        "m3-capped-fresh-only-c-e-f-with-news"
+      ],
+      "id": "m3-one-way-link-spends-at-most-rule-c-and-f",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "G7 (R7-02); W2",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_one_way_link_spends_at_most_rule_c_and_f"
+    },
+    {
+      "deps": [
+        "m3-resync-seal-commits-lease-announced-and-frame"
+      ],
+      "id": "m3-resync-entry-single-use",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 600; I3 (R7-01); c1",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_resync_entry_single_use"
+    },
+    {
+      "deps": [
+        "m3-fresh-resync-headroom"
+      ],
+      "id": "m3-claim-1-assertion",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 607 claim (1); I2 (R7-02)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_claim_1_assertion"
+    },
+    {
+      "deps": [
+        "m3-resync-released-only-after-commit"
+      ],
+      "id": "m3-power-loss-at-every-mutation",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.3, \u00a77.4, \u00a78; plan 1.5 RESYNC paths",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_power_loss_at_every_mutation"
+    },
+    {
+      "deps": [
+        "m3-s13-m-07"
+      ],
+      "id": "m3-extreme-values-never-panic",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R9; \u00a77.2 line 560; \u00a77.6 lines 603 to 605; G2, G3; controller's ruling of 2026-11-23 (ack_block out of range is M-07)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "m3_extreme_values_never_panic"
+    }
+  ]
+}

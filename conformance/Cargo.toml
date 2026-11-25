@@ -24,3 +24,15 @@ cairn-core = { path = "../crates/cairn-core", features = ["test-hooks"] }
 [dev-dependencies]
 # The M1 tests use the in-memory medium, `cairn_store::mem` (feature `test-util`).
 cairn-store = { path = "../crates/cairn-store", features = ["test-util"] }
+
+# N25 (plan 2026-11-21, Section 2 time budget), the controller's manifest
+# change of 2026-11-23 (Stage C review of the M3 oracle, fix 5): the M3
+# liveness search runs at opt-level 2. "*" covers the dependencies (the
+# cairn crates included, as this package is its own workspace); the second
+# entry covers this package, whose tests hold the search. Overflow checks and
+# debug assertions stay on (they are separate settings of the profile).
+[profile.test.package."*"]
+opt-level = 2
+
+[profile.test.package.cairn-conformance]
+opt-level = 2

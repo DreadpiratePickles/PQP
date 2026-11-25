@@ -1,3 +1,160 @@
-//! Applying machine effects to `SessionState`: epoch change, G14 erasures,
-//! queue sharing (plan 2026-11-21, 1.6, 1.7). F0 skeleton: empty. F0 Stage D
-//! and M3 to M5 fill it.
+//! The RESYNCs a call owes after its main step (plan 2026-11-21, 1.5 B1,
+//! 1.7 receive steps 11 and 12): the obligations a receipt leaves, the
+//! emission commit, `poll`, and the boot RESYNC of `load` (G8).
+
+use alloc::vec::Vec;
+use cairn_primitives::{CheckedEntropy, Entropy};
+use cairn_store::{Medium, SessionStatus, Store};
+
+use super::sync::{bit, has, Applied};
+use super::{Notice, Released, Session, ShowError};
+use crate::audit::Audit;
+use crate::error::{CoreError, FailureId};
+use crate::resync::{DecisionPoint, ResyncDecision, ResyncRule};
+
+impl Session {
+    /// After an accepted frame other than a reopened kept RESYNC: rule (c)
+    /// (G10) and the deferred boot RESYNC once not capped (G8).
+    pub(super) fn receipt_rules(&self, owed: u8) -> u8 {
+        let mut owed = owed;
+        if self.rule_c_due() {
+            owed |= bit(ResyncRule::ReportStale);
+        }
+        if self.sync.boot_due && !self.capped_now() {
+            owed |= bit(ResyncRule::Boot);
+        }
+        owed
+    }
+
+    /// The legacy receive path cannot release frames: what a receipt owes is
+    /// kept in RAM for the next `take_resync` (Q-17). Rule (a) is in
+    /// `boot_due` already; rule (g) waits for the next block start.
+    pub(super) fn defer(&mut self, owed: u8) {
+        let kept = bit(ResyncRule::Reply) | bit(ResyncRule::ReportStale);
+        self.deferred |= owed & kept;
+        if has(owed, ResyncRule::PeerBehind) {
+            self.rule_g_pending();
+        }
+    }
+
+    /// The emission commit (1.7 receive step 12, B1): the decision at `Reply`
+    /// for what the receipt left owed. A fresh RESYNC is committed on its
+    /// own; if that commit fails the state is the receipt's, nothing is
+    /// released and `ShowError(CommitFailed)` is added.
+    pub(super) fn emit<M: Medium, E: Entropy>(
+        &mut self,
+        store: &mut Store<M>,
+        owed: u8,
+        audit: &mut dyn Audit,
+        released: &mut Released,
+    ) {
+        let set = self.with_capped_bit(owed);
+        if set == 0 {
+            return;
+        }
+        let decision = self.decide_now(set, DecisionPoint::Reply);
+        let served = self.serves_rule_g(&decision);
+        match self.release_decision::<M, E>(store, decision, audit) {
+            Ok(frames) => released.frames.extend(frames),
+            Err(_) => released
+                .notices
+                .push(Notice::ShowError(ShowError::CommitFailed)),
+        }
+        if has(owed, ResyncRule::PeerBehind) && !served {
+            self.rule_g_pending();
+        }
+    }
+
+    /// A decision carried out: a fresh RESYNC sealed and committed on its
+    /// own (on failure the state is put back and nothing is released), F
+    /// byte-identically, or nothing.
+    pub(super) fn release_decision<M: Medium, E: Entropy>(
+        &mut self,
+        store: &mut Store<M>,
+        decision: ResyncDecision,
+        audit: &mut dyn Audit,
+    ) -> Result<Vec<Vec<u8>>, CoreError> {
+        let before = self.snapshot()?;
+        let ram = self.sync;
+        let result = match self.apply_decision(decision, audit.wants_digests()) {
+            Ok(Some(Applied::Fresh(frame, event))) => self
+                .stage_hot(alloc::vec![frame], event.into_iter().collect(), false)
+                .and_then(|staged| {
+                    self.commit_and_release::<M, E>(store, staged, None, FailureId::M08, audit)
+                })
+                .map(|released| released.frames),
+            Ok(Some(Applied::Again(frame))) => return Ok(alloc::vec![frame]),
+            Ok(None) => return Ok(Vec::new()),
+            Err(error) => Err(error),
+        };
+        if result.is_err() {
+            self.restore(&before);
+            self.sync = ram;
+        }
+        result
+    }
+
+    /// Owed RESYNCs (rules (a), (c) and (d) while due) and, while capped,
+    /// rule (e) or F byte-identically (G7; decisions.md 2026-11-23, M3 item
+    /// 5). An uncapped session with nothing owed seals and writes nothing.
+    ///
+    /// # Errors
+    /// `Halted`, `Pending`, before anything; `Reject(M08)` or `Store(e)` when
+    /// the commit of a fresh RESYNC fails, with nothing released and
+    /// `encode_state()` unchanged.
+    pub fn poll<M: Medium, E: Entropy>(
+        &mut self,
+        store: &mut Store<M>,
+        monotonic_ms: u64,
+        audit: &mut dyn Audit,
+        _rng: Option<&mut CheckedEntropy<E>>,
+    ) -> Result<Released, CoreError> {
+        if self.refuses_all() {
+            return Err(CoreError::Halted);
+        }
+        if self.status == SessionStatus::Pending {
+            return Err(CoreError::Pending);
+        }
+        self.tick(monotonic_ms);
+        let owed = self.with_capped_bit(self.poll_rules() | self.deferred);
+        if owed == 0 && !self.capped_now() {
+            return Ok(Released::default());
+        }
+        let decision = self.decide_now(owed, DecisionPoint::Poll);
+        let frames = self.release_decision::<M, E>(store, decision, audit)?;
+        self.deferred = 0;
+        Ok(Released {
+            frames,
+            deliver: None,
+            notices: Vec::new(),
+        })
+    }
+
+    /// G8 at `load`: rule (a) (and rule (c) from stored state, N10) decided
+    /// at `Load`. A fresh RESYNC is committed before it is released; while
+    /// capped with a capped announcement nothing is released (decisions.md
+    /// 2026-11-23, M3 item 6).
+    pub(super) fn boot_resync<M: Medium, E: Entropy>(
+        &mut self,
+        store: &mut Store<M>,
+        audit: &mut dyn Audit,
+    ) -> Result<Vec<Vec<u8>>, CoreError> {
+        let mut owed = 0u8;
+        if self.sync.boot_due {
+            owed |= bit(ResyncRule::Boot);
+        }
+        if self.rule_c_due() {
+            owed |= bit(ResyncRule::ReportStale);
+        }
+        let owed = self.with_capped_bit(owed);
+        if owed == 0 {
+            return Ok(Vec::new());
+        }
+        match self.decide_now(owed, DecisionPoint::Load) {
+            decision @ ResyncDecision::Fresh { .. } => {
+                self.release_decision::<M, E>(store, decision, audit)
+            }
+            ResyncDecision::Retransmit | ResyncDecision::Nothing => Ok(Vec::new()),
+        }
+    }
+}

@@ -1,0 +1,12 @@
+conformance/tests/m3.rs
+conformance/tests/m3/boot.rs
+conformance/tests/m3/cap.rs
+conformance/tests/m3/limiter.rs
+conformance/tests/m3/liveness.rs
+conformance/tests/m3/model.rs
+conformance/tests/m3/property.rs
+conformance/tests/m3/receiver.rs
+conformance/tests/m3/sender.rs
+conformance/tests/m3/session.rs
+conformance/tests/m3/support.rs
+stages/02_build/loop/m3/rules.tsv
