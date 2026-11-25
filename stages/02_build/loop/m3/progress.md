@@ -390,6 +390,8 @@ Two states the reference model (`model.rs`) and the implementation treat differe
 
 `main` deleted `cairn_primitives::aead::seal` (pull request 37), which returned an empty vector on failure. `raw_frame` in `support.rs` was its one user in this oracle and now calls `aead::try_seal(..).unwrap()`, the same bytes on success. No assertion changes. `oracle.sha256` is re-hashed; only `support.rs` changed.
 
+**Erratum part 5 re-freeze: `ORACLE_m3` = `2d5651e`** (`2d5651e32c0e6bf5fe81a43b3ac14c3a71697f10`, on `m3/build`, after the merge of `main`). It supersedes `289c53b`. `oracle.sha256` covers the same 12 paths. Unit count 76.
+
 ## Stage D (2026-11-23): done, 71 of 71
 
 Branch `m3/build`, cut from `origin/oracle/m3-m4a` at `3ce8599`, with M4a's `6572b84` fast-forwarded in. It has `oracle/m3-erratum` merged, parts 1 to 3 (`ORACLE_m3` = `873bc15`). Changed paths (plan 5.2):
