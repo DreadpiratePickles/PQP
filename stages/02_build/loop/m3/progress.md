@@ -386,6 +386,10 @@ Two states the reference model (`model.rs`) and the implementation treat differe
 
 **Erratum part 4 re-freeze: `ORACLE_m3` = `289c53b`** (`289c53bb9b900e92613ef70ffbbe85b4a6bb176e`, "oracle(m3): erratum part 4, five units for Stage E mutation survivors", on `m3/build`). It supersedes `873bc15`. `oracle.sha256` covers the same 12 paths and checks clean. Unit count 76. `ORACLE_f0` and `ORACLE_m4a` are unchanged at `9f05b87`.
 
+## M3 erratum, part 5: `aead::seal` is gone (2026-11-24)
+
+`main` deleted `cairn_primitives::aead::seal` (pull request 37), which returned an empty vector on failure. `raw_frame` in `support.rs` was its one user in this oracle and now calls `aead::try_seal(..).unwrap()`, the same bytes on success. No assertion changes. `oracle.sha256` is re-hashed; only `support.rs` changed.
+
 ## Stage D (2026-11-23): done, 71 of 71
 
 Branch `m3/build`, cut from `origin/oracle/m3-m4a` at `3ce8599`, with M4a's `6572b84` fast-forwarded in. It has `oracle/m3-erratum` merged, parts 1 to 3 (`ORACLE_m3` = `873bc15`). Changed paths (plan 5.2):
