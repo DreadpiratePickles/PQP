@@ -10,7 +10,7 @@
 use alloc::vec::Vec;
 use cairn_primitives::hash::sha256;
 
-use super::Session;
+use super::{place, Session};
 use crate::audit::AuditEvent;
 use crate::error::{CoreError, FailureId};
 use crate::frame::{seal_frame, Plain, ResyncFields};
@@ -249,7 +249,8 @@ impl Session {
             ack_block: report.ack_block,
             capped,
         };
-        self.state.hot.send_resync = resync::sealed(&self.state.hot.send_resync, block, last);
+        let sealed = resync::sealed(&self.state.hot.send_resync, block, last);
+        place::put_send_resync(&mut self.state.hot.send_resync, sealed);
         // G1: "heard" is false at each block entry; the RESYNC serves the
         // rules it was sealed for (G5 last item). Rule (g) acts once per
         // block (line 602), and G6 item 1 leaves it out of what a seal for

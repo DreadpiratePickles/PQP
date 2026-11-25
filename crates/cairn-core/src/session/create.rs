@@ -2,15 +2,17 @@
 //! 2026-11-21, 1.6.4): the epoch-0 state of `establish_full` and its one
 //! creation commit. The commit itself is in `session/commit.rs` (D-1).
 
-use alloc::vec::Vec;
+use alloc::boxed::Box;
+use core::mem;
+
 use cairn_primitives::{hkdf_expand_sha256, CheckedEntropy, Entropy, SecretBytes};
 use cairn_store::{Medium, SessionStatus, Store, StoreError};
 use zeroize::Zeroize;
 
 use super::commit::{self, CreateHow};
-use super::state::{ColdState, FullSeed, HotState, SessionState};
-use super::{establish_counters, Session};
-use crate::braid::{self, BraidCold};
+use super::state::{FullSeed, SessionState};
+use super::{place, Session};
+use crate::braid::{Authenticator, BraidCold};
 use crate::chain::{RecvChain, SendChain};
 use crate::codec;
 use crate::error::CoreError;
@@ -18,9 +20,8 @@ use crate::labels::{
     LABEL_CHAIN_I2R, LABEL_CHAIN_R2I, LABEL_RATCHET_ROOT, LABEL_RESYNC_I2R, LABEL_RESYNC_R2I,
 };
 use crate::profile::Profile;
-use crate::ratchet::{AbsorbQueue, OwnSecret, RatchetCold, RatchetState};
-use crate::resync::{RecvResync, SendResync};
-use crate::skipped::Skipped;
+use crate::ratchet::{OwnSecret, RatchetCold, RatchetState};
+use crate::resync::SendResync;
 use crate::{Fingerprint, Role};
 
 /// How a new session's records enter the store.
@@ -38,7 +39,7 @@ pub(crate) enum CreateAs {
 }
 
 /// The resync part of a new sending chain (G1: a, F, m = 0, A = 0).
-fn fresh_send_resync() -> SendResync {
+pub(super) fn fresh_send_resync() -> SendResync {
     SendResync {
         announced: 0,
         last: None,
@@ -55,80 +56,130 @@ pub(super) struct Origin {
     pub(super) fp_r: Fingerprint,
 }
 
-/// The epoch-0 state of a new session: both chains at (0, 0), both resync
-/// parts empty, nothing else held (§9.1, 1.1).
+/// The epoch-0 ratchet's X25519 values (§9.1). `x_0` is R's, and is moved out
+/// of its place, which is left zero.
+pub(super) struct FirstX<'a> {
+    pub(super) public: [u8; 32],
+    pub(super) secret: Option<&'a mut SecretBytes<32>>,
+}
+
+/// The epoch-0 state of a new session, built in its box (`session/place.rs`):
+/// both chains at (0, 0), both resync parts empty, nothing else held (§9.1,
+/// 1.1). `S_0` and `B_init` are read where they lie and never moved. Without
+/// `first` the session has no ratchet, without `b_init` no Braid (1.9).
 pub(super) fn establish_state(
     origin: &Origin,
-    keys: EpochKeys,
-    ratchet: Option<RatchetCold>,
-    braid: Option<BraidCold>,
-) -> Result<SessionState, CoreError> {
-    let EpochKeys {
-        rk,
-        ck_i2r,
-        ck_r2i,
-        rsk_i2r,
-        rsk_r2i,
-    } = keys;
-    drop(rk);
-    let (send_key, recv_key, send_rsk, recv_rsk) = match origin.role {
-        Role::I => (ck_i2r, ck_r2i, rsk_i2r, rsk_r2i),
-        Role::R => (ck_r2i, ck_i2r, rsk_r2i, rsk_i2r),
+    s0: &SecretBytes<32>,
+    first: Option<FirstX<'_>>,
+    b_init: Option<&SecretBytes<32>>,
+) -> Result<Box<SessionState>, CoreError> {
+    let mut state = place::fresh();
+    let role = origin.role;
+    let (send, recv, send_rsk, recv_rsk) = match role {
+        Role::I => (
+            LABEL_CHAIN_I2R,
+            LABEL_CHAIN_R2I,
+            LABEL_RESYNC_I2R,
+            LABEL_RESYNC_R2I,
+        ),
+        Role::R => (
+            LABEL_CHAIN_R2I,
+            LABEL_CHAIN_I2R,
+            LABEL_RESYNC_R2I,
+            LABEL_RESYNC_I2R,
+        ),
     };
-    Ok(SessionState {
-        hot: HotState {
-            send: SendChain::new(0, send_key),
-            send_resync: fresh_send_resync(),
-            send_rsk,
-            proposed: None,
-            recv: RecvChain::new(0, recv_key)?,
-            recv_resync: RecvResync::default(),
-            recv_rsk,
-            others: Vec::new(),
-            counters: establish_counters(),
-            skipped: Skipped::new(),
-        },
-        cold: ColdState {
-            role: origin.role,
-            th: origin.th,
-            fp_i: origin.fp_i,
-            fp_r: origin.fp_r,
-            ratchet,
-            queue: AbsorbQueue::new(),
-            braid,
-        },
-    })
+    let hot = &mut state.hot;
+    hot.send = SendChain::new(0, expand_label(s0, send)?);
+    hot.send_rsk = expand_label(s0, send_rsk)?;
+    hot.recv = RecvChain::new(0, expand_label(s0, recv)?)?;
+    hot.recv_rsk = expand_label(s0, recv_rsk)?;
+    let cold = &mut state.cold;
+    cold.role = role;
+    cold.th = origin.th;
+    cold.fp_i = origin.fp_i;
+    cold.fp_r = origin.fp_r;
+    match (cold.ratchet.as_mut(), first) {
+        (Some(ratchet), Some(first)) => {
+            ratchet.rk = expand_label(s0, LABEL_RATCHET_ROOT)?;
+            establish_ratchet(ratchet, role, first);
+        }
+        _ => cold.ratchet = None,
+    }
+    match (cold.braid.as_mut(), b_init) {
+        (Some(braid), Some(b_init)) => {
+            braid.state = BraidCold::first_state(role);
+            braid.auth = Authenticator::init(BraidCold::FIRST_EPOCH, b_init)?;
+        }
+        _ => cold.braid = None,
+    }
+    Ok(state)
 }
 
 /// The epoch-0 ratchet of §9.1: I holds the turn at c = 0 with the peer's
 /// `X_0`; R waits holding its own `x_0`.
-pub(super) fn establish_ratchet(
-    role: Role,
-    rk: SecretBytes<32>,
-    x0_public: [u8; 32],
-    x0_secret: Option<SecretBytes<32>>,
-) -> RatchetCold {
+fn establish_ratchet(ratchet: &mut RatchetCold, role: Role, first: FirstX<'_>) {
     match role {
-        Role::I => RatchetCold {
-            state: RatchetState::Turn,
-            cs: 0,
-            rk,
-            peer_x: Some(x0_public),
-            peer_absorb: false,
-            own: None,
-        },
-        Role::R => RatchetCold {
-            state: RatchetState::Wait,
-            cs: 0,
-            rk,
-            peer_x: None,
-            peer_absorb: false,
-            own: x0_secret.map(|x| OwnSecret {
-                x,
-                public: x0_public,
-                absorb: false,
-            }),
-        },
+        Role::I => {
+            ratchet.state = RatchetState::Turn;
+            ratchet.peer_x = Some(first.public);
+        }
+        Role::R => {
+            ratchet.state = RatchetState::Wait;
+            if let Some(x) = first.secret {
+                let own = ratchet.own.insert(OwnSecret {
+                    x: place::zero(),
+                    public: first.public,
+                    absorb: false,
+                });
+                mem::swap(&mut own.x, x);
+            }
+        }
+    }
+}
+
+impl FullSeed {
+    /// A seed of zero secrets in its box, every byte of them written.
+    pub(crate) fn blank_box(
+        role: Role,
+        th: [u8; 32],
+        fp_i: Fingerprint,
+        fp_r: Fingerprint,
+    ) -> Box<Self> {
+        Box::new(Self {
+            role,
+            s0: place::zero(),
+            th,
+            fp_i,
+            fp_r,
+            x0_public: [0; 32],
+            x0_secret: Some(place::zero()),
+            b_init: place::zero(),
+        })
+    }
+
+    /// This seed in a box, its secrets moved out of their places, which are
+    /// left zero. From here on only the box moves.
+    pub(crate) fn into_box(mut self) -> Box<Self> {
+        let mut out = Self::blank_box(self.role, self.th, self.fp_i, self.fp_r);
+        out.x0_public = self.x0_public;
+        out.take_secrets(&mut self.s0, self.x0_secret.as_mut(), &mut self.b_init);
+        out
+    }
+
+    /// The three secrets out of their places into a [`FullSeed::blank_box`].
+    pub(crate) fn take_secrets(
+        &mut self,
+        s0: &mut SecretBytes<32>,
+        x0: Option<&mut SecretBytes<32>>,
+        b_init: &mut SecretBytes<32>,
+    ) {
+        mem::swap(&mut self.s0, s0);
+        mem::swap(&mut self.b_init, b_init);
+        match (self.x0_secret.as_mut(), x0) {
+            (Some(place), Some(x0)) => mem::swap(place, x0),
+            _ => self.x0_secret = None,
+        }
     }
 }
 
@@ -152,13 +203,13 @@ impl Session {
             status: SessionStatus::Paired,
             how: CreateAs::Fresh,
         };
-        Self::establish_full_as(store, create, seed, profile, rng)
+        Self::establish_full_as(store, create, seed.into_box(), profile, rng)
     }
 
     /// [`Session::establish_full`] saving the session as `create` says (§6.4:
     /// R saves Pending, I saves Paired; "Re-keying in person"). On any error
-    /// no session is returned, the secrets of `seed` are wiped where they were
-    /// dropped, and the store keeps what its creation rule leaves (§8, P-15).
+    /// no session is returned, the secrets of `seed` are wiped where they lie,
+    /// and the store keeps what its creation rule leaves (§8, P-15).
     ///
     /// # Errors
     /// `Store(Parse)` for a seed of R without `x_0` and for a status that is
@@ -167,34 +218,34 @@ impl Session {
     pub(crate) fn establish_full_as<M: Medium, E: Entropy>(
         store: &mut Store<M>,
         create: CreateHow,
-        seed: FullSeed,
+        mut seed: Box<FullSeed>,
         profile: Profile,
         rng: &mut CheckedEntropy<E>,
     ) -> Result<Session, CoreError> {
+        // R waits holding x_0 (§9.1); without it the session cannot step.
+        if seed.role == Role::R && seed.x0_secret.is_none() {
+            return Err(CoreError::Store(StoreError::Parse));
+        }
+        let origin = Origin {
+            role: seed.role,
+            th: seed.th,
+            fp_i: seed.fp_i,
+            fp_r: seed.fp_r,
+        };
         let FullSeed {
-            role,
             s0,
-            th,
-            fp_i,
-            fp_r,
             x0_public,
             x0_secret,
             b_init,
-        } = seed;
-        // R waits holding x_0 (§9.1); without it the session cannot step.
-        if role == Role::R && x0_secret.is_none() {
-            return Err(CoreError::Store(StoreError::Parse));
-        }
-        let braid = braid::init(role, b_init)?;
-        let origin = Origin {
-            role,
-            th,
-            fp_i,
-            fp_r,
+            ..
+        } = &mut *seed;
+        let first = FirstX {
+            public: *x0_public,
+            secret: x0_secret.as_mut(),
         };
-        let keys = epoch_keys(s0)?;
-        let ratchet = establish_ratchet(role, copy_secret(&keys.rk), x0_public, x0_secret);
-        let state = establish_state(&origin, keys, Some(ratchet), Some(braid))?;
+        let state = establish_state(&origin, s0, Some(first), Some(b_init))?;
+        // §9.1, line 780: S_0 and B_init are erased where they lie.
+        drop(seed);
         Self::establish_records(store, create, state, profile, rng)
     }
 
@@ -203,7 +254,7 @@ impl Session {
     pub(super) fn establish_records<M: Medium, E: Entropy>(
         store: &mut Store<M>,
         create: CreateHow,
-        state: SessionState,
+        state: Box<SessionState>,
         profile: Profile,
         rng: &mut CheckedEntropy<E>,
     ) -> Result<Self, CoreError> {
@@ -225,38 +276,10 @@ impl Session {
     }
 }
 
-pub(super) struct EpochKeys {
-    pub(super) rk: SecretBytes<32>,
-    ck_i2r: SecretBytes<32>,
-    ck_r2i: SecretBytes<32>,
-    rsk_i2r: SecretBytes<32>,
-    rsk_r2i: SecretBytes<32>,
-}
-
-/// A second copy of a secret, made without leaving the bytes in a temporary.
-pub(super) fn copy_secret(secret: &SecretBytes<32>) -> SecretBytes<32> {
-    let mut bytes = *secret.expose();
-    let copy = SecretBytes::new(bytes);
-    bytes.zeroize();
-    copy
-}
-
 fn expand_label(secret: &SecretBytes<32>, label: &str) -> Result<SecretBytes<32>, CoreError> {
     let mut out = [0u8; 32];
     hkdf_expand_sha256(secret, label.as_bytes(), &mut out).map_err(CoreError::Prim)?;
     let key = SecretBytes::new(out);
     out.zeroize();
     Ok(key)
-}
-
-pub(super) fn epoch_keys(s0: SecretBytes<32>) -> Result<EpochKeys, CoreError> {
-    let keys = EpochKeys {
-        rk: expand_label(&s0, LABEL_RATCHET_ROOT)?,
-        ck_i2r: expand_label(&s0, LABEL_CHAIN_I2R)?,
-        ck_r2i: expand_label(&s0, LABEL_CHAIN_R2I)?,
-        rsk_i2r: expand_label(&s0, LABEL_RESYNC_I2R)?,
-        rsk_r2i: expand_label(&s0, LABEL_RESYNC_R2I)?,
-    };
-    drop(s0);
-    Ok(keys)
 }

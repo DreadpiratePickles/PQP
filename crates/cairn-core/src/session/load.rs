@@ -5,7 +5,7 @@
 use cairn_primitives::{CheckedEntropy, Entropy};
 use cairn_store::{Medium, SessionStatus, Store, StoreError};
 
-use super::{commit, ColdState, Notice, Released, Session, SessionState};
+use super::{commit, place, ColdState, Notice, Released, Session, SessionState};
 use crate::audit::Audit;
 use crate::codec;
 use crate::error::{CoreError, FailureId};
@@ -68,7 +68,7 @@ impl Session {
         served: impl FnOnce(&ColdState) -> bool,
     ) -> Result<(Session, Released), CoreError> {
         let (hot, cold) = commit::read_records(store, index)?;
-        let state = codec::decode_state(&hot, &cold)?;
+        let state = place::boxed(codec::decode_state(&hot, &cold)?);
         drop((hot, cold));
         let status = stored_status(store, index, &state);
         if status == SessionStatus::Lost {

@@ -17,6 +17,7 @@ pub mod flights;
 mod initiator;
 mod responder;
 
+use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 use cairn_primitives::{xwing, SecretBytes};
@@ -183,6 +184,17 @@ impl NewSession {
 }
 
 impl NewSession {
+    /// [`NewSession::take_seed`] into a box of its own: each secret goes from
+    /// its place here to its place there, and only the box moves afterwards
+    /// (M7R-4).
+    #[must_use]
+    pub(crate) fn take_boxed_seed(&mut self) -> Box<FullSeed> {
+        let mut seed = FullSeed::blank_box(self.role, self.th, self.fp_i, self.fp_r);
+        seed.x0_public = self.rk0_r;
+        seed.take_secrets(&mut self.s_0, self.x_0.as_mut(), &mut self.b_init);
+        seed
+    }
+
     /// This session out of its place, the secrets in it left zero ([`take_secret`]).
     pub(crate) fn take(&mut self) -> NewSession {
         NewSession {

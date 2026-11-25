@@ -15,7 +15,7 @@ use cairn_store::{Medium, Store};
 
 use super::receive::{Receipt, Received};
 use super::sync::{bit, hit_block};
-use super::Session;
+use super::{place, Session};
 use crate::audit::{Audit, AuditEvent};
 use crate::error::{CoreError, FailureId};
 use crate::frame::{open_counted, source_fits, Entry, Plain, ResyncFields};
@@ -187,7 +187,8 @@ impl Session {
             ack_epoch: fields.ack_epoch,
             ack_block: fields.ack_block,
         };
-        hot.send_resync = resync::on_peer_ack(&hot.send_resync, ack, sending_epoch);
+        let acked = resync::on_peer_ack(&hot.send_resync, ack, sending_epoch);
+        place::put_send_resync(&mut hot.send_resync, acked);
         let mut owed = 0u8;
         if fields.capped {
             owed |= bit(ResyncRule::Reply);

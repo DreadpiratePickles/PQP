@@ -13,14 +13,12 @@ use cairn_primitives::{CheckedEntropy, Entropy, SecretBytes};
 use cairn_store::{Medium, SessionStatus, Store};
 
 use super::commit::{self, CreateHow};
-use super::create::{
-    copy_secret, epoch_keys, establish_ratchet, establish_state, CreateAs, Origin,
-};
+use super::create::{establish_state, CreateAs, FirstX, Origin};
 use super::load::{peer_of, stored_status};
 use super::ratchet::SendPlan;
 use super::receive::Receipt;
 use super::sync::{bit, has};
-use super::{Session, SessionSeed};
+use super::{place, Session, SessionSeed};
 use crate::audit::{Audit, AuditEvent};
 use crate::codec;
 use crate::error::{CoreError, FailureId};
@@ -56,7 +54,7 @@ impl Session {
             fp_i: seed.fp_i,
             fp_r: seed.fp_r,
         };
-        let state = establish_state(&origin, epoch_keys(seed.s0)?, None, None)?;
+        let state = establish_state(&origin, &seed.s0, None, None)?;
         let create = CreateHow {
             index,
             peer,
@@ -77,7 +75,7 @@ impl Session {
         profile: Profile,
         rng: &mut CheckedEntropy<E>,
         x0_public: [u8; 32],
-        x0_secret: Option<SecretBytes<32>>,
+        mut x0_secret: Option<SecretBytes<32>>,
     ) -> Result<Self, CoreError> {
         let origin = Origin {
             role: seed.role,
@@ -85,9 +83,11 @@ impl Session {
             fp_i: seed.fp_i,
             fp_r: seed.fp_r,
         };
-        let keys = epoch_keys(seed.s0)?;
-        let ratchet = establish_ratchet(origin.role, copy_secret(&keys.rk), x0_public, x0_secret);
-        let state = establish_state(&origin, keys, Some(ratchet), None)?;
+        let first = FirstX {
+            public: x0_public,
+            secret: x0_secret.as_mut(),
+        };
+        let state = establish_state(&origin, &seed.s0, Some(first), None)?;
         let create = CreateHow {
             index,
             peer,
@@ -106,7 +106,7 @@ impl Session {
         profile: Profile,
     ) -> Result<Self, CoreError> {
         let (hot, cold) = commit::read_records(store, index)?;
-        let state = codec::decode_state(&hot, &cold)?;
+        let state = place::boxed(codec::decode_state(&hot, &cold)?);
         drop((hot, cold));
         let status = stored_status(store, index, &state);
         let peer = peer_of(&state.cold);

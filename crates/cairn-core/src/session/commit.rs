@@ -20,7 +20,7 @@ use zeroize::Zeroizing;
 use super::create::CreateAs;
 use super::notice::Released;
 use super::ram::RamDelta;
-use super::{ColdState, Session};
+use super::{place, ColdState, Session};
 use crate::audit::{Audit, AuditEvent};
 use crate::codec;
 use crate::error::{CoreError, FailureId, HaltCause, RuledFailure};
@@ -132,7 +132,7 @@ impl Session {
 
     fn restore_cold(&mut self, before: &[u8]) {
         match codec::decode_cold(before) {
-            Ok(cold) => self.state.cold = cold,
+            Ok(cold) => place::put_cold(&mut self.state.cold, cold),
             Err(_) => self.ram_halt = true,
         }
     }

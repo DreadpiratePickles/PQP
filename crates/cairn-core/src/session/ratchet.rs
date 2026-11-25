@@ -8,7 +8,7 @@
 use cairn_primitives::{CheckedEntropy, Entropy};
 
 use super::commit::Undo;
-use super::Session;
+use super::{place, Session};
 use crate::chain::MAX_BLOCK;
 use crate::error::{CoreError, FailureId, HaltCause};
 use crate::frame::Plain;
@@ -218,7 +218,7 @@ impl Session {
             ratchet.peer_absorb = absorb;
         }
         if let Some(own) = own {
-            ratchet.own = own;
+            place::put(&mut ratchet.own, own);
         }
         if pop {
             drop(cold.queue.pop());

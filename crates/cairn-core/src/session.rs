@@ -52,6 +52,7 @@ mod hooks;
 mod legacy;
 mod load;
 mod notice;
+mod place;
 mod ram;
 mod ratchet;
 mod receive;
@@ -61,8 +62,10 @@ mod sync;
 mod window;
 
 pub(crate) use commit::CreateHow;
+use create::fresh_send_resync;
 pub(crate) use create::CreateAs;
 pub use notice::{Body, Notice, Released, ShowError};
+pub(crate) use place::scrub_stack;
 pub use state::{
     ChainRole, ColdState, FullSeed, HotState, OtherRecvChain, ProposedChain, SessionCounters,
     SessionState, SessionView,
@@ -150,7 +153,7 @@ fn establish_counters() -> SessionCounters {
 impl Session {
     /// The session around `state`, with fresh RAM.
     fn from_state(
-        state: SessionState,
+        state: Box<SessionState>,
         profile: Profile,
         index: u8,
         status: SessionStatus,
@@ -162,7 +165,7 @@ impl Session {
             index,
             status,
             peer,
-            state: Box::new(state),
+            state,
             ram_halt: false,
             sync: SendResyncRam::default(),
             #[cfg(feature = "test-hooks")]
@@ -320,7 +323,7 @@ impl Session {
     /// session in RAM rather than leave it changed.
     pub(super) fn restore(&mut self, before: &[u8]) {
         match codec::decode_hot(before) {
-            Ok(hot) => self.state.hot = hot,
+            Ok(hot) => place::put_hot(&mut self.state.hot, hot),
             Err(_) => self.ram_halt = true,
         }
     }

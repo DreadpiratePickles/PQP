@@ -911,3 +911,27 @@ fn m7_refused_install_keeps_no_secret() {
         (i, r)
     });
 }
+
+/// M7R-4: rows are loaded one after another, so the decoding of one leaves its
+/// keys in the stack the next is decoded over. Three sessions of R, rebooted
+/// with every `x_0` held: no row keeps a copy of the first or second one's.
+#[test]
+fn m7_loaded_rows_keep_no_secret_of_each_other() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for run in [0, 1, 2] {
+        scan_nodes("rows", run, |secret| {
+            let i = scan_node(MemMedium::new(8, 32), 1 << 20);
+            let mut r = scan_node(MemMedium::new(8, 32), 1 << 24);
+            for other in [0, 1, 2] {
+                let mut seed = run_seed(Role::R, other);
+                seed.fp_i = [0x61 + other; 32];
+                r.install_session(seed, InstallStatus::Pending).unwrap();
+            }
+            let r = r.into_medium();
+            leave_on_stack(secret);
+            (i, scan_node(r.reboot(), 1 << 30))
+        });
+    }
+}

@@ -241,7 +241,7 @@ impl Drop for FastReader {
 
 /// A new session taken out of the effects queue.
 struct Saved {
-    seed: FullSeed,
+    seed: Box<FullSeed>,
     peer: Fingerprint,
     replaces: bool,
 }
@@ -251,7 +251,7 @@ impl Saved {
         Self {
             peer: session.peer(),
             replaces: session.replaces_existing,
-            seed: session.take_seed(),
+            seed: session.take_boxed_seed(),
         }
     }
 }

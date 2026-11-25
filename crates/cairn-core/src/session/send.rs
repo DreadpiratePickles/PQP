@@ -9,7 +9,7 @@ use cairn_store::{Medium, SessionStatus, Store};
 use super::commit::Undo;
 use super::ratchet::SendPlan;
 use super::sync::bit;
-use super::{Notice, Released, Session, DATA_RK_FIXED};
+use super::{place, Notice, Released, Session, DATA_RK_FIXED};
 use crate::audit::Audit;
 use crate::error::{CoreError, FailureId};
 use crate::frame::FRAME_OVERHEAD;
@@ -189,7 +189,8 @@ impl Session {
     /// (G1) and one more for cadence (a) (R7-25).
     pub(super) fn note_message_sealed(&mut self) {
         let hot = &mut self.state.hot;
-        hot.send_resync = resync::message_sealed(&hot.send_resync);
+        let sealed = resync::message_sealed(&hot.send_resync);
+        place::put_send_resync(&mut hot.send_resync, sealed);
         hot.counters.cadence_a = hot.counters.cadence_a.saturating_add(1);
     }
 

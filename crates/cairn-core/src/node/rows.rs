@@ -1,13 +1,14 @@
 //! The rows of a [`Node`]: loading them at boot, installing, deleting,
 //! promoting and halting sessions (§6.4, §8, §10.3, §13 S-01 to S-04).
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use cairn_primitives::{CheckedEntropy, Entropy};
 use cairn_store::{Medium, SessionStatus, StoreError, MAX_SESSIONS};
 
 use super::{InstallStatus, Node, Output, Status};
 use crate::error::{CoreError, FailureId};
-use crate::session::{CreateAs, CreateHow, FullSeed, Notice, Session};
+use crate::session::{scrub_stack, CreateAs, CreateHow, FullSeed, Notice, Session};
 use crate::{Fingerprint, Role};
 
 /// What the node holds in RAM for one session index.
@@ -128,7 +129,7 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         seed: FullSeed,
         status: InstallStatus,
     ) -> Result<Vec<Output>, CoreError> {
-        self.install(seed, status, CreateAs::Fresh)
+        self.install(seed.into_box(), status, CreateAs::Fresh)
     }
 
     /// [`Node::install_session`] with the store call a replacing pairing
@@ -138,7 +139,20 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// which §6.4 erases when a later pairing reaches Done on R).
     pub(super) fn install(
         &mut self,
-        seed: FullSeed,
+        seed: Box<FullSeed>,
+        status: InstallStatus,
+        how: CreateAs,
+    ) -> Result<Vec<Output>, CoreError> {
+        // A pairing has just left its secrets in this part of the stack, and
+        // the outputs made below have unused bytes of their own (M7R-4).
+        scrub_stack();
+        self.install_scrubbed(seed, status, how)
+    }
+
+    #[inline(never)]
+    fn install_scrubbed(
+        &mut self,
+        seed: Box<FullSeed>,
         status: InstallStatus,
         how: CreateAs,
     ) -> Result<Vec<Output>, CoreError> {
