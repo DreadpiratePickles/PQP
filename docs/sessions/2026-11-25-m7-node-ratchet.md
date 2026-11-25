@@ -49,3 +49,6 @@ Claude Opus 5.5, as a subagent of the maintainer session.
   conversations of that cell the base has 8 such and this branch 3 (a subset).
   Details and options in `stages/02_build/loop/m7/progress.md`, M7-F1.
 - M7-F1 is open and needs a ruling; no check was weakened for it.
+- Base check: `2d44889` fails the same smoke cell at the same seed 4008.
+- Gates at `c9b2016`: all exit 0 except `accept-smoke` (2, M7-F1); table in
+  `stages/02_build/loop/m7/progress.md`. `make verify` run last (below).

@@ -22,8 +22,8 @@ then the session log `docs/sessions/2026-11-25-m7-node-ratchet.md`.
 - [x] C. legacy calls behind `test-hooks`; removed items removed
 - [x] D. new node tests: `node_ratchet.rs`, `node_refusals.rs`,
   `node_promotion.rs`, and one in `wiring_replace.rs`
-- [ ] E. cairn-accept: step count, violation, smoke, demo (written; run it)
-- [ ] F. README, status, decisions (written); gates (below)
+- [x] E. cairn-accept: step count, violation, smoke (exit 2, M7-F1), demo
+- [x] F. README, status, decisions; gates (table below)
 
 ## Order of writing
 
@@ -56,8 +56,27 @@ changed. Options for a ruling: accept as latency and run the drain in order;
 a node that spaces a RESYNC from its message; a v0.4 window that keeps the
 entry of the current block's RESYNC until it is used.
 
+Measured at `2d44889` (its own driver and checker): the same cell of
+`accept-smoke` (200 conversations, seed 4000) also exits 1, with the same single
+violation, seed 4008. The gate was red there before this slice.
+
 Rate, measured: 1,000 conversations of the 40% bursty cell, seeds 50000 to
 50999, same checker. `2d44889`: 8 conversations with `ProbeNotDelivered` (and
 nothing else). This branch: 3 (50055, 50243, 50726; nothing else), all three
 among the 8. Only seed 4008 was traced to its cause; that the three others have
 the same cause is inferred from the same violation and not traced.
+
+## Gates, run at c9b2016 (documents only changed afterwards)
+
+| Gate | Exit | Result |
+|---|---|---|
+| clippy cairn-core: no feature, `pairing`, `pairing,test-hooks`; accept, wallet-link, sim | 0 | |
+| cairn-core tests, `pairing` | 0 | 171 passed, 1 ignored |
+| cairn-core tests, `pairing,test-hooks` | 0 | 255 passed, 2 ignored |
+| bare-metal workspace; cairn-core `pairing` | 0 | |
+| conformance f0, m3, m4a, m4b | 0 | 47, 76, 37, 54 passed (m4b 1 ignored) |
+| `m2_heap_scan` | 0 | 5 passed |
+| `oracle.sha256` f0, m3, m4a, m4b; `check_protected.py` | 0 | |
+| `make accept-smoke` | **2** | 1 of 800, seed 4008, M7-F1 |
+| `make demo` | 0 | |
+| `make verify` | see the session log | |
