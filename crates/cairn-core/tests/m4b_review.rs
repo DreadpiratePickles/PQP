@@ -682,6 +682,100 @@ fn a_late_retained_message_keeps_the_kept_resync_of_the_current_chain() {
     i.recv(&boot[0]).unwrap();
 }
 
+/// Puts `state` in the store as it is, with nothing checked by the caller,
+/// and loads the session from it through the decoder.
+fn commit_state(x: &mut Side, state: &SessionState) {
+    let (hot, cold) = codec::encode_state(state).unwrap();
+    x.store
+        .commit_session::<SeqEntropy>(0, &hot, Some(&cold), None)
+        .unwrap();
+    x.reload();
+}
+
+/// R9, §9.2 line 749: the sending chain becomes current only for the epoch
+/// that was proposed. A record whose proposed chain names another epoch is
+/// refused at the switch, and nothing changes; the proposed keys are not used
+/// under an epoch they were not derived for.
+#[test]
+fn a_switch_to_an_epoch_that_was_not_proposed_is_refused() {
+    let (mut i, mut r, proposal) = proposing_i();
+    r.take(&proposal);
+    let answer = r.send(b"answer");
+    let mut state = i.stored();
+    state.hot.proposed.as_mut().unwrap().epoch = 9;
+    commit_state(&mut i, &state);
+    let before = (i.encoded(), i.raw());
+    let error = i.recv(answer.last().unwrap());
+    assert!(
+        matches!(error, Err(CoreError::Reject(FailureId::S02))),
+        "{error:?}"
+    );
+    assert_eq!(before, (i.encoded(), i.raw()));
+    assert_eq!(i.session.view().cs, 0);
+}
+
+/// R9, line 737: a second chain for an epoch that is already held is never
+/// made. The record holds an ahead chain for c + 1 although the ratchet is in
+/// Turn at c with no proposal; the next proposal is refused and undone.
+#[test]
+fn a_proposal_for_an_epoch_already_held_is_refused() {
+    let (mut i, _r, _) = proposing_i();
+    let mut state = i.stored();
+    state.hot.proposed = None;
+    let ratchet = state.cold.ratchet.as_mut().unwrap();
+    ratchet.state = RatchetState::Turn;
+    ratchet.own = None;
+    commit_state(&mut i, &state);
+    assert_eq!(i.session.view().ratchet, Some(RatchetState::Turn));
+    let before = (i.encoded(), i.raw());
+    let error = i.try_send(b"proposal", true);
+    assert!(
+        matches!(error, Err(CoreError::Reject(FailureId::S02))),
+        "{error:?}"
+    );
+    assert_eq!(before, (i.encoded(), i.raw()));
+    assert_eq!(roles(&i.stored()), [(ChainRole::Ahead, 1)]);
+}
+
+/// R7-07 (chains within cs-1 to cs+1, 64 frames): an advance by two epochs
+/// keeps the chain between them. I sends a message under epoch 1 that is
+/// late; R's first accepted frame after epoch 0 is I's under epoch 2, and the
+/// late one still opens.
+#[test]
+fn an_advance_by_two_epochs_retains_the_chain_between() {
+    let (mut i, mut r, proposal) = proposing_i();
+    r.take(&proposal);
+    let under_one = r.send(b"r1");
+    assert!(!is_rk(&under_one));
+    i.take(&under_one);
+    assert_eq!(i.session.view().cs, 1);
+    let late = i.send(b"late").last().unwrap().clone();
+    i.queue_key(1, [0xB1; 32]);
+    r.queue_key(1, [0xB1; 32]);
+    let second = until_proposal_from(&mut r, &mut i);
+    i.take(&second);
+    assert_eq!(i.session.view().cs, 2);
+    let two = i.send(b"under two").last().unwrap().clone();
+    assert_eq!(r.stored().hot.recv.epoch(), 0);
+    r.recv(&two).unwrap();
+    assert_eq!(r.stored().hot.recv.epoch(), 2);
+    assert_eq!(roles(&r.stored()), [(ChainRole::Retained, 1)]);
+    let opened = r.recv(&late).unwrap();
+    assert_eq!(opened.deliver.unwrap().as_bytes(), b"late");
+}
+
+/// R's next send is its proposal; nothing else of it is delivered first.
+fn until_proposal_from(r: &mut Side, i: &mut Side) -> Vec<Vec<u8>> {
+    let frames = r.send(b"two");
+    if is_rk(&frames) {
+        return frames;
+    }
+    i.take(&frames);
+    let frames = r.send(b"two again");
+    assert!(is_rk(&frames));
+    frames
+}
+
 /// 1.5, G8: a refused acceptance puts back the RAM the switch reset. R owes
 /// its boot RESYNC (it was loaded by `reload`); the proposal it accepts is
 /// refused, so R is still in epoch 0 and its next poll owes the RESYNC.
