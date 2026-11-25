@@ -22,7 +22,7 @@ Merged on 2026-11-18 (merge commit `258c39a`). Plan: `docs/superpowers/plans/202
 | Whole-branch check | `stages/03_verify/output/phase0_final_review.md`: ready to merge with fixes, no critical issue, eight important ones. A fix round followed. |
 | Exit check | `stages/03_verify/output/phase0_verdict.md`: PASS on 2026-11-17 on a fresh clone at commit `ab7abc8`. `make verify` exit 0, `make model` exit 0, three deliberate breakages each caught. |
 
-## Phase 1: Tasks 1 to 8 done, Tasks 9 to 13 failed review (store and message-chain fixes and the F0 foundation on `main`; resync rebuilt, the ratchet's state machine rebuilt but not connected, the Braid still to be rebuilt), pairing and the node built, the rest not started
+## Phase 1: Tasks 1 to 8 done, Tasks 9 to 13 failed review (store and message-chain fixes and the F0 foundation on `main`; resync and the classical ratchet rebuilt, the node not yet on the ratchet, the Braid still to be rebuilt), pairing and the node built, the rest not started
 
 Plan: `docs/superpowers/plans/2026-11-18-cairn-phase1-protocol-core.md` (20 tasks). Tasks 1 to 8 were merged to `main` on 2026-11-18 (merge commit `8b1b7b0`).
 
@@ -68,10 +68,11 @@ Every item below was checked by a separate AI session, never by a human cryptogr
 | 28 (F0) | The foundation of the Phase 1 rebuild: one persisted state, a single commit then release, strict codec v2. It followed a re-frozen oracle and a separate AI review round whose findings were fixed. | It is the base for the rebuilds, not the rebuilds. |
 | 30 | Faster CI (an optimised test profile with safety checks kept on). | |
 | 32 (M3 and M4a) | The resync rebuild (§7.6), tested by 76 conformance units, and the classical ratchet's pure state machine (§9.2), 37 units. The Stage E review ([rebuild_m3_review.md](../stages/03_verify/output/rebuild_m3_review.md)) is PASS WITH FIXES (2026-11-25): 63 mutations, 60 killed, 3 shown equivalent; they found five places where the tests did not constrain the code, and a unit was added for each. | The ratchet is not connected to the session (M4b): a session made by `establish_full` still refuses to send a message. Resync has been run in classical epoch 0 only. The exhaustive liveness search is bounded (8 moves from 11 start states, scaled constants). No ProVerif model covers §7.6. |
+| 40 (M4b) | The classical ratchet connected to the session (§9): epochs, retention, LIMIT, halts, power loss at every storage write; 54 conformance units. Stage E review ([rebuild_m4b_review.md](../stages/03_verify/output/rebuild_m4b_review.md)): PASS WITH FIXES, tests only; 95 mutations, 93 killed by the review and two more by the heap tests added after it; a depth-8 liveness search of 7,598,312 states agreed with the reference model. | **The node does not use it:** it opens sessions without a ratchet, so the demo and `make accept` do not heal. No Braid key is ever absorbed (M5). A power loss at the key destruction of a receipt's commit can lose that one body, as §7.4 allows. The searches are bounded, with scaled constants. |
 
 ### Tasks 14 to 20: what is not built
 
-- M4b (the classical ratchet connected to the session) and the M5 ML-KEM Braid.
+- The node on ratcheting sessions (it still uses the epoch-0 session path), and the M5 ML-KEM Braid.
 - The internet carrier (S5) and specification v0.4.
 - The wallet link's QR/UR and USB/BLE adapters and the desktop demo (S7b, in progress).
 - The 10,000-per-cell acceptance run, the section 16 protocol test vectors and the held-out suite.

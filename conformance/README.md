@@ -7,11 +7,11 @@ It has its own `Cargo.lock`, and path dependencies on the six workspace crates.
 
 There are tests for the state store (`tests/m1.rs`), the message chain
 (`tests/m2.rs`), the foundation of the rebuild (`tests/f0.rs`), resync
-(`tests/m3.rs`) and the classical ratchet's state machine (`tests/m4a.rs`). The
-ratchet connected to the session (M4b) and the Braid have none on this branch.
-Those three were written by a separate AI session from the one that wrote the
-code they test; the mutation runs against `m3` and `m4a` are in
-`stages/03_verify/output/rebuild_m3_review.md`. `m1.rs` and `m2.rs` were
+(`tests/m3.rs`), the classical ratchet's state machine (`tests/m4a.rs`) and the
+ratchet in the session (`tests/m4b.rs`). The Braid has none on this branch. The
+last four were written by separate AI sessions from the ones that wrote the
+code they test; the mutation runs are in
+`stages/03_verify/output/rebuild_m3_review.md` and `rebuild_m4b_review.md`. `m1.rs` and `m2.rs` were
 written by the same session as the code they test, and the 2026-11-21 reviews
 found that they constrain it weakly: 14 of 25 deliberate mutations of the store pass `m1`, and four `m1` tests pass under a mutation of
 the property they are named for (`stages/03_verify/output/m1_store_review.md`,

@@ -755,3 +755,20 @@ The owner pasted an outside AI review (Devin) and the instruction below in chat,
 **Decision.** (1) Plan N25's 20 minutes per milestone target and 60 minutes for `make conformance-done` are measured as CPU time (user plus system) of the test binaries, or as wall time on an otherwise idle machine. (2) `TIMEOUT_S` in `scripts/conformance_done.py` goes from 3,600 to 14,400 s. It is a guard against a hang. A target that reaches it still fails the gate, as before. (3) No search depth, state floor, seed count or assertion changes.
 
 **Cost if wrong.** A hung test blocks the gate for four hours in place of one. **Reversal:** restore 3600.0.
+
+## 2026-11-25: M4b, the eight Stage D choices and the review's open test gap (controller, owner-delegated, reversible)
+
+**Context.** `stages/02_build/loop/m4b/progress.md`, "Choices that need a ruling", and `stages/03_verify/output/rebuild_m4b_review.md`. The Stage E reviewer, a separate session, gave its view on each before this ruling and accepts all eight.
+
+1. **Accepted.** The cap of line 586 is enforced before each receipt commit. R7-09 is still the owner's, and `e16` stays ignored.
+2. **Accepted** (R7-27).
+3. **Accepted for the legacy path only** (R7-33, R-04): nothing is sealed. Removed when the node leaves that path.
+4. **Accepted for the legacy path only.** RAM ahead of the store skips entries and never reuses one (lines 569, 589). Removed with it.
+5. **Accepted** (line 590, R7-07).
+6. **Accepted** (R7-12; plan 1.5, 1.7).
+7. **Accepted** (G14, G1). A boot RESYNC owed for a replaced chain goes with the chain.
+8. **Accepted.** Gaming check 7 is run with `--no-deps` from now on. A path dependency outside the milestone's mutable paths cannot fail the milestone (N14).
+
+**M4bR-1.** Two tests are added to `conformance/tests/m2_heap_scan.rs` (the controller's file, plan Stage A item 5), with the reviewer's method: `m4b_popped_absorb_key_leaves_no_copy` and `m4b_growing_the_chain_list_leaves_no_rsk`. No existing test of the file changes, and no `unsafe` is added.
+
+**Cost if wrong.** Items 3 and 4 concern code no ratcheting session of the node runs. **Reversal:** each item alone.

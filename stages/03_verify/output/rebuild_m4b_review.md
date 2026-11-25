@@ -301,3 +301,9 @@ Commands: `cargo test --manifest-path conformance/Cargo.toml --locked --test <m>
 - The stack is not checked for secrets (M2-F5 rest), only heap and stored plaintext, and the heap only where the two probes looked.
 - Random conversations are 24 seeds; the depth-8 search is a model of the resync state, not of the ratchet.
 - The survivors O64 and O65 are guarded by nothing in the gate today.
+
+## Added by the maintainer after the review (2026-11-25)
+
+M4bR-1 is closed. `m4b_popped_absorb_key_leaves_no_copy` and `m4b_growing_the_chain_list_leaves_no_rsk` are in `conformance/tests/m2_heap_scan.rs`, written from the test text above. Run in the merged tree and in two disposable copies: 5 of 5 pass on the real code; O64 fails the first only (a 5,680-byte block, at the drop of the session); O65 fails the second only (a 224-byte block). So 95 mutations, 95 killed. The reviewer did not see this run.
+
+M4bR-9 is closed: the F0, M3, M4a and M4b checklists are marked done, and `make conformance-done` runs them. M4bR-8 stays a note; `gaming_checks.txt` is the record of its day.
