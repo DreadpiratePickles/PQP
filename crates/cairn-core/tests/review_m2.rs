@@ -1,5 +1,7 @@
 //! Reviewer experiments for milestone M2. Each test asserts what the frozen
 //! specification requires; a failing test is the reproduction of a finding.
+// Runs on the legacy session calls (`test-hooks`; `loop/m7/legacy_removal.md`).
+#![cfg(feature = "test-hooks")]
 #![forbid(unsafe_code)]
 
 use cairn_core::codec::decode_hot;

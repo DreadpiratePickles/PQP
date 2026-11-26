@@ -11,7 +11,7 @@ use core::mem;
 
 use cairn_primitives::SecretBytes;
 
-use super::{ChainRole, OtherRecvChain, ProposedChain, Session};
+use super::{place, ChainRole, OtherRecvChain, ProposedChain, Session};
 use crate::chain::{RecvChain, SendChain};
 use crate::error::{CoreError, FailureId};
 use crate::frame::remove_wiped;
@@ -124,7 +124,7 @@ impl Session {
         hot.proposed = None;
         hot.send = SendChain::new(cs, chain_key);
         hot.send_rsk = rsk;
-        hot.send_resync = resync::chain_replaced();
+        place::put_send_resync(&mut hot.send_resync, resync::chain_replaced());
         hot.counters.cadence_a = 0;
         self.sync = SendResyncRam::default();
         Ok(())

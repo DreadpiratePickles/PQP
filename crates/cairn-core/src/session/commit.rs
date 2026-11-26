@@ -3,8 +3,8 @@
 //! With `node.rs`, this is the only file of `cairn-core` that calls the store
 //! (D-1; unit `f0-store-touched-only-in-commit-and-node`): session creation,
 //! `read_records` (the only caller of `load_session`), `commit_and_release`
-//! (every commit of the new API), `halt_commit`, and M2's commit of the
-//! legacy adapters.
+//! (every commit of the new API), `halt_commit`, and, in `test-hooks` builds
+//! only, M2's commit of the legacy calls.
 //!
 //! F0 stages a commit by changing `self.state` in place after the caller took
 //! a zeroizing copy of the encoded hot record; on any failure the caller
@@ -17,9 +17,10 @@ use cairn_primitives::{CheckedEntropy, Entropy, SecretBytes};
 use cairn_store::{Medium, SessionStatus, Store, StoreError};
 use zeroize::Zeroizing;
 
+use super::create::CreateAs;
 use super::notice::Released;
 use super::ram::RamDelta;
-use super::{ColdState, CreateAs, Session};
+use super::{place, ColdState, Session};
 use crate::audit::{Audit, AuditEvent};
 use crate::codec;
 use crate::error::{CoreError, FailureId, HaltCause, RuledFailure};
@@ -131,7 +132,7 @@ impl Session {
 
     fn restore_cold(&mut self, before: &[u8]) {
         match codec::decode_cold(before) {
-            Ok(cold) => self.state.cold = cold,
+            Ok(cold) => place::put_cold(&mut self.state.cold, cold),
             Err(_) => self.ram_halt = true,
         }
     }
@@ -294,6 +295,7 @@ impl Session {
     /// even when the commit then fails, because the store may hold it; a
     /// higher lease only skips entries. M2's error mapping: a medium error
     /// is `Reject(on_medium)`, any other `Store(e)`.
+    #[cfg(feature = "test-hooks")]
     pub(super) fn legacy_commit<M: Medium, E: Entropy>(
         &mut self,
         store: &mut Store<M>,

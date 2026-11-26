@@ -251,7 +251,7 @@ fn run(seed: u64) {
     for node in [&wn, &sn] {
         let sessions = node.sessions();
         assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0].1, SessionStatus::Paired, "seed {seed}");
+        assert_eq!(sessions[0].status, SessionStatus::Paired, "seed {seed}");
     }
     // Zero key reuse: every sealed entry is distinct, across both nodes.
     let seals: Vec<_> = w_seals

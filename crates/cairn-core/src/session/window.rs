@@ -15,7 +15,7 @@ use cairn_store::{Medium, Store};
 
 use super::receive::{Receipt, Received};
 use super::sync::{bit, hit_block};
-use super::Session;
+use super::{place, Session};
 use crate::audit::{Audit, AuditEvent};
 use crate::error::{CoreError, FailureId};
 use crate::frame::{open_counted, source_fits, Entry, Plain, ResyncFields};
@@ -80,7 +80,7 @@ impl Session {
         let entry_digest = audit.wants_digests().then(|| entry.digest());
         outcome.opened = true;
         // The frame is authentic: from here on the entry is consumed.
-        if receipt.staged {
+        if !receipt.is_legacy() {
             receipt.undo = Some(self.undo_point()?);
         }
         let block = hit_block(hit);
@@ -170,7 +170,8 @@ impl Session {
 
     /// G13 in place, before the receipt commit: the position change of line
     /// 605, r and k, the A test against the sending epoch, then the rules the
-    /// frame triggers: (f) for a flagged frame, (g) and G11. Returns them.
+    /// frame triggers: (f) for a flagged frame, (g) and G11, with (g) gated by
+    /// R7-C7 item 3. Returns them.
     fn accept_fresh_resync(
         &mut self,
         fields: &ResyncFields,
@@ -187,14 +188,22 @@ impl Session {
             ack_epoch: fields.ack_epoch,
             ack_block: fields.ack_block,
         };
-        hot.send_resync = resync::on_peer_ack(&hot.send_resync, ack, sending_epoch);
+        // R7-C7 items 2 and 3: a report of the sending epoch older than the
+        // one already acted on (A, read before it is raised) changes nothing,
+        // so rule (g) does not act on it. The ruling notes that such a report
+        // arises only across receive chains.
+        let older = fields.ack_epoch == sending_epoch && fields.ack_block < hot.send_resync.acked;
+        let acked = resync::on_peer_ack(&hot.send_resync, ack, sending_epoch);
+        place::put_send_resync(&mut hot.send_resync, acked);
         let mut owed = 0u8;
         if fields.capped {
             owed |= bit(ResyncRule::Reply);
         }
         // Rule (g): the peer reports a block at least two behind ours; G11:
         // a report of an older epoch counts as block 0 from block 2 on.
-        let reported = if fields.ack_epoch == sending_epoch {
+        let reported = if older {
+            None
+        } else if fields.ack_epoch == sending_epoch {
             Some(u64::from(fields.ack_block))
         } else if fields.ack_epoch < sending_epoch {
             Some(0)
@@ -227,7 +236,7 @@ impl Session {
     ) -> Result<Received, CoreError> {
         self.raise_opened(epoch, block);
         self.commit_receipt::<M, E>(store, receipt, false, audit)?;
-        if !receipt.staged && id == FailureId::M06 {
+        if receipt.is_legacy() && id == FailureId::M06 {
             return Ok(outcome);
         }
         Err(CoreError::Reject(id))

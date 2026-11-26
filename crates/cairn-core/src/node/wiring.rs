@@ -35,7 +35,7 @@ use crate::pairing::flights::{link_record, FlightReader, ReadOutcome};
 use crate::pairing::{
     Initiator, NewSession, PairContext, PairEffect, PairEvent, PairFailure, Responder,
 };
-use crate::session::{CreateAs, SessionSeed};
+use crate::session::{CreateAs, FullSeed};
 use crate::{Fingerprint, Role};
 
 const IDENTITY_VERSION: u8 = 0x01;
@@ -237,6 +237,33 @@ impl Drop for FastReader {
     fn drop(&mut self) {
         self.buf.zeroize();
     }
+}
+
+/// A new session taken out of the effects queue.
+struct Saved {
+    seed: Box<FullSeed>,
+    peer: Fingerprint,
+    replaces: bool,
+}
+
+impl Saved {
+    fn take(session: &mut NewSession) -> Self {
+        Self {
+            peer: session.peer(),
+            replaces: session.replaces_existing,
+            seed: session.take_boxed_seed(),
+        }
+    }
+}
+
+/// Zero the whole buffer of a batch of pairing effects, its elements already
+/// carried out, before it is given back. The bytes of an effect that are not
+/// its fields were copied from the machine's stack and may hold a pairing
+/// secret: I's `S_0` and `B_init` lay in the effects buffer of PEER_OK in
+/// sas mode (M7FR-2 residue, line 612 and R10; as `session::ratchet::Row`).
+fn wipe_effects(mut batch: Vec<PairEffect>) {
+    batch.clear();
+    batch.spare_capacity_mut().zeroize();
 }
 
 /// The node's pairing-side state. RAM only, except the identity, which is
@@ -445,8 +472,10 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     }
 
     /// PAIR_START: the START row of a running instance, or a fresh instance
-    /// in Idle (§6.4). §6.2 framing is in force from here.
+    /// in Idle (§6.4). §6.2 framing is in force from here. A RESULT paired
+    /// still owed is dropped (ruling of 2026-11-26, item 1).
     fn pair_start(&mut self, start: PairStart) -> Vec<Output> {
+        self.drop_owed_results();
         self.wiring.framing = Framing::Flights;
         self.wiring.fast.reset();
         if self.wiring.run.is_some() {
@@ -560,66 +589,95 @@ impl<M: Medium, E: Entropy> Node<M, E> {
 
     /// Carry out `effects` in order. Returns false when I's save failed: the
     /// effects after it (RESULT paired, the hello) are not carried out and
-    /// RESULT failed is sent instead.
+    /// RESULT failed is sent instead. The effects a commit's answer returns
+    /// follow those of `effects`, in order. Each batch's buffer is zeroed
+    /// before it is given back ([`wipe_effects`]).
     fn carry(&mut self, effects: Vec<PairEffect>, outputs: &mut Vec<Output>) -> bool {
-        let mut queue: VecDeque<PairEffect> = effects.into();
+        let mut batches: VecDeque<Vec<PairEffect>> = VecDeque::new();
+        batches.push_back(effects);
         let mut saved = true;
-        while let Some(effect) = queue.pop_front() {
-            if !saved {
-                continue;
+        while let Some(mut batch) = batches.pop_front() {
+            for slot in &mut batch {
+                // The session's secrets leave the batch first, where they lie:
+                // moving the effect out alone would leave a copy in its
+                // buffer (R10).
+                let mut new = match slot {
+                    PairEffect::SavePending(session) | PairEffect::SavePaired(session) => {
+                        Some(Saved::take(session))
+                    }
+                    _ => None,
+                };
+                let effect = core::mem::replace(slot, PairEffect::Reject);
+                if !saved {
+                    continue;
+                }
+                self.carry_one(effect, new.take(), &mut batches, &mut saved, outputs);
             }
-            match effect {
-                PairEffect::SendFlight(mut flight) => {
-                    outputs.push(Output::PairingLink(link_record(&flight)));
-                    flight.zeroize();
-                }
-                PairEffect::ToPhone(msg) => outputs.push(controller(&msg)),
-                PairEffect::SavePending(session) => {
-                    // P-15: commit before flight 4. A failed create destroys
-                    // what it wrote of the session (§8); the machine then
-                    // Fails and sends no flight 4.
-                    let ok = self.save(session, InstallStatus::Pending, outputs);
-                    let ev = if ok {
-                        PairEvent::CommitOk
-                    } else {
-                        PairEvent::CommitFailed
-                    };
-                    queue.extend(self.machine_event(ev));
-                }
-                PairEffect::SavePaired(session) => {
-                    if !self.save(session, InstallStatus::Paired, outputs) {
-                        saved = false;
-                        outputs.push(result(PairResult::Failed));
-                    }
-                }
-                // Done in the same global commit as the save (I: the store's
-                // `create_replacing`).
-                PairEffect::EraseOldSession(_) => {}
-                // §6.4: the hello goes "over the pairing link while it is still
-                // connected and otherwise over the carrier". The node cannot
-                // know when the link closes, so it does both with the one
-                // frame the save sealed: a byte-identical copy is one
-                // ciphertext, not a second use of the entry, and a link closed
-                // early does not leave R Pending (controller's ruling of
-                // 2026-11-22).
-                PairEffect::SendHello => {
-                    if let Some((peer, frame)) = self.wiring.hello.take() {
-                        if let Ok(record) = fast_link_record(&frame) {
-                            outputs.push(Output::PairingLink(record));
-                        }
-                        outputs.push(Output::Carrier { peer, frame });
-                    }
-                }
-                PairEffect::Reject => {}
-                PairEffect::Fail(failure) => outputs.push(status(match failure {
-                    PairFailure::Row(id) => Status::PairingFailed(id),
-                    PairFailure::Cancelled | PairFailure::Restarted | PairFailure::Internal => {
-                        Status::PairingStopped
-                    }
-                })),
-            }
+            wipe_effects(batch);
         }
         saved
+    }
+
+    /// One effect of [`Self::carry`]. `new` is the session a save effect
+    /// carried, already taken out of it.
+    fn carry_one(
+        &mut self,
+        effect: PairEffect,
+        mut new: Option<Saved>,
+        batches: &mut VecDeque<Vec<PairEffect>>,
+        saved: &mut bool,
+        outputs: &mut Vec<Output>,
+    ) {
+        match effect {
+            PairEffect::SendFlight(mut flight) => {
+                outputs.push(Output::PairingLink(link_record(&flight)));
+                flight.zeroize();
+            }
+            PairEffect::ToPhone(msg) => outputs.push(controller(&msg)),
+            PairEffect::SavePending(_) => {
+                // P-15: commit before flight 4. A failed create destroys
+                // what it wrote of the session (§8); the machine then
+                // Fails and sends no flight 4.
+                let ok = self.save(new.take(), InstallStatus::Pending, outputs);
+                let ev = if ok {
+                    PairEvent::CommitOk
+                } else {
+                    PairEvent::CommitFailed
+                };
+                batches.push_back(self.machine_event(ev));
+            }
+            PairEffect::SavePaired(_) => {
+                if !self.save(new.take(), InstallStatus::Paired, outputs) {
+                    *saved = false;
+                    outputs.push(result(PairResult::Failed));
+                }
+            }
+            // Done in the same global commit as the save (I: the store's
+            // `create_replacing`).
+            PairEffect::EraseOldSession(_) => {}
+            // §6.4: the hello goes "over the pairing link while it is still
+            // connected and otherwise over the carrier". The node cannot
+            // know when the link closes, so it does both with the one
+            // frame the save sealed: a byte-identical copy is one
+            // ciphertext, not a second use of the entry, and a link closed
+            // early does not leave R Pending (controller's ruling of
+            // 2026-11-22).
+            PairEffect::SendHello => {
+                if let Some((peer, frame)) = self.wiring.hello.take() {
+                    if let Ok(record) = fast_link_record(&frame) {
+                        outputs.push(Output::PairingLink(record));
+                    }
+                    outputs.push(Output::Carrier { peer, frame });
+                }
+            }
+            PairEffect::Reject => {}
+            PairEffect::Fail(failure) => outputs.push(status(match failure {
+                PairFailure::Row(id) => Status::PairingFailed(id),
+                PairFailure::Cancelled | PairFailure::Restarted | PairFailure::Internal => {
+                    Status::PairingStopped
+                }
+            })),
+        }
     }
 
     /// Save a new session from a pairing (§8 Session creation): R Pending, I
@@ -632,13 +690,18 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// sealed and committed here, waits for SendHello.
     fn save(
         &mut self,
-        session: NewSession,
+        new: Option<Saved>,
         status_as: InstallStatus,
         outputs: &mut Vec<Output>,
     ) -> bool {
-        let replaces = session.replaces_existing;
-        let peer = session.peer();
-        let seed: SessionSeed = session.into();
+        let Some(Saved {
+            seed,
+            peer,
+            replaces,
+        }) = new
+        else {
+            return false;
+        };
         let old = self
             .row_of(&peer)
             .and_then(|index| u8::try_from(index).ok());
@@ -648,8 +711,8 @@ impl<M: Medium, E: Entropy> Node<M, E> {
                 let held: Vec<SessionStatus> = self
                     .sessions()
                     .into_iter()
-                    .filter(|(held, _)| *held == peer)
-                    .map(|(_, status)| status)
+                    .filter(|row| row.peer == peer)
+                    .map(|row| row.status)
                     .collect();
                 if held == [SessionStatus::Pending] {
                     CreateAs::Replacing(old)
@@ -661,6 +724,7 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         };
         match self.install(seed, status_as, how) {
             Ok(out) => {
+                self.forget_owed_results(&peer);
                 for o in out {
                     match o {
                         Output::Carrier { peer, frame } => self.wiring.hello = Some((peer, frame)),
@@ -671,7 +735,9 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             }
             Err(error) => {
                 let shown = match error {
-                    CoreError::Reject(FailureId::P10) => Status::RngError,
+                    CoreError::Reject(FailureId::P10) | CoreError::Store(StoreError::Entropy) => {
+                        Status::RngError
+                    }
                     CoreError::Reject(id) => Status::PairingFailed(id),
                     _ => Status::StoreError,
                 };
@@ -680,6 +746,41 @@ impl<M: Medium, E: Entropy> Node<M, E> {
                     status: shown,
                 });
                 false
+            }
+        }
+    }
+
+    /// Whether a pairing instance runs (§6.4): R's phone then reads a RESULT
+    /// as the answer to this ceremony, so a RESULT paired that falls due is
+    /// dropped (M7FR-1; ruling of 2026-11-26, item 1).
+    pub(super) fn pairing_runs(&self) -> bool {
+        self.wiring.run.is_some()
+    }
+
+    /// Ruling of 2026-11-26, item 1 (M7FR-1 residue): R's phone started a
+    /// ceremony, and reads the next RESULT as its answer (v0.3 §6.4: RESULT
+    /// names no peer). Every RESULT paired still owed is dropped, not held;
+    /// the sessions stay as they are and their status Paired, which names the
+    /// peer, is still shown.
+    fn drop_owed_results(&mut self) {
+        for row in &mut self.rows {
+            row.result_owed = false;
+        }
+    }
+
+    /// M7FR-1, §6.4 lines 424 and 428: a pairing saved a session with `peer`,
+    /// and R's phone now waits for that session's RESULT. A RESULT paired kept
+    /// for an earlier session is dropped (it names no peer, so it would read
+    /// as this one's); for the replaced rows of `peer` the kept status
+    /// Paired goes too. The new session's own promotion shows both.
+    fn forget_owed_results(&mut self, peer: &Fingerprint) {
+        for index in 0..self.rows.len() {
+            let of_peer = self.entry(index).is_some_and(|(held, _)| held == *peer);
+            if let Some(row) = self.rows.get_mut(index) {
+                row.result_owed = false;
+                if of_peer {
+                    row.promotion_owed = false;
+                }
             }
         }
     }

@@ -54,7 +54,15 @@ fn send_outputs_only_after_commit() {
         i.send(&fp(2), b"probe").unwrap();
         i.medium().mutations() - before
     };
-    assert!(probe >= 6, "the block-entering send makes two commits");
+    // Adjusted for M7 (owner's standing grant of 2026-11-22): M2's legacy send
+    // committed the lease and the message separately (6 mutations); the new
+    // API writes both in one commit (plan 1.5: one commit per call). This
+    // send is the 33rd of the epoch, so it is also the ratchet proposal and
+    // the commit writes the cold record too (§9.1 cadence (a), §8 step 2).
+    assert!(
+        probe >= 4,
+        "the proposing send commits key slot, cold and hot record: {probe}"
+    );
     for k in 0..probe {
         for torn in [false, true] {
             let context = format!("k {k} torn {torn}");

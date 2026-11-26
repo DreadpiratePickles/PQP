@@ -8,6 +8,8 @@
 //!
 //! Uses the fixer's fixture module `m2_support` for stores, sessions and the
 //! spec-derived entries (read and found independent of the code under test).
+// Runs on the legacy session calls (`test-hooks`; `loop/m7/legacy_removal.md`).
+#![cfg(feature = "test-hooks")]
 #![forbid(unsafe_code)]
 
 mod m2_support;

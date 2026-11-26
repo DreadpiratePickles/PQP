@@ -13,8 +13,8 @@
 mod support;
 
 use cairn_core::node::{InstallStatus, Output};
-use cairn_core::{Role, SessionSeed, MESHTASTIC};
-use cairn_primitives::SecretBytes;
+use cairn_core::{FullSeed, Role, MESHTASTIC};
+use cairn_primitives::{x25519, SecretBytes};
 use cairn_wallet_link::adapters::node::{
     delivered, ferry_for, max_body, receive, send_due, SendStop,
 };
@@ -30,13 +30,17 @@ fn config() -> FerryConfig {
 
 /// The second pairing's seed: other keys and another transcript hash, as a
 /// real second run of §6 gives.
-fn second_seed(role: Role) -> SessionSeed {
-    SessionSeed {
+fn second_seed(role: Role) -> FullSeed {
+    let x0 = SecretBytes::new([0x6c; 32]);
+    FullSeed {
         role,
         s0: SecretBytes::new([0x6b; 32]),
         th: [0x22; 32],
         fp_i: fp(1),
         fp_r: fp(2),
+        x0_public: x25519::public_key(&x0),
+        x0_secret: (role == Role::R).then_some(x0),
+        b_init: SecretBytes::new([0x7d; 32]),
     }
 }
 

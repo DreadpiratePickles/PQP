@@ -316,5 +316,6 @@ pub fn exchange(a: &mut Side, b: &mut Side, count: usize, tag: &str) {
 
 /// The table rows of a node: (peer, status).
 pub fn rows(node: &N) -> Vec<(Fingerprint, cairn_store::SessionStatus)> {
-    node.sessions()
+    let rows = node.sessions().into_iter();
+    rows.map(|row| (row.peer, row.status)).collect()
 }

@@ -4,9 +4,10 @@
 //! that is too long, too short, of an unknown type, or whose tag matches no
 //! held entry leaves the session exactly as it was (§13 M-01 to M-04).
 //!
-//! One path serves the legacy `recv`/`receive` (M2's commit, M2's results)
-//! and `on_frame` (staged: the receipt commit through `commit_and_release`,
-//! and on any failure before it succeeded the hot state put back as it was).
+//! `on_frame` is staged: the receipt commit goes through `commit_and_release`,
+//! and on any failure before it succeeded the hot state is put back as it was.
+//! The legacy `recv` of `test-hooks` builds runs the same path with M2's
+//! commit and M2's results.
 
 use alloc::vec::Vec;
 use cairn_primitives::Entropy;
@@ -32,7 +33,7 @@ enum Held {
     Skipped { epoch: u32, counter: u32 },
 }
 
-/// What one session did with one frame (`Session::receive`).
+/// What one session did with one frame.
 #[derive(Default)]
 pub(crate) struct Received {
     /// The delivered body, returned only after the commit that records it.
@@ -48,7 +49,7 @@ pub(crate) struct Received {
     /// AEAD-Open calls run for this frame.
     pub(crate) trials: usize,
     /// The §7.6 rules the receipt left owed (`RuleSet` bits): emitted by
-    /// `on_frame`, kept for `take_resync` by the legacy path.
+    /// `on_frame`, kept for `take_resync` by the legacy path of `test-hooks`.
     pub(super) owed: u8,
     /// The receipt commit ended a capped period (1.5 item 2, `CapReleased`).
     pub(super) cap_released: bool,
@@ -59,61 +60,48 @@ pub(crate) struct Received {
 /// succeeded; `None` after that, so a later error (M-05 after the consuming
 /// commit, a stored halt) puts nothing back.
 pub(super) struct Receipt {
-    pub(super) staged: bool,
+    /// M2's commit and results (`session/legacy.rs`).
+    #[cfg(feature = "test-hooks")]
+    legacy: bool,
     pub(super) undo: Option<Undo>,
 }
 
+impl Receipt {
+    /// The staged receipt of 1.5: the only kind a normal build has.
+    pub(super) fn staged() -> Self {
+        Self {
+            #[cfg(feature = "test-hooks")]
+            legacy: false,
+            undo: None,
+        }
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub(super) fn legacy() -> Self {
+        Self {
+            legacy: true,
+            undo: None,
+        }
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub(super) fn is_legacy(&self) -> bool {
+        self.legacy
+    }
+
+    #[cfg(not(feature = "test-hooks"))]
+    pub(super) fn is_legacy(&self) -> bool {
+        false
+    }
+}
+
 impl Session {
-    /// Accept one carrier frame (legacy). `Ok(Some(body))` is a delivered user
-    /// message, returned only after the commit that records it (§7.4 step 7).
-    /// `Ok(None)` is a silent reject or an accepted frame that carries no body.
-    pub fn recv<M: Medium, E: Entropy>(
-        &mut self,
-        store: &mut Store<M>,
-        frame: &[u8],
-        audit: &mut dyn Audit,
-        _reseed: Option<&mut cairn_primitives::CheckedEntropy<E>>,
-    ) -> Result<Option<Vec<u8>>, CoreError> {
-        // §10.3 Halted: "no frame is sent or accepted"; §9.2 row "Halted | any | Reject".
-        // A Pending session does accept: step 7 promotes it.
-        if self.refuses_all() {
-            return Err(CoreError::Halted);
-        }
-        // Step 1 (M-01), and the plan's Review Focus 4 for a frame longer than
-        // the carrier allows: before any lookup, trial or allocation.
-        if frame.len() > self.profile.max_frame || frame.len() < FRAME_OVERHEAD {
-            return Ok(None);
-        }
-        // Step 2 (M-02), before the tag table is consulted.
-        if frame
-            .first()
-            .copied()
-            .and_then(FrameType::from_code)
-            .is_none()
-        {
-            return Ok(None);
-        }
-        // Step 3: every held message entry, in table order, at most four.
-        audit.event(AuditEvent::TagLookup);
-        self.receive::<M, E>(store, frame, audit, MAX_CANDIDATES)
-            .map(|received| received.body)
-    }
-
-    /// The window's held tags (§7.4 step 3: every frame type looks them up,
-    /// after the message entries), at most `limit`.
-    fn window_count(&self, tag: [u8; 4], limit: usize) -> usize {
-        self.window_hits(tag).len().min(limit)
-    }
-
-    /// How many held entries of this session carry `tag`: message entries,
-    /// then the resync window (§7.4 step 3), at most four. Changes nothing
-    /// and runs no AEAD. A halted or lost session holds none.
-    pub(crate) fn candidate_count(&self, tag: [u8; 4], _ty: FrameType) -> usize {
-        if self.refuses_all() {
-            return 0;
-        }
-        let count = self.message_candidates(tag, MAX_CANDIDATES).len();
-        count.saturating_add(self.window_count(tag, MAX_CANDIDATES.saturating_sub(count)))
+    /// Whether a held entry of this session carries `tag`, of a message or of
+    /// the resync window (§7.4 step 3). Changes nothing and runs no AEAD. A
+    /// halted or lost session holds none (R7-26 (iv)).
+    pub(crate) fn holds_tag(&self, tag: [u8; 4]) -> bool {
+        !self.refuses_all()
+            && (!self.message_candidates(tag, 1).is_empty() || !self.window_hits(tag).is_empty())
     }
 
     /// Every tag of a held message entry and of the resync window, in table
@@ -134,31 +122,18 @@ impl Session {
     /// §7.4 steps 1 to 7 for this session with at most `budget` AEAD trials,
     /// the share of the four of step 4 that the sessions before it in the
     /// node's table order left. Emits no `TagLookup`: the caller looked up.
-    pub(crate) fn receive<M: Medium, E: Entropy>(
-        &mut self,
-        store: &mut Store<M>,
-        frame: &[u8],
-        audit: &mut dyn Audit,
-        budget: usize,
-    ) -> Result<Received, CoreError> {
-        let received = self.receive_mode::<M, E>(store, frame, audit, budget, false)?;
-        self.defer(received.owed);
-        Ok(received)
-    }
-
-    /// [`Session::receive`], staged (1.5) when `staged`: on any error before
-    /// the receipt commit succeeded, the state is what it was.
+    /// On any error before a staged receipt's commit succeeded, the state is
+    /// what it was (1.5).
     pub(super) fn receive_mode<M: Medium, E: Entropy>(
         &mut self,
         store: &mut Store<M>,
         frame: &[u8],
         audit: &mut dyn Audit,
         budget: usize,
-        staged: bool,
+        receipt: &mut Receipt,
     ) -> Result<Received, CoreError> {
-        let mut receipt = Receipt { staged, undo: None };
         self.ensure_window();
-        let result = self.receive_inner::<M, E>(store, frame, audit, budget, &mut receipt);
+        let result = self.receive_inner::<M, E>(store, frame, audit, budget, receipt);
         if result.is_err() {
             if let Some(undo) = receipt.undo.take() {
                 self.roll_back(undo);
@@ -233,7 +208,7 @@ impl Session {
             });
         };
         // The frame is authentic: from here on the entry is consumed.
-        if receipt.staged {
+        if !receipt.is_legacy() {
             receipt.undo = Some(self.undo_point()?);
         }
         let mut outcome = Received {
@@ -255,10 +230,10 @@ impl Session {
                 self.count_invalid_plaintext();
                 self.erase(held)?;
                 self.commit_receipt::<M, E>(store, receipt, false, audit)?;
-                if receipt.staged {
-                    return Err(CoreError::Reject(FailureId::M06));
+                if receipt.is_legacy() {
+                    return Ok(outcome);
                 }
-                return Ok(outcome);
+                return Err(CoreError::Reject(FailureId::M06));
             }
             Err(other) => return Err(CoreError::Reject(other)),
         };
@@ -328,7 +303,7 @@ impl Session {
         self.commit_receipt::<M, E>(store, receipt, true, audit)?;
         self.status = SessionStatus::Halted;
         Err(match cause {
-            HaltCause::Table(id) if !receipt.staged => CoreError::Reject(id),
+            HaltCause::Table(id) if receipt.is_legacy() => CoreError::Reject(id),
             cause => CoreError::HaltedBy(cause),
         })
     }
@@ -344,7 +319,8 @@ impl Session {
         audit: &mut dyn Audit,
     ) -> Result<(), CoreError> {
         self.enforce_skipped_cap();
-        if !receipt.staged {
+        #[cfg(feature = "test-hooks")]
+        if receipt.is_legacy() {
             return self.legacy_commit::<M, E>(store, None, FailureId::M09);
         }
         let staged = self.stage_hot(Vec::new(), Vec::new(), halts)?;

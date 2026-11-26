@@ -88,7 +88,7 @@ Force pushes, releases, publishing crates, spending (including the human cryptog
 
 ## Hard rules worth repeating
 
-- `make accept-smoke` before merging anything that changes `crates/` (2026-11-25: pull request 32 turned it red and was merged, because no gate ran it). Its known failure is M7-F1; a second one stops the merge.
+- `make accept-smoke` before merging anything that changes `crates/` (2026-11-25: pull request 32 turned it red and was merged, because no gate ran it). Its one known failure, M7-F1, is fixed by ruling R7-C7 (0 of 800 at `f81bd91`, M7 slice review); any failure now stops the merge.
 - `make push-check` before every push, **never through a pipe** (a pipe once hid a failure and pushed).
 - Commit explicit files only; never `git add .`.
 - `python3.11`, never `python`.

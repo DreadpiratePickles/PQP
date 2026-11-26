@@ -11,17 +11,19 @@ use crate::error::{CoreError, FailureId};
 use crate::frame::ResyncFields;
 
 impl WindowTags {
-    /// G12: the tags of `resync_entry(j)` for j from w = max(b, r) + 1 to
-    /// min(b + window, max_block - 1), and of k while k is set (k is below w
-    /// whenever the record is valid; a k inside the fresh range is not added
-    /// twice). One derivation per tag, nothing else.
+    /// G12: the tags of `resync_entry(j)` for j from w to min(b + window,
+    /// max_block - 1), and of k while k is set (k is below w whenever the
+    /// record is valid; a k inside the fresh range is not added twice). Line
+    /// 604 is read with w = max(b, r + 1) (ruling R7-C7): block b stays fresh
+    /// until a RESYNC at b is accepted, so a RESYNC overtaken by data of its
+    /// own block still finds its tag. One derivation per tag, nothing else.
     pub fn build(
         p: &ResyncParams,
         rsk: &SecretBytes<32>,
         b: u32,
         st: &RecvResync,
     ) -> Result<Self, CoreError> {
-        let from = wide(b.max(st.opened), 1);
+        let from = window_floor(b, st);
         let to = wide(b, p.window).min(u64::from(p.max_block).saturating_sub(1));
         let mut tags = Vec::new();
         let mut expands = 0u64;
@@ -69,10 +71,17 @@ impl WindowTags {
     }
 }
 
+/// w of line 604 as ruling R7-C7 reads it: max(b, r + 1). Exact in `u64`.
+fn window_floor(b: u32, st: &RecvResync) -> u64 {
+    u64::from(b).max(wide(st.opened, 1))
+}
+
 /// R7-08 (i) and Stage C ruling 1, then line 605 (position) and G1 (r, k).
 /// `Err` is M-07; the caller consumes the entry either way. A hit the window
-/// could not have produced (a fresh block at or below w - 1 or beyond the top,
-/// or a kept block that is not k) is M-07 too: fail closed.
+/// could not have produced (a fresh block below w = max(b, r + 1) or beyond
+/// the top, or a kept block that is not k) is M-07 too: fail closed. A fresh
+/// RESYNC at j = b (R7-C7, overtaken by data of its block) sets r = k = b and
+/// moves no position.
 pub(super) fn on_resync(
     p: &ResyncParams,
     st: &RecvResync,
@@ -99,10 +108,10 @@ pub(super) fn on_resync(
             Ok((*st, ResyncReceipt::ReopenedKept))
         }
         WindowHit::Fresh(j) => {
-            let floor = u64::from(b.max(st.opened));
+            let from = window_floor(b, st);
             let top = wide(b, p.window);
             let at = u64::from(j);
-            if at <= floor || at > top {
+            if at < from || at > top {
                 return Err(FailureId::M07);
             }
             let jump_to = (at > wide(b, 1)).then_some(j);

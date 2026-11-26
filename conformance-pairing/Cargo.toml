@@ -1,0 +1,30 @@
+[package]
+name = "cairn-conformance-pairing"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.99.1"
+license = "Apache-2.0 OR MIT"
+description = "Host-only heap scan of the Cairn pairing machines"
+publish = false
+
+# Not a member of the repository workspace, like `conformance/`: its one test
+# file holds a global allocator, which needs `unsafe`, and the workspace forbids
+# it. Ruling of 2026-11-26, item 2 (stages/00_design/output/decisions.md).
+[workspace]
+
+# Every dependency is a crate of this repository; README.md gives the reason
+# for each.
+[dev-dependencies]
+cairn-core = { path = "../crates/cairn-core", version = "=0.0.0", features = ["pairing"] }
+cairn-primitives = { path = "../crates/cairn-primitives", version = "=0.0.0" }
+cairn-sim = { path = "../crates/cairn-sim", version = "=0.0.0" }
+cairn-store = { path = "../crates/cairn-store", version = "=0.0.0", features = ["test-util"] }
+
+# As `conformance/`: the dependencies and this package's tests at opt-level 2,
+# with overflow checks and debug assertions left on. A pairing derives FrodoKEM
+# keys, and every block it frees is searched once per secret.
+[profile.test.package."*"]
+opt-level = 2
+
+[profile.test.package.cairn-conformance-pairing]
+opt-level = 2

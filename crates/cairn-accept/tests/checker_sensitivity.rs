@@ -1,8 +1,9 @@
 //! For each invariant, a hand-built event stream that breaks it is reported,
-//! and a clean stream reports nothing.
+//! and a clean stream reports nothing. At the end, faults planted in the drain
+//! of a real conversation are reported too.
 #![forbid(unsafe_code)]
 
-use cairn_accept::{check, Event, Violation};
+use cairn_accept::{check, generate, run_with, Cell, Drain, DrainFault, Event, Violation};
 use cairn_core::Dir;
 
 const S: [u8; 32] = [7; 32];
@@ -190,5 +191,77 @@ fn a_livelock_and_a_failed_boot_are_reported() {
     assert_eq!(
         check(&events),
         vec![Violation::Livelock, Violation::BootFailed { node: 0 }]
+    );
+}
+
+/// 33 frames of the turn holder under epoch 0, the last of them its probe,
+/// which the peer delivered: the 33rd is the proposal, so a peer that is still
+/// in epoch 0 never stepped. With 32 frames none is due.
+#[test]
+fn a_conversation_long_enough_that_never_steps_is_reported() {
+    let stream = |frames: u32, r_epoch: u32| {
+        let mut events = clean();
+        // `clean` seals counters 1 and 2 for I, the second its probe.
+        for n in 2..frames {
+            events.insert(0, sealed(0, Dir::I2R, n + 100));
+        }
+        let at = events.len() - 1;
+        events.insert(at, Event::Epoch { node: 0, cs: 0 });
+        events.insert(
+            at + 1,
+            Event::Epoch {
+                node: 1,
+                cs: r_epoch,
+            },
+        );
+        check(&events)
+    };
+    assert_eq!(stream(33, 0), vec![Violation::NeverStepped { epoch: 0 }]);
+    assert_eq!(stream(33, 1), vec![]);
+    assert_eq!(stream(32, 0), vec![]);
+}
+
+#[test]
+fn an_epoch_that_goes_back_is_reported() {
+    let mut events = clean();
+    events.insert(0, Event::Epoch { node: 1, cs: 2 });
+    events.insert(1, Event::Epoch { node: 1, cs: 1 });
+    assert_eq!(check(&events), vec![Violation::EpochWentBack { node: 1 }]);
+}
+
+// ---- planted drain faults (kept from `overtaken.rs`, oracle review C7O-6) ----
+
+fn drained_with(seed: u64, fault: DrainFault) -> Vec<Violation> {
+    let cell = Cell {
+        loss_pct: 40,
+        bursty: true,
+    };
+    let drain = Drain { fault: Some(fault) };
+    run_with(&generate(seed, cell), false, drain).violations
+}
+
+/// A direction that is silently dead in the drain is a violation, on the seed
+/// of M7-F1 (4008) and on another (4007), in both directions.
+#[test]
+fn a_dead_direction_is_a_violation() {
+    for seed in [4008, 4007] {
+        for from in [0, 1] {
+            let got = drained_with(seed, DrainFault::DropFrom(from));
+            assert!(
+                got.contains(&Violation::ProbeNotDelivered { from }),
+                "seed {seed} from {from}: {got:?}"
+            );
+        }
+    }
+}
+
+/// R's RESYNCs are dropped in the drain of seed 4008: I's direction cannot
+/// heal, and its lost probe is a violation.
+#[test]
+fn a_lost_probe_when_the_healing_resyncs_are_dropped_is_a_violation() {
+    let got = drained_with(4008, DrainFault::DropResyncsFrom(1));
+    assert!(
+        got.contains(&Violation::ProbeNotDelivered { from: 0 }),
+        "{got:?}"
     );
 }

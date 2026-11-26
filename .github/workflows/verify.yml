@@ -55,7 +55,8 @@ jobs:
             ~/.cargo/git
             target
             conformance/target
-          key: cargo-1.99.1-${{ hashFiles('Cargo.lock', 'conformance/Cargo.lock') }}
+            conformance-pairing/target
+          key: cargo-1.99.1-${{ hashFiles('Cargo.lock', 'conformance/Cargo.lock', 'conformance-pairing/Cargo.lock') }}
 
       - name: Install gitleaks and cargo-deny
         run: |

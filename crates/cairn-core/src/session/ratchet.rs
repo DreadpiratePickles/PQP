@@ -6,9 +6,10 @@
 //! changes it names are in `session/epochs.rs`.
 
 use cairn_primitives::{CheckedEntropy, Entropy};
+use zeroize::Zeroize;
 
 use super::commit::Undo;
-use super::Session;
+use super::{place, Session};
 use crate::chain::MAX_BLOCK;
 use crate::error::{CoreError, FailureId, HaltCause};
 use crate::frame::Plain;
@@ -16,6 +17,30 @@ use crate::ratchet::{
     RatchetCtx, RatchetEffect, RatchetEvent, RatchetOutcome, RatchetState, RefuseReason,
 };
 use crate::ShowError;
+
+/// An outcome of the machine while the session holds it. However it goes,
+/// applied or dropped on an error path, the whole buffer of its effects is
+/// zeroed before it is given back: the elements (a step's `EpochKeys` among
+/// them), and the bytes of a smaller effect that were never its fields nor
+/// written by it, which may hold a stack copy of those keys (M7FR-2, line 612
+/// and R10).
+pub(super) struct Row(RatchetOutcome);
+
+impl core::ops::Deref for Row {
+    type Target = RatchetOutcome;
+
+    fn deref(&self) -> &RatchetOutcome {
+        &self.0
+    }
+}
+
+impl Drop for Row {
+    fn drop(&mut self) {
+        let effects = &mut self.0.effects;
+        effects.clear();
+        effects.spare_capacity_mut().zeroize();
+    }
+}
 
 /// The frame a send seals.
 pub(super) enum Seal {
@@ -65,7 +90,7 @@ impl Session {
         &self,
         event: RatchetEvent<'_>,
         rng: Option<&mut CheckedEntropy<E>>,
-    ) -> Result<Option<RatchetOutcome>, CoreError> {
+    ) -> Result<Option<Row>, CoreError> {
         let cold = &self.state.cold;
         let Some(ratchet) = cold.ratchet.as_ref() else {
             return Ok(None);
@@ -86,7 +111,7 @@ impl Session {
             event,
             rng,
         )
-        .map(Some)
+        .map(|outcome| Some(Row(outcome)))
     }
 
     /// Step 4 of a send. A refusal (`Reject(M10)` at Wait/LIMIT, `EpochLimit`
@@ -139,7 +164,7 @@ impl Session {
         &self,
         epoch: u32,
         plain: &Plain,
-    ) -> Result<Option<RatchetOutcome>, CoreError> {
+    ) -> Result<Option<Row>, CoreError> {
         let event = match plain {
             Plain::DataRk {
                 ratchet_pk, absorb, ..
@@ -154,7 +179,7 @@ impl Session {
     }
 
     /// The halt an outcome asks for, if any: nothing else of it is applied.
-    pub(super) fn halt_of(outcome: Option<&RatchetOutcome>) -> Option<HaltCause> {
+    pub(super) fn halt_of(outcome: Option<&Row>) -> Option<HaltCause> {
         outcome?.effects.iter().find_map(|effect| match effect {
             RatchetEffect::Halt(cause) => Some(*cause),
             _ => None,
@@ -170,18 +195,17 @@ impl Session {
     /// back (1.5).
     pub(super) fn apply_ratchet(
         &mut self,
-        outcome: RatchetOutcome,
+        mut row: Row,
         undo: Option<&mut Undo>,
     ) -> Result<(), CoreError> {
-        let RatchetOutcome {
-            state,
-            cs,
-            rk,
-            peer_x,
-            own,
-            pop,
-            mut effects,
-        } = outcome;
+        let outcome = &mut row.0;
+        let state = outcome.state.take();
+        let cs = outcome.cs.take();
+        let rk = outcome.rk.take();
+        let peer_x = outcome.peer_x.take();
+        let own = outcome.own.take();
+        let pop = outcome.pop;
+        let effects = &mut outcome.effects;
         let changed = state.is_some()
             || cs.is_some()
             || rk.is_some()
@@ -191,7 +215,7 @@ impl Session {
         if let Some(undo) = undo.filter(|_| changed) {
             undo.save_cold(&self.state.cold)?;
         }
-        for effect in &mut effects {
+        for effect in effects.iter_mut() {
             match effect {
                 RatchetEffect::Stepped { next_epoch, keys } => {
                     self.step_chains(*next_epoch, keys)?;
@@ -218,7 +242,7 @@ impl Session {
             ratchet.peer_absorb = absorb;
         }
         if let Some(own) = own {
-            ratchet.own = own;
+            place::put(&mut ratchet.own, own);
         }
         if pop {
             drop(cold.queue.pop());

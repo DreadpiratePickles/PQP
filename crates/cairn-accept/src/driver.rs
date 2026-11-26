@@ -1,12 +1,13 @@
 //! The conversation driver: two nodes, one lossy channel per direction.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use cairn_airtime::LoraParams;
 use std::collections::VecDeque;
 
 use cairn_core::controller::{ControllerMsg, PairResult};
+use cairn_core::frame::FrameType;
 use cairn_core::node::{Node, NodeConfig, Output, Status};
 use cairn_core::{Audit, AuditEvent, CoreError, Fingerprint, Role, MESHTASTIC};
 use cairn_primitives::{Entropy, PrimError};
@@ -19,7 +20,7 @@ use rand_chacha::ChaCha8Rng;
 
 pub use cairn_core::controller::Mode;
 
-use crate::checker::{check, Event, Violation};
+use crate::checker::{check, Event, Violation, CADENCE_FRAMES};
 use crate::scenario::{Scenario, Step};
 
 const GAP_MS: u64 = 1_000;
@@ -33,11 +34,16 @@ const PHONE_NOW: u64 = 2_000_000;
 /// The optical secret both phones share in optical mode.
 const OS: [u8; 32] = [0x5C; 32];
 
-struct SeededEntropy(ChaCha8Rng);
+/// How far a frame may be overtaken in every lossy part and in the drain.
+const MAX_REORDER: usize = 2;
+
+/// The node's seeded entropy; the bytes both nodes drew are counted.
+struct SeededEntropy(ChaCha8Rng, Rc<Cell<u64>>);
 
 impl Entropy for SeededEntropy {
     fn fill(&mut self, out: &mut [u8]) -> Result<(), PrimError> {
         self.0.fill_bytes(out);
+        self.1.set(self.1.get() + out.len() as u64);
         Ok(())
     }
 }
@@ -62,8 +68,30 @@ pub struct Stats {
     pub reboots: u64,
     pub power_losses: u64,
     pub frames: u64,
+    /// Ratchet steps both sides completed (§9): the lower of the two final
+    /// sending epochs.
+    pub steps: u64,
+    /// I sealed more message frames under epoch 0 than the §9.1 cadence lets
+    /// pass without a proposal: this conversation must step.
+    pub long: bool,
     /// Drain rounds (one message per side each) before both had heard the other.
     pub drain_rounds: u64,
+}
+
+/// How the drain delivers. The run that is judged uses the default; faults
+/// are for the sensitivity tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Drain {
+    pub fault: Option<DrainFault>,
+}
+
+/// A fault a test puts into the drain. Nothing else uses one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrainFault {
+    /// Every frame this side sends is lost, silently.
+    DropFrom(u8),
+    /// Every RESYNC frame this side sends is lost, silently.
+    DropResyncsFrom(u8),
 }
 
 pub struct Outcome {
@@ -136,14 +164,18 @@ struct Driver {
     next_idx: [u32; 2],
     oversize_old: u64,
     arrived: u64,
+    epochs: [u32; 2],
+    drain: Drain,
+    draining: bool,
+    drawn: Rc<Cell<u64>>,
 }
 
-fn channels(seed: u64, loss: LossModel, dup_ppm: u32) -> [Channel; 2] {
+fn channels(seed: u64, loss: LossModel, dup_ppm: u32, max_reorder: usize) -> [Channel; 2] {
     let make = |d: u64| {
         Channel::new(ChannelConfig {
             loss,
             seed: seed.wrapping_add(d.wrapping_mul(0x9E37_79B9)),
-            max_reorder: 2,
+            max_reorder,
             duplicate_ppm: dup_ppm,
             radio: radio(),
         })
@@ -166,7 +198,7 @@ impl Driver {
             ChaCha8Rng::seed_from_u64(self.seed ^ self.boots.wrapping_mul(0xA5A5_A5A5_1234_5677));
         let mut config = NodeConfig::new(MESHTASTIC);
         config.boot_resync_gap_ms = GAP_MS;
-        let entropy = SeededEntropy(rng);
+        let entropy = SeededEntropy(rng, self.drawn.clone());
         match tap {
             Some(tap) => N::boot_with_audit(medium, entropy, config, Box::new(TapAudit(tap))),
             None => N::boot(medium, entropy, config),
@@ -186,13 +218,15 @@ impl Driver {
                     counter,
                     resync: false,
                     ..
-                } if keep_sealed => self.events.push(Event::Sealed {
-                    node: side as u8,
-                    session,
-                    dir,
-                    epoch,
-                    counter,
-                }),
+                } if keep_sealed => {
+                    self.events.push(Event::Sealed {
+                        node: side as u8,
+                        session,
+                        dir,
+                        epoch,
+                        counter,
+                    });
+                }
                 AuditEvent::Sealed {
                     session,
                     dir,
@@ -201,14 +235,16 @@ impl Driver {
                     resync: true,
                     frame_digest,
                     ..
-                } if keep_sealed => self.events.push(Event::ResyncSealed {
-                    node: side as u8,
-                    session,
-                    dir,
-                    epoch,
-                    block: counter,
-                    frame_digest,
-                }),
+                } if keep_sealed => {
+                    self.events.push(Event::ResyncSealed {
+                        node: side as u8,
+                        session,
+                        dir,
+                        epoch,
+                        block: counter,
+                        frame_digest,
+                    });
+                }
                 AuditEvent::Opened {
                     resync,
                     reopen_of_kept,
@@ -226,6 +262,17 @@ impl Driver {
     fn transmit(&mut self, side: usize, frame: Vec<u8>) {
         self.stats.frames += 1;
         self.events.push(Event::Frame { checked: true });
+        if self.draining {
+            let resync = frame.first() == Some(&FrameType::Resync.code());
+            let dropped = match self.drain.fault {
+                Some(DrainFault::DropFrom(from)) => usize::from(from & 1) == side,
+                Some(DrainFault::DropResyncsFrom(from)) => usize::from(from & 1) == side && resync,
+                None => false,
+            };
+            if dropped {
+                return;
+            }
+        }
         let _ = self.chans[side].send_checked(frame);
     }
 
@@ -277,7 +324,30 @@ impl Driver {
         if store_failed {
             self.reboot(side);
         }
+        self.watch_epoch(side);
         result.map(|_| ())
+    }
+
+    /// The session's sending epoch, recorded when it changed.
+    fn watch_epoch(&mut self, side: usize) {
+        let Some(cs) = self.epoch(side) else {
+            return;
+        };
+        if cs != self.epochs[side] {
+            self.epochs[side] = cs;
+            self.events.push(Event::Epoch {
+                node: side as u8,
+                cs,
+            });
+            self.say(|| format!("      ratchet: {} is in epoch {cs}", name(side)));
+        }
+    }
+
+    fn epoch(&self, side: usize) -> Option<u32> {
+        let peer = self.fps[1 - side];
+        let rows = self.nodes[side].as_ref()?.sessions();
+        let row = rows.into_iter().find(|row| row.peer == peer)?;
+        Some(row.view?.cs)
     }
 
     fn handle(&mut self, side: usize, outputs: &[Output]) {
@@ -465,7 +535,9 @@ impl Driver {
         }
         self.pump();
         self.oversize_old = self.chans[0].oversize() + self.chans[1].oversize();
-        self.chans = channels(loss_free_seed, LossModel::Independent { loss_ppm: 0 }, 0);
+        self.draining = true;
+        let lossless = LossModel::Independent { loss_ppm: 0 };
+        self.chans = channels(loss_free_seed, lossless, 0, MAX_REORDER);
         // Controller's ruling: spec 7.6 recovers a dead direction only through
         // traffic, so with loss off both sides alternate messages until each
         // has delivered one the peer sent after the drain began, or 128 each.
@@ -535,7 +607,7 @@ impl Driver {
                 if node
                     .sessions()
                     .iter()
-                    .any(|(_, s)| matches!(s, SessionStatus::Halted | SessionStatus::Lost))
+                    .any(|row| matches!(row.status, SessionStatus::Halted | SessionStatus::Lost))
                 {
                     self.events.push(Event::Halted { node: side as u8 });
                 }
@@ -543,6 +615,14 @@ impl Driver {
         }
         let oversize = self.oversize_old + self.chans[0].oversize() + self.chans[1].oversize();
         self.events.push(Event::Oversize(oversize));
+        for side in 0..2 {
+            if let Some(cs) = self.epoch(side) {
+                self.events.push(Event::Epoch {
+                    node: side as u8,
+                    cs,
+                });
+            }
+        }
         self.events.push(Event::DrainEnd);
     }
 }
@@ -679,7 +759,10 @@ fn setup(driver: &mut Driver, mode: Mode) -> Result<(), String> {
     let (Some(fi), Some(fr)) = (nodes[0].fingerprint(), nodes[1].fingerprint()) else {
         return Err("a node lost its fingerprint".into());
     };
-    let paired = |n: &N, peer| n.sessions() == vec![(peer, SessionStatus::Paired)];
+    let paired = |n: &N, peer| {
+        let rows = n.sessions().into_iter().map(|row| (row.peer, row.status));
+        rows.eq([(peer, SessionStatus::Paired)])
+    };
     if got[0].contains(&PairResult::Failed) || got[1].contains(&PairResult::Failed) {
         return Err(format!("RESULT failed (I {:?}, R {:?})", got[0], got[1]));
     }
@@ -705,12 +788,23 @@ fn setup(driver: &mut Driver, mode: Mode) -> Result<(), String> {
 /// Run one scenario and check it. `verbose` fills [`Outcome::log`].
 #[must_use]
 pub fn run(scenario: &Scenario, verbose: bool) -> Outcome {
+    run_with(scenario, verbose, Drain::default())
+}
+
+/// [`run`] with another drain.
+#[must_use]
+pub fn run_with(scenario: &Scenario, verbose: bool, drain: Drain) -> Outcome {
     let mode = pairing_mode(scenario.seed);
     let mut driver = Driver {
         seed: scenario.seed,
         nodes: [None, None],
         fps: [[0; 32]; 2],
-        chans: channels(scenario.seed, scenario.loss, scenario.duplicate_ppm),
+        chans: channels(
+            scenario.seed,
+            scenario.loss,
+            scenario.duplicate_ppm,
+            MAX_REORDER,
+        ),
         taps: [
             Rc::new(RefCell::new(Vec::new())),
             Rc::new(RefCell::new(Vec::new())),
@@ -724,6 +818,10 @@ pub fn run(scenario: &Scenario, verbose: bool) -> Outcome {
         next_idx: [0; 2],
         oversize_old: 0,
         arrived: 0,
+        epochs: [0; 2],
+        drain,
+        draining: false,
+        drawn: Rc::new(Cell::new(0)),
     };
     if let Err(reason) = setup(&mut driver, mode) {
         driver.say(|| format!("-- PAIRING FAILED: {reason}"));
@@ -733,6 +831,18 @@ pub fn run(scenario: &Scenario, verbose: bool) -> Outcome {
         driver.drain(scenario.seed ^ 0xD4A1_4E00);
     }
     let violations = check(&driver.events);
+    driver.stats.steps = u64::from(driver.epochs[0].min(driver.epochs[1]));
+    let first = driver.events.iter().filter(|event| {
+        matches!(
+            event,
+            Event::Sealed {
+                node: 0,
+                epoch: 0,
+                ..
+            }
+        )
+    });
+    driver.stats.long = first.count() as u64 > CADENCE_FRAMES;
     Outcome {
         events: driver.events,
         violations,

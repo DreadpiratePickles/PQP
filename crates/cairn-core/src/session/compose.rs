@@ -26,17 +26,6 @@ impl Session {
         owed
     }
 
-    /// The legacy receive path cannot release frames: what a receipt owes is
-    /// kept in RAM for the next `take_resync` (Q-17). Rule (a) is in
-    /// `boot_due` already; rule (g) waits for the next block start.
-    pub(super) fn defer(&mut self, owed: u8) {
-        let kept = bit(ResyncRule::Reply) | bit(ResyncRule::ReportStale);
-        self.deferred |= owed & kept;
-        if has(owed, ResyncRule::PeerBehind) {
-            self.rule_g_pending();
-        }
-    }
-
     /// The emission commit (1.7 receive step 12, B1): the decision at `Reply`
     /// for what the receipt left owed. A fresh RESYNC is committed on its
     /// own; if that commit fails the state is the receipt's, nothing is
@@ -116,13 +105,19 @@ impl Session {
             return Err(CoreError::Pending);
         }
         self.tick(monotonic_ms);
-        let owed = self.with_capped_bit(self.poll_rules() | self.deferred);
+        let rules = self.poll_rules();
+        #[cfg(feature = "test-hooks")]
+        let rules = rules | self.deferred;
+        let owed = self.with_capped_bit(rules);
         if owed == 0 && !self.capped_now() {
             return Ok(Released::default());
         }
         let decision = self.decide_now(owed, DecisionPoint::Poll);
         let frames = self.release_decision::<M, E>(store, decision, audit)?;
-        self.deferred = 0;
+        #[cfg(feature = "test-hooks")]
+        {
+            self.deferred = 0;
+        }
         Ok(Released {
             frames,
             deliver: None,

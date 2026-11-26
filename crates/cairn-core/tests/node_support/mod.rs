@@ -5,10 +5,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use cairn_core::node::{InstallStatus, Node, NodeConfig, Output, Status};
-use cairn_core::{Audit, AuditEvent, Fingerprint, Role, SessionSeed, MESHTASTIC};
-use cairn_primitives::{Entropy, PrimError, SecretBytes};
+use cairn_core::node::{InstallStatus, Node, NodeConfig, Output, SessionRow, Status};
+use cairn_core::{Audit, AuditEvent, Fingerprint, FullSeed, Role, SessionView, MESHTASTIC};
+use cairn_primitives::{x25519, Entropy, PrimError, SecretBytes};
 use cairn_store::mem::MemMedium;
+use cairn_store::SessionStatus;
 
 pub struct SeqEntropy {
     pub next: u128,
@@ -45,17 +46,41 @@ pub fn fp(n: u8) -> Fingerprint {
 
 /// The seed both sides of one pairing derive, here from fixed bytes:
 /// I is `fp(i)`, R is `fp(r)`.
-pub fn seed(role: Role, i: u8, r: u8) -> SessionSeed {
+pub fn seed(role: Role, i: u8, r: u8) -> FullSeed {
     let mut s0 = [0x5a; 32];
     s0[0] = i;
     s0[1] = r;
-    SessionSeed {
+    let mut x0 = [0x6b; 32];
+    x0[1] = i;
+    x0[2] = r;
+    let x0 = SecretBytes::new(x0);
+    FullSeed {
         role,
         s0: SecretBytes::new(s0),
         th: [0x11; 32],
         fp_i: fp(i),
         fp_r: fp(r),
+        x0_public: x25519::public_key(&x0),
+        x0_secret: (role == Role::R).then_some(x0),
+        b_init: SecretBytes::new([0x7c; 32]),
     }
+}
+
+/// Peer and status of every row, as `Node::sessions` lists them.
+pub fn rows(node: &N) -> Vec<(Fingerprint, SessionStatus)> {
+    let rows = node.sessions().into_iter();
+    rows.map(|row| (row.peer, row.status)).collect()
+}
+
+/// The row of `peer`.
+pub fn row(node: &N, peer: Fingerprint) -> SessionRow {
+    let row = node.sessions().into_iter().find(|row| row.peer == peer);
+    row.expect("the node lists the peer")
+}
+
+/// The view of the session with `peer`.
+pub fn view(node: &N, peer: Fingerprint) -> SessionView {
+    row(node, peer).view.expect("the session is served")
 }
 
 pub fn medium() -> MemMedium {
