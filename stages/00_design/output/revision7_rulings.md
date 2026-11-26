@@ -1044,3 +1044,27 @@ I have no objection to the substance of any amendment; each was applied as writt
    - The paragraph "What this is and is not" no longer proposes a cap of 3 blocks; it records why that value is wrong and points to the unit specification.
    - R7-21's proposed specification wording repeats the amended condition.
 3. **R7-37 was reviewed on 2026-11-21 and adopted with change** (`stages/03_verify/output/r7_37_review.md`); the ruling, reason, cost, proposed wording and units above are the review's replacement texts. It moves a duty to the holder, a layer of the node, that line 603's words "queues outgoing messages" could be read as placing in the core; the review's rule (v) governs what a holder without storage may show after a reboot or a halt. The review also asks for a sentence change in the threat model and for the rebuild plan to retire `NodeConfig::max_queued` and `CoreError::QueueFull`; neither is done in this file.
+
+## Rulings of P=QP
+
+### R7-C7 A RESYNC overtaken by data of its own block (adopts proposal C7; 2026-11-25, maintainer, owner-delegated, reversible)
+
+**Ruling.** Line 604 is read with w = max(b, r + 1) in place of "one more than the larger of b and the last RESYNC block it accepted", where b is the receive block of the chain and r the last RESYNC block accepted from the peer in that chain (r = 0 when none). The tag of `resync_entry(b)` is therefore held until a RESYNC at block b is accepted. Nothing else in §7.6 changes.
+
+**What accepting a late RESYNC(j) with j = b must and must not do.**
+
+1. It changes no message position: b, the next expected entry of block b, the look-ahead blocks and the skipped keys stay as they were. No erased message key is derived again.
+2. Its acknowledgement fields act only where they are ahead of what the receiver already acted on. A report older than one already applied is accepted as a frame (its entry is used once and its plaintext is not delivered twice) and changes nothing.
+3. Rule (g) and the other reply rules act on it as on any accepted RESYNC; the reply limiter still bounds them.
+4. After it is accepted, r = b and w = b + 1, so the entry is not recognised again except as the kept entry of line 604 (a byte-identical retransmission).
+5. A RESYNC delayed beyond its own block (j < b) is still not recognised. That case is unchanged.
+
+**Why.** Proposal C7 (`docs/spec/proposals/v0.4-simplification.md`): with the line as written, a channel that only reorders can hold a sender at its cap. It is the cause the M7 review gave for the one failing acceptance conversation (seed 4008, M7-F1, M7R-6). The `overtaken` classification in `cairn-accept` counted such conversations instead of failing them, and the review of the M7 fixes showed it can also count planted faults (M7FR-3). With this ruling the classification is removed: every conversation either delivers or is a violation.
+
+**Cost.** One more 4-byte tag per live chain (§7.4 counts). No new secret is held: `RSK` is already held for the epoch. A late RESYNC makes the sender's view of the receiver older than it could be; item 2 keeps that from moving anything backwards.
+
+**Units (conformance, oracle written before the code by a session that does not implement):** `c7-resync-after-data-of-its-block-is-accepted`, `c7-late-resync-moves-no-position`, `c7-older-report-changes-nothing`, `c7-late-resync-plaintext-delivered-once`, `c7-resync-before-its-block-is-recognised-once`, `c7-resync-later-than-its-block-is-not-recognised`, `c7-late-resync-after-reboot`, `c7-two-carriers-interleaved-deliver`, `c7-capped-sender-recovers-under-swap`. The M3 liveness search gains a reorder move.
+
+**Reversal.** Restore "one more than the larger of b and r" and the classification.
+
+**Status.** Adopted for P=QP ahead of the cryptographer's answer (owner instruction of 2026-11-25, `decisions.md`). The question stays in `docs/review-packet.md`. v0.3 is not edited; specification v0.4 carries the line.
