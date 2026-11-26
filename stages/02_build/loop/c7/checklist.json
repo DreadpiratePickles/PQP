@@ -1,0 +1,121 @@
+{
+  "baseline": "1a2391a82be658c26dbd539de7e15249ed2ad2b0",
+  "milestone": "c7",
+  "units": [
+    {
+      "deps": [],
+      "id": "c7-resync-after-data-of-its-block-is-accepted",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 604; R7-C7 ruling",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c7_resync_after_data_of_its_block_is_accepted"
+    },
+    {
+      "deps": [
+        "c7-resync-after-data-of-its-block-is-accepted"
+      ],
+      "id": "c7-late-resync-moves-no-position",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 605; \u00a77.5; R7-C7 item 1",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c7_late_resync_moves_no_position"
+    },
+    {
+      "deps": [
+        "c7-resync-after-data-of-its-block-is-accepted"
+      ],
+      "id": "c7-older-report-changes-nothing",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 605 A test; R7-C7 item 2",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c7_older_report_changes_nothing"
+    },
+    {
+      "deps": [
+        "c7-resync-after-data-of-its-block-is-accepted"
+      ],
+      "id": "c7-late-resync-plaintext-delivered-once",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.4 step 7; R7-C7 items 2, 4; R7-29",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c7_late_resync_plaintext_delivered_once"
+    },
+    {
+      "deps": [],
+      "id": "c7-resync-before-its-block-is-recognised-once",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 lines 604, 605; G12; R7-29; R7-C7 item 4",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c7_resync_before_its_block_is_recognised_once"
+    },
+    {
+      "deps": [],
+      "id": "c7-resync-later-than-its-block-is-not-recognised",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 605; R7-C7 item 5",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c7_resync_later_than_its_block_is_not_recognised"
+    },
+    {
+      "deps": [
+        "c7-late-resync-moves-no-position"
+      ],
+      "id": "c7-late-resync-after-reboot",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.5 stored versus derived; line 604; R7-C7",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c7_late_resync_after_reboot"
+    },
+    {
+      "deps": [
+        "c7-late-resync-moves-no-position",
+        "c7-late-resync-plaintext-delivered-once"
+      ],
+      "id": "c7-two-carriers-interleaved-deliver",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-C7 Why; proposal C7",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c7_two_carriers_interleaved_deliver"
+    },
+    {
+      "deps": [
+        "c7-late-resync-moves-no-position"
+      ],
+      "id": "c7-capped-sender-recovers-under-swap",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 607 claim (3); R7-C7 Why; G9; R7-37",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c7_capped_sender_recovers_under_swap"
+    },
+    {
+      "deps": [
+        "c7-capped-sender-recovers-under-swap"
+      ],
+      "id": "c7-cap-liveness-reorder-small",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R7-C7 units (reorder move); R7-02",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c7_cap_liveness_reorder_small"
+    }
+  ]
+}

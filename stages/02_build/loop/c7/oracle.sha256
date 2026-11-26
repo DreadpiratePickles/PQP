@@ -1,0 +1,4 @@
+606994b8de2d057395ba24cde86d652e34d1b2b2da2035f8fc85a65244f01b91  conformance/tests/c7.rs
+691b4c1c10923c50a3e8d6cfb2950c751d2d80e8d02f68808f54138575adf0f3  conformance/tests/c7/search.rs
+54ad8a909fd9e9e76d1696feccc586f1d40dc8ec27f958e4688ca7082b11a7f2  conformance/tests/c7/units.rs
+e0331c35d26d62400dc5ede1ef6676c2995e06caab39291dbdc4f8bd42b78de1  stages/02_build/loop/c7/rules.tsv
