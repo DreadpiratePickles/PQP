@@ -6,12 +6,10 @@ use std::rc::Rc;
 use cairn_airtime::LoraParams;
 use std::collections::VecDeque;
 
-use cairn_core::chain::ENTRIES_PER_BLOCK;
 use cairn_core::controller::{ControllerMsg, PairResult};
 use cairn_core::frame::FrameType;
 use cairn_core::node::{Node, NodeConfig, Output, Status};
 use cairn_core::{Audit, AuditEvent, CoreError, Fingerprint, Role, MESHTASTIC};
-use cairn_primitives::hash::sha256;
 use cairn_primitives::{Entropy, PrimError};
 use cairn_sim::phone::Phone;
 use cairn_sim::{Channel, ChannelConfig, LossModel};
@@ -23,7 +21,6 @@ use rand_chacha::ChaCha8Rng;
 pub use cairn_core::controller::Mode;
 
 use crate::checker::{check, Event, Violation, CADENCE_FRAMES};
-use crate::overtaken::{classify, Class, Seal, Trace};
 use crate::scenario::{Scenario, Step};
 
 const GAP_MS: u64 = 1_000;
@@ -81,12 +78,10 @@ pub struct Stats {
     pub drain_rounds: u64,
 }
 
-/// How the drain delivers. The run that is judged uses the default; the rerun
-/// of [`classify_run`] delivers in order; faults are for the sensitivity tests.
+/// How the drain delivers. The run that is judged uses the default; faults
+/// are for the sensitivity tests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Drain {
-    /// Deliver the drain in order in place of reordering it.
-    pub in_order: bool,
     pub fault: Option<DrainFault>,
 }
 
@@ -107,11 +102,6 @@ pub struct Outcome {
     pub log: Vec<String>,
     /// The pairing mode this conversation used (chosen by seed).
     pub pairing_mode: Mode,
-    /// Seals, arrivals and the start of the drain, in order.
-    pub trace: Vec<Trace>,
-    /// Digest of the run up to the moment the drain's channels replace the
-    /// lossy ones; `None` when there was no drain.
-    pub before_drain: Option<[u8; 32]>,
 }
 
 /// Half the seeds pair optically, half by short authentication string.
@@ -175,10 +165,8 @@ struct Driver {
     oversize_old: u64,
     arrived: u64,
     epochs: [u32; 2],
-    trace: Vec<Trace>,
     drain: Drain,
     draining: bool,
-    before_drain: Option<[u8; 32]>,
     drawn: Rc<Cell<u64>>,
 }
 
@@ -229,18 +217,8 @@ impl Driver {
                     epoch,
                     counter,
                     resync: false,
-                    frame_digest,
                     ..
                 } if keep_sealed => {
-                    self.trace.push(Trace::Sealed {
-                        seal: Seal {
-                            node: side as u8,
-                            epoch,
-                            block: counter / u32::from(ENTRIES_PER_BLOCK),
-                            resync: false,
-                        },
-                        digest: frame_digest,
-                    });
                     self.events.push(Event::Sealed {
                         node: side as u8,
                         session,
@@ -258,15 +236,6 @@ impl Driver {
                     frame_digest,
                     ..
                 } if keep_sealed => {
-                    self.trace.push(Trace::Sealed {
-                        seal: Seal {
-                            node: side as u8,
-                            epoch,
-                            block: counter,
-                            resync: true,
-                        },
-                        digest: frame_digest,
-                    });
                     self.events.push(Event::ResyncSealed {
                         node: side as u8,
                         session,
@@ -335,15 +304,6 @@ impl Driver {
                         ..
                     }
                 )
-            });
-        }
-        if let Op::Carrier(frame) = &op {
-            self.trace.push(Trace::Arrived {
-                to: side as u8,
-                digest: sha256(&[frame]),
-                opened: audit
-                    .iter()
-                    .any(|event| matches!(event, AuditEvent::Opened { .. })),
             });
         }
         // A Sealed event of a call whose commit failed released nothing.
@@ -564,35 +524,6 @@ impl Driver {
         }
     }
 
-    /// A digest of everything the run did so far: the events the checker
-    /// reads (delivered bodies among them), every seal and every arrival in
-    /// order, the counters, both channels' counters (their random streams are
-    /// functions of the sends and deliveries, which the trace orders), the
-    /// entropy both nodes drew, and every byte of both media.
-    fn digest_so_far(&self) -> [u8; 32] {
-        let channels = [0, 1].map(|d: usize| {
-            let chan = &self.chans[d];
-            (chan.sent(), chan.airtime_us(), chan.oversize())
-        });
-        let media = [0, 1].map(|side: usize| {
-            self.nodes[side].as_ref().map(|node| {
-                let medium = node.medium();
-                (medium.mutations(), sha256(&[&medium.dump()]))
-            })
-        });
-        let state = format!(
-            "{:?}",
-            (
-                (&self.events, &self.trace, &self.stats),
-                (channels, media, self.drawn.get()),
-                (self.seed, self.now_ms, self.boots, self.next_idx),
-                (self.armed, self.oversize_old, self.arrived, self.epochs),
-                self.fps,
-            )
-        );
-        sha256(&[state.as_bytes()])
-    }
-
     #[allow(clippy::needless_range_loop)]
     fn drain(&mut self, loss_free_seed: u64) {
         self.say(|| "-- drain: loss off, one probe each way".to_string());
@@ -604,12 +535,9 @@ impl Driver {
         }
         self.pump();
         self.oversize_old = self.chans[0].oversize() + self.chans[1].oversize();
-        self.before_drain = Some(self.digest_so_far());
-        self.trace.push(Trace::DrainStart);
         self.draining = true;
-        let max_reorder = if self.drain.in_order { 0 } else { MAX_REORDER };
         let lossless = LossModel::Independent { loss_ppm: 0 };
-        self.chans = channels(loss_free_seed, lossless, 0, max_reorder);
+        self.chans = channels(loss_free_seed, lossless, 0, MAX_REORDER);
         // Controller's ruling: spec 7.6 recovers a dead direction only through
         // traffic, so with loss off both sides alternate messages until each
         // has delivered one the peer sent after the drain began, or 128 each.
@@ -863,17 +791,6 @@ pub fn run(scenario: &Scenario, verbose: bool) -> Outcome {
     run_with(scenario, verbose, Drain::default())
 }
 
-/// The class of a finished run of `scenario`; a failed one that may be
-/// `OvertakenResync` is run again with only the drain delivered in order.
-#[must_use]
-pub fn classify_run(scenario: &Scenario, outcome: &Outcome) -> Class {
-    let in_order = Drain {
-        in_order: true,
-        fault: None,
-    };
-    classify(outcome, || run_with(scenario, false, in_order))
-}
-
 /// [`run`] with another drain.
 #[must_use]
 pub fn run_with(scenario: &Scenario, verbose: bool, drain: Drain) -> Outcome {
@@ -902,10 +819,8 @@ pub fn run_with(scenario: &Scenario, verbose: bool, drain: Drain) -> Outcome {
         oversize_old: 0,
         arrived: 0,
         epochs: [0; 2],
-        trace: Vec::new(),
         drain,
         draining: false,
-        before_drain: None,
         drawn: Rc::new(Cell::new(0)),
     };
     if let Err(reason) = setup(&mut driver, mode) {
@@ -934,7 +849,5 @@ pub fn run_with(scenario: &Scenario, verbose: bool, drain: Drain) -> Outcome {
         stats: driver.stats,
         log: driver.log.unwrap_or_default(),
         pairing_mode: mode,
-        trace: driver.trace,
-        before_drain: driver.before_drain,
     }
 }
