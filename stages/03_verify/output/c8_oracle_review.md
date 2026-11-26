@@ -162,3 +162,136 @@ Items 1 to 8 agree with each other and with the draft, with these exceptions and
 - `make verify`, clippy, `cargo fmt`, the riscv32 build, `cargo deny`, the model and the accept harness's statistics were not run with the prototype. The accept harness and the wallet link were run only as test packages (section 5).
 - The traffic-analysis side of statements beyond length and timing (C8O-9).
 - A second, independent review: this is one AI session's reading. Nothing here is a security claim.
+
+## Delta review of round 2 (2026-11-26)
+
+**Verdict: ACCEPT WITH CHANGES (9 new findings: 0 High, 1 Medium, 8 Low; C8O-1 to C8O-16 closed, C8O-5 in part as recorded; prototype passes c8 20 of 20, c8_api 5 of 5, f0 47 of 47, m4b 54 of 54 (1 ignored as before); 27 of 30 mutants killed, 1 of the 3 survivors equivalent under the gate).**
+
+This delta is an AI review (one session), of `git diff b268426 origin/pqp/u5-design` at tip `3d9532e`, frozen as `ORACLE_c8` = `ORACLE_f0` = `ORACLE_m4b` = `fca4fd9`. The branch merged `origin/pqp/u5-design` first. The controller's rulings are taken as given: C8O-2 closed by the exchange gate K-09, C8O-6 reversed to self-heal, and C8O-13 handled by the oracle writer adjusting F0 and M4b.
+
+### New findings
+
+| ID | Sev. | Finding | Evidence | Change asked |
+|---|---|---|---|---|
+| C8O-17 | M | `f0-hot-v2-strict` no longer refuses a codec version above the current one. The old list `[0, 1, 3]` included 3, the version above 2. The new list `[0, 1, 2]` has nothing above 3. `f0/progress.md` says "no assertion is removed or loosened", but a decoder that accepts version 4 now passes | `conformance/tests/f0/codec.rs`, `for version in [0u8, 1, 2]` | Test `[0, 1, 2, 4, 0xFF]`, and correct the progress note |
+| C8O-18 | L | Two mutants survive the frozen units. `heal_takes_older_fields`: a K-06 statement whose generation is below the accepted one still moves the peer's fields (this breaks K2). `k09_uncounted`: K-09 is not counted. No unit checks K-09's counting or its entry erasure | Mutant table below | In `c8-k-rows-counted` and `c8-k-rows-erase-the-entry`, add a K-09 case. In `c8-acknowledged-rollback-moves-own-generation`, add a K-06 statement with an older generation after generation 2 is accepted, and check that the limits do not move |
+| C8O-19 | L | It is unclear whether a K-06 or K-08 statement carried in DATA_RK reaches the §9 rows. Draft §7.8.1 says a valid statement reaches them, and a K-06 statement is valid. But it is also a K-row, and K-rows "never reach a §9 row". The prototype returns before §9, so a halting DATA_RK that carries a K-06 statement does not halt (its entry is erased; the next halting frame halts) | Draft §7.8.1 last paragraph; the prototype's `receive.rs` K-06 arm | Say which. Fail closed: K-06 and K-08 statements reach the §9 rows like any valid statement |
+| C8O-20 | L | The F0 fixture `caps: Default::default()` must decode (design §9). That forces the build to accept an impossible full-session state: own generation 0, never owed, the gate shut forever. So no build may make the 28 bytes strict | `f0/state.rs`, design §9 | Either build the fixture with a fresh state (own generation 1), or rule on the decode strictness of the capability bytes (for example, own generation 0 is S-02 and `acked` above own is S-02) |
+| C8O-21 | L | Stale round-1 text in the design note: (a) row O2 still binds the envelope revision into §6.3, which section 3a withdraws; (b) §6 item 7 says "the floor keeps every frame deliverable, so loss costs capacity, not messages"; (c) §7 says "or the floor if none" and "127 bytes before the peer's statement", and gives `send_check`'s order without K-09, against §3a; (d) the R7-C8 cost line says "127 before it"; (e) §13 category 1 says "one tick on each side", but the exchange needs I, then R, then I again (unit `c8-no-user-body-before-the-exchange`); (f) §3a says an old build shows a statement "as 19 bytes of odd text", but an old wallet-link node feeds it to its ferry, which refuses it by `MAX_PIECES` | Design §3a, §6, §7, §11, §13, R7-C8 | Correct each |
+| C8O-22 | L | K5 understates its residue. "No text body starts so" is true, but the repository's own binary application starts every ferry piece with 0x01 0x01 (`ferry.rs`: version 0x01, kind 0x01). See "Silent cases and K5" below | `crates/cairn-wallet-link/src/ferry.rs` lines 14 and 50 to 64 | Name binary applications in K5, and state what K5 can do: open both gates, lower limits to no less than the floor, and move the own generation (K-06, shown) |
+| C8O-23 | L | Liveness under selective drop: with no keys, a relay keeps a fresh pair gated indefinitely (see "Liveness and attack cost" below). Recovery after the drop stops can take up to the 1-hour resend ceiling | Draft §7.8.5; K3 | A send refused by K-09 makes the owed statement due at the next tick, at most once per base gap, as K-04 and K-05 already do. The phone's K-09 text says "exchange with this contact not complete". It must not say "old build" |
+| C8O-24 | L | A rollback of the receiver's store to before the exchange loses messages silently at the sender. The receiver drops every peer user message as K-09 (loudly) until the peer's next statement lands. The peer, whose gate is open, shows them as sent | Draft §7.8.5 gate; K1 | State it beside K1's sender-silent window |
+| C8O-25 | L | Process. §13 says it measured "the reviewer's throwaway prototype, updated to the round-2 rules". The round-2 code in that scratchpad copy was written by the design session, in place over the reviewer's round-1 files. So the "passes against the prototype" claims rest on the designer's own adaptation. Separately, the M4b fixture writes the exchange into the stored state, so no suite carries a statement alongside ratchet traffic | Scratchpad timestamps (round-1 mutant run 04:02; `caps.rs` and `receive.rs` modified 05:18) | Say so in §13. Make the slice review's DATA_RK and capped-statement test a merge condition, not a suggestion |
+
+### Check 1: C8O-1 to C8O-16
+
+Each is closed as asked, or as ruled.
+- C8O-1: §9, the README text and R7-C8 item 8.
+- C8O-2: the gate, with units `c8-no-user-body-before-the-exchange` and `c8-old-build-peer-is-never-delivered`. The residue is K5.
+- C8O-3, C8O-4 and C8O-12: their units.
+- C8O-5: the doubling, the counts, K-08, the Pending tick and the API are covered. DATA_RK statements and the capped hold are not reached, with the reason recorded (see C8O-25).
+- C8O-6: self-heal as ruled, with two units, one using a real twin-image rollback.
+- C8O-7 to C8O-11, C8O-15: text corrected.
+- C8O-13: F0 and M4b adjusted. Check 4 below has the exception.
+- C8O-14: done, except the C8O-19 ambiguity.
+- C8O-16: statements leave only at the tick, and the wiring tests stay as the guard.
+
+### Check 2: silent cases and K5
+
+Besides K5, two cases lose messages without telling the sender:
+- the sender-silent window of K1, already stated;
+- C8O-24.
+
+An old build's own side misreads statements, but that build cannot be changed. On the new-build side nothing else is silent: every other old-build body is K-07 (text), K-09 (leading 0x00), or K-01/K-02 (leading 0x01).
+
+**How likely K5 is.** Text never triggers it. A wallet-link piece triggers it only under all of these conditions:
+- the piece is exactly 19 bytes, which in practice means it is the last piece of a message;
+- its index is 255 and its count is 256, the `MAX_PIECES` bound (for any other index the stated `max_body` exceeds `max_frame - 54`, which is K-01);
+- the message's epoch is not 0, so the generation is non-zero;
+- the piece's data bytes satisfy data[0] ≥ 128, data[1] in 155..249, and data[2] odd.
+
+That is roughly 10^-4 of the near-32 KB messages, and none of the others. Ferry acks and done-markers carry statement version 0x02 or 0x03, which is K-02.
+
+**What K5 can do when it happens:**
+- it is accepted as a statement;
+- the peer limits drop, but to no less than the floor;
+- its `ack_generation` (position × 256) is almost always above 1, so K-06 is shown and the own generation moves; at 2^32 - 1 it is K-08;
+- both gates open.
+
+It still delivers nothing in practice. Old text never starts 0x00, old ferry bodies start 0x01 and are refused as statements, and new user bodies (`0x00 || …`) fail the old ferry's version check.
+
+### Check 3: liveness and attack cost
+
+Before the gate opens, every DATA frame of a fresh pair is a statement: 40 bytes (73 as DATA_RK), sent at a tick. So a relay on the only path, holding no keys, can drop exactly those frames and keep both gates shut for as long as it stays.
+
+The users see `Capability(K09)` at once on every send, and nothing else. No status says the exchange is still pending.
+
+After the drop stops, the gate opens at the next resend, up to 1 hour later (the doubling ceiling). That is the reason for the ask in C8O-23.
+
+Once a pair is open, the gate state is monotonic in stored state, so only a store rollback closes it again. The gate turns "statements dropped", which in round 1 cost capacity, into "no user traffic". The denial is loud, and a path-holding relay can already drop everything.
+
+### Check 4: F0 and M4b against their old text
+
+Every changed unit and fixture line was read against its old text.
+
+**F0.** One case was removed without a replacement (C8O-17). The other changes are a shifted offset and a length 28 bytes longer, which still equals `hot_bound()`.
+
+**M4b.** Nothing is loosened, and three checks are tighter:
+- `rows::open_from` now asserts the type byte is 0x00;
+- the largest DATA_RK must fill the frame exactly;
+- `body_limit` is one byte lower.
+
+`halting_frame` goes through `limit::data_rk_under`, which wraps the body, so `HaltedBy` stays asserted. No unit is retired. No heap-scan, planted-fault, power-loss or wiring test is in these files; they change at build time (§13 list).
+
+The exchange fixture (`limit::exchange`) bypasses the exchange code by writing the stored state directly. That is acceptable here because the c8 units drive the real exchange, but see C8O-25.
+
+### Check 5: the 170 tests
+
+The per-category helper change is sound, with two corrections (C8O-21 (e)):
+- the exchange needs three ticks (I, R, I);
+- a hand-played peer should forge its statement with `ack_generation` 1 and `wants_ack` clear, so the node answers nothing and its send positions do not move.
+
+That statement takes one of the peer's entries, so the test must not reuse that entry.
+
+**Read test by test:** the halt, heap-scan, planted-fault (re-planted), power-loss and commit-before-release, and wiring tests; category 3 (limits); category 4 (counts and positions); and every test that plays the peer by hand. Categories 1 and 2 can be reviewed through the helper diffs, plus a check that each hand-sealed full-session body gains exactly one 0x00.
+
+**A v0.3-compatible way the designer missed?** Not one that lowers the count. I's send gate needs a frame from R, and the shared helpers never carry R's frames to I. One option is not mentioned, though. v0.3 line 258 (§12 framing after Done, frames received by §7.4) and line 428 (the link is kept open until R shows "paired") already allow tick-released statements to travel over the open pairing link. An in-person pairing could then finish the exchange before the users part. That is a wiring choice, not a specification change, and it keeps the hello alone in the install outputs (C8O-16).
+
+### Check 6: prototype and mutants
+
+The prototype is a copy of the scratchpad prototype (with the design session's round-2 adaptation, C8O-25), holding the 13 changed oracle and draft files byte-identical to `3d9532e`. On it:
+- c8 passes 20 of 20, c8_api 5 of 5, f0 47 and m4b 54;
+- the round-1 review probes pass 2 of 5. The 3 failures follow the new rules (the gate replaces the floor; statements leave only at the tick).
+
+I read the designer's gate and heal code before running the mutants. Two mutants survive: `heal_takes_older_fields` and `k09_uncounted` (C8O-18). `local_profile_before_statement` also survives, but it is equivalent under the gate: a send needs `acked > 0`, and the statement that carries the ack is accepted in the same receipt.
+
+| Mutant | Killed by (c8 / c8_api units) |
+|---|---|
+| Round 1's 20 | 19 killed, including `no_double`, `len_before_version` and `k_rows_keep_entry`, which the frozen units now kill. `local_profile_before_statement` is equivalent |
+| `gate_send_open` | `no_user_body_before_the_exchange`, `old_build_peer_is_never_delivered` and 5 more |
+| `gate_recv_open` | `old_build_peer_is_never_delivered` |
+| `k09_uncounted` | **survives** |
+| `gate_on_peer_statement` | `no_user_body_before_the_exchange`, `mismatched_profiles_deliver_or_fail_loudly` |
+| `max_body_while_shut` | `c8_api_node_views` |
+| `heal_keeps_gen` | `acknowledged_rollback_moves_own_generation`, `store_rollback_is_healed` |
+| `heal_gen_equals_ack` | the same two |
+| `heal_no_ack` | the same two |
+| `heal_not_due` | the same two |
+| `heal_takes_older_fields` | **survives** |
+
+**The probes are retired in this commit.** The frozen units are their named replacements, and their 3 failures here are rule changes, not defects:
+
+| Probe | Replaced by |
+|---|---|
+| `c8_probe_version_before_length` | `c8-version-checked-before-length` |
+| `c8_probe_k_rows_erase_the_entry` | `c8-k-rows-erase-the-entry` |
+| `c8_probe_resend_interval_doubles_to_ceiling` | `c8-resend-interval-doubles-to-ceiling` |
+| `c8_probe_k_rows_counted` | `c8-k-rows-counted` |
+| `c8_probe_refused_statement_acknowledges_nothing` | `c8-refused-statement-acknowledges-nothing` |
+
+### What this delta did not cover
+
+- `make verify`, the riscv32 build, clippy and the 170 existing tests were not run against the prototype. §13's counts are the designer's measurement.
+- Statements in DATA_RK or while capped.
+- The pairing-link exchange of check 5, which was not prototyped.
+- A second reviewer: this is one AI session's reading, and nothing here is a security claim.
