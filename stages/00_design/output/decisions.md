@@ -855,3 +855,11 @@ The owner pasted an outside AI review (Devin) and the instruction below in chat,
 **Also.** U7F-3: tests killing mutants S1h and S5b, and the reviewer's probe D as a test. U7F-4: the "nothing destroyed in a boot that saw a read error" wording says "before that boot commit".
 
 **Cost if wrong.** A flash cell that reads wrong twice in a row loses a session. **Reversal:** the keep rule of ruling 3, with its R10 cost.
+
+## 2026-11-26: U4, the capped sender, and when the first capped announcement goes out (maintainer, owner-delegated, reversible)
+
+**Finding.** Assessment F2 (a capped sender never sends its RESYNC, because `send_check` returns before `take_resync`) was true on `main`. On `P=QP` the M7 slice already makes `Node::tick` poll every paired session, and a capped one at most once per `capped_resync_gap_ms` (`poll_row` in `node/carrier.rs`). U4 therefore adds no code: it adds 11 regression tests (`crates/cairn-core/tests/u4_capped_driver.rs`) that reach the cap by real traffic and recover through `tick` alone; 10 of them fail on a mutant that restores F2, and 12 of 12 hand mutants of the polling path are killed.
+
+**Ruling.** The first capped announcement (rule (e)) goes out on the first tick at least `capped_resync_gap_ms` after the session's last frame, unless a received frame triggers it earlier. It can therefore come up to one gap (60 s) after the send that capped the session. Fail-closed: no extra airtime and no headroom spent, only latency within the stated bound. **Reversal:** let `poll_row` skip the pace while no capped announcement has been sent.
+
+**Carried to U11.** The `cairn-accept` drain reboots both nodes when a probe send is refused, which could hide a stall; no acceptance cell reaches the cap (it needs about 7,650 frames). U11 removes the reboot from the drain, or justifies it, and adds a cell where senders reach the cap.
