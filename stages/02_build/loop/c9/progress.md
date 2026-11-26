@@ -34,7 +34,7 @@ Run, once the crate exists: `make conformance MILESTONE=c9` (or `cargo test --ma
 | `c9-ended-session-shows-not-sent-and-keeps-the-body` | a deleted session: `NotSent(NoSession)` shown once, body kept across a reboot, `cancel` erases it; a re-paired peer (another `th`): `NotSent(Replaced)`, never offered to the new session, which carries a new message once |
 | `c9-a-region-that-is-not-an-outbox-is-refused` | `open` on a node's medium is `NotAnOutbox`, and the node then boots from it and sends; `Node::boot` on an outbox region lists every row Lost and destroys nothing, and the outbox reopens with its entry and body |
 
-The heap half of R10 (a body freed from the heap is zeroed) needs an `unsafe` allocator; it is proposed as R7-C9 item 8 (`conformance/tests/c9_heap_scan.rs`, a verbatim copy of the M2 allocator) and is **not** written here: it needs the controller's ruling first, as the M2 and pairing heap scans did.
+The heap half of R10 (a body freed from the heap is zeroed) is not a C9 unit. Round 1 proposed a new `conformance/tests/c9_heap_scan.rs` with a copy of the M2 allocator; round 2 withdrew it (C9O-8, R7-C9 item 8): the outbox's heap tests are new tests in `conformance/tests/m2_heap_scan.rs`, which already holds the allocator, with no new `unsafe`, written by the builder (corrected by the build, C9O-13; see "Build" below).
 
 ## Check of the oracle against a prototype (round 1, not committed)
 
@@ -118,3 +118,15 @@ The refused-seal unit showed that a full region refuses the seal, then `cancel`,
 Oracle freeze: **`ORACLE_c9` = `e8335d1`** (`e8335d10a7f092d8da76945a6c5d29085aa913b1`, "oracle(c9): U6 outbox design, proposed ruling R7-C9, and the C9 oracle", 2026-11-26, on `pqp/u6-design`). Checklist 10 units, all `pending`, baseline `73ee155`. `oracle.sha256` holds the 3 paths of `oracle_files.txt`. `shasum -a 256 -c stages/02_build/loop/c9/oracle.sha256` must pass at every later tip. The oracle review (a separate session) may change it before the build starts; a new freeze then supersedes this one.
 
 **Round 2 freeze (supersedes `e8335d1`): `ORACLE_c9` = `de0e8cd`** (`de0e8cd7984ee2c7ba40f889939042c89b7bea5b`, "oracle(c9): round 2, apply the oracle review C9O-1 to C9O-9", 2026-11-26, on `pqp/u6-design`). Checklist 21 units, all `pending`, baseline `73ee155`. `oracle.sha256` holds the 3 paths of `oracle_files.txt` at that commit; `shasum -a 256 -c stages/02_build/loop/c9/oracle.sha256` must pass at every later tip.
+
+## Build (2026-11-26, branch `pqp/c9-build` from `pqp/u6-ruling` at `5e3cea2`)
+
+Written by a build session that wrote neither the design nor the oracle. Ruling R7-C9 is recorded. `crates/cairn-delivery` and the six holder methods on `Node` (R7-C9 item 8) are built; all 21 units pass on the first run and are marked `done` in `checklist.json`, so `make conformance-done` runs them. No file of `oracle_files.txt` was changed.
+
+**Gate items of the build slice that are not C9 units** (C9O-13). A checklist unit runs in the milestone's target (`--test c9`), and the oracle files are frozen, so these are listed here and run in `make verify`:
+
+| Item | Test | Where it runs |
+|---|---|---|
+| Heap: no body of an outbox entry in a freed heap block (design note section 7) | `outbox_body_not_left_in_freed_heap`, with `outbox_erased_entry_keys_not_left_in_freed_heap`, `outbox_frames_of_ended_entries_not_left_in_freed_heap` and the control `outbox_scan_finds_a_dropped_body_copy`, in `conformance/tests/m2_heap_scan.rs` | `make verify` (test and release profile lines of `m2_heap_scan`) |
+| Sizing rule enforced when declared (C9O-11) | `crates/cairn-delivery/tests/sizing.rs` | `make verify` (`cargo test --workspace`) |
+| The holder methods' RNG gates (C9O-12) | `crates/cairn-core/tests/holder_rng.rs` | `make verify` (`cargo test --workspace`) |
