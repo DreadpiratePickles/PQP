@@ -780,3 +780,18 @@ The owner pasted an outside AI review (Devin) and the instruction below in chat,
 **Decision.** `make accept-smoke` is run before any merge that changes `crates/`, and its result is written in the pull request. The checker, the drain, the window and the seeds are not changed to make it pass. M7-F1 is open; until it is ruled on, that one seed is the only accepted failure and the public pages name it.
 
 **Cost if wrong.** About ten minutes a merge. **Reversal:** drop the line from `docs/RESUME.md`. Adding the run to CI waits until it is green, and is proposed then.
+
+## 2026-11-25: Owner instruction, branch P=QP and the outside assessment
+
+**The owner's words, in order (chat, 2026-11-25):** "ok were going to branch off main for right now and were going to call this branch P=QP and here is what kimi said and i think we should follow its advice to the t, analyze this and come back to me with your implementation plan for P=QP"; after the plan was presented: "ok i approve go ahead and start on P=QP and from now we push and merge to this branch".
+
+**What it changes.** (1) `P=QP` (cut from `main` at `8662305`) is the integration branch. Work branches are cut from it, pushed, and merged into it by pull request under the standing grant of 2026-11-21. `main` receives `P=QP` only at a stage exit gate of the plan. (2) The plan is `docs/superpowers/plans/2026-11-25-p-eq-qp.md`; its source, the outside assessment, is kept verbatim at `research_notes/Internet privacy reimagining/kimi-assessment-2026-11-25.md`. (3) The freeze of 2026-11-24 on the internet carrier lifts when Stage 0's exit gate passes, not before. Wallet link and registry stay parked. Everything owner-only stays owner-only.
+
+**Rulings taken to follow the assessment (maintainer, owner-delegated, reversible):**
+
+1. **C7 adopted by ruling** ahead of the cryptographer's answer: a RESYNC overtaken by data of its own block is recognised (`w = max(b, r + 1)`, wording fixed in `revision7_rulings.md` when U3 starts). The frozen v0.3 text is not edited; v0.4 carries it. The question stays in the review packet. **Reversal:** drop the ruling, restore the `overtaken` classification.
+2. **`accept-smoke` runs in CI from U1**, while it is still red on seed 4008. The ruling "Adding the run to CI waits until it is green" (2026-11-25, above) is superseded. A red job is the true state; the one accepted failure stays seed 4008 until U3. **Reversal:** remove the job.
+3. **The published ML-KEM Braid stays the reference design**; C1a is an experiment until a human reviews it. This supersedes the lean toward C1a in `research_notes/Internet privacy reimagining/proposal-2026-11-25.md` §3. M5 still waits for the cryptographer.
+4. **Mailbox descriptors are encrypted application control messages** carried in DATA, not a new core frame type (assessment F5).
+
+**Cost if wrong.** Item 1: a rule adopted before review that a cryptographer could reject; the repair is one ruling and one function. Item 2: CI shows red until U3.
