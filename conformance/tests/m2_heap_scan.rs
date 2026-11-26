@@ -1307,9 +1307,27 @@ struct OutboxRun {
     keys: Vec<[u8; NEEDLE_LEN]>,
     /// (the step that sealed it, 16 bytes) of every frame sealed for A and D.
     frames: Vec<(&'static str, [u8; NEEDLE_LEN])>,
+    /// (the step that sealed it, the first 16 bytes after the count of its
+    /// cold record: the frame's `len u16`, then its first 14 bytes) of every
+    /// entry sealed. Only the outbox's encoding of the frame list holds them.
+    records: Vec<(&'static str, [u8; NEEDLE_LEN])>,
 }
 
 /// 16 bytes from the AEAD output of every frame among `events`.
+fn record_needle(events: &[OutboxEvent]) -> [u8; NEEDLE_LEN] {
+    let frame = events
+        .iter()
+        .find_map(|event| match event {
+            OutboxEvent::Carrier { frame, .. } => Some(frame),
+            _ => None,
+        })
+        .unwrap();
+    let mut needle = [0u8; NEEDLE_LEN];
+    needle[..2].copy_from_slice(&u16::try_from(frame.len()).unwrap().to_be_bytes());
+    needle[2..].copy_from_slice(&frame[..NEEDLE_LEN - 2]);
+    needle
+}
+
 fn frame_needles(events: &[OutboxEvent]) -> Vec<[u8; NEEDLE_LEN]> {
     events
         .iter()
@@ -1349,6 +1367,7 @@ fn outbox_scenario(needle: &[u8; NEEDLE_LEN]) -> OutboxRun {
     config.not_sent_retention_ms = 10_000;
     let [a, b, c, d] = OUTBOX_MARKERS.map(|(_, marker)| outbox_body(&marker));
     let mut frames = Vec::new();
+    let mut records = Vec::new();
     let accept = |ob: &mut Region, i: &mut ScanNode, body: &[u8]| -> MessageId {
         ob.accept(i, &FP_R, body, Carriers::MESH).unwrap()
     };
@@ -1390,6 +1409,7 @@ fn outbox_scenario(needle: &[u8; NEEDLE_LEN]) -> OutboxRun {
     let needles_a = frame_needles(&sealed_a.events);
     assert!(!needles_a.is_empty(), "premise: A was sealed");
     frames.extend(needles_a.iter().map(|frame| ("seal A", *frame)));
+    records.push(("seal A", record_needle(&sealed_a.events)));
     let mut held = Some(ob);
     let mut recovered = Vec::new();
     step("reopen with A sealed", &mut || {
@@ -1414,6 +1434,7 @@ fn outbox_scenario(needle: &[u8; NEEDLE_LEN]) -> OutboxRun {
     let needles_d = frame_needles(&sealed_d.events);
     assert!(!needles_d.is_empty(), "premise: D was sealed");
     frames.extend(needles_d.iter().map(|frame| ("seal D", *frame)));
+    records.push(("seal D", record_needle(&sealed_d.events)));
     drop(sealed_d);
 
     step("accept B", &mut || id = Some(accept(&mut ob, &mut i, &b)));
@@ -1461,7 +1482,12 @@ fn outbox_scenario(needle: &[u8; NEEDLE_LEN]) -> OutboxRun {
 
     let mut held = Some(ob);
     step("drop the outbox", &mut || drop(held.take()));
-    OutboxRun { hits, keys, frames }
+    OutboxRun {
+        hits,
+        keys,
+        frames,
+        records,
+    }
 }
 
 /// Every step's hits for `needle` from step `from` on, as (what, step,
@@ -1532,6 +1558,10 @@ fn outbox_frames_of_ended_entries_not_left_in_freed_heap() {
     assert!(frames.len() >= 2, "premise: A's and D's frames");
     let mut found = Vec::new();
     for (n, (sealed_at, frame)) in frames.iter().enumerate() {
+        // From the step after the seal: inside the seal the core frees its
+        // own AEAD output (a 48-byte block, body and tag) once it is copied
+        // into the frame; that is ciphertext on air and not the outbox's.
+        // The outbox's own copy at the seal is the next test's.
         let after = match *sealed_at {
             "seal A" => "reopen with A sealed",
             _ => "accept B",
@@ -1539,6 +1569,24 @@ fn outbox_frames_of_ended_entries_not_left_in_freed_heap() {
         found.extend(outbox_hits(&format!("frame {n}"), frame, after));
     }
     assert!(found.is_empty(), "freed blocks holding a frame: {found:?}");
+}
+
+/// From the seal on, no heap block the outbox gives back holds its encoding
+/// of an entry's frame list (the cold record of a sealed entry): not the one
+/// it builds at the seal, nor one it reads at a reopen, `carried`, the
+/// not-sent commit or expiry.
+#[test]
+fn outbox_frame_records_not_left_in_freed_heap() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let records = outbox_scenario(&[0xa5; NEEDLE_LEN]).records;
+    assert_eq!(records.len(), 2, "premise: A's and D's records");
+    let mut found = Vec::new();
+    for (n, (sealed_at, record)) in records.iter().enumerate() {
+        found.extend(outbox_hits(&format!("record {n}"), record, sealed_at));
+    }
+    assert!(found.is_empty(), "freed blocks holding a record: {found:?}");
 }
 
 /// The scan sees what the outbox tests ask of it: a copy of a body in a plain

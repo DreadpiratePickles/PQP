@@ -62,16 +62,19 @@ as a defensive branch: with today's `Node` a session is served only from
 
 - The C9 oracle: `conformance/tests/c9.rs` and `conformance/tests/c9/units.rs`,
   21 units, run by `make conformance-done` (`stages/02_build/loop/c9/`).
-- The heap scans in `conformance/tests/m2_heap_scan.rs` (the four `outbox_`
+- The heap scans in `conformance/tests/m2_heap_scan.rs` (the five `outbox_`
   tests, in `make verify`): no body marker, no wrapping key an entry's hot
-  record had, and no frame of a carried, cancelled or expired entry in a
-  heap block the outbox frees, at any step; plus a positive control. Their
+  record had, no encoded frame list, and no frame of a carried, cancelled or
+  expired entry in a heap block the outbox frees, at any step; plus a
+  positive control. Their
   region is a log-free `Medium` in the test file, because `MemMedium`'s
   growing operation log frees old blocks holding the keys it logged.
 - `tests/sizing.rs` (C9O-11): a declared region below the sizing rule is
   refused with the medium untouched; a region exactly at the rule cycles a
   full outbox through accept, seal, carried, cancel and expiry, across
   reboots, with no refusal.
+- `tests/expiry.rs`: an entry made not sent by a pump is shown `NotSent`
+  by it and expires only at a later pump, even at retention 0.
 - Unit tests of the encodings and the config in `src/`.
 - The six holder methods' gates: `crates/cairn-core/tests/holder_rng.rs`
   (C9O-12).

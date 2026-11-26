@@ -127,6 +127,9 @@ Written by a build session that wrote neither the design nor the oracle. Ruling 
 
 | Item | Test | Where it runs |
 |---|---|---|
-| Heap: no body of an outbox entry in a freed heap block (design note section 7) | `outbox_body_not_left_in_freed_heap`, with `outbox_erased_entry_keys_not_left_in_freed_heap`, `outbox_frames_of_ended_entries_not_left_in_freed_heap` and the control `outbox_scan_finds_a_dropped_body_copy`, in `conformance/tests/m2_heap_scan.rs` | `make verify` (test and release profile lines of `m2_heap_scan`) |
+| Heap: no body of an outbox entry in a freed heap block (design note section 7) | `outbox_body_not_left_in_freed_heap`, with `outbox_erased_entry_keys_not_left_in_freed_heap`, `outbox_frames_of_ended_entries_not_left_in_freed_heap`, `outbox_frame_records_not_left_in_freed_heap` and the control `outbox_scan_finds_a_dropped_body_copy`, in `conformance/tests/m2_heap_scan.rs` | `make verify` (test and release profile lines of `m2_heap_scan`) |
 | Sizing rule enforced when declared (C9O-11) | `crates/cairn-delivery/tests/sizing.rs` | `make verify` (`cargo test --workspace`) |
 | The holder methods' RNG gates (C9O-12) | `crates/cairn-core/tests/holder_rng.rs` | `make verify` (`cargo test --workspace`) |
+| T13 skips entries made not sent in the same pump (a survivor of the build's hand mutation: no unit has retention 0) | `crates/cairn-delivery/tests/expiry.rs` | `make verify` (`cargo test --workspace`) |
+
+Hand mutation of the build (scratch copy, 31 mutants of `cairn-delivery` and the six holder methods, against `holder_rng`, the crate's tests, `--test c9` and the outbox heap scans): 29 killed after two tests were added for the two first-round survivors that were not equivalent (T13 `fresh` skip, killed by `expiry.rs`; the seal's encoded frame list freed unwiped, killed by `outbox_frame_records_not_left_in_freed_heap`). Two survive and are equivalent: `holder_id` without its own `zeroize` (the node's checked source already zeroes the buffer on every refusal) and `open` without its own `rng_ok()` check (`holder_boot` refuses `Entropy` first, mapped to `Rng`, the medium untouched).
