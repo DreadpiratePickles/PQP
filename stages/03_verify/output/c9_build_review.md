@@ -111,3 +111,32 @@ After the probe file was added: `cargo fmt --check` 0; `cargo clippy -p cairn-de
 - The node's own store and the core's receive path beyond what send-once needs. The core's seal path was read only for question 4.
 - DATA_RK seals in the heap check. The scratch test sealed one DATA frame. The code path is the same (`seal_with`, in-place AEAD), but I did not run it.
 - A human review. This is one AI session's reading.
+
+## Delta review of the fixes (2026-11-26)
+
+PASS (all six findings answered: C9B-1 fixed for the in-memory medium, C9B-2 ruled, C9B-3 documented, C9B-4 tested; 0 new findings)
+
+Reviewed: `git diff bf3dbc2 origin/pqp/c9-build`, tip `885d8f5` (fixes `635dfff`, `dfc1f9f`, `4951492`; decisions `885d8f5`), merged into this branch as a fast-forward. Same reviewer, an AI session (Opus); no human has checked it. Delta only.
+
+**(1) C9B-1, `sectors >= capacity + 5`.** The argument holds for `MemMedium`'s reclaim as written (`crates/cairn-store/src/mem.rs`). Before every key write `keep_reserve` runs while `erased_total() <= reserve`, where `reserve` is the largest sector's slot count. Its first choice is `spent_sector`: a sector with a destroyed (all-zero) slot and no live one, which it erases without a copy. A torn slot, a torn destroy or the residue of a torn erase counts as live (`is_live` is neither erased nor blank). So live slots lie in at most `capacity + 1` record sectors, plus one transient sector, plus one sector of power-loss residue: `capacity + 3` sectors. That leaves at least two sectors with nothing live. Both cannot be wholly erased while `erased_total <= reserve`, given sectors of equal size (two whole sectors exceed one sector's worth), so one of them holds a blank slot and is spent. The copying path (`move_live_slots_out`) is then never needed, and C9B-1's wedge was a copy torn with no room left to finish it. The argument rests on three things: sectors of equal size, `MemMedium`'s policy (reserve one sector, erase a spent sector before copying), and one power loss at a time. The build says all three in `RegionGeometry::holds`, the README and the decision. **My sweep:** the same P3 scripts and seeds as the sweep that found the wedges (9 geometries x 6,000, torn and plain power loss), at regions exactly at the new rule: **54,000 runs, 0 wedges, 0 refusals, 0 violations** (403 s, release). **A real flash part:** plausible only if its driver keeps the same policy: equal sectors, reserve one sector, erase a sector with nothing live before copying any slot. A part with unequal sectors, bad blocks or another reclaim order needs the argument and the sweep again. The rule is a `MemMedium` result and a Phase 3 item, as the decision states. One cost to note: 37 sectors at the default capacity of 32.
+
+**(2) C9B-2, geometry optional.** Agree. An undeclared undersized region fails loudly at every step (`Unknown`, `Poisoned`, then `Store(BootCommit)` at every `open`), never silently and never twice. A mandatory field would change the oracle's API use and need a re-freeze. The `region` doc and the README now state the failure and why `None` is the default, and the platform checklist item for Phase 3 is recorded in the decision.
+
+**(3) C9B-3 and C9B-4.** The README and the comment in `accept` state the order change across an unreadable row and that it causes no loss or second delivery. My three survivors, re-run on a copy of the fixed tip against the crate's tests (`--lib`, `expiry`, `sizing`, `order_and_refusals`, `sizing_power`), are all **killed**:
+
+| Mutant | Killed by |
+|---|---|
+| `t2f-drops-statuses` (now in `passes_a_failed_seal`) | crate `--lib`, `a_failed_seal_keeps_statuses_and_resyncs_and_drops_message_frames` |
+| `erase-ram-before-commit` | `tests/order_and_refusals.rs` (`a_refused_erase_keeps_the_entry_listed`) |
+| `seq-not-incremented` | `tests/order_and_refusals.rs` (`seq_order_holds_across_freed_rows`) |
+
+**(4) Changed tests.** Nothing is weakened:
+- `lib.rs` `the_sizing_rule_counts_sectors`: asserts the new rule and its edges, including that spare slots do not replace sectors and that the old rule's 4 on 4x2 now fails.
+- `sizing.rs`: the "below the rule" list grows (6 on 3x4, 10 on 4x4 and 4 on 8x64 added). The "at the rule" geometries move to the new rule. The dropped premise (`slots_per_sector - 1` fails) has no meaning under a rule that counts sectors; it is replaced by "`capacity + 1` fails". The full-outbox cycle `run_full_region` is unchanged.
+- `review_probes.rs` P3: the geometries are at the new rule, and a run with a refusal at the rule now fails the probe where before it only printed, so the probe is stronger.
+- P3b: retired as a reproduction, because its region is now refused `Config`, and the test asserts that refusal. It also runs seed 2149 at the new rule (11x4), which must neither wedge nor refuse. The wedge stays reproducible from `bf3dbc2`.
+- The new `sizing_power.rs` adds a power loss at every mutation, and a control that wedges the old rule.
+
+Each change carries its reason in a comment.
+
+**Not run in this delta:** `make verify`, `make conformance-done` and `make accept-smoke` (run once at `a910723`; the delta touches only `cairn-delivery` tests, docs and the sizing rule), and `sizing_power.rs`'s own sweep, which I read but did not re-run.
