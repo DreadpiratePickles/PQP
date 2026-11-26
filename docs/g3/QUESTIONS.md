@@ -1,8 +1,11 @@
-# The four open questions
+# The open questions
 
 Restated from the repository README on 2026-11-24, with the pointers a
-reviewer needs. These are the focus of the gate G3 review; answers about
-the code rather than the design are welcome but secondary.
+reviewer needs; questions 5 to 8 added on 2026-11-25 to match
+[the review packet](../review-packet.md), section 8, which is the
+fuller text and keeps the same numbers. These are the focus of the gate
+G3 review; answers about the code rather than the design are welcome but
+secondary.
 
 1. **The chunked Braid.** Does carrying the Braid in chunks, each inside
    its own authenticated frame, keep the properties the Braid text argues
@@ -23,3 +26,21 @@ the code rather than the design are welcome but secondary.
 4. **SAS pairing.** The short-authentication-string pairing mode rests
    on an argument in §6.3 that the model does not prove
    ([§6.3](../../docs/spec/cairn-wire-v0.3.md#63-sas-verification)).
+
+5. **C1a.** Is a plain ML-KEM-768 rekey that keeps the Braid's
+   authenticator sound as a replacement for the Braid? The published
+   Braid stays the reference design until a human answers.
+
+6. **C7.** Adopted by ruling R7-C7 before the answer: the receiver holds
+   the resync entry of its current block until a RESYNC at that block is
+   accepted. Is that sound, and does acting on an older acknowledgement
+   report open anything?
+
+7. **Capabilities.** Should each side's authenticated statement of frame
+   and body limits be bound in the pairing transcript or in a control
+   message after it, and what downgrade does each allow?
+
+8. **Split trust.** Is the two-operator internet construction sound for
+   the property it claims under non-collusion, and is "every layer
+   counted toward a harvest-now-decrypt-later claim must be post-quantum
+   or symmetric" the right rule?

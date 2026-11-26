@@ -19,8 +19,11 @@ and no audit.
 ## Reading order
 
 1. [../../README.md](../../README.md) — the status table, "How this was
-   built" (what AI review is and is not), and the four open questions in
-   the owner's words.
+   built" (what AI review is and is not), and the open questions in
+   the owner's words. The short entry point is
+   [the review packet](../review-packet.md) (updated 2026-11-25): at most
+   ten pages, eight questions, the state of the work, ruling R7-C7, and
+   the two internet additions (capabilities, split trust).
 2. [The wire specification](../../docs/spec/cairn-wire-v0.3.md) —
    revision 6, the frozen text. Revision 5 was ratified by the owner's
    merge of Phase 0; revision 6 was adopted under a provisional ruling
@@ -35,7 +38,7 @@ and no audit.
    and [decisions.md](../../stages/00_design/output/decisions.md) — the
    normative interpretation record, including which decisions an AI
    session took on the owner's behalf and he may reverse.
-5. [The four open questions](QUESTIONS.md) — restated with their spec
+5. [The open questions](QUESTIONS.md) — restated with their spec
    pointers, as the review's focus.
 6. [The symbolic model](../../model/README.md) — ProVerif 2.05 models,
    expected results (controls that must come out false included), and
