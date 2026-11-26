@@ -296,16 +296,16 @@ enum Bad {
 /// that `bad` names, every slot that claims record `from` is returned
 /// claiming record `to`, so it fails its check (the reviewer's `Remap` of
 /// probes A and B, `u7_fix_review.md`). Every other call is passed through.
-struct Remap {
-    inner: MemMedium,
+struct Remap<M> {
+    inner: M,
     from: u16,
     to: u16,
     bad: Option<Bad>,
     reads: Cell<u64>,
 }
 
-impl Remap {
-    fn new(inner: MemMedium, from: u16, to: u16, bad: Option<Bad>) -> Self {
+impl<M> Remap<M> {
+    fn new(inner: M, from: u16, to: u16, bad: Option<Bad>) -> Self {
         Self {
             inner,
             from,
@@ -316,7 +316,7 @@ impl Remap {
     }
 }
 
-impl Medium for Remap {
+impl<M: Medium> Medium for Remap<M> {
     fn key_slots(&self) -> Result<Vec<(SlotAddr, [u8; KEY_SLOT_LEN])>, MediumError> {
         let n = self.reads.get();
         self.reads.set(n + 1);
@@ -660,12 +660,13 @@ fn u7_s5_an_unlisted_slot_does_not_block_the_global_boot_commit() {
 /// A medium with no room for a key slot of `record_id` while the ring holds
 /// `blocker` (always, when `blocker` is `None`): every such write is refused
 /// (`NoErasedLocation`, nothing written), as on a ring whose only free sector
-/// for that record is the one `blocker` sits in. Everything else is the
-/// in-memory medium.
+/// for that record is the one `blocker` sits in. Every read of a record slot
+/// of `unreadable` fails with `Io`. Everything else is the in-memory medium.
 struct FullWhile {
     inner: MemMedium,
     record_id: u16,
     blocker: Option<[u8; KEY_SLOT_LEN]>,
+    unreadable: Option<u16>,
 }
 
 impl FullWhile {
@@ -716,6 +717,9 @@ impl Medium for FullWhile {
         record_id: u16,
         slot: RecordSlot,
     ) -> Result<Option<Vec<u8>>, MediumError> {
+        if self.unreadable == Some(record_id) {
+            return Err(MediumError::Io);
+        }
         self.inner.read_record(record_id, slot)
     }
     fn write_record(
@@ -752,6 +756,7 @@ fn u7_s5_an_unlisted_slot_does_not_block_a_session_boot_commit() {
         inner: medium,
         record_id: HOT0,
         blocker: Some(blocker),
+        unreadable: None,
     };
     let (store, report) = match Store::boot_keeping(full, &mut entropy(92)) {
         Ok(pair) => pair,
@@ -789,6 +794,7 @@ fn u7_s5_a_ring_still_full_after_the_unlisted_slots_fails_the_boot() {
         record_id: GLOBAL,
         // No room whatever is destroyed: the refusal outlasts the clean-up.
         blocker: None,
+        unreadable: None,
     };
     let kept = match Store::boot_keeping(full, &mut entropy(93)) {
         Ok(_) => panic!("booted without room"),
@@ -802,6 +808,147 @@ fn u7_s5_a_ring_still_full_after_the_unlisted_slots_fails_the_boot() {
         .map(|slot| medium.read_record(GLOBAL, *slot).expect("record"))
         .collect();
     assert_eq!(after, records);
+}
+
+// ------------------------------------------------------------------ U7F-3
+
+/// U7F-3, mutant S1h of `u7_fix_review.md` (ruling 1 a). Power was lost after
+/// step 1 of a commit: the highest key (generation 1) has no record, and the
+/// record of generation 0 below it opens only as another `version`. The
+/// highest generation that opens at all is another build's: the session is
+/// unavailable, not lost, and nothing of it is written or destroyed, at this
+/// boot and the next.
+#[test]
+fn u7f3_another_version_below_a_highest_key_without_a_record_is_unavailable() {
+    let mut rng = entropy(21);
+    let mut store = fresh();
+    store
+        .create_session(0, fp(1), SessionStatus::Paired, b"h0", b"c0", &mut rng)
+        .unwrap();
+    store
+        .create_session(1, fp(2), SessionStatus::Paired, b"s1", b"c1", &mut rng)
+        .unwrap();
+    let mut medium = store.into_medium().reboot();
+    let (mut store, _) = boot(medium, 22);
+    // Key program (n), hot record (n + 1): power is lost before the record.
+    let n = store.medium().mutations();
+    store.medium_mut().fail_at(n + 1, false);
+    assert_eq!(
+        store.commit_session::<SeqEntropy>(0, b"h2", None, None),
+        Err(StoreError::Medium(MediumError::PowerLoss))
+    );
+    medium = store.into_medium().reboot();
+    assert_eq!(valid_generations(&medium, HOT0), vec![2, 1]);
+    let wk1 = key_of(&slot_bytes(&medium, HOT0, 1).expect("slot 1"));
+    let loaded = [RecordSlot::A, RecordSlot::B]
+        .into_iter()
+        .find(|slot| medium.read_record(HOT0, *slot).unwrap().is_some())
+        .expect("generation 1's record");
+    medium
+        .write_record(HOT0, loaded, &frame(0x02, HOT0, 1, &wk1, b"later layout"))
+        .unwrap();
+    let before = session_0_material(&medium);
+    for round in 0..2u128 {
+        let (store, report) = boot(medium, 23 + round);
+        assert_eq!(
+            report.unavailable_sessions,
+            vec![0],
+            "round {round}: {report:?}"
+        );
+        assert!(report.lost_sessions.is_empty(), "round {round}");
+        assert_eq!(store.load_session(0), Err(StoreError::Unavailable));
+        assert_eq!(session_0_material(store.medium()), before, "round {round}");
+        assert_eq!(store.load_session(1).unwrap().0, b"s1");
+        medium = store.into_medium();
+    }
+}
+
+/// U7F-3, mutant S5b (ruling 4, U7-S5 with R7-22 ii). Session 0's record
+/// slots cannot be read, and then session 1's boot commit has no room while
+/// an unlisted valid slot is on the ring. A boot that has seen a read error
+/// before that commit destroys nothing to make room: the unlisted slot stays,
+/// session 1 is out of service (`BootCommit`), session 0 too (`Medium(Io)`),
+/// and nothing is reported destroyed. The next boot with good reads and room
+/// loads both and removes the unlisted slot.
+#[test]
+fn u7f3_no_room_after_a_read_error_destroys_nothing_to_make_room() {
+    let mut medium = two_sessions();
+    let blocker = cairn_store::keyring::encode_slot(129, 4, &SecretBytes::new([0x47; 32]));
+    medium.write_key_slot(&blocker, None).unwrap();
+    let full = FullWhile {
+        inner: medium,
+        record_id: 3,
+        blocker: Some(blocker),
+        unreadable: Some(HOT0),
+    };
+    let (store, report) = match Store::boot_keeping(full, &mut entropy(24)) {
+        Ok(pair) => pair,
+        Err(kept) => panic!("boot failed: {:?}", kept.error),
+    };
+    assert_eq!(report.unavailable_sessions, vec![0, 1], "{report:?}");
+    assert!(report.destroyed_unlisted.is_empty(), "{report:?}");
+    assert_eq!(
+        store.load_session(0),
+        Err(StoreError::Medium(MediumError::Io))
+    );
+    assert_eq!(store.load_session(1), Err(StoreError::BootCommit));
+    let medium = store.into_medium().inner;
+    assert!(
+        medium
+            .key_slots()
+            .expect("ring")
+            .iter()
+            .any(|(_, held)| *held == blocker),
+        "the unlisted slot was destroyed after a read error"
+    );
+    let (store, report) = boot(medium, 25);
+    assert_eq!(report.destroyed_unlisted, vec![129], "{report:?}");
+    assert_eq!(store.load_session(0).unwrap().0, b"h0");
+    assert_eq!(store.load_session(1).unwrap().0, b"s1");
+}
+
+/// Probe D of `u7_fix_review.md` under the replacement of ruling 3. The
+/// global record's boot commit has no room while an unlisted valid slot is
+/// on the ring, so boot destroys unlisted key slots to make room (U7-S5).
+/// One transient misread, at each ring read of the boot in turn, turns
+/// session 0's only key slot into one that claims an unlisted record and
+/// fails its check. The make-room step, like every other step, acts on the
+/// second read: it destroys only the unlisted slot, and session 0 loads.
+/// (Mutants S5c and S5d of the review are gone with the keep rule they
+/// mutated.)
+#[test]
+fn u7f3_probe_d_a_transient_misread_survives_the_make_room_step() {
+    let setup = || {
+        let mut medium = two_sessions();
+        let blocker = cairn_store::keyring::encode_slot(99, 1, &SecretBytes::new([0x48; 32]));
+        medium.write_key_slot(&blocker, None).unwrap();
+        FullWhile {
+            inner: medium,
+            record_id: GLOBAL,
+            blocker: Some(blocker),
+            unreadable: None,
+        }
+    };
+    let reads = {
+        let remap = Remap::new(setup(), HOT0, HOT0, None);
+        let (store, report) = Store::boot_keeping(remap, &mut entropy(26)).expect("clean boot");
+        assert_eq!(report.destroyed_unlisted, vec![99], "{report:?}");
+        store.medium().reads.get()
+    };
+    for at in 0..reads {
+        let remap = Remap::new(setup(), HOT0, 65, Some(Bad::At(at)));
+        let (store, report) = match Store::boot_keeping(remap, &mut entropy(26)) {
+            Ok(pair) => pair,
+            Err(kept) => panic!("misread at {at}: boot failed: {:?}", kept.error),
+        };
+        assert_eq!(report.destroyed_unlisted, vec![99], "at {at}: {report:?}");
+        assert!(report.lost_sessions.is_empty(), "at {at}: {report:?}");
+        assert!(report.unavailable_sessions.is_empty(), "at {at}");
+        assert_eq!(store.load_session(0).unwrap().0, b"h0", "at {at}");
+        let medium = &store.medium().inner.inner;
+        assert!(!medium.dump().windows(32).any(|w| w == [0x48; 32]));
+        assert_eq!(valid_generations(medium, HOT0), vec![1], "at {at}");
+    }
 }
 
 // ------------------------------------------------------------------ U7-S7
