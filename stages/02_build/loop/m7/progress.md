@@ -40,7 +40,18 @@ fail (table in the session log).
 `--test m2_heap_scan`; `make accept-smoke`; `make demo`; bare-metal builds;
 the four `oracle.sha256`; `make verify` once, in the background.
 
-## Open finding M7-F1 (not caused by this slice; needs a ruling)
+## Finding M7-F1 (not caused by this slice): fixed by ruling R7-C7
+
+Fixed by ruling R7-C7 (`stages/00_design/output/revision7_rulings.md`), adopted
+before the cryptographer's answer; built on branch `pqp/c7-build` against the
+frozen C7 oracle (`stages/02_build/loop/c7/progress.md`). Built and reviewed by
+AI sessions only, no human cryptographer. Line 604 is read with
+w = max(b, r + 1), so a RESYNC overtaken by data of its own block is still
+accepted (and moves no position), and rule (g) does not act on a report older
+than the one already acted on. The `overtaken` classification of
+`cairn-accept` is removed: every conversation either delivers or is a
+violation. The record below is the finding as it stood before the ruling.
+
 
 `make accept-smoke` fails: cell 40% bursty, seed 4008, `ProbeNotDelivered`
 from I; the other 799 conversations are clean. Cause: a RESYNC and the message
@@ -85,7 +96,7 @@ the same cause is inferred from the same violation and not traced.
 
 The review is `stages/03_verify/output/m7_node_review.md` (FAIL, M7R-4). Scope:
 decisions.md, "the M7 review, and M7-F1", items 1 and 3. Not reviewed yet; no
-human cryptographer. Not touched: the receive window (M7-F1).
+human cryptographer. Not touched: the receive window (M7-F1; later fixed by ruling R7-C7, above).
 
 **M7R-4.** Test first, commit `fb0ac08`: `m7_` units of
 `conformance/tests/m2_heap_scan.rs` (installed, stepped, replaced, loaded,
