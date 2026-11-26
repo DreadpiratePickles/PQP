@@ -56,7 +56,10 @@ struct Encapsulated {
     ss_1024: SecretBytes<32>,
     ss_frodo: SecretBytes<32>,
     x_0: SecretBytes<32>,
-    n_r: Option<SecretBytes<32>>,
+    /// sas mode only; zero in optical mode. Not an `Option`: the 32 bytes of a
+    /// `None` are never written, and the box took whatever the stack held
+    /// there (a copy of `ss_frodo`, M7FR-2).
+    n_r: SecretBytes<32>,
     fp_r: Fingerprint,
     replaces: bool,
 }
@@ -72,7 +75,8 @@ pub struct Responder {
     state: State,
     mode: Mode,
     os: Option<SecretBytes<32>>,
-    draws: Option<PairingDraws>,
+    /// Boxed, as `enc`: taking `PRK_rng` out moves no secret (M7FR-2).
+    draws: Option<Box<PairingDraws>>,
     flight1: Vec<u8>,
     flight2: Vec<u8>,
     peer: Option<Peer>,
@@ -243,7 +247,7 @@ impl Responder {
             phone_entropy,
         } = start;
         self.mode = mode;
-        self.draws = Some(PairingDraws::new(&phone_entropy, node_entropy));
+        self.draws = Some(Box::new(PairingDraws::new(&phone_entropy, node_entropy)));
         drop(phone_entropy);
         self.os = match mode {
             Mode::Optical => Some(os),
@@ -334,14 +338,14 @@ impl Responder {
                 frodo1344::encaps_derand(f1.epk_frodo, &seed).map_err(|_| Step::Ephemeral)?;
             let x_0: SecretBytes<32> = draws.draw(R_DRAW_X0.index).map_err(|_| Step::Internal)?;
             let rk0_r = x25519::public_key(&x_0);
-            let n_r: Option<SecretBytes<32>> = match self.mode {
-                Mode::Sas => Some(draws.draw(R_DRAW_N_R.index).map_err(|_| Step::Internal)?),
+            let n_r: SecretBytes<32> = match self.mode {
+                Mode::Sas => draws.draw(R_DRAW_N_R.index).map_err(|_| Step::Internal)?,
                 Mode::Optical => {
                     draws.skip(R_DRAW_N_R.index).map_err(|_| Step::Internal)?;
-                    None
+                    SecretBytes::new([0u8; 32])
                 }
             };
-            let mut n_r_bytes = n_r.as_ref().map_or([0u8; 32], |n| *n.expose());
+            let mut n_r_bytes = *n_r.expose();
             let f2 = encode_flight2(
                 ctx.own_cert,
                 &ct_s_i,
@@ -430,11 +434,11 @@ impl Responder {
                 epk_frodo_i: f1.epk_frodo,
             };
             let d = derive::derive(self.mode, &peer.fp_i, &own.fp, &th, &inputs).ok()?;
-            let shown = match (&enc.n_r, self.mode) {
-                (Some(n_r), Mode::Sas) => {
-                    Some(sas(&self.flight1, &self.flight2, f3.n_i, n_r.expose()).ok()?)
+            let shown = match self.mode {
+                Mode::Sas => {
+                    Some(sas(&self.flight1, &self.flight2, f3.n_i, enc.n_r.expose()).ok()?)
                 }
-                _ => None,
+                Mode::Optical => None,
             };
             Some((d, shown, *f2.rk0_r))
         })();

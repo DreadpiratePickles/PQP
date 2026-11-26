@@ -935,3 +935,206 @@ fn m7_loaded_rows_keep_no_secret_of_each_other() {
         });
     }
 }
+
+// ---- Appended for the M7 fix review (finding M7FR-2 of `m7_fix_review.md`,
+// 2026-11-25). Line 612 ("M1 erasures": `RK_c` after `S_(c+1)` is computed,
+// `S_c` after its five values are derived) and R10: no freed block holds a
+// key the step consumed, or a stale copy of one it made. The scan is the one
+// above. The values are read from the stored state; the runs are
+// deterministic (fixed seeds and `SeqEntropy`), so a run that learns a value
+// and a second run under the scan see the same bytes. The pairing machines
+// and the pairing's own call of `combine` are not reachable from this package
+// (its manifest is frozen); `combine` is public and is scanned directly.
+
+/// The first 16 bytes of a stored key.
+fn needle_of(key: &SecretBytes<32>) -> [u8; NEEDLE_LEN] {
+    key.expose()[..NEEDLE_LEN].try_into().unwrap()
+}
+
+/// The decoded state of session 0 in `store`.
+fn stored(store: &mut FullStore) -> cairn_core::session::SessionState {
+    let (hot, cold) = store.load_session(0).unwrap();
+    cairn_core::codec::decode_state(&hot, &cold).unwrap()
+}
+
+fn epoch_of_stored(store: &mut FullStore) -> u32 {
+    stored(store).cold.ratchet.as_ref().unwrap().cs
+}
+
+/// What a scanned run of the first ratchet step found: the sizes of the blocks
+/// holding the needle freed by I's sends before its proposal, by the send that
+/// proposed (I's step, line 741), and by R's receipt of the proposal (R's
+/// step, line 737).
+#[derive(Debug, Default)]
+struct StepScan {
+    before: Vec<usize>,
+    propose: Vec<usize>,
+    accept: Vec<usize>,
+}
+
+/// `work` under the scan when a needle is given, plainly otherwise.
+fn maybe_scan<T>(needle: Option<&[u8; NEEDLE_LEN]>, work: impl FnOnce() -> T) -> (T, Vec<usize>) {
+    match needle {
+        Some(needle) => freed_blocks_holding(needle, work),
+        None => (work(), NONE),
+    }
+}
+
+/// Both sessions with the whole ratchet; messages from I until its send is
+/// the proposal for epoch 1, which R then receives. Each of I's sends and R's
+/// receipt of the proposal run under the scan for `needle`. Returns what the
+/// scan found and both stores after the step.
+fn first_step(needle: Option<&[u8; NEEDLE_LEN]>) -> (StepScan, FullStore, FullStore) {
+    let (mut si, mut i, mut ri) = ratchet_session(Role::I);
+    let (mut sr, mut r, mut rr) = ratchet_session(Role::R);
+    let mut scan = StepScan::default();
+    let mut proposal = None;
+    for _ in 0..60 {
+        let (frames, sizes) = maybe_scan(needle, || send_one(&mut si, &mut i, &mut ri));
+        if is_proposal(&frames) {
+            scan.propose = sizes;
+            proposal = Some(frames);
+            break;
+        }
+        scan.before.extend(sizes);
+        for frame in &frames {
+            let out = r
+                .on_frame(&mut sr, frame, 0, &mut NoAudit, Some(&mut rr))
+                .unwrap();
+            for reply in &out.frames {
+                i.on_frame(&mut si, reply, 0, &mut NoAudit, Some(&mut ri))
+                    .unwrap();
+            }
+        }
+    }
+    let proposal = proposal.expect("I proposes by the cadence rule");
+    let ((), sizes) = maybe_scan(needle, || {
+        for frame in &proposal {
+            r.on_frame(&mut sr, frame, 0, &mut NoAudit, Some(&mut rr))
+                .unwrap();
+        }
+    });
+    scan.accept = sizes;
+    assert_eq!(epoch_of_stored(&mut sr), 1, "R stepped to epoch 1");
+    drop((i, r));
+    (scan, si, sr)
+}
+
+/// The new epoch's keys as I holds them right after its proposal: its
+/// proposed sending chain's `CK_i2r` and `RSK_i2r`, and the `RSK_r2i` of the
+/// chain it holds ahead (§9.2 line 741, §7.5).
+fn epoch_1_keys() -> [(&'static str, [u8; NEEDLE_LEN]); 3] {
+    use cairn_core::session::ChainRole;
+    let (_, mut si, _) = first_step(None);
+    let state = stored(&mut si);
+    let proposed = state.hot.proposed.as_ref().expect("I's proposed chain");
+    assert_eq!(proposed.epoch, 1);
+    let ahead = state
+        .hot
+        .others
+        .iter()
+        .find(|o| o.role == ChainRole::Ahead && o.chain.epoch() == 1)
+        .expect("the chain of epoch 1 ahead");
+    [
+        ("CK_i2r of epoch 1", needle_of(&proposed.chain_key)),
+        ("RSK_i2r of epoch 1", needle_of(&proposed.rsk)),
+        (
+            "RSK_r2i of epoch 1",
+            needle_of(&ahead.resync.as_ref().unwrap().1),
+        ),
+    ]
+}
+
+fn assert_clean(what: &str, scan: &StepScan) {
+    assert!(
+        scan.before.is_empty() && scan.propose.is_empty() && scan.accept.is_empty(),
+        "{what}: freed blocks holding it: {scan:?}"
+    );
+}
+
+/// M7FR-2 (a), line 612 "`RK_c` after `S_(c+1)` is computed": `combine` builds
+/// its input in a buffer of its own; no block given back at I's step or at
+/// R's holds `RK_0`.
+#[test]
+fn m7fr2_combine_frees_no_rk_c_at_a_ratchet_step() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (mut si, i, _) = ratchet_session(Role::I);
+    drop(i);
+    let rk_0 = needle_of(&stored(&mut si).cold.ratchet.as_ref().unwrap().rk);
+    let (scan, mut si, _) = first_step(Some(&rk_0));
+    let rk_1 = needle_of(&stored(&mut si).cold.ratchet.as_ref().unwrap().rk);
+    assert_ne!(rk_1, rk_0, "RK_0 was replaced");
+    assert_clean("RK_0", &scan);
+}
+
+/// M7FR-2 (a), line 612 and the §6.3 erasure list: `combine` itself, called as
+/// the pairing calls it, with six components and ciphertexts and keys of
+/// several lengths (test bytes, not the pairing's sizes). No block it gives
+/// back holds any component's secret.
+#[test]
+fn m7fr2_combine_frees_no_component_secret() {
+    use cairn_core::{combine, Component};
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let secrets: Vec<[u8; 32]> = (0..6u8).map(|n| test_key(0xa1 + 16 * n)).collect();
+    let public: Vec<Vec<u8>> = [0usize, 32, 100, 1000, 3000, 20000]
+        .iter()
+        .map(|len| vec![0xc3; *len])
+        .collect();
+    let names = ["os", "ss_s_r", "ss_s_i", "ss_ee", "ss_1024", "ss_frodo"];
+    let mut found = Vec::new();
+    for (name, secret) in names.iter().zip(&secrets) {
+        let needle: [u8; NEEDLE_LEN] = secret[..NEEDLE_LEN].try_into().unwrap();
+        let (out, sizes) = freed_blocks_holding(&needle, || {
+            let components: Vec<Component<'_>> = (0..6)
+                .map(|n| Component {
+                    name: names[n],
+                    ss: &secrets[n],
+                    ct: &public[n],
+                    pk: &public[5 - n],
+                })
+                .collect();
+            let th = [0x11; 32];
+            let out = combine("test combine", 0x01, &FP_I, &FP_R, &th, b"", &components);
+            drop(components);
+            out.map(|key| needle_of(&key))
+        });
+        assert!(out.is_ok());
+        if !sizes.is_empty() {
+            found.push((name, sizes));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "freed blocks holding a component: {found:?}"
+    );
+}
+
+/// M7FR-2 (b), line 612 and R10: the new epoch's chain key. Every secret of a
+/// step's outcome is moved into the session in place (N5); no block given
+/// back at I's step or at R's holds a copy of `CK_i2r` of epoch 1.
+#[test]
+fn m7fr2_applied_step_frees_no_new_chain_key() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let [(name, ck), _, _] = epoch_1_keys();
+    let (scan, _, _) = first_step(Some(&ck));
+    assert_clean(name, &scan);
+}
+
+/// M7FR-2 (b): the same for the new epoch's two resync keys.
+#[test]
+fn m7fr2_applied_step_frees_no_new_resync_key() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let [_, i2r, r2i] = epoch_1_keys();
+    for (name, rsk) in [i2r, r2i] {
+        let (scan, _, _) = first_step(Some(&rsk));
+        assert_clean(name, &scan);
+    }
+}

@@ -70,12 +70,15 @@ pub struct Initiator {
     state: State,
     mode: Mode,
     os: Option<SecretBytes<32>>,
-    draws: Option<PairingDraws>,
-    eph: Option<Ephemerals>,
+    /// `draws`, `eph` and `received` are boxed, as `confirm`, so that taking
+    /// them out moves no secret: a move would leave the bytes in this
+    /// instance's own block (M7FR-2).
+    draws: Option<Box<PairingDraws>>,
+    eph: Option<Box<Ephemerals>>,
     n_i: Option<SecretBytes<32>>,
     flight1: Vec<u8>,
     flight2: Vec<u8>,
-    received: Option<Received>,
+    received: Option<Box<Received>>,
     /// Boxed, so that taking it out moves no secret.
     confirm: Option<Box<Confirm>>,
     held_f4: Option<Vec<u8>>,
@@ -259,7 +262,7 @@ impl Initiator {
             phone_entropy,
         } = start;
         self.mode = mode;
-        let mut draws = PairingDraws::new(&phone_entropy, node_entropy);
+        let mut draws = Box::new(PairingDraws::new(&phone_entropy, node_entropy));
         drop(phone_entropy);
         self.os = match mode {
             Mode::Optical => Some(os),
@@ -291,7 +294,8 @@ impl Initiator {
                 &epk_frodo,
                 &commit,
             );
-            (f1.len() == FLIGHT1_LEN).then_some((Ephemerals { xw, mlkem, frodo }, n_i, f1))
+            let eph = Box::new(Ephemerals { xw, mlkem, frodo });
+            (f1.len() == FLIGHT1_LEN).then_some((eph, n_i, f1))
         })();
         let Some((eph, n_i, flight1)) = built else {
             return self.fail(PairFailure::Internal);
@@ -337,14 +341,14 @@ impl Initiator {
         let (Some(ek_r), Some(peer_cert)) = (boxed(cert.card.xwing_ek), boxed(f2.cert)) else {
             return self.fail(PairFailure::Internal);
         };
-        self.received = Some(Received {
+        self.received = Some(Box::new(Received {
             ss_s_i,
             ss_ee,
             ss_1024,
             ss_frodo,
             ek_r,
             fp_r: cert.fingerprint(),
-        });
+        }));
         self.flight2 = b.to_vec();
         self.state = State::WaitPeer;
         vec![PairEffect::ToPhone(ControllerMsg::PeerCert(peer_cert))]

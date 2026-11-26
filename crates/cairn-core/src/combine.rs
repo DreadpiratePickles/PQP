@@ -5,7 +5,7 @@
 
 use alloc::vec::Vec;
 use cairn_primitives::{hkdf_expand_sha256, hkdf_extract_sha256, SecretBytes};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::CoreError;
 use crate::Fingerprint;
@@ -36,7 +36,12 @@ pub fn combine(
     {
         return Err(CoreError::Prim(cairn_primitives::PrimError::InvalidLength));
     }
-    let mut ikm = Vec::new();
+    // The whole IKM in one buffer of its final size: a buffer that grew would
+    // give back each smaller one with the secrets already pushed (M7FR-2,
+    // line 612 and R10). Wiped on every path, its full capacity included.
+    let mut ikm = Zeroizing::new(Vec::with_capacity(ikm_len(
+        label, fp_i, fp_r, th, ctx, components,
+    )?));
     push_lp(&mut ikm, label.as_bytes())?;
     ikm.push(suite);
     push_lp(&mut ikm, fp_i)?;
@@ -54,7 +59,7 @@ pub fn combine(
         push_lp(&mut ikm, component.pk)?;
     }
     let prk = hkdf_extract_sha256(&[0u8; 32], &ikm);
-    ikm.zeroize();
+    drop(ikm);
     let mut out = [0u8; 32];
     if hkdf_expand_sha256(&prk, label.as_bytes(), &mut out).is_err() {
         out.zeroize();
@@ -63,6 +68,35 @@ pub fn combine(
     let secret = SecretBytes::new(out);
     out.zeroize();
     Ok(secret)
+}
+
+/// The length of the IKM `combine` builds from these fields.
+fn ikm_len(
+    label: &str,
+    fp_i: &Fingerprint,
+    fp_r: &Fingerprint,
+    th: &[u8; 32],
+    ctx: &[u8],
+    components: &[Component<'_>],
+) -> Result<usize, CoreError> {
+    let too_long = || CoreError::Prim(cairn_primitives::PrimError::InvalidLength);
+    let lp = |bytes: &[u8]| bytes.len().checked_add(4).ok_or_else(too_long);
+    // The suite byte and the component count.
+    let mut len: usize = 2;
+    for field in [label.as_bytes(), fp_i, fp_r, th, ctx] {
+        len = len.checked_add(lp(field)?).ok_or_else(too_long)?;
+    }
+    for component in components {
+        for field in [
+            component.name.as_bytes(),
+            component.ss,
+            component.ct,
+            component.pk,
+        ] {
+            len = len.checked_add(lp(field)?).ok_or_else(too_long)?;
+        }
+    }
+    Ok(len)
 }
 
 fn push_lp(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), CoreError> {
