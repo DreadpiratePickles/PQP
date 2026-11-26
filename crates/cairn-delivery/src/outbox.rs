@@ -157,6 +157,18 @@ fn is_resync(frame: &[u8]) -> bool {
     frame.first().copied().and_then(FrameType::from_code) == Some(FrameType::Resync)
 }
 
+/// T2f: what of a send's outputs is handed over when the seal commit failed.
+/// Message frames (and a frame of a type this build does not know) are
+/// dropped (O2, ruling item 4); RESYNC frames, which carry no body and which
+/// the core committed, pass; so does every output that is not a frame, such
+/// as a `Status` (C9B-4 a): the application must still see it.
+fn passes_a_failed_seal(output: &Output) -> bool {
+    match output {
+        Output::Carrier { frame, .. } => is_resync(frame),
+        _ => true,
+    }
+}
+
 /// The row `Node::send` uses for `peer`, from `Node::sessions`: the first
 /// row that is not a served Pending session, otherwise the first
 /// (`node/rows.rs` `send_row_of`).
@@ -700,11 +712,7 @@ impl<M: Medium> Outbox<M> {
         if let Err(error) = committed {
             // T2f.
             for output in outputs {
-                let pass = match &output {
-                    Output::Carrier { frame, .. } => is_resync(frame),
-                    _ => true,
-                };
-                if pass {
+                if passes_a_failed_seal(&output) {
                     events.push(Event::Node(output));
                 }
             }
@@ -895,5 +903,39 @@ impl<M: Medium> Outbox<M> {
     #[must_use]
     pub fn into_medium(self) -> M {
         self.store.into_medium()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::passes_a_failed_seal;
+    use alloc::vec;
+    use cairn_core::frame::FrameType;
+    use cairn_core::node::{Output, Status};
+
+    fn carrier(kind: u8) -> Output {
+        Output::Carrier {
+            peer: [3; 32],
+            frame: vec![kind, 1, 2, 3, 4, 5],
+        }
+    }
+
+    /// C9B-4 (a): a failed seal hands over its statuses (R-04 `RngError` is
+    /// one a send returns beside its frames) and its RESYNC frames, and
+    /// drops every message frame and every frame of an unknown type.
+    #[test]
+    fn a_failed_seal_keeps_statuses_and_resyncs_and_drops_message_frames() {
+        for status in [Status::RngError, Status::WaitingForPeer, Status::StoreError] {
+            let output = Output::Status {
+                peer: Some([3; 32]),
+                status,
+            };
+            assert!(passes_a_failed_seal(&output), "{status:?}");
+        }
+        assert!(passes_a_failed_seal(&Output::Controller(vec![1])));
+        assert!(passes_a_failed_seal(&carrier(FrameType::Resync.code())));
+        for kind in [FrameType::Data.code(), FrameType::DataRk.code(), 0xee] {
+            assert!(!passes_a_failed_seal(&carrier(kind)), "{kind:#x}");
+        }
     }
 }
