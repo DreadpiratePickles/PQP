@@ -5,7 +5,7 @@ name: verify
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, "P=QP"]
 
 permissions:
   contents: read
@@ -85,6 +85,51 @@ jobs:
           git config --global commit.gpgsign false
           make verify
           make push-check
+
+  # Simulated two-device conversations (`make accept-smoke`, crates/cairn-accept):
+  # 800 conversations over four loss cells with fixed seeds. It is the only gate
+  # that joins two nodes through a channel that loses and reorders frames. Added
+  # while red on seed 4008 (finding M7-F1), by the ruling of 2026-11-25 in
+  # stages/00_design/output/decisions.md. A green `verify` job is not acceptance.
+  accept-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Python 3.11 from the runner's tool cache (actions/setup-python), not
+      # the deadsnakes PPA: the PPA returned 503 on 2026-11-23 and failed CI
+      # for a reason unrelated to the code.
+      - name: Install Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Check python3.11 is on PATH
+        run: python3.11 --version
+
+      - name: Install Rust 1.99.1
+        run: |
+          set -eux
+          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | \
+            sh -s -- -y --default-toolchain 1.99.1 --profile minimal \
+            --component rustfmt,clippy --target riscv32imac-unknown-none-elf
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            conformance/target
+          key: cargo-1.99.1-${{ hashFiles('Cargo.lock', 'conformance/Cargo.lock') }}
+
+      - name: make accept-smoke
+        run: make accept-smoke
 
   # Key registry contract (registry/, slice S6): `make registry`, the same command a
   # developer runs. Foundry is pinned to v1.9.0 (released 2026-11-02); the action is

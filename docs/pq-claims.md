@@ -30,7 +30,7 @@ Attackers: **recorder** = records everything now, has a quantum computer later. 
 | P9 | A session keeps working under attack | Holds chain keys or a state copy | Nothing. Such an attacker can halt or desynchronise the session with forged frames | §10.3, threat model | **Not provided** | — |
 | P6 | Type, length and timing of a frame are hidden | Any listener | Nothing. The type byte is in clear; lengths and timing are visible; DATA_RK is 33 bytes longer | §7.1, §15.3 | **Not provided.** Only the sender, counter and epoch are absent from Cairn's own bytes | As specified |
 | P6c | Who talks to whom is hidden | Any listener, MQTT bridge operator | Nothing. Carrier headers show node ids and hop counts | §12 | **Not provided** | — |
-| P7 | An old flash image written back is detected | Physical | Nothing | §8 | **Not provided.** Restored keys are reused (residual risk 7) | — |
+| P7 | Old state written back to the flash is detected | Physical | Nothing | §8 | **Not provided.** No whole image is needed: one earlier key slot (50 bytes) and one record frame of a session, saved and written back later, roll that session back and the node does not notice; its restored keys are reused (residual risk 7). The slot check is an unkeyed hash, so a slot that passes it says nothing about who wrote it: anyone who can write the flash can write valid slots. Nothing kept on the same flash can detect this. Detection needs a counter outside the flash (Phase 3) or the peer (v0.4). U7 review, U7-S2 and U7-S6 | — |
 | P8 | Side channels, fault injection, jamming | Physical, radio | Nothing | threat model | **Not provided** | Nothing has run on a microcontroller or a radio |
 
 ## Gaps this table exposed

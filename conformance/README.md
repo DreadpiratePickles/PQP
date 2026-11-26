@@ -57,4 +57,4 @@ contract everywhere (runner config, checklist, these scripts).
 - `make conformance-done`: the reader's tests, then, by exact name, every checklist unit whose status is `done`. A named test that did not run and pass is a failure.
 - `make conformance-list MILESTONE=m1`: one line per unit of the milestone (`pass`, `not-implemented`, `fail`, `missing`) and the counts; exit 0 only if no unit is missing.
 
-`make verify` runs the formatting check, `--test spec_reader`, and `--test m2_heap_scan` in the test and the release profile (M7 slice review, M7S-2). The milestone units run with `make conformance-done`.
+`make verify` runs the formatting check, `--test spec_reader`, `--test m2_heap_scan` in the test and the release profile (M7 slice review, M7S-2), and the store's suites `--test m1 --test m1_rulings --test m1_rulings_reads` (M1-F15, ruling 7 of 2026-11-26). The other milestone units run with `make conformance-done`.

@@ -52,6 +52,9 @@ pub struct Probe {
     /// How many mutating calls had reached the gate when the first refused
     /// key write was asked for.
     pub refused_at: Option<usize>,
+    /// The same for the last refused key write (a boot that makes room and
+    /// tries again, ruling U7-S5 of 2026-11-26, is refused more than once).
+    pub last_refused_at: Option<usize>,
 }
 
 impl Probe {
@@ -66,6 +69,7 @@ impl Probe {
             failed: None,
             failed_at: Vec::new(),
             refused_at: None,
+            last_refused_at: None,
         }
     }
 
@@ -140,6 +144,7 @@ impl Medium for Probe {
     ) -> Result<SlotAddr, MediumError> {
         if self.refuse_key_for == Some(claimed_id(bytes)) {
             self.refused_at.get_or_insert(self.log.len());
+            self.last_refused_at = Some(self.log.len());
             return Err(MediumError::NoErasedLocation);
         }
         match self.gate(Call::WriteKey(claimed_id(bytes))) {

@@ -1,5 +1,15 @@
 # Internet carrier for Cairn: research note for a v0.4 draft
 
+> **Correction, 2026-11-25 (P=QP).** Three points of this note are changed. The note below is left as written.
+>
+> (a) The claim in section 1 that "the Cairn core does not change" is withdrawn. The internet carrier needs core changes: the RESYNC window ruling R7-C7 (a RESYNC overtaken by its own block); a node driver for the retransmission of a capped sender (plan U4); and authenticated per-session capabilities, so the sender obeys the peer's frame and body limits (plan U5).
+>
+> (b) The mailbox descriptor is no longer proposed as a new frame type. It travels as an encrypted application control message inside DATA (ruling 4 of 2026-11-25). Still to specify: a monotonic generation, transactional persistence, rollback handling and crash ordering.
+>
+> (c) A persistent outbox (plan U6) is required before any internet transport.
+>
+> Sources: `docs/superpowers/plans/2026-11-25-p-eq-qp.md` and `stages/00_design/output/decisions.md`.
+
 Written 2026-11-21. Research only. Nothing here changes the frozen v0.3 specification, the threat model or any code. Every web fact was retrieved on 2026-11-21; the source key `[Sn]` points to the list at the end.
 
 **How to read the evidence.** Web pages were read through a fetch tool that summarises the page; long pages were read only in part (noted in the source list). Treat a quoted figure as "what the page said on 2026-11-21 as extracted", and re-read the primary page before any figure enters specification text. "Not verified" means I could not confirm it from a primary source in this session. "My analysis" marks reasoning that is mine and has no external source.
@@ -8,7 +18,7 @@ Written 2026-11-21. Research only. Nothing here changes the frozen v0.3 specific
 
 ## 1. The answer in brief
 
-The smallest sound design is a **purpose-built, content-blind mailbox**: a small server that holds opaque, fixed-size blobs in per-contact, one-direction queues, and deletes them when the recipient acknowledges. The Cairn core does not change its frame format, key schedule or state machines. A queue address is handed to the peer **inside the already-authenticated session** (one new frame type carrying a "mailbox descriptor"), so no global directory and no identity key ever reaches the server. This matches the delegated default already in `decisions.md` ("the fast link and a Cairn mailbox are the internet carriers").
+The smallest sound design is a **purpose-built, content-blind mailbox**: a small server that holds opaque, fixed-size blobs in per-contact, one-direction queues, and deletes them when the recipient acknowledges. The Cairn core does not change its frame format, key schedule or state machines. [see correction of 2026-11-25] A queue address is handed to the peer **inside the already-authenticated session** (one new frame type carrying a "mailbox descriptor") [see correction of 2026-11-25], so no global directory and no identity key ever reaches the server. This matches the delegated default already in `decisions.md` ("the fast link and a Cairn mailbox are the internet carriers").
 
 It is sound because Cairn already assumes the carrier is the attacker (§12, threat model row "Carrier mesh"). A mailbox that stores, delays, reorders, duplicates, drops and replays frames does nothing the ProVerif attacker cannot already do. What the mailbox adds is not a confidentiality risk. It adds **metadata exposure to an operator**, **a public service that can be abused**, and **several liveness rules that were tuned for LoRa and must be restated** (§3 below).
 
@@ -229,7 +239,7 @@ The same adapter interface, with a relay in place of the mailbox: the queue iden
 
 ### 9.3 Sections a credible v0.4 needs, with the questions each must answer
 
-1. **Scope and compatibility.** Is v0.4 a superset of v0.3 on the wire? How does a node learn that its peer accepts the new frame type, given that nothing is negotiated on air: a card field, a new suite identifier, or the arrival of a descriptor itself? What does a v0.3 node do with the new type (today: M-02, silent)?
+1. **Scope and compatibility.** Is v0.4 a superset of v0.3 on the wire? How does a node learn that its peer accepts the new frame type [see correction of 2026-11-25], given that nothing is negotiated on air: a card field, a new suite identifier, or the arrival of a descriptor itself? What does a v0.3 node do with the new type (today: M-02, silent)?
 2. **Carrier model.** What properties may a carrier have (lossy or reliable, ordered or not, storing or live)? Which rules of §7 and §10 depend on which property?
 3. **Mailbox profile (§12 addition).** Largest frame, chunk payload, allowances on a reliable carrier, whether parity is sent, and the pacing of a capped sender's RESYNC retransmission.
 4. **Mailbox service protocol.** Operations, encodings, errors, server authentication (pinned key or web PKI or both), fetch credential (bearer secret or a signature bound to the connection), delivery order, redelivery until acknowledged, quota behaviour (reject new writes or drop old ones), retention, and what the server MUST NOT store or log.

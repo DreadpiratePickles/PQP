@@ -562,7 +562,10 @@ pub fn m1_s13_s_02() {
     assert!(row[3].to_lowercase().contains("lost") || row[2].to_lowercase().contains("parse"));
     let (store, _rng) = fresh();
     let slot = highest(store.medium().key_slots().expect("ring").iter(), 0);
-    let frame = seal_record(0, slot.generation, &slot.key, b"not-a-table").expect("seal");
+    // The table's version byte 0x01, then bytes that are not a table (S-02).
+    // Until ruling U7-S1 of 2026-11-26 the plaintext was `b"not-a-table"`,
+    // whose first byte is now an unknown inner version (`Unavailable`).
+    let frame = seal_record(0, slot.generation, &slot.key, b"\x01not-a-table").expect("seal");
     let mut medium = store.into_medium();
     medium
         .write_record(0, RecordSlot::A, &frame)
@@ -587,7 +590,11 @@ pub fn m1_s13_s_04() {
     let mut rng = entropy(23);
     let store = Store::format_keeping(MemMedium::new(2, 1), &mut rng).expect("format");
     let mut medium = store.into_medium();
-    let blocker = encode_slot(99, 1, &SecretBytes::new([0x44; 32]));
+    // A valid global slot of a higher generation that opens no record: boot
+    // loads generation 0, and its commit may use neither sector. Until
+    // ruling U7-S5 of 2026-11-26 the blocker was an unlisted slot (record
+    // 99), which boot now destroys to make room.
+    let blocker = encode_slot(0, 5, &SecretBytes::new([0x44; 32]));
     medium.write_key_slot(&blocker, None).expect("block");
     let before = medium.dump();
     let kept = Store::boot_keeping(medium, &mut rng).expect_err("no slot");
