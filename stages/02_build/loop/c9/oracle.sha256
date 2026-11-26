@@ -1,0 +1,3 @@
+40ebc2f47d85b5b5e7b42e577fb6414edeb8b88dd92454c13fcee212a640c28c  conformance/tests/c9.rs
+766126d7f6cb3b6ef79c632c0146206f5a0a1fe9efccd45f7c8c5032edfecca1  conformance/tests/c9/units.rs
+78fa42e798026a367093ea3ccb20f26636f36f06092580ba847493f058550176  stages/02_build/loop/c9/rules.tsv
