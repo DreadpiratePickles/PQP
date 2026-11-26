@@ -810,3 +810,13 @@ The owner pasted an outside AI review (Devin) and the instruction below in chat,
 7. **M1-F15.** The store's conformance suites (`m1`, `m1_rulings`, `m1_rulings_reads`) join `make verify`.
 
 **Cost if wrong.** Items 3 and 4 change boot behaviour on damaged media; each is a liveness change that must keep R9 and never reuse a key. **Reversal:** each item alone.
+
+## 2026-11-26: Ruling 3 of the store review replaced (maintainer, owner-delegated, reversible)
+
+**Context.** The review of the U7 fixes (`stages/03_verify/output/u7_fix_review.md`, PASS WITH FIXES) found that ruling 3 ("a slot that fails its check is not destroyed while it is the only key material of a record that is otherwise unopenable") regresses R10: while any listed session has no valid key, every failing slot is kept, including a deleted session's damaged slot whose 32 key bytes are intact (U7F-2). It also covers a misread only to an unlisted id, not to the global record's id or another listed session's (U7F-1), and it leaves a really damaged session "unavailable" for ever, never "lost", so the user is never told to re-pair (U7F-5).
+
+**Decision.** Erasure wins over availability: a lost session costs a re-pairing; a kept key costs secrecy. Ruling 3 is replaced: a key slot that fails its check is read again before boot acts on it; it is treated as failing, and destroyed as before the fix, only if the second read also fails. This keeps a session through a transient misread to any id (the U7-S3 case) and destroys persistent damage at the first boot, as the parent code did. A session whose only key slot is really damaged is then lost, and the node reports it so the user re-pairs.
+
+**Also.** U7F-3: tests killing mutants S1h and S5b, and the reviewer's probe D as a test. U7F-4: the "nothing destroyed in a boot that saw a read error" wording says "before that boot commit".
+
+**Cost if wrong.** A flash cell that reads wrong twice in a row loses a session. **Reversal:** the keep rule of ruling 3, with its R10 cost.
