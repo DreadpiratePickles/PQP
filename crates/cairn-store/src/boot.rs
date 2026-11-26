@@ -686,7 +686,9 @@ fn load_session_record<M: Medium, E: Entropy>(
 /// first, as boot step 3 would destroy them, and the commit is tried once
 /// more (ruling U7-S5): a ring filled by slots that only step 3 removes would
 /// otherwise refuse every boot. Nothing is destroyed for this in a boot that
-/// saw a read error (R7-22 ii). The ids destroyed are added to `unlisted.1`.
+/// has seen a read error before this boot commit (R7-22 ii); a read error
+/// later in the boot does not undo it. The ids destroyed are added to
+/// `unlisted.1`.
 fn boot_commit<M: Medium, E: Entropy>(
     medium: &mut Watched<M>,
     record_id: u16,

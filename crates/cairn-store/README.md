@@ -233,8 +233,11 @@ each listed session:
    filled by slots that only step 3 removes would otherwise fail every boot,
    because step 3 runs after the boot commits. Their record slots are left
    for step 3, the ids are reported in `BootReport::destroyed_unlisted`, and
-   nothing is destroyed this way in a boot that saw a read error (R7-22 ii).
-   If there is still no room, the commit fails as before (S-04).
+   nothing is destroyed this way in a boot that has seen a read error before
+   that boot commit (R7-22 ii). A read error later in the same boot does not
+   undo a destroy made earlier: only key slots of records unlisted by a table
+   read without error go this way. If there is still no room, the commit
+   fails as before (S-04).
 
 Then, for the whole medium:
 
