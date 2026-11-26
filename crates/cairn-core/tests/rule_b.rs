@@ -440,13 +440,13 @@ fn heal_after_a_lost_boot_resync(frozen: bool) -> usize {
     cut
 }
 
-/// Open finding M7-F1. I is beyond R's look-ahead and hears R. With frames in
-/// order rules (b) at R and (g) at I heal the link (the control). When the
-/// radio always swaps a RESYNC with the message released with it, the message
-/// opens first, moves b to its block, and the RESYNC's entry is below the
-/// window floor (§7.6 "Receiver window"): no rule (g). By the rules I's frames
-/// reach R again through the cap, 240 blocks later. Not this slice's: the legacy
-/// node at `2d44889` gives the same result for the same script.
+/// Finding M7-F1, fixed by ruling R7-C7. I is beyond R's look-ahead and hears
+/// R. With frames in order rules (b) at R and (g) at I heal the link (the
+/// control). When the radio always swaps a RESYNC with the message released
+/// with it, the message opens first and moves b to its block. With line 604 as
+/// written the RESYNC's entry was then below the window floor and no rule (g)
+/// followed; with w = max(b, r + 1) (R7-C7) it is still in the window, so the
+/// swapped link heals too.
 fn heals(swap: bool) -> bool {
     use node_support::{delivered, feed, fp, frames, pair};
     let (mut i, mut r) = pair();
@@ -475,7 +475,6 @@ fn a_link_that_keeps_order_heals_from_beyond_the_look_ahead() {
 }
 
 #[test]
-#[ignore = "open finding M7-F1: a RESYNC overtaken by its message"]
 fn a_link_that_swaps_each_resync_with_its_message_heals() {
     assert!(heals(true));
 }
