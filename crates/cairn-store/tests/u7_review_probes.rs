@@ -14,10 +14,7 @@ use cairn_primitives::{hkdf_expand_sha256, SecretBytes};
 use cairn_store::keyring::{decode_slot, encode_slot};
 use cairn_store::mem::MemMedium;
 use cairn_store::record::open_record;
-use cairn_store::{
-    BootReport, Medium, MediumError, RecordSlot, SessionStatus, SlotAddr, Store, StoreError,
-    KEY_SLOT_LEN,
-};
+use cairn_store::{BootReport, Medium, RecordSlot, SessionStatus, Store, StoreError, KEY_SLOT_LEN};
 
 use common::{entropy, fp, SeqEntropy};
 
@@ -68,129 +65,15 @@ fn valid_generations<M: Medium>(medium: &M, record_id: u16) -> Vec<u64> {
     out
 }
 
-/// Session 0 committed to generation 2 with power lost on step 4 (the destroy
-/// of generation 1): slots 1 and 2 are both valid, record slot A holds
-/// generation 2 and record slot B generation 1. Session 1 is in service.
-fn interrupted_destroy() -> MemMedium {
-    let mut rng = entropy(3);
-    let mut store = fresh();
-    store
-        .create_session(0, fp(1), SessionStatus::Paired, b"h0", b"c0", &mut rng)
-        .unwrap();
-    store
-        .create_session(1, fp(2), SessionStatus::Paired, b"s1", b"c1", &mut rng)
-        .unwrap();
-    store
-        .commit_session::<SeqEntropy>(0, b"h1", None, None)
-        .unwrap();
-    let n = store.medium().mutations();
-    // Key program (n), hot record (n + 1), destroy of generation 1 (n + 2).
-    store.medium_mut().fail_at(n + 2, false);
-    assert_eq!(
-        store.commit_session::<SeqEntropy>(0, b"h2", None, None),
-        Err(StoreError::Medium(MediumError::PowerLoss))
-    );
-    let medium = store.into_medium().reboot();
-    assert_eq!(valid_generations(&medium, HOT0), vec![2, 1]);
-    medium
-}
-
 // Probe `u7_p1` (another version below the loaded generation blocked the
 // session) is replaced by `u7_fixes.rs`
 // `u7_s1_another_version_below_the_loaded_generation_does_not_block_it`
 // (ruling U7-S1 a of 2026-11-26).
 
-/// The in-memory medium with one silent misread: every read of the key ring
-/// returns byte 1 of each slot that claims record 1 with 0x40 set, so the
-/// slot claims record 65 (the hot id of session 32, unlisted) and fails its
-/// check. Every other call is passed through unchanged. The R7-21 re-review
-/// names reads that return wrong bytes without an error as a real case.
-struct Misread {
-    inner: MemMedium,
-}
-
-impl Medium for Misread {
-    fn key_slots(&self) -> Result<Vec<(SlotAddr, [u8; KEY_SLOT_LEN])>, MediumError> {
-        let mut slots = self.inner.key_slots()?;
-        for (_, bytes) in &mut slots {
-            if bytes[0] == 0 && bytes[1] == 1 {
-                bytes[1] |= 0x40;
-            }
-        }
-        Ok(slots)
-    }
-    fn write_key_slot(
-        &mut self,
-        bytes: &[u8; KEY_SLOT_LEN],
-        not_in_sector_of: Option<SlotAddr>,
-    ) -> Result<SlotAddr, MediumError> {
-        self.inner.write_key_slot(bytes, not_in_sector_of)
-    }
-    fn write_key_slot_avoiding(
-        &mut self,
-        bytes: &[u8; KEY_SLOT_LEN],
-        not_in_sector_of: Option<SlotAddr>,
-        prefer_not_in_sector_of: Option<SlotAddr>,
-    ) -> Result<SlotAddr, MediumError> {
-        self.inner
-            .write_key_slot_avoiding(bytes, not_in_sector_of, prefer_not_in_sector_of)
-    }
-    fn destroy_key_slot(&mut self, at: SlotAddr) -> Result<(), MediumError> {
-        self.inner.destroy_key_slot(at)
-    }
-    fn record_ids(&self) -> Result<Vec<u16>, MediumError> {
-        self.inner.record_ids()
-    }
-    fn read_record(
-        &self,
-        record_id: u16,
-        slot: RecordSlot,
-    ) -> Result<Option<Vec<u8>>, MediumError> {
-        self.inner.read_record(record_id, slot)
-    }
-    fn write_record(
-        &mut self,
-        record_id: u16,
-        slot: RecordSlot,
-        bytes: &[u8],
-    ) -> Result<(), MediumError> {
-        self.inner.write_record(record_id, slot, bytes)
-    }
-    fn destroy_record(&mut self, record_id: u16, slot: RecordSlot) -> Result<(), MediumError> {
-        self.inner.destroy_record(record_id, slot)
-    }
-}
-
-/// Questions 3 and 6 (R7-20 reversibility). One boot whose ring reads return
-/// two wrong bytes in session 0's only key slot finds session 0 lost (right)
-/// and then destroys that slot in boot step 3, because the slot's claimed
-/// record id, which nothing authenticates, names an unlisted record. The next
-/// clean boot cannot load session 0 again: the material R7-20 keeps "so that
-/// the next start-up can still open the conversation" is gone after one bad
-/// read.
-#[test]
-fn u7_p2_one_misread_boot_destroys_a_listed_sessions_only_key() {
-    let medium = interrupted_destroy();
-    let (store, report) = boot(medium, 30);
-    assert!(report.lost_sessions.is_empty());
-    let medium = store.into_medium().reboot();
-    assert_eq!(valid_generations(&medium, HOT0), vec![3]);
-
-    let misread = Misread { inner: medium };
-    let (store, report) = match Store::boot_keeping(misread, &mut entropy(31)) {
-        Ok(pair) => pair,
-        Err(kept) => panic!("misread boot failed: {:?}", kept.error),
-    };
-    assert_eq!(report.lost_sessions, vec![0], "{report:?}");
-    assert!(report.destroyed_unlisted.contains(&65), "{report:?}");
-    let medium = store.into_medium().inner;
-    assert!(valid_generations(&medium, HOT0).is_empty());
-
-    let (store, report) = boot(medium, 32);
-    assert_eq!(report.lost_sessions, vec![0], "{report:?}");
-    assert_eq!(store.load_session(0), Err(StoreError::Lost));
-    assert_eq!(store.load_session(1).unwrap().0, b"s1");
-}
+// Probe `u7_p2` (one misread boot destroyed a listed session's only key) is
+// replaced by `u7_fixes.rs`
+// `u7_s3_a_misread_only_key_survives_boot_step_3_and_loads_at_the_next_boot`
+// (ruling U7-S3 of 2026-11-26).
 
 /// Session 0 at generation 3 with no cold change since creation. Returns the
 /// medium, the frame of generation 1 and the key slot of generation 1, both

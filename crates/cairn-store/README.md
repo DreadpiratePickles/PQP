@@ -230,7 +230,25 @@ Then, for the whole medium:
    was never visited). Keys go before record slots, so a power loss inside this
    step leaves at most ciphertext without a key. Invalid slots that claim the
    hot id of a listed session that did not load are that session's material
-   and stay (R7-20).
+   and stay (R7-20). When a listed session had no valid key at this boot,
+   every invalid slot stays, whatever record id it claims (ruling U7-S3,
+   below).
+
+**A session without a valid key (ruling U7-S3 of 2026-11-26).** A slot's
+record id is not authenticated: a read that returns wrong bytes in it makes a
+valid slot fail its check and claim another record. A listed session that has
+no valid key slot while the ring holds a slot that fails its check is
+therefore unavailable (`Unavailable`), not lost, because that slot may be its
+only key read wrongly. Nothing of it is written, boot step 3 keeps every slot
+that fails its check at that boot, and the next boot reads the ring again. A
+listed session with no valid key while no slot fails its check is lost (S-01).
+Key material is destroyed only when a committed generation supersedes it or by
+a delete. The cost: while such a session stays listed, a torn slot of another
+record (for example a deleted session's, half destroyed by a power loss) also
+stays on the medium; it fails its check and is no key, and it goes at the
+first boot after the session loads or is deleted. The global record is not
+covered: with no valid key it is lost (S-01), as before, so that an
+interrupted first format can still be formatted (R7-21).
 
 **A lost session (M1-F4, R7-20 default).** A lost session is reported in
 `BootReport::lost_sessions` and shown as `Lost` by `table()`; `load_session`
@@ -244,11 +262,12 @@ fail, the session is lost and does not come back at an older generation. The mat
 for the owner (R7-20).
 
 **An unavailable session (M1-F11, S-04, R7-20, R7-38).** A medium error other
-than a power loss during one session's boot commit, or a record of another
-`version` (in the frame or inside it), takes that session out of service for this boot and leaves the
+than a power loss during one session's boot commit, a record of another
+`version` (in the frame or inside it), or no valid key while a slot fails its
+check (U7-S3), takes that session out of service for this boot and leaves the
 others in it. `BootReport::unavailable_sessions` lists it, `load_session` and
-`commit_session` return `BootCommit` (S-04) or `Unavailable` (another version)
-for it, nothing of it is destroyed, and the next boot tries again. A power loss
+`commit_session` return `BootCommit` (S-04) or `Unavailable` (the other
+cases) for it, nothing of it is destroyed, and the next boot tries again. A power loss
 ends the boot. A failure of the global record's own boot commit fails the boot
 (`BootCommit`, or `Medium(Io)` when it wrote nothing because the ring could
 not be read or no longer holds the loaded key) and nothing after it runs
