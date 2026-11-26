@@ -183,3 +183,79 @@ fn a_held_boot_resync_of_a_deleted_session_is_never_sent() {
         );
     }
 }
+
+/// M7S-5 (d), M7R-3 fix choice (b) of 2026-11-25: a RESYNC commit refused in
+/// `tick` with nothing written (M-08, 1.4a) is shown once "until a poll of
+/// that row succeeds". I's hello is refused at install and twice more by
+/// `tick`: shown once. A later tick sends it, then R's RESYNC far ahead makes
+/// I's rule (c) due (G10: I's b of R's chain >= L + 64, L = 0 from the
+/// hello); its emission commit is refused, and so is the next tick's: that
+/// refusal is shown again, because a poll of the row succeeded in between.
+/// Kills mutant 34 (`refusal_shown` never reset, `node/carrier.rs`
+/// `poll_row`).
+#[test]
+fn a_refusal_in_tick_is_shown_again_after_a_poll_of_the_row_succeeds() {
+    let skip = Rc::new(Cell::new(None));
+    let medium = Once {
+        inner: medium(),
+        skip: skip.clone(),
+    };
+    let mut i = Node::<Once, SeqEntropy>::boot(medium, SeqEntropy { next: 1 }, config())
+        .unwrap()
+        .0;
+    let (mut r, _) = boot(node_support::medium(), 1_000);
+    // Creation programs the hot slot and the table's; the hello's is next.
+    skip.set(Some(2));
+    let out = i
+        .install_session(seed(Role::I, 1, 2), InstallStatus::Paired)
+        .unwrap();
+    assert!(frames(&out).is_empty(), "premise: the hello was refused");
+    let store_error = (Some(fp(2)), Status::StoreError);
+    let shown = |out: &[cairn_core::node::Output]| {
+        statuses(out).iter().filter(|s| **s == store_error).count()
+    };
+    skip.set(Some(0));
+    let out = i.tick(1_000);
+    assert!(frames(&out).is_empty());
+    assert_eq!(shown(&out), 1, "the first refusal in tick is shown");
+    skip.set(Some(0));
+    let out = i.tick(2_000);
+    assert!(frames(&out).is_empty());
+    assert_eq!(shown(&out), 0, "shown once until a poll succeeds");
+    let out = i.tick(3_000);
+    let hello = frames(&out);
+    assert_eq!(hello.len(), 1, "the poll succeeds and sends the hello");
+    r.install_session(seed(Role::R, 1, 2), InstallStatus::Pending)
+        .unwrap();
+    let out = feed(&mut r, &hello);
+    assert!(statuses(&out).contains(&(Some(fp(1)), Status::Paired)));
+    // R sends 66 blocks unheard; only its last RESYNC reaches I.
+    let mut last_resync = None;
+    for n in 0..66 * 32u32 {
+        for frame in frames(&r.send(&fp(1), &n.to_be_bytes()).unwrap()) {
+            if frame[0] == 0x05 {
+                last_resync = Some(frame);
+            }
+        }
+    }
+    let last_resync = last_resync.expect("R's block-start RESYNCs");
+    // The receipt commit succeeds; the emission commit of rule (c) does not.
+    skip.set(Some(1));
+    let out = i.on_carrier(&last_resync);
+    skip.set(None);
+    assert!(
+        frames(&out).is_empty(),
+        "premise: the rule (c) RESYNC was refused at the receipt: {out:?}"
+    );
+    skip.set(Some(0));
+    let out = i.tick(4_000);
+    skip.set(None);
+    assert!(frames(&out).is_empty());
+    assert_eq!(
+        shown(&out),
+        1,
+        "a refusal after a successful poll of the row is shown again: {out:?}"
+    );
+    let out = i.tick(5_000);
+    assert_eq!(frames(&out).len(), 1, "rule (c) is still owed and now sent");
+}

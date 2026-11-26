@@ -105,6 +105,19 @@ fn flaky_r(skip: &Rc<Cell<Option<u32>>>) -> (FN, Phone) {
 /// An optical pairing of `i` with `r` up to Done on both sides; I's hello does
 /// not arrive over the link. R's outputs.
 fn pair_without_hello(i: &mut Side, r: &mut FN, r_phone: &mut Phone, replace: bool) -> Vec<Output> {
+    pair_without_hello_then(i, r, r_phone, replace, &mut |_| Vec::new())
+}
+
+/// [`pair_without_hello`], with `after_start` called on R once, right after R
+/// took its PAIR_START (the pairing runs from then on); its outputs are R's.
+fn pair_without_hello_then(
+    i: &mut Side,
+    r: &mut FN,
+    r_phone: &mut Phone,
+    replace: bool,
+    after_start: &mut dyn FnMut(&mut FN) -> Vec<Output>,
+) -> Vec<Output> {
+    let mut started = false;
     i.node.set_pairing_role(Role::I);
     r.set_pairing_role(Role::R);
     let (start_r, _) = r_phone.pair_start(Mode::Optical.byte(), &OS);
@@ -138,6 +151,9 @@ fn pair_without_hello(i: &mut Side, r: &mut FN, r_phone: &mut Phone, replace: bo
         }
         if to_r {
             log.extend(out);
+            if !std::mem::replace(&mut started, true) {
+                log.extend(after_start(r));
+            }
         } else {
             i.log.extend(out);
         }
@@ -377,4 +393,58 @@ fn a_result_paired_that_falls_due_during_a_pairing_is_not_held() {
     }
     assert_eq!(results(&seen), vec![PairResult::Failed], "{seen:?}");
     usable(&mut a, &mut r);
+}
+
+/// M7S-5 (c) of the M7 slice review, M7FR-1 (§6.4 lines 424 and 428): a
+/// RESULT paired kept for an earlier session is dropped when a pairing saves a
+/// session (`Node::forget_owed_results`), because it names no peer and R's
+/// phone would read it as this ceremony's answer. The state: A's promotion is
+/// committed after B's pairing started (so PAIR_START did not drop it), by a
+/// send that is then refused for its own reason (M7R-1), so its RESULT paired
+/// is still owed when B's session is saved Pending. After the ceremony A's
+/// promotion shows its status Paired, and R's phone receives no RESULT paired
+/// until B's own promotion, then one. Kills mutant 28 (a save keeps an
+/// earlier RESULT paired owed).
+#[test]
+fn a_result_paired_owed_when_a_pairing_saves_is_dropped() {
+    let skip = Rc::new(Cell::new(None));
+    let mut a = provisioned(71, 400_000);
+    let (mut r, mut r_phone) = flaky_r(&skip);
+    let log = pair_without_hello(&mut a, &mut r, &mut r_phone, false);
+    assert_eq!(results(&log), vec![PairResult::Pending]);
+    let hello = carrier_frames(&a.log).pop().expect("A's hello");
+    // The receipt commit succeeds, the table commit of the promotion does not.
+    skip.set(Some(1));
+    let out = r.on_carrier(&hello);
+    assert!(statuses(&out).contains(&Status::StoreError), "{out:?}");
+    skip.set(None);
+    let a_fp = a.fp();
+    let mut b = provisioned(73, 600_000);
+    let log = pair_without_hello_then(&mut b, &mut r, &mut r_phone, false, &mut |r| {
+        // During B's pairing: A's promotion commits, the send is refused.
+        assert_eq!(r.send(&a_fp, b""), Err(CoreError::BodyEmpty));
+        Vec::new()
+    });
+    assert_eq!(results(&log), vec![PairResult::Pending], "{log:?}");
+    let rows = rows_of(&r);
+    assert_eq!(rows.len(), 2, "premise: two rows: {rows:?}");
+    assert!(rows.contains(&(a.fp(), SessionStatus::Paired)), "{rows:?}");
+    assert!(rows.contains(&(b.fp(), SessionStatus::Pending)), "{rows:?}");
+    let mut seen = Vec::new();
+    for now in 1..=3 {
+        seen.extend(r.tick(now));
+    }
+    let a_paired = seen.iter().any(
+        |o| matches!(o, Output::Status { peer: Some(p), status: Status::Paired } if *p == a.fp()),
+    );
+    assert!(a_paired, "premise: A's kept promotion is shown: {seen:?}");
+    assert_eq!(
+        results(&seen),
+        vec![],
+        "no RESULT paired of A after B's save: {seen:?}"
+    );
+    let hello = carrier_frames(&b.log).pop().expect("B's hello");
+    let out = r.on_carrier(&hello);
+    assert_eq!(results(&out), vec![PairResult::Paired], "{out:?}");
+    assert_eq!(results(&r.tick(4)), vec![]);
 }
