@@ -90,13 +90,16 @@ Two things a reader should know before going further:
 
 The commit history was rewritten once, before publication, to replace a local account name and hostname that belonged to another person and to remove files unrelated to this project. The AI attribution was kept. The record is [docs/history-rewrite-2026-11-21.md](docs/history-rewrite-2026-11-21.md).
 
-The human review most wanted is a cryptographic design review of the specification and the model, before any more review of code. Five questions in particular:
+The human review most wanted is a cryptographic design review of the specification and the model, before any more review of code. Eight questions in particular (the last three added on 2026-11-25 for the P=QP plan):
 
 1. Does carrying the Braid in chunks, each inside its own authenticated frame, keep the properties the Braid text argues for ([§10](docs/spec/cairn-wire-v0.3.md#10-ml-kem-braid), [§11](docs/spec/cairn-wire-v0.3.md#11-chunk-header))?
 2. A holder of a full state copy can forge the one-byte absorb flag and leave the two absorb queues naming different keys, with no MAC failure and no halt (threat model, residual risk 4). Is stating that limit enough, or does the proposal have to name the Braid epoch?
 3. The resync rules of §7.6. One reviewer found a path in which the literal text permits a resync entry to be used twice.
 4. The short-authentication-string pairing mode rests on an argument in §6.3 that the model does not prove.
 5. Is [C1a](docs/spec/proposals/v0.4-simplification.md#c1-replace-the-ml-kem-braid-10), a plain ML-KEM-768 rekey that keeps the Braid's authenticator, sound as a replacement for the Braid?
+6. [C7](docs/spec/proposals/v0.4-simplification.md#c7-a-resync-overtaken-by-its-own-block-76), adopted by ruling before the answer: the receiver holds the RESYNC entry of its current block until it is used. Is that sound, and does acting on an older acknowledgement report open anything?
+7. Where should each side's authenticated statement of frame and body limits be bound (the pairing transcript, or a control message after it), and what downgrade does each allow?
+8. Is the two-operator internet construction (split trust, post-quantum encryption per hop, fixed-size cells) sound for the property it claims, and is "every layer counted toward a harvest-now, decrypt-later claim must be post-quantum or symmetric" the right rule?
 
 The packet for a reviewer is [docs/review-packet.md](docs/review-packet.md).
 

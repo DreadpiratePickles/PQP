@@ -3,6 +3,19 @@
 The live page is [docs/status.md](../../docs/status.md); this snapshot is
 the picture at G3 packaging time.
 
+## Update, 2026-11-25
+
+Since this snapshot: M3 and M4a merged (pull request 32) and M4b merged
+(pull request 40), each PASS WITH FIXES from a separate AI session. M7,
+the node on ratcheting sessions, is in progress on `pqp/u2-m7`; its first
+review failed and fixes are under way. `make accept-smoke` fails one of
+800 conversations (seed 4008). Ruling R7-C7 (proposal C7) is written on
+`pqp/u2-m7`, not merged, not yet in code. The published Braid stays the
+reference design and C1a is an experiment (ruling 3 of 2026-11-25). Work
+now integrates on the branch `P=QP`. Section 4 of
+[the review packet](../review-packet.md) is the current summary; the
+lines below are kept as written on 2026-11-24.
+
 ## On `main` (each line checked by a separate AI session; none reviewed
 by a human cryptographer; nothing audited; nothing run on a radio)
 
