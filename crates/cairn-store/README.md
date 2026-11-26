@@ -7,20 +7,22 @@ any step leaves one loadable generation and no earlier key. Hot and cold
 plaintexts are opaque bytes: this crate does not interpret chains, ratchets or
 Braid state.
 
-**State on 2026-11-21: this copy holds the fixes, which are not merged to
-`main` and not yet reviewed again.** `main` holds the store as it was reviewed.
-A separate AI session reviewed that code with mutation testing
-(`stages/03_verify/output/m1_store_review.md`) and failed it: one critical
-finding (a deleted session's wrapping key could survive later boots after power
-losses) and six important ones. What held: record and slot framing, associated
-data, the key ratchet, the commit order and the boot rule match §8, and no
-wrapping key or generation was sealed twice in any run. The fixes for findings
-M1-F1 to M1-F14 and the rulings of part 1 of
-`stages/00_design/output/revision7_rulings.md` (R7-19 to R7-23, with the
-defaults of R7-20 and R7-21 that are built until the owner decides, and the
-controller's rulings R7-38 and R7-39) are applied here. They have not been
-reviewed. The status table in the repository [README](../../README.md#status)
-is the current statement.
+**State on 2026-11-26.** A first review by a separate AI session failed the
+store (`stages/03_verify/output/m1_store_review.md`: one critical finding, a
+deleted session's wrapping key could survive later boots after power losses,
+and six important ones). The fixes for findings M1-F1 to M1-F14 and the
+rulings of part 1 of `stages/00_design/output/revision7_rulings.md` (R7-19 to
+R7-23, with the defaults of R7-20 and R7-21 that are built until the owner
+decides, and the controller's rulings R7-38 to R7-40) are on `main`. A fresh
+review by another AI session, of that code on 2026-11-25, found every first
+finding closed except M1-F15 (closed only by documentation) and gave PASS WITH
+FIXES: 0 critical, 2 important, 7 minor
+(`stages/03_verify/output/u7_store_review.md`). The fixes for its findings
+U7-S1 and U7-S3 to U7-S9 and for M1-F15 follow the rulings of 2026-11-26 in
+`stages/00_design/output/decisions.md`; they are on a branch and have not been
+reviewed. U7-S2 and U7-S6 are documented limits, not fixed. No human has
+reviewed the store. The status table in the repository
+[README](../../README.md#status) is the current statement.
 
 Everything here is tested on an in-memory medium only. Whether erased flash
 really gives up no old key is a hardware property that this crate cannot show.
@@ -449,7 +451,7 @@ Run alone with `cargo test -p cairn-store --features test-util --locked`.
 
 | File | What it holds |
 |---|---|
-| `tests/store.rs`, `tests/power.rs`, `tests/decode_fuzz.rs` | The first tests of the milestone. Protected: no assertion is changed; their reads take `.expect(..)` for the fallible-read API, by the controller's authorisation. Two existing tests still assert the behaviour before R7-40 and fail under it (`store.rs` `create_cleans_up_when_the_global_commit_cannot_allocate`, `fix_m1_b.rs` `f13_a_refused_create_leaves_nothing_and_does_not_poison`); changing them is a human decision. |
+| `tests/store.rs`, `tests/power.rs`, `tests/decode_fuzz.rs` | The first tests of the milestone. Protected: no assertion is changed; their reads take `.expect(..)` for the fallible-read API, by the controller's authorisation. Under R7-40 `store.rs` `create_cleans_up_when_the_global_commit_cannot_allocate` passes unchanged, and `fix_m1_b.rs` `f13_a_refused_create_leaves_nothing_and_does_not_poison` became `f13_a_refused_create_leaves_nothing_and_poisons` (U7 review, U7-S9). Changed by the U7 rulings of 2026-11-26, fixtures only: `store.rs` `global_record_that_opens_but_does_not_parse_is_s02` and `hot_record_that_opens_but_does_not_parse_marks_the_session_lost` (the plaintext starts with the version byte, U7-S1), and `boot_commit_without_an_erased_slot_is_s04_and_leaves_bytes_unchanged` (the ring is blocked by a slot boot may not remove, U7-S5). |
 | `tests/create_poisons.rs` | R7-40: one create failed at every position in turn (an `Io` error on each medium call, a `NoErasedLocation` refusal on each key write, a clean or torn power loss on each mutation, a ring with no room) poisons the store, every later write or create returns that error and writes nothing, and after a reboot the earlier sessions load and the new one is absent; an argument or entropy refusal poisons nothing. |
 | `tests/power_strong.rs` | The two property tests as plan Task 9 states them: expected values from the script, recovery to the last or the intended state only, a second power loss at every mutation of the recovery boot, the script continued after recovery, the R10 audit against the table after every operation, torn writes in the seal audit. |
 | `tests/units_strong.rs` | Stronger versions of the unit tests the review found vacuous. |
@@ -458,6 +460,9 @@ Run alone with `cargo test -p cairn-store --features test-util --locked`.
 | `tests/identity_and_replace.rs` | Secret settings (not `Clone` or `Debug`, kept by every global commit, a power loss at every mutation of their commit, the size with 64 rows) and the replacing-pairing calls with a power loss at every mutation. Written on 2026-11-22 after the code, in the same change. |
 | `tests/reads.rs` | Read errors in the cases the conformance units do not isolate: a failed listing in boot step 3, and read errors after boot. |
 | `tests/ring_read_boot.rs` | One failed read at every position of a two-session boot: a ring read error, wherever it falls, fails the node with `Medium(Io)` and nothing changes on the medium after it; a record-slot read error takes only that session out of service. The global record's boot commit reports `Medium(Io)`, not `BootCommit`, when it wrote nothing. |
+| `tests/u7_review_probes.rs` | The fresh review's probes that still pin today's behaviour (p3 to p5); each removed probe names the `u7_fixes.rs` test that replaces it. |
+| `tests/u7_fixes.rs` | One or more tests per finding of the fresh review that changed the code (U7-S1, U7-S3, U7-S4, U7-S5), each failing before its fix, and U7-S7: two openings under one key lose the session (kills mutant F4). |
+| `tests/u7_power.rs` | U7-S8: a power loss at every mutation of the P-15 cleanup; a second power loss in the recovery boot of each replacing call and of the secret-settings commit; a record larger than its slot poisons the store and the reboot loads the last generation. The long script's second-fault run on geometries (8, 16) and (3, 4) is in `power_strong.rs` (`u7_long_script_double_fault_*`). |
 | `tests/mutated_media.rs` | No panic from boot or format on randomly mutated media (the review's experiment `e7`, carried over). |
 
 The review's experiments assert that each defect is present, so they fail once
