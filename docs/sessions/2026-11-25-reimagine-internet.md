@@ -41,3 +41,13 @@ done-unverified: a proposal document. No code, no specification change, no claim
 - The email of the chat transcript was sent at the owner's request from his Gmail account (address not recorded here).
 
 State: plan written, not reviewed by a second session, not started. Nothing merged to `main`.
+
+## Start of P=QP (owner approved the plan, 2026-11-25 late evening)
+
+Owner: "ok i approve go ahead and start on P=QP and from now we push and merge to this branch". Session model switched to Opus 5.5 by the owner.
+
+- Recorded the instruction and the plan's four rulings in `decisions.md` ("2026-11-25: Owner instruction, branch P=QP and the outside assessment").
+- **U1** on `pqp/u1-ci-accept`, pull request 43 into `P=QP`: `accept-smoke` CI job, README note on what a green `verify` means. Expected CI: `verify` green, `accept-smoke` red on seed 4008.
+- **U2 and U3 combined.** M7FR-3 (the `overtaken` classification can hide planted faults) and M7-F1 (seed 4008) have one cause, the receiver window that U3 fixes. So U3 runs inside the M7 slice instead of after it: branch `pqp/u2-m7` = `m7/node-ratchet` (`3bb389b`) + `P=QP` + `review/m7-fix`; ruling R7-C7 written in `revision7_rulings.md` (`1a2391a`).
+- Agents launched (all explicit tiers): Opus oracle writer for the nine R7-C7 units on `pqp/oracle-c7` (tests only, red where behaviour changes); Opus implementer for M7FR-1, M7FR-2, M7FR-4 test-first on `pqp/m7-fixes`; Sonnet read-only check of `x-wing` 0.1.1 against draft 11 (U8); Sonnet document corrections (U10) on `pqp/u10-docs`.
+- Next after the oracle: implement R7-C7 in `resync/receiver.rs` (separate Opus session), delete the classification from `cairn-accept` and the `--expect-overtaken` flags, then a fresh Opus review of the whole M7 slice, then pull request into `P=QP`.
