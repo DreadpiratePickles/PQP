@@ -333,7 +333,8 @@ impl<M: Medium> Outbox<M> {
         let cold_ok = if meta.stored.body_kept() {
             !cold.is_empty()
         } else {
-            record::decode_frames(&cold).is_some()
+            // The decoded copies are wiped as they go.
+            record::decode_frames(&cold).map(Zeroizing::new).is_some()
         };
         cold_ok.then_some(meta)
     }
@@ -341,7 +342,7 @@ impl<M: Medium> Outbox<M> {
     /// The frames of a sealed row, from its cold record.
     fn frames(&self, s: u8) -> Result<Vec<Vec<u8>>, DeliveryError> {
         let (hot, cold) = self.store.load_session(s).map_err(DeliveryError::Store)?;
-        drop(Zeroizing::new(hot));
+        let (_hot, cold) = (Zeroizing::new(hot), Zeroizing::new(cold));
         record::decode_frames(&cold).ok_or(DeliveryError::Store(StoreError::Parse))
     }
 
@@ -677,10 +678,10 @@ impl<M: Medium> Outbox<M> {
         let Some(meta) = self.rows[at].meta else {
             return Ok(());
         };
-        let frames: Vec<Vec<u8>> = outputs
+        let frames: Vec<&[u8]> = outputs
             .iter()
             .filter_map(|output| match output {
-                Output::Carrier { peer, frame } if *peer == meta.peer => Some(frame.clone()),
+                Output::Carrier { peer, frame } if *peer == meta.peer => Some(frame.as_slice()),
                 _ => None,
             })
             .collect();
@@ -690,7 +691,10 @@ impl<M: Medium> Outbox<M> {
         };
         let hot = record::encode_hot(&sealed);
         let committed = match record::encode_frames(&frames) {
-            Some(cold) => self.store.commit_session::<E>(s, &hot, Some(&cold), None),
+            Some(cold) => {
+                let cold = Zeroizing::new(cold);
+                self.store.commit_session::<E>(s, &hot, Some(&cold), None)
+            }
             None => Err(StoreError::Parse),
         };
         if let Err(error) = committed {

@@ -154,7 +154,7 @@ pub(crate) fn decode_hot(bytes: &[u8]) -> Option<Meta> {
 /// The cold record of a sealed entry: `count u8 (1 or more)`, then per frame
 /// `len u16 | frame`. `None` when there is no frame, more than 255, or a
 /// frame that is empty or longer than a `u16`.
-pub(crate) fn encode_frames(frames: &[Vec<u8>]) -> Option<Vec<u8>> {
+pub(crate) fn encode_frames(frames: &[&[u8]]) -> Option<Vec<u8>> {
     let count = u8::try_from(frames.len())
         .ok()
         .filter(|count| *count >= 1)?;
@@ -259,11 +259,12 @@ mod tests {
     #[test]
     fn frame_records_round_trip_and_refuse_every_other_form() {
         let frames = vec![vec![5u8; 30], vec![1u8; 200]];
-        let bytes = encode_frames(&frames).unwrap();
+        let slices: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
+        let bytes = encode_frames(&slices).unwrap();
         assert_eq!(bytes.len(), 1 + 2 + 30 + 2 + 200);
         assert_eq!(decode_frames(&bytes), Some(frames));
         assert_eq!(encode_frames(&[]), None);
-        assert_eq!(encode_frames(&[vec![]]), None);
+        assert_eq!(encode_frames(&[&[]]), None);
         assert_eq!(decode_frames(&[]), None);
         assert_eq!(decode_frames(&[0]), None);
         assert_eq!(decode_frames(&bytes[..bytes.len() - 1]), None, "short");
