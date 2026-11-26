@@ -88,7 +88,7 @@ All of M3 on today's code: 71 pass, these 5 fail. With C+g: 76 of 76 pass.
 ### Accept replacements (C7O-6)
 
 `crates/cairn-accept/tests/c7_delivers.rs` replaces the eight tests of `crates/cairn-accept/tests/overtaken.rs`, which the C7 build retires with the class (the builder retires them, not this oracle):
-- `seed_4008_delivers_under_strict`: seed 4008 (40 % bursty, base seed 4000), and the other nine seeds of that 10-run cell, deliver with no violation. **Fails now** (`ProbeNotDelivered { from: 0 }`); passes with C+g.
+- `seed_4008_delivers_under_strict`: seed 4008 (40 % bursty, base seed 4000), and the other nine seeds of that 10-run cell, deliver with no violation. **Fails now** (`ProbeNotDelivered { from: 0 }`); passes with C+g. It carries `#[ignore]` because `make verify` runs workspace tests; the C7 build removes the ignore (run it with `cargo test --release -p cairn-accept --test c7_delivers -- --ignored`).
 - `seeds_of_faults_a03_and_a16_deliver_under_strict`: the seeds that A03 and A16 broke under the class (2116, 4050; 1175, 2022, 3038, 3068, 3069, 3094, 4013, 4084) deliver. Passes now and with C+g.
 
 Both read the run's violations directly, so no classification can excuse a conversation. Measured against the faults (planted on C+g, scratch): **neither A03 nor A16 is a violation at the accept level**. The four `accept-smoke` cells under `--strict` give 0 violations in 800 conversations for A03, A16 and the clean C+g alike. With C7 a frame overtaken in the drain is accepted, so neither fault loses a message there. The ask "A03 and A16 are violations, not overtaken" therefore cannot be met by an accept test; it is not blocked by the class, which is gone. At the unit level:
@@ -97,4 +97,4 @@ Both read the run's violations directly, so no classification can excuse a conve
 
 ## Oracle freeze
 
-**`ORACLE_c7` = `31d0197`** (`31d0197bc2a26e313604dad0dda7541874fb47ef`, "oracle(c7): oracle review applied (C7O-1 to C7O-7, C7O-9); M3 units adjusted for R7-C7", 2026-11-26, on `pqp/oracle-c7-r2`). It supersedes `45704d6`. `oracle.sha256` holds the 5 paths of `oracle_files.txt` (`crates/cairn-accept/tests/c7_delivers.rs` added). `shasum -a 256 -c stages/02_build/loop/c7/oracle.sha256` must pass at every later tip. `ORACLE_m3` = `31d0197` (erratum part 6).
+**`ORACLE_c7` = `f994704`** (`f99470447d933fcb3da2995f77f253b9dcd6e81c`, "oracle(c7): ignore the red seed 4008 accept test until the C7 build", 2026-11-26, on `pqp/oracle-c7-r2`, on top of `31d0197`, the oracle review commit). It supersedes `45704d6`. `oracle.sha256` holds the 5 paths of `oracle_files.txt` (`crates/cairn-accept/tests/c7_delivers.rs` added). `shasum -a 256 -c stages/02_build/loop/c7/oracle.sha256` must pass at every later tip. `ORACLE_m3` = `31d0197` (erratum part 6; no M3 file changed after it).
