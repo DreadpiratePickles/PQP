@@ -82,8 +82,11 @@ pub enum StoreError {
     /// The entropy source refused a draw the store cannot skip.
     Entropy,
     /// Out of service until the next boot, and nothing was destroyed: a record
-    /// that opens under its own key but carries a `version` byte this build does
-    /// not know (R7-20), or [`Store::format`](crate::Store::format) on a medium
+    /// whose highest generation that opens carries a `version` byte this build
+    /// does not know, in the frame or inside the ciphertext (R7-20, ruling
+    /// U7-S1); a session whose cold counter has no next value (ruling
+    /// U7-S4); or
+    /// [`Store::format`](crate::Store::format) on a medium
     /// whose global record does not load and that is not an interrupted first
     /// format (R7-21).
     Unavailable,
@@ -187,9 +190,12 @@ pub struct BootReport {
     pub destroyed_unlisted: Vec<u16>,
     /// Sessions out of service for this boot that are not lost, and of which
     /// nothing was destroyed: the boot commit failed for a reason other than a
-    /// power loss (S-04; [`StoreError::BootCommit`]), or a record carries a
-    /// `version` byte this build does not know (R7-20;
-    /// [`StoreError::Unavailable`]). [`crate::Store::load_session`] and
+    /// power loss (S-04; [`StoreError::BootCommit`]), or the highest
+    /// generation of a record that opens carries a `version` byte this build
+    /// does not know, in the frame or inside it (R7-20, ruling U7-S1;
+    /// [`StoreError::Unavailable`]), or its cold counter has no next value
+    /// (ruling U7-S4; [`StoreError::Unavailable`]).
+    /// [`crate::Store::load_session`] and
     /// [`crate::Store::commit_session`] return that error until a later boot.
     pub unavailable_sessions: Vec<u8>,
 }

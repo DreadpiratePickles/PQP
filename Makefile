@@ -9,6 +9,8 @@
 # workspace. Do not reformat it. Its SHAKE path was rewritten to safe Rust on
 # 2026-11-20 (vendor/README.md); the AES and OpenSSL features were left as upstream.
 # `cargo deny --all-features` checks the optional dependency tree too.
+# The store's conformance suites (m1, m1_rulings, m1_rulings_reads) are in the
+# gate (M1-F15, ruling 7 of 2026-11-26); the other milestones' are not yet.
 verify:
 	cargo fmt --check
 	cargo fmt --manifest-path conformance/Cargo.toml --check
@@ -17,6 +19,7 @@ verify:
 	cargo test -p cairn-primitives --features pairing-frodo --locked
 	cargo test -p cairn-core --features pairing --locked
 	cargo test --manifest-path conformance/Cargo.toml --locked --test spec_reader
+	cargo test --manifest-path conformance/Cargo.toml --locked --test m1 --test m1_rulings --test m1_rulings_reads
 	cargo build --workspace --exclude cairn-sim --exclude cairn-accept --target riscv32imac-unknown-none-elf --locked
 	cargo build -p cairn-primitives --features pairing-frodo --target riscv32imac-unknown-none-elf --locked
 	cargo build -p cairn-core --features pairing --target riscv32imac-unknown-none-elf --locked

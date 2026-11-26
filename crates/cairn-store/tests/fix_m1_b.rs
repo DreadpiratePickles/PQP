@@ -676,6 +676,12 @@ fn f9_cold_generation_is_never_written_twice_across_power_losses() {
 /// leaves no next generation makes a cold change a clean refusal: nothing is
 /// written, the store is not poisoned, and a commit without a cold change
 /// still works. No panic.
+///
+/// Since ruling U7-S4 of 2026-11-26 a counter that has no next value at boot
+/// makes the session unavailable (`u7_fixes.rs`
+/// `u7_s4_a_cold_counter_with_no_next_value_is_reported_at_every_boot`), so
+/// the header here claims 2^64 - 2: boot loads the session, the first cold
+/// change takes the last generation, and the refusal is the second one's.
 #[test]
 fn f9_an_exhausted_cold_counter_is_a_refusal_not_a_poisoned_store() {
     let mut rng = entropy(11);
@@ -686,11 +692,15 @@ fn f9_an_exhausted_cold_counter_is_a_refusal_not_a_poisoned_store() {
     let mut medium = store.into_medium();
     let mut frame = vec![0x01u8];
     frame.extend_from_slice(&2u16.to_be_bytes());
-    frame.extend_from_slice(&u64::MAX.to_be_bytes());
+    frame.extend_from_slice(&(u64::MAX - 1).to_be_bytes());
     frame.extend_from_slice(&[0u8; 20]);
     medium.write_record(2, RecordSlot::B, &frame).unwrap();
     let (mut store, report) = boot(medium, 510);
     assert!(report.lost_sessions.is_empty());
+    assert!(report.unavailable_sessions.is_empty());
+    store
+        .commit_session::<SeqEntropy>(0, b"h0", Some(b"c0"), None)
+        .unwrap();
     let before = store.medium().mutations();
     assert_eq!(
         store.commit_session::<SeqEntropy>(0, b"h1", Some(b"c1"), None),

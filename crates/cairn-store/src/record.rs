@@ -181,6 +181,7 @@ pub(crate) fn encode_global(table: &SessionTable, secret: &[u8]) -> Result<Vec<u
 }
 
 /// The table of a global record, the secret settings dropped (and wiped).
+/// Errors as [`decode_global`].
 pub(crate) fn decode_table(bytes: &[u8]) -> Result<SessionTable, StoreError> {
     decode_global(bytes).map(|(table, _secret)| table)
 }
@@ -188,9 +189,20 @@ pub(crate) fn decode_table(bytes: &[u8]) -> Result<SessionTable, StoreError> {
 /// The table and the secret settings of a global record. A record that ends
 /// right after the caller's settings was written before the secret settings
 /// existed and holds none.
+///
+/// # Errors
+/// [`StoreError::Unavailable`] when the plaintext opened but its version byte
+/// is not one this build knows (ruling U7-S1: written by another build, so
+/// unavailable and not S-02); [`StoreError::Parse`] for anything else that is
+/// not this layout.
 pub(crate) fn decode_global(bytes: &[u8]) -> Result<(SessionTable, SecretSettings), StoreError> {
     let need = 1 + MAX_SESSIONS * TABLE_ENTRY + 2;
-    if bytes.len() < need || bytes[0] != TABLE_VERSION {
+    match bytes.first() {
+        None => return Err(StoreError::Parse),
+        Some(&version) if version != TABLE_VERSION => return Err(StoreError::Unavailable),
+        Some(_) => {}
+    }
+    if bytes.len() < need {
         return Err(StoreError::Parse);
     }
     let mut entries = [None; MAX_SESSIONS];
@@ -308,8 +320,17 @@ pub(crate) struct HotParts {
     pub hot: SecretBuf,
 }
 
+/// # Errors
+/// [`StoreError::Unavailable`] when the envelope's version byte is not one
+/// this build knows (ruling U7-S1); [`StoreError::Parse`] for anything else
+/// that is not this layout.
 pub(crate) fn decode_hot(bytes: &[u8]) -> Result<HotParts, StoreError> {
-    if bytes.len() < HOT_PREFIX || bytes[0] != HOT_VERSION {
+    match bytes.first() {
+        None => return Err(StoreError::Parse),
+        Some(&version) if version != HOT_VERSION => return Err(StoreError::Unavailable),
+        Some(_) => {}
+    }
+    if bytes.len() < HOT_PREFIX {
         return Err(StoreError::Parse);
     }
     let cold_slot = match bytes[1] {

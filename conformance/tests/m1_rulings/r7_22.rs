@@ -147,7 +147,10 @@ impl Failure {
     /// failing call was the last one.
     fn calls(self, probe: &Probe) -> usize {
         match self {
-            Failure::Refused => probe.refused_at.expect("the refusal was hit"),
+            // The last refusal: before it, a boot that has no room destroys
+            // the key slots of unlisted records and tries once more (ruling
+            // U7-S5 of 2026-11-26).
+            Failure::Refused => probe.last_refused_at.expect("the refusal was hit"),
             Failure::At(nth) => nth + 1,
         }
     }
@@ -221,18 +224,42 @@ fn assert_retry_loads_all(probe: Probe, what: &str) {
 }
 
 pub fn m1_global_boot_commit_failure_stops_node() {
-    // A refused key write for the global record: nothing is written at all.
+    // A refused key write for the global record. Until ruling U7-S5 of
+    // 2026-11-26 nothing was written at all. Now the boot first destroys the
+    // key slots of unlisted records (session 9's) to make room and tries
+    // once more: those destroys are the only mutating calls, they come
+    // before the last refusal, and nothing else of the medium changes.
     let mut probe = Probe::new(global_fixture());
     probe.refuse_key_writes_for(Some(GLOBAL));
-    let before = snap(&probe.inner);
+    let mut kept_ids = vec![GLOBAL];
+    kept_ids.extend(others().into_iter().filter(|id| *id != hot(9)));
+    let before = material(&probe.inner, &kept_ids);
+    let records_9 = records_of(&probe.inner, hot(9));
     let probe = assert_node_stopped(
         Store::boot_keeping(probe, &mut rng(221)),
         Failure::Refused,
         "refused",
     );
-    if probe.refused_at == Some(0) {
-        assert_eq!(snap(&probe.inner), before, "a refused boot commit wrote");
-    }
+    assert_eq!(
+        probe.refused_at,
+        Some(0),
+        "refused: the first call is refused"
+    );
+    assert!(
+        probe
+            .log()
+            .iter()
+            .all(|call| *call == Call::DestroyKey(hot(9))),
+        "refused: calls other than destroying unlisted key slots: {:?}",
+        probe.log()
+    );
+    assert!(present_images(&probe.inner, hot(9)).is_empty(), "refused");
+    assert_eq!(records_of(&probe.inner, hot(9)), records_9, "refused");
+    assert_eq!(
+        material(&probe.inner, &kept_ids),
+        before,
+        "a refused boot commit wrote"
+    );
     assert_retry_loads_all(probe, "refused");
 
     // An Io failure at each call the boot makes for the global record,
@@ -374,6 +401,18 @@ pub fn m1_failed_global_boot_commit_runs_nothing_further() {
         for (id, was) in ids.iter().zip(&before) {
             let touched_before = probe.log()[..upto].iter().any(|call| call.id() == *id);
             if touched_before && *id != hot(9) && *id != cold(9) {
+                continue;
+            }
+            if matches!(failure, Failure::Refused) && *id == hot(9) {
+                // Ruling U7-S5 of 2026-11-26: a boot commit that has no room
+                // destroys the key slots of unlisted records and tries once
+                // more before it gives up. Their record slots stay for step 3.
+                assert!(present_images(&probe.inner, *id).is_empty(), "{what}");
+                assert_eq!(
+                    records_of(&probe.inner, *id),
+                    records_of(&global_fixture(), *id),
+                    "{what}: record {id} slots changed after the global boot commit failed"
+                );
                 continue;
             }
             assert_eq!(

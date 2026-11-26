@@ -10,19 +10,14 @@
 
 mod common;
 
-use cairn_primitives::{aead, hkdf_expand_sha256, SecretBytes};
+use cairn_primitives::{hkdf_expand_sha256, SecretBytes};
 use cairn_store::keyring::{decode_slot, encode_slot};
 use cairn_store::mem::MemMedium;
 use cairn_store::record::open_record;
-use cairn_store::{
-    BootReport, Medium, MediumError, RecordSlot, SessionStatus, SlotAddr, Store, StoreError,
-    KEY_SLOT_LEN,
-};
+use cairn_store::{BootReport, Medium, RecordSlot, SessionStatus, Store, StoreError, KEY_SLOT_LEN};
 
 use common::{entropy, fp, SeqEntropy};
 
-/// §8: `AAD = "cairn/v1/store/record" || version || record_id || generation`.
-const LABEL_RECORD: &[u8] = b"cairn/v1/store/record";
 /// §8 key ratchet, ordinary step: `Expand(wk_g, "cairn/v1/store/next", 32)`.
 const LABEL_NEXT: &[u8] = b"cairn/v1/store/next";
 /// Session 0's hot record id (2s+1).
@@ -37,18 +32,6 @@ fn boot(medium: MemMedium, seed: u128) -> (Store<MemMedium>, BootReport) {
         Ok(pair) => pair,
         Err(kept) => panic!("boot failed: {:?}", kept.error),
     }
-}
-
-/// A state-record frame laid out as §8 gives it, with any `version` byte.
-fn frame(version: u8, record_id: u16, generation: u64, key: &[u8; 32], plain: &[u8]) -> Vec<u8> {
-    let mut header = vec![version];
-    header.extend_from_slice(&record_id.to_be_bytes());
-    header.extend_from_slice(&generation.to_be_bytes());
-    let mut aad = LABEL_RECORD.to_vec();
-    aad.extend_from_slice(&header);
-    let sealed = aead::try_seal(&SecretBytes::new(*key), &[0u8; 12], &aad, plain).expect("seal");
-    header.extend_from_slice(&sealed);
-    header
 }
 
 /// The programmed bytes of the valid slot of `record_id` at `generation`.
@@ -82,164 +65,16 @@ fn valid_generations<M: Medium>(medium: &M, record_id: u16) -> Vec<u64> {
     out
 }
 
-fn key_of(bytes: &[u8; KEY_SLOT_LEN]) -> [u8; 32] {
-    *decode_slot(bytes).expect("valid slot").key.expose()
-}
+// Probe `u7_p1` (another version below the loaded generation blocked the
+// session) is replaced by `u7_fixes.rs`
+// `u7_s1_another_version_below_the_loaded_generation_does_not_block_it`
+// (ruling U7-S1 a of 2026-11-26).
 
-/// Session 0 committed to generation 2 with power lost on step 4 (the destroy
-/// of generation 1): slots 1 and 2 are both valid, record slot A holds
-/// generation 2 and record slot B generation 1. Session 1 is in service.
-fn interrupted_destroy() -> MemMedium {
-    let mut rng = entropy(3);
-    let mut store = fresh();
-    store
-        .create_session(0, fp(1), SessionStatus::Paired, b"h0", b"c0", &mut rng)
-        .unwrap();
-    store
-        .create_session(1, fp(2), SessionStatus::Paired, b"s1", b"c1", &mut rng)
-        .unwrap();
-    store
-        .commit_session::<SeqEntropy>(0, b"h1", None, None)
-        .unwrap();
-    let n = store.medium().mutations();
-    // Key program (n), hot record (n + 1), destroy of generation 1 (n + 2).
-    store.medium_mut().fail_at(n + 2, false);
-    assert_eq!(
-        store.commit_session::<SeqEntropy>(0, b"h2", None, None),
-        Err(StoreError::Medium(MediumError::PowerLoss))
-    );
-    let medium = store.into_medium().reboot();
-    assert_eq!(valid_generations(&medium, HOT0), vec![2, 1]);
-    medium
-}
-
-/// Question 4 (versioning). A frame of another `version` byte that opens
-/// under a still-valid lower key makes the session unavailable, although its
-/// highest generation opens as version 1 and loads in the control run. A
-/// lower (older) version byte is treated exactly like a later one. This is the
-/// shape a format migration interrupted before step 4 leaves if the next build
-/// keeps the same rule: the session stays out of service at every boot.
-#[test]
-fn u7_p1_a_lower_generation_of_another_version_blocks_a_loadable_session() {
-    // Control: the same medium untouched boots and loads generation 2.
-    let (store, report) = boot(interrupted_destroy(), 10);
-    assert!(report.unavailable_sessions.is_empty(), "{report:?}");
-    assert_eq!(store.load_session(0).unwrap().0, b"h2");
-
-    let mut medium = interrupted_destroy();
-    let wk1 = key_of(&slot_bytes(&medium, HOT0, 1).expect("slot 1"));
-    medium
-        .write_record(
-            HOT0,
-            RecordSlot::B,
-            &frame(0x00, HOT0, 1, &wk1, b"older layout"),
-        )
-        .unwrap();
-    for round in 0..2u128 {
-        let (store, report) = boot(medium, 20 + round);
-        assert_eq!(
-            report.unavailable_sessions,
-            vec![0],
-            "round {round}: {report:?}"
-        );
-        assert!(report.lost_sessions.is_empty());
-        assert_eq!(store.load_session(0), Err(StoreError::Unavailable));
-        assert_eq!(store.load_session(1).unwrap().0, b"s1");
-        medium = store.into_medium();
-    }
-}
-
-/// The in-memory medium with one silent misread: every read of the key ring
-/// returns byte 1 of each slot that claims record 1 with 0x40 set, so the
-/// slot claims record 65 (the hot id of session 32, unlisted) and fails its
-/// check. Every other call is passed through unchanged. The R7-21 re-review
-/// names reads that return wrong bytes without an error as a real case.
-struct Misread {
-    inner: MemMedium,
-}
-
-impl Medium for Misread {
-    fn key_slots(&self) -> Result<Vec<(SlotAddr, [u8; KEY_SLOT_LEN])>, MediumError> {
-        let mut slots = self.inner.key_slots()?;
-        for (_, bytes) in &mut slots {
-            if bytes[0] == 0 && bytes[1] == 1 {
-                bytes[1] |= 0x40;
-            }
-        }
-        Ok(slots)
-    }
-    fn write_key_slot(
-        &mut self,
-        bytes: &[u8; KEY_SLOT_LEN],
-        not_in_sector_of: Option<SlotAddr>,
-    ) -> Result<SlotAddr, MediumError> {
-        self.inner.write_key_slot(bytes, not_in_sector_of)
-    }
-    fn write_key_slot_avoiding(
-        &mut self,
-        bytes: &[u8; KEY_SLOT_LEN],
-        not_in_sector_of: Option<SlotAddr>,
-        prefer_not_in_sector_of: Option<SlotAddr>,
-    ) -> Result<SlotAddr, MediumError> {
-        self.inner
-            .write_key_slot_avoiding(bytes, not_in_sector_of, prefer_not_in_sector_of)
-    }
-    fn destroy_key_slot(&mut self, at: SlotAddr) -> Result<(), MediumError> {
-        self.inner.destroy_key_slot(at)
-    }
-    fn record_ids(&self) -> Result<Vec<u16>, MediumError> {
-        self.inner.record_ids()
-    }
-    fn read_record(
-        &self,
-        record_id: u16,
-        slot: RecordSlot,
-    ) -> Result<Option<Vec<u8>>, MediumError> {
-        self.inner.read_record(record_id, slot)
-    }
-    fn write_record(
-        &mut self,
-        record_id: u16,
-        slot: RecordSlot,
-        bytes: &[u8],
-    ) -> Result<(), MediumError> {
-        self.inner.write_record(record_id, slot, bytes)
-    }
-    fn destroy_record(&mut self, record_id: u16, slot: RecordSlot) -> Result<(), MediumError> {
-        self.inner.destroy_record(record_id, slot)
-    }
-}
-
-/// Questions 3 and 6 (R7-20 reversibility). One boot whose ring reads return
-/// two wrong bytes in session 0's only key slot finds session 0 lost (right)
-/// and then destroys that slot in boot step 3, because the slot's claimed
-/// record id, which nothing authenticates, names an unlisted record. The next
-/// clean boot cannot load session 0 again: the material R7-20 keeps "so that
-/// the next start-up can still open the conversation" is gone after one bad
-/// read.
-#[test]
-fn u7_p2_one_misread_boot_destroys_a_listed_sessions_only_key() {
-    let medium = interrupted_destroy();
-    let (store, report) = boot(medium, 30);
-    assert!(report.lost_sessions.is_empty());
-    let medium = store.into_medium().reboot();
-    assert_eq!(valid_generations(&medium, HOT0), vec![3]);
-
-    let misread = Misread { inner: medium };
-    let (store, report) = match Store::boot_keeping(misread, &mut entropy(31)) {
-        Ok(pair) => pair,
-        Err(kept) => panic!("misread boot failed: {:?}", kept.error),
-    };
-    assert_eq!(report.lost_sessions, vec![0], "{report:?}");
-    assert!(report.destroyed_unlisted.contains(&65), "{report:?}");
-    let medium = store.into_medium().inner;
-    assert!(valid_generations(&medium, HOT0).is_empty());
-
-    let (store, report) = boot(medium, 32);
-    assert_eq!(report.lost_sessions, vec![0], "{report:?}");
-    assert_eq!(store.load_session(0), Err(StoreError::Lost));
-    assert_eq!(store.load_session(1).unwrap().0, b"s1");
-}
+// Probe `u7_p2` (one misread boot destroyed a listed session's only key) is
+// replaced by `u7_fixes.rs`
+// `u7_s3_a_transient_misread_of_a_sessions_only_key_keeps_the_session` and
+// `u7_s3_a_persistent_misread_destroys_the_slot_and_the_session_is_lost`
+// (decision of 2026-11-26, "Ruling 3 of the store review replaced").
 
 /// Session 0 at generation 3 with no cold change since creation. Returns the
 /// medium, the frame of generation 1 and the key slot of generation 1, both
@@ -357,64 +192,9 @@ fn u7_p5_a_written_slot_of_a_higher_generation_chooses_the_next_hot_key() {
     assert_eq!((opened.record_id, opened.generation), (HOT0, 10));
 }
 
-/// Question 3 (corrupted counter). The unauthenticated header of the cold slot
-/// the loaded hot record does not name is read at boot to continue the cold
-/// counter (M1-F9). A header claiming generation 2^64 - 1 makes every later
-/// cold change a refusal, at this boot and every later one, while the session
-/// is reported neither lost nor unavailable. Fail-closed, and a silent stall:
-/// no write can repair the slot, because only a cold write would.
-#[test]
-fn u7_p6_a_forged_cold_header_refuses_cold_changes_at_every_boot() {
-    let mut rng = entropy(7);
-    let mut store = fresh();
-    store
-        .create_session(0, fp(1), SessionStatus::Paired, b"h0", b"c0", &mut rng)
-        .unwrap();
-    let mut medium = store.into_medium();
-    let mut forged = vec![0x01u8];
-    forged.extend_from_slice(&2u16.to_be_bytes());
-    forged.extend_from_slice(&u64::MAX.to_be_bytes());
-    forged.extend_from_slice(&[0u8; 20]);
-    medium.write_record(2, RecordSlot::B, &forged).unwrap();
-    for round in 0..3u128 {
-        let (mut store, report) = boot(medium, 70 + round);
-        assert!(report.lost_sessions.is_empty() && report.unavailable_sessions.is_empty());
-        assert_eq!(
-            store.commit_session::<SeqEntropy>(0, b"h", Some(b"c-new"), None),
-            Err(StoreError::Parse),
-            "round {round}"
-        );
-        assert_eq!(store.poisoned(), None);
-        store
-            .commit_session::<SeqEntropy>(0, b"h", None, None)
-            .unwrap();
-        medium = store.into_medium();
-    }
-}
-
-/// Question 3 (full storage). A ring filled by a slot that only boot step 3
-/// would remove (one unlisted slot on a ring of two sectors of one slot)
-/// fails the global record's boot commit (S-04 for the whole node, R7-22 i)
-/// at every boot, and changes nothing. Boot step 3 runs after the boot
-/// commits, so it never frees the room: the refusal lasts until the medium
-/// is changed from outside. `store.rs`
-/// `boot_commit_without_an_erased_slot_is_s04_and_leaves_bytes_unchanged`
-/// shows one boot; this shows the next ones.
-#[test]
-fn u7_p7_a_ring_full_of_unlisted_slots_fails_every_boot() {
-    let store = Store::format_keeping(MemMedium::new(2, 1), &mut entropy(9)).expect("format");
-    let mut medium = store.into_medium();
-    medium
-        .write_key_slot(&encode_slot(99, 1, &SecretBytes::new([0x44; 32])), None)
-        .unwrap();
-    let before = medium.dump();
-    for round in 0..3u128 {
-        let kept = match Store::boot_keeping(medium.reboot(), &mut entropy(90 + round)) {
-            Ok(_) => panic!("round {round}: boot succeeded"),
-            Err(kept) => kept,
-        };
-        assert_eq!(kept.error, StoreError::BootCommit, "round {round}");
-        assert_eq!(kept.medium.dump(), before, "round {round}");
-        medium = kept.medium;
-    }
-}
+// Probe `u7_p6` (a forged cold header refused cold changes silently at every
+// boot) is replaced by `u7_fixes.rs`
+// `u7_s4_a_cold_counter_with_no_next_value_is_reported_at_every_boot`, and
+// probe `u7_p7` (a ring full of unlisted slots failed every boot) by
+// `u7_s5_an_unlisted_slot_does_not_block_the_global_boot_commit` (ruling
+// U7-S4/S5 of 2026-11-26).
