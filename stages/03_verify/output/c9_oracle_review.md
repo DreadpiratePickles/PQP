@@ -132,3 +132,71 @@ Each mutant was run against the whole target with `--no-fail-fast`. "Killed by" 
 - A proof of section 5. The receiver-state table above is an argument from the specification and the code I read, not a model check. Tag collisions were taken at the specification's rates.
 - Flash sizing of the outbox region and record sizes on a real medium (Phase 3); C9O-5 assumes only that a ring can run out of erased locations.
 - Stage 1 carriers, mailbox delivery and receipts (out of the design's scope).
+
+## Delta review of round 2 (2026-11-26)
+
+ACCEPT WITH CHANGES (all nine round-1 findings closed; 4 new findings: 0 high, 0 medium, 3 low, 1 informational)
+
+Reviewed: `git diff cfca74f origin/pqp/u6-design`, tip `49edf8a`, `ORACLE_c9` = `de0e8cd` (21 units; `oracle.sha256` passes at the tip). Same reviewer, an AI session (Opus); no human has checked it. Delta only: the design note, `c9.rs`, `c9/units.rs`, `stages/02_build/loop/c9/`, the session log.
+
+### (1) Round-1 findings
+
+| Finding | Closed? | Evidence |
+|---|---|---|
+| C9O-1 | Yes | 11 new units. All six of my round-1 survivors are now killed (table below) |
+| C9O-2 | Yes | Session classes (Gone, Replaced, Unavailable, Available); T6u keeps a sealed entry; T7 commits `NotSent`, `Erased` is gone; probe P1 is now a unit (`unavailgone` killed) |
+| C9O-3 | Yes, with one gap (C9O-12) | `with_holder_entropy` is replaced by six holder methods; a static unit checks that no `pub fn` of `node.rs`/`node/` has `CheckedEntropy` in its signature and that `cairn-delivery` never names it |
+| C9O-4 | Yes, with one gap (C9O-11) | T13, `not_sent_retention_ms` = 72 h, stored `not_sent_at`, erasure wins on a clock that went back; P10 and threat text proposed |
+| C9O-5 | Yes | T2f backs off under T4 and releases RESYNC frames as `Event::Node`; unit on a 3-by-2 region (`nosealbackoff`, `dropresync`, `leakdata` killed) |
+| C9O-6 | Yes | Section 5 and item 5 now say "no body delivered twice, no entry used twice", with the RESYNC case |
+| C9O-7 | Yes | Kept as an owner item; `c9-boot-resync-first-order-delivers-at-most-once` runs the literal order |
+| C9O-8 | Yes, as a plan | Heap tests go into `m2_heap_scan.rs`, written by the builder. No checklist unit tracks them (C9O-13) |
+| C9O-9 | Yes | Section 5, P10 and the threat text |
+
+### (2) My prototype against the 21 units
+
+My round-1 prototype, adapted only to the new API: the six holder methods in a scratch `node.rs`, the 84-byte hot record, states 0 to 3, the session classes, T6p, T6u, T7 to `NotSent`, T13, the T2f backoff with RESYNC release, `Expired`, `body_kept` and `not_sent_at_ms`, and the refusal order. It passes **21 of 21 on the first run** (0.17 s), so no unit fails a correct implementation. 31 variants were run against the whole target with `--no-fail-fast`. **28 of the 30 mutants are killed; 2 survive.**
+
+| Mutant | Killed by |
+|---|---|
+| round-1 survivors: `anyth`, `not7` | sealed-entry-of-an-ended-session, power-loss-inside; plus unavailable-session (`anyth`) and not-sent-body-expires (`not7`) |
+| `carriedqueued`, `cancelsealed` | wrong-state-calls |
+| `unreadabledestroy` | unreadable-entry |
+| `onepeer` | each-peer-gets-one-offer |
+| `unavailgone` (unavailable treated as gone) | unavailable-session |
+| `replacedwait` (replaced treated as unavailable) | ended-session, sealed-entry-of-an-ended-session |
+| `release2` (T6p releases again what `open` released) | reboot-resumes, no-body-twice |
+| `clockback`, `noexpiry`, `offbyone` (`>` for `>=`), `expirerestart` (`not_sent_at` read as 0) | not-sent-body-expires |
+| `unreadableexpire` (an unreadable row expires) | unreadable-entry |
+| `nosealbackoff`, `dropresync`, `leakdata` (T2f emits the message frame as `Event::Node`) | refused-seal |
+| round-1 killed ones rerun: `emitfirst`, `perpeer`, `noceiling`, `twice`, `foreign`, `dropcapped`, `waitattempt`, `waitevery`, `order`, `timerback`, `keepbody` | killed again, by the round-1 units and more |
+| **`no6p`** (T6p never releases) | **none** (C9O-10) |
+| **`holderrng`** (the six `Node` holder methods ignore `rng_ok`; the outbox still checks it) | **none** (C9O-12) |
+
+### (3) The six holder methods
+
+- **Choose entropy:** no. No reference to the source leaves `node.rs`, so it cannot be assigned or swapped. `E` is reachable only through `Node::boot`'s argument, as before.
+- **Observe entropy:** yes, by design, and no worse than before. `holder_id` returns 16 fresh bytes per call with no limit. A `holder_create` or `holder_format` on a caller's own medium writes the wrapping key the store derived from fresh draws in clear into the caller's key slots. Both observe the node's stream; they do not predict it unless `E` is weak. They also let a caller drain the source and flush the 8-draw repeat history (it cannot make the check accept a repeat).
+- **Records of the node's own region:** not while the node lives. Its `Store` is private, the holder methods take the medium by value, and `&mut M` is not a `Medium` (no blanket impl), so `holder_boot(node.medium_mut())` does not compile. A caller who consumes the node (`into_medium`) can boot that medium through another node's `holder_boot` and create or delete valid records in it. That is no more than `cairn_store::Store::boot` with a `CheckedEntropy` built outside `crates/` already allows, and `Node::medium_mut` already gives raw writes. The design's sentence "the node's own store is never reachable through them" should add "while the node runs".
+- **Bypass `rng_ok()`:** not in the design: each method refuses first. But nothing tests the gates in `Node`. The outbox checks `rng_ok()` itself before every call, so `holderrng` passes all 21 (C9O-12). A refused reseed draw inside a global commit is still swallowed by the store and does not clear `rng_ok`, as for the node's own commits (no change).
+
+### (4) Ruling item 9
+
+Agree that it is safe. The section 5 argument rests on message-frame replay rejection and on O2, and neither depends on order; the new unit shows at most once under the literal order, and my prototype passes it. Agree that the literal order cannot be followed per chain *reliably* with today's core. The node holds the boot RESYNC of every session after the first (`held`), releases one per `boot_resync_gap_ms` through `tick` or before that session's next frame, silently drops one whose session halted (`release_next_held`), and offers no query. A platform therefore cannot know when a given peer's boot RESYNC has gone. Counting Paired rows does not work because of the halted case, and some sessions seal none. A read-only `Node` query (whether a boot RESYNC is still held for `peer`) would make the literal order followable; that is the owner's alternative to the reading, and it should be named in item 9.
+
+### (5) O-13
+
+The sizing rule is enough for liveness *if it holds*. A region sized for `capacity + 1` live key slots, one transient slot and the reclaim reserve always has room for the one key write a `cancel`, `carried` or T13 erase needs, so a separate reserve for cancel would be the same rule written twice. But the rule is unchecked. The outbox cannot read the geometry, and a region that shrinks in the field (worn or failed sectors) or is misconfigured is exactly the 3-by-2 case of the refused-seal unit. There, **T13 and `cancel` cannot erase either**, so item 7's retention promise silently fails and not-sent bodies stay on flash past 72 hours (C9O-11). So: a reserve is not needed, but the bound must be enforced or reported. Either the platform declares the region's geometry in `OutboxConfig` and `open` refuses `Config` when `capacity` does not fit, or `cairn-store` gains a read-only count of erased locations and `accept` refuses `Full` while fewer than one erase's worth would remain. The second is a store change and the controller's call; the first needs no change outside the crate.
+
+### New findings
+
+| ID | Severity | Finding | Change wanted |
+|---|---|---|---|
+| C9O-10 | Low | **T6p is unreachable with today's `Node`, so `no6p` survives.** A session's class can become Available after `open` only if a row starts being served without a boot, and `Node` loads rows only in `Node::boot` (`node/rows.rs` `load_rows`, its one caller at `node.rs` line 265). An entry sealed in this open is marked released by its seal. Not an oracle defect. | Say in T6p that it is defensive (for a future core that loads rows later), or drop it. No unit is needed. |
+| C9O-11 | Low | **The retention bound (T13) and the exposure statement have two holes.** (a) On a full region the T13 erase and `cancel` are refused like the seal (O-13), so a not-sent body outlives its retention with nothing shown. (b) A queued entry of a session that stays Unavailable (a row lost at every boot that the user never deletes) waits for ever. Section 7 and the proposed P10 text name only "while its session is capped" for the unbounded case. | (a) As (5): enforce or report the sizing rule, and have T13 show the failure (an event, or `Pumped.error`, already the case in the prototype) so the application can tell the user. (b) Add "or its session is unavailable" to section 7, item 7 and the P10 and threat text. |
+| C9O-12 | Low | **The `rng_ok` gates of the six holder methods are untested.** `holderrng` (the gates removed from `Node`) passes all 21 because the outbox checks first; the designer's `rngignored` removed both. The gates in `Node` are the ones threat T7 relies on for any other holder. | A `cairn-core` test, in the builder's slice: with the startup test failed, each holder method returns `StoreError::Entropy` and writes nothing, the two that take a medium return it inside `KeptMedium`, and a refused `holder_id` draw clears `rng_ok`. |
+| C9O-13 | Info | **Bookkeeping.** `stages/02_build/loop/c9/progress.md` line 37 still proposes round 1's `conformance/tests/c9_heap_scan.rs` with a copied allocator, against section 7 and item 8 as revised. No checklist unit or `rules.tsv` row tracks the heap test the builder must add to `m2_heap_scan.rs`, so the loop cannot see it missing. | Correct line 37. Name `outbox_body_not_left_in_freed_heap` as a gate item of the build slice (it runs in `make verify` once written). |
+
+### Not covered by this delta
+
+The undiffed parts of the design (read in round 1); `make verify`, rustfmt and clippy on the prototype; the heap test (not written yet); a riscv build of the round-2 prototype (round 1's built); the proposed P10 and threat text beyond their content (protected files, not edited here).
