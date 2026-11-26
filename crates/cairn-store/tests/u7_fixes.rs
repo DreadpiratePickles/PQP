@@ -302,6 +302,8 @@ struct Remap<M> {
     to: u16,
     bad: Option<Bad>,
     reads: Cell<u64>,
+    /// The ring read with this number fails with `Io`.
+    fails_at: Option<u64>,
 }
 
 impl<M> Remap<M> {
@@ -312,6 +314,7 @@ impl<M> Remap<M> {
             to,
             bad,
             reads: Cell::new(0),
+            fails_at: None,
         }
     }
 }
@@ -320,6 +323,9 @@ impl<M: Medium> Medium for Remap<M> {
     fn key_slots(&self) -> Result<Vec<(SlotAddr, [u8; KEY_SLOT_LEN])>, MediumError> {
         let n = self.reads.get();
         self.reads.set(n + 1);
+        if self.fails_at == Some(n) {
+            return Err(MediumError::Io);
+        }
         let mut slots = self.inner.key_slots()?;
         let misread = match self.bad {
             Some(Bad::At(at)) => at == n,
@@ -811,6 +817,45 @@ fn u7_s5_a_ring_still_full_after_the_unlisted_slots_fails_the_boot() {
 }
 
 // ------------------------------------------------------------------ U7F-3
+
+/// The replacement of ruling 3 with R7-22 ii (found by this branch's mutant
+/// R4: a failed second read ignored). Session 0's only key slot fails its
+/// check for good, so every ring read of the boot is followed by a second
+/// one. A ring read that fails, the second read included, at each position
+/// in turn, stops the node with `Medium(Io)`; when it is the first read's
+/// second read, nothing is written at all.
+#[test]
+fn u7f3_a_failed_second_read_of_the_ring_stops_the_node() {
+    let setup = || {
+        let mut medium = two_sessions();
+        let only = slot_bytes(&medium, HOT0, 0).expect("slot 0");
+        medium.destroy_key_slot(addr_of(&medium, &only)).unwrap();
+        medium
+            .write_key_slot(&with_a_bad_check(&only), None)
+            .unwrap();
+        medium
+    };
+    let reads = {
+        let remap = Remap::new(setup(), HOT0, HOT0, None);
+        let (store, report) = Store::boot_keeping(remap, &mut entropy(27)).expect("clean boot");
+        assert_eq!(report.lost_sessions, vec![0], "{report:?}");
+        store.medium().reads.get()
+    };
+    assert!(reads >= 2, "{reads} ring reads");
+    for at in 0..reads {
+        let mut remap = Remap::new(setup(), HOT0, HOT0, None);
+        remap.fails_at = Some(at);
+        let before = remap.inner.dump();
+        let kept = match Store::boot_keeping(remap, &mut entropy(27)) {
+            Ok(_) => panic!("ring read {at} failed and the boot went on"),
+            Err(kept) => kept,
+        };
+        assert_eq!(kept.error, StoreError::Medium(MediumError::Io), "read {at}");
+        if at == 1 {
+            assert_eq!(kept.medium.inner.dump(), before, "read {at}");
+        }
+    }
+}
 
 /// U7F-3, mutant S1h of `u7_fix_review.md` (ruling 1 a). Power was lost after
 /// step 1 of a commit: the highest key (generation 1) has no record, and the
