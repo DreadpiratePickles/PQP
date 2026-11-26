@@ -12,6 +12,10 @@
 # conformance-pairing/ (ruling of 2026-11-26, item 2) is a host-only package
 # outside the workspace, whose one test file holds the heap-scan allocator; it
 # runs whole, and has its own licence and advisory line.
+# conformance/tests/m2_heap_scan.rs (the session heap scan, with the M7R-4
+# and M7FR-2 units) runs in the test and the release profile, as the reviews
+# ran it (M7 slice review, M7S-2); the other conformance milestone tests stay
+# with `conformance-done`.
 verify:
 	cargo fmt --check
 	cargo fmt --manifest-path conformance/Cargo.toml --check
@@ -24,6 +28,8 @@ verify:
 	cargo test -p cairn-core --features pairing --locked
 	cargo test -p cairn-core --features pairing,test-hooks --locked
 	cargo test --manifest-path conformance/Cargo.toml --locked --test spec_reader
+	cargo test --manifest-path conformance/Cargo.toml --locked --test m2_heap_scan
+	cargo test --manifest-path conformance/Cargo.toml --locked --release --test m2_heap_scan
 	cargo build --workspace --exclude cairn-sim --exclude cairn-accept --target riscv32imac-unknown-none-elf --locked
 	cargo build -p cairn-primitives --features pairing-frodo --target riscv32imac-unknown-none-elf --locked
 	cargo build -p cairn-core --features pairing --target riscv32imac-unknown-none-elf --locked

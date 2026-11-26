@@ -102,7 +102,7 @@ cargo clippy -p cairn-core --all-targets --features pairing,test-hooks --locked 
 
 ## Tests outside `make verify`
 
-`conformance/tests/m2_constants.rs` and `conformance/tests/m2_heap_scan.rs` are test files of the conformance package. They run with `cargo test --manifest-path conformance/Cargo.toml --locked` and are not run by `make verify`. `m2_heap_scan.rs` holds an `unsafe` global allocator; the conformance package is not a member of the `forbid(unsafe_code)` workspace.
+`conformance/tests/m2_constants.rs` and `conformance/tests/m2_heap_scan.rs` are test files of the conformance package. They run with `cargo test --manifest-path conformance/Cargo.toml --locked`. `make verify` runs `m2_heap_scan` in the test and the release profile (M7S-2); it does not run `m2_constants`. `m2_heap_scan.rs` holds an `unsafe` global allocator; the conformance package is not a member of the `forbid(unsafe_code)` workspace.
 
 ## Dependencies
 
