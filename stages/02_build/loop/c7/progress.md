@@ -93,8 +93,25 @@ All of M3 on today's code: 71 pass, these 5 fail. With C+g: 76 of 76 pass.
 
 Both read the run's violations directly, so no classification can excuse a conversation. Measured against the faults (planted on C+g, scratch): **neither A03 nor A16 is a violation at the accept level**. The four `accept-smoke` cells under `--strict` give 0 violations in 800 conversations for A03, A16 and the clean C+g alike. With C7 a frame overtaken in the drain is accepted, so neither fault loses a message there. The ask "A03 and A16 are violations, not overtaken" therefore cannot be met by an accept test; it is not blocked by the class, which is gone. At the unit level:
 - A03 (rule (g) at 4 blocks behind) fails `m3-rule-g-peer-behind`, `m3-cap-liveness-trace-replay` and `c7-rule-g-ignores-older-report`.
-- **A16 (look-ahead lost when entry 0 was overtaken) survives** M3 (76 pass), C7 (11 pass) and the accept smoke cells. Not checked: m1, m2, m4b and the `cairn-core` unit tests. An oracle for the look-ahead after an overtaken entry 0 is open; this oracle does not add one without a ruling on which unit owns it.
+- A16 (look-ahead lost when entry 0 was overtaken) survives M3 (76 pass), C7 as of `f994704` (11 pass) and the accept smoke cells. See round 3.
+
+## Round 3: the owner of fault A16 (2026-11-26)
+
+Coordinator's ruling: the C7 milestone owns A16. New unit **`c7-lookahead-kept-when-entry-0-overtaken`** (`c7/units.rs`), named here as the owner of A16. It pins the §7.5 look-ahead after a frame is overtaken by data of its own block: Y recognises the message frames of blocks b and b + 1, and the unused entries of the block it left are skipped keys, each used once.
+- Part 1, message frames only, unchanged by R7-C7: entry 0 of block 2 is overtaken by DATA (2, 3), and entry 0 of block 3 by (3, 1).
+- Part 2, R7-C7: RESYNC(4) is overtaken by DATA (4, 0). RESYNC(5) and entry 0 of block 5 are both overtaken by DATA (5, 2).
+
+| Code | Result |
+|---|---|
+| today (`9a05615`) | fails at part 2: RESYNC(4) after DATA (4, 0) is `Reject(M03)`. Part 1 passes: that behaviour is unchanged, and only the late RESYNC needs R7-C7 |
+| C+g | passes |
+| C+g with A16 | fails: a DATA frame of the look-ahead block 3 is `Reject(M03)` |
+
+A16 planted on C+g against the other suites, run once:
+- conformance m1 (23), m1_rulings (30), m1_rulings_reads (4), m2 (12), m2_constants (10) and m4b (54, 1 ignored) all pass: none catches it.
+- cairn-core with default features: all pass.
+- cairn-core with `pairing,audit,test-hooks`: **`m2_receive::lookahead_recognises_block_b_plus_1_and_nothing_beyond` fails**. It passes on C+g without A16, and it is the only failure under `--no-fail-fast`. Its file is gated on `test-hooks`, which `make verify` builds (`cargo test -p cairn-core --features pairing,test-hooks`), so the gate already saw A16; the M7 fix review had run only the accept cells against it.
 
 ## Oracle freeze
 
-**`ORACLE_c7` = `f994704`** (`f99470447d933fcb3da2995f77f253b9dcd6e81c`, "oracle(c7): ignore the red seed 4008 accept test until the C7 build", 2026-11-26, on `pqp/oracle-c7-r2`, on top of `31d0197`, the oracle review commit). It supersedes `45704d6`. `oracle.sha256` holds the 5 paths of `oracle_files.txt` (`crates/cairn-accept/tests/c7_delivers.rs` added). `shasum -a 256 -c stages/02_build/loop/c7/oracle.sha256` must pass at every later tip. `ORACLE_m3` = `31d0197` (erratum part 6; no M3 file changed after it).
+**`ORACLE_c7` = `e6ee488`** (`e6ee4884b1702b9af73b5025f3837dadc3e1e00d`, "oracle(c7): c7-lookahead-kept-when-entry-0-overtaken, the owner of fault A16", 2026-11-26, on `pqp/oracle-c7-r2`). It supersedes `f994704` (round 2), which superseded `45704d6`. Checklist 12 units. `oracle.sha256` holds the 5 paths of `oracle_files.txt`. `shasum -a 256 -c stages/02_build/loop/c7/oracle.sha256` must pass at every later tip. `ORACLE_m3` = `31d0197` (erratum part 6; no M3 file changed after it).
