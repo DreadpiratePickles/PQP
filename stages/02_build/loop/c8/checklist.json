@@ -1,20 +1,20 @@
 {
-  "baseline": "88e9cf64a3800964f6dca262b70896d713a87273",
+  "baseline": "b29008e5b90119cef883a379556200fee6b08a20",
   "milestone": "c8",
   "units": [
     {
       "deps": [],
-      "id": "c8-sender-uses-floor-before-statement",
+      "id": "c8-no-user-body-before-the-exchange",
       "iterations": 0,
       "kept_commit": null,
-      "spec": "draft \u00a77.8.4 floor; R7-C8 item 3",
+      "spec": "draft \u00a77.8.5 Exchange gate, row K-09; R7-C8 item 2; C8O-2",
       "spec_line": 0,
       "status": "pending",
-      "test": "c8_sender_uses_floor_before_statement"
+      "test": "c8_no_user_body_before_the_exchange"
     },
     {
       "deps": [
-        "c8-sender-uses-floor-before-statement"
+        "c8-no-user-body-before-the-exchange"
       ],
       "id": "c8-mismatched-profiles-deliver-or-fail-loudly",
       "iterations": 0,
@@ -26,7 +26,7 @@
     },
     {
       "deps": [
-        "c8-sender-uses-floor-before-statement"
+        "c8-no-user-body-before-the-exchange"
       ],
       "id": "c8-no-body-above-peer-stated-maximum",
       "iterations": 0,
@@ -86,12 +86,12 @@
     },
     {
       "deps": [
-        "c8-sender-uses-floor-before-statement"
+        "c8-statements-leave-only-at-tick"
       ],
       "id": "c8-lost-statement-is-resent",
       "iterations": 0,
       "kept_commit": null,
-      "spec": "draft \u00a77.8.5 Sending, Acknowledgement; \u00a77.8.3; R7-C8 item 5",
+      "spec": "draft \u00a77.8.5 Sending, Acknowledgement; \u00a77.8.3; R7-C8 item 6",
       "spec_line": 0,
       "status": "pending",
       "test": "c8_lost_statement_is_resent"
@@ -113,10 +113,130 @@
       "id": "c8-invalid-statement-is-refused",
       "iterations": 0,
       "kept_commit": null,
-      "spec": "draft \u00a77.8.2 Valid statement, rows K-01, K-06, K-07; R7-C8 items 2, 4",
+      "spec": "draft \u00a77.8.2 Checks, rows K-01, K-07; R7-C8 item 3; C8O-12",
       "spec_line": 0,
       "status": "pending",
       "test": "c8_invalid_statement_is_refused"
+    },
+    {
+      "deps": [
+        "c8-no-user-body-before-the-exchange"
+      ],
+      "id": "c8-statements-leave-only-at-tick",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a77.8.5 Sending; R7-C8 item 6; C8O-16",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c8_statements_leave_only_at_tick"
+    },
+    {
+      "deps": [
+        "c8-incompatible-version-is-explicit-error"
+      ],
+      "id": "c8-version-checked-before-length",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a77.8.2 Checks step 2; R7-C8 item 3; C8O-3",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c8_version_checked_before_length"
+    },
+    {
+      "deps": [
+        "c8-invalid-statement-is-refused"
+      ],
+      "id": "c8-k-rows-erase-the-entry",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a77.8.6; R7-C8 item 5; C8O-4",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c8_k_rows_erase_the_entry"
+    },
+    {
+      "deps": [
+        "c8-lost-statement-is-resent"
+      ],
+      "id": "c8-resend-interval-doubles-to-ceiling",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a77.8.3; R7-C8 item 6; C8O-5",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c8_resend_interval_doubles_to_ceiling"
+    },
+    {
+      "deps": [
+        "c8-k-rows-erase-the-entry"
+      ],
+      "id": "c8-k-rows-counted",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a77.8.6; R7-C8 items 5, 7; C8O-5",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c8_k_rows_counted"
+    },
+    {
+      "deps": [
+        "c8-lost-statement-is-resent"
+      ],
+      "id": "c8-refused-statement-acknowledges-nothing",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a77.8.5 Acknowledgement; R7-C8 item 5; C8O-4",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c8_refused_statement_acknowledges_nothing"
+    },
+    {
+      "deps": [
+        "c8-statement-survives-reboot"
+      ],
+      "id": "c8-acknowledged-rollback-moves-own-generation",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a77.8.5 Accepting step 2, rows K-06, K-08, K4; R7-C8 item 5; C8O-6",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c8_acknowledged_rollback_moves_own_generation"
+    },
+    {
+      "deps": [
+        "c8-acknowledged-rollback-moves-own-generation"
+      ],
+      "id": "c8-store-rollback-is-healed",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a77.8.5 Accepting step 2, K4; R7-C8 items 5, 8; C8O-6",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c8_store_rollback_is_healed"
+    },
+    {
+      "deps": [
+        "c8-oversize-frame-is-loud"
+      ],
+      "id": "c8-refused-long-frame-makes-statement-due",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a77.8.5 Receiving frames; R7-C8 item 6; C8O-9",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c8_refused_long_frame_makes_statement_due"
+    },
+    {
+      "deps": [
+        "c8-no-user-body-before-the-exchange"
+      ],
+      "id": "c8-old-build-peer-is-never-delivered",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a77.8.5 Exchange gate, row K-09; R7-C8 item 2; C8O-2",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c8_old_build_peer_is_never_delivered"
     }
   ]
 }

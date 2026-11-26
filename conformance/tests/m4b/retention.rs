@@ -248,12 +248,12 @@ pub fn m4_retained_entries_count_toward_skipped_cap() {
     );
     // Evicted entries find no tag; survivors open (I is in Wait at 1).
     for (j, i) in [(0u32, 0u8), (1, 1)] {
-        let frame = f0s::data_under(&entry_at(&ck(&k0, Role::R), j, i), b"evicted");
+        let frame = crate::limit::data_under(&entry_at(&ck(&k0, Role::R), j, i), b"evicted");
         let got = d.i.recv(&frame);
         assert!(is_m03(&got), "evicted epoch-0 entry ({j}, {i}): {got:?}");
     }
     for (keys, epoch, j, i) in [(&k0, 0u32, 1u32, (e() - 1) as u8), (&k1, 1, 0, 5)] {
-        let frame = f0s::data_under(&entry_at(&ck(keys, Role::R), j, i), b"kept");
+        let frame = crate::limit::data_under(&entry_at(&ck(keys, Role::R), j, i), b"kept");
         let got = m3s::must(d.i.recv(&frame), &format!("kept ({epoch}, {j}, {i}) opens"));
         assert_eq!(f0s::delivered(&got).as_deref(), Some(&b"kept"[..]));
     }
@@ -325,7 +325,7 @@ pub fn m4_retention_ends_at_64_or_next_step() {
         }
         if count >= 10 && !late_counted {
             // Open-point ruling: a frame accepted under the retained epoch counts.
-            let late = f0s::data_under(&entry_at(&ck(&k0, Role::R), 1, 5), b"late");
+            let late = crate::limit::data_under(&entry_at(&ck(&k0, Role::R), 1, 5), b"late");
             let got = m3s::must(d.i.recv(&late), "(A) a late frame under epoch 0");
             assert_eq!(f0s::delivered(&got).as_deref(), Some(&b"late"[..]));
             count += 1;
@@ -338,7 +338,7 @@ pub fn m4_retention_ends_at_64_or_next_step() {
     );
     epoch0_gone(&d.i, "(A) the commit of frame 64");
     for (j, i) in [(1u32, 6u8), (0, 3)] {
-        let frame = f0s::data_under(&entry_at(&ck(&k0, Role::R), j, i), b"after");
+        let frame = crate::limit::data_under(&entry_at(&ck(&k0, Role::R), j, i), b"after");
         let got = d.i.recv(&frame);
         assert!(
             is_m03(&got),
@@ -364,11 +364,15 @@ pub fn m4_retention_ends_at_64_or_next_step() {
     epoch0_held(&d.i, "(C) before the proposal is accepted");
     forward(&p.frames, &mut d.i, &p.body, "I accepts epoch 2");
     epoch0_gone(&d.i, "(C) I's acceptance commit");
-    let got =
-        d.i.recv(&f0s::data_under(&entry_at(&ck(&k0, Role::R), 1, 7), b"x"));
+    let got = d.i.recv(&crate::limit::data_under(
+        &entry_at(&ck(&k0, Role::R), 1, 7),
+        b"x",
+    ));
     assert!(is_m03(&got), "(C) epoch-0 entry at I: {got:?}");
-    let got =
-        d.r.recv(&f0s::data_under(&entry_at(&ck(&k0, Role::I), 0, 3), b"x"));
+    let got = d.r.recv(&crate::limit::data_under(
+        &entry_at(&ck(&k0, Role::I), 0, 3),
+        b"x",
+    ));
     assert!(is_m03(&got), "(B) epoch-0 skipped entry at R: {got:?}");
 }
 

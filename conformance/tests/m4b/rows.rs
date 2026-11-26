@@ -188,6 +188,20 @@ fn open_from(bk: [u8; 32], first: u32, frame: &[u8]) -> Option<Msg> {
                     } => (Some((*ratchet_pk, *absorb)), body.clone()),
                     _ => (None, Vec::new()),
                 };
+                // R7-C8 (draft §7.8.1): a full session's non-empty body is
+                // `app_type || content`; every body these units send is a
+                // user message (0x00), read here as its content.
+                let body = match body.split_first() {
+                    None => body,
+                    Some((&app_type, content)) => {
+                        assert_eq!(
+                            app_type,
+                            crate::limit::APP_USER,
+                            "a body sealed by the session is a user message (R7-C8)"
+                        );
+                        content.to_vec()
+                    }
+                };
                 return Some(Msg { j, i, ty, rk, body });
             }
         }
@@ -196,25 +210,27 @@ fn open_from(bk: [u8; 32], first: u32, frame: &[u8]) -> Option<Msg> {
     None
 }
 
-/// A DATA_RK sealed by the test under entry `(j, i)` of the chain `ck`.
+/// A DATA_RK sealed by the test under entry `(j, i)` of the chain `ck`; its
+/// body is the user message `body` (R7-C8: `0x00 || body`, `limit::user_body`).
 fn forge_rk(ck: [u8; 32], pos: (u32, u8), x: [u8; 32], absorb: bool, body: &[u8]) -> Vec<u8> {
     seal_frame(
         Entry::from_bytes(&entry_at(ck, pos.0, pos.1), false),
         &Plain::DataRk {
             ratchet_pk: x,
             absorb,
-            body: body.to_vec(),
+            body: crate::limit::user_body(body),
         },
     )
     .unwrap()
 }
 
-/// A DATA sealed by the test under entry `(j, i)` of the chain `ck`.
+/// A DATA sealed by the test under entry `(j, i)` of the chain `ck`; its body
+/// is the user message `body` (R7-C8: `0x00 || body`).
 fn forge_data(ck: [u8; 32], pos: (u32, u8), body: &[u8]) -> Vec<u8> {
     seal_frame(
         Entry::from_bytes(&entry_at(ck, pos.0, pos.1), false),
         &Plain::Data {
-            body: body.to_vec(),
+            body: crate::limit::user_body(body),
         },
     )
     .unwrap()
@@ -422,7 +438,8 @@ fn side_of(role: Role, store: f0s::St, s: cairn_core::Session, seed: u128) -> Si
 
 impl W {
     fn new() -> W {
-        let p = f0s::full_pair();
+        // R7-C8: the capability exchange completed at setup.
+        let p = crate::limit::full_pair();
         let (x0, x0_pub) = f0s::x0();
         let w = W {
             i: side_of(Role::I, p.si, p.i, 0x4b00_0000),

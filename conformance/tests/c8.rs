@@ -9,14 +9,17 @@
 //! `Node`s through the public API that exists today, and read the new failure
 //! rows through the `Debug` form of `Output::Status` (`Capability(K02)` and
 //! so on), so this target compiles before the build and every unit fails at
-//! run time until it is done. Not in `make verify`.
+//! run time until it is done. Not in `make verify`. Round 2 (oracle review
+//! `stages/03_verify/output/c8_oracle_review.md`) adds ten units, five of
+//! them the review's probes adopted. The new API of design section 10 is
+//! tested by the separate target `c8_api.rs`.
 
 #[path = "c8/units.rs"]
 mod units;
 
 #[test]
-fn c8_sender_uses_floor_before_statement() {
-    units::c8_sender_uses_floor_before_statement()
+fn c8_no_user_body_before_the_exchange() {
+    units::c8_no_user_body_before_the_exchange()
 }
 
 #[test]
@@ -62,4 +65,54 @@ fn c8_oversize_frame_is_loud() {
 #[test]
 fn c8_invalid_statement_is_refused() {
     units::c8_invalid_statement_is_refused()
+}
+
+#[test]
+fn c8_statements_leave_only_at_tick() {
+    units::c8_statements_leave_only_at_tick()
+}
+
+#[test]
+fn c8_version_checked_before_length() {
+    units::c8_version_checked_before_length()
+}
+
+#[test]
+fn c8_k_rows_erase_the_entry() {
+    units::c8_k_rows_erase_the_entry()
+}
+
+#[test]
+fn c8_resend_interval_doubles_to_ceiling() {
+    units::c8_resend_interval_doubles_to_ceiling()
+}
+
+#[test]
+fn c8_k_rows_counted() {
+    units::c8_k_rows_counted()
+}
+
+#[test]
+fn c8_refused_statement_acknowledges_nothing() {
+    units::c8_refused_statement_acknowledges_nothing()
+}
+
+#[test]
+fn c8_acknowledged_rollback_moves_own_generation() {
+    units::c8_acknowledged_rollback_moves_own_generation()
+}
+
+#[test]
+fn c8_store_rollback_is_healed() {
+    units::c8_store_rollback_is_healed()
+}
+
+#[test]
+fn c8_refused_long_frame_makes_statement_due() {
+    units::c8_refused_long_frame_makes_statement_due()
+}
+
+#[test]
+fn c8_old_build_peer_is_never_delivered() {
+    units::c8_old_build_peer_is_never_delivered()
 }

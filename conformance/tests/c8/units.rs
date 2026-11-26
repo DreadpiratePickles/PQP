@@ -2,8 +2,14 @@
 //! last section; draft text `docs/spec-drafts/v0.4/capabilities.md`, §7.8).
 //!
 //! Every unit drives real `Node`s through public API that exists today:
-//! `Node::boot`, `install_session`, `send`, `on_carrier`, `tick`, `medium`
-//! and `into_medium`. Two kinds of fixture:
+//! `Node::boot`, `install_session`, `send`, `on_carrier`, `tick`, `medium`,
+//! `into_medium` and `diagnostics`; the new API of design section 10 is tested
+//! by the separate target `c8_api.rs`, which compiles only once it exists.
+//! Statements leave only at `tick` (draft §7.8.5 "Sending", C8O-16), so a
+//! unit sees one only after it ticks a node. No user body is sent before the
+//! peer has acknowledged one of the node's statements, and none is delivered
+//! before the node has accepted one of the peer's (the exchange gate, row
+//! K-09, draft §7.8.5; C8O-2). Two kinds of fixture:
 //!
 //! - `World`: two nodes, I (`fp(1)`) and R (`fp(2)`), paired from one seed;
 //!   the test carries frames between them and may drop some.
@@ -113,8 +119,9 @@ struct K {
     /// §7.2 "Frame: message entry": where the tag lies, and its length.
     tag_at: (usize, usize),
     per_block: u32,
-    /// Draft §7.8.3 "Floor profile": the §12 row with the smallest numeric
-    /// "Largest Cairn frame".
+    /// Draft §7.8.3 "Floor max_frame", "Floor max_body", "Floor
+    /// chunk_payload": three fixed numbers (C8O-7), checked against the
+    /// MeshCore row of the frozen §12 they are copied from.
     floor: Caps,
 }
 
@@ -201,19 +208,38 @@ impl K {
             constant("Statement resend interval").starts_with(&format!("{gap_ms} ms")),
             "the interval is given in ms"
         );
-        let floor_row = spec::table_after("§12")
-            .iter()
-            .filter_map(|row| Some((number_prefix(&row.cells[1])?, number_prefix(&row.cells[3])?)))
-            .min_by_key(|(frame, _)| *frame)
-            .expect("a §12 row with a numeric largest frame");
+        let fixed = |name: &str| {
+            let cell = constant(name);
+            let n = number_prefix(&cell).unwrap_or_else(|| panic!("{name}: a number"));
+            assert_eq!(cell, n.to_string(), "{name}: the value is one plain number");
+            n
+        };
         let frag_chunks = hex(&constant("Fragmentation, reassembles §11 objects"));
         let floor = Caps {
-            max_frame: floor_row.0,
-            max_body: floor_row.0 - (overhead + rk_fixed) as u64,
-            chunk_payload: floor_row.1,
+            max_frame: fixed("Floor max_frame"),
+            max_body: fixed("Floor max_body"),
+            chunk_payload: fixed("Floor chunk_payload"),
             fragmentation: u64::from(frag_chunks),
             features: 0,
         };
+        let meshcore: Vec<_> = spec::table_after("§12")
+            .into_iter()
+            .filter(|row| row.cells[0] == "MeshCore")
+            .collect();
+        assert_eq!(meshcore.len(), 1, "§12 has one MeshCore row");
+        assert_eq!(
+            (
+                number_prefix(&meshcore[0].cells[1]),
+                number_prefix(&meshcore[0].cells[3])
+            ),
+            (Some(floor.max_frame), Some(floor.chunk_payload)),
+            "the fixed floor is the MeshCore row it cites (v0.3 line 993)"
+        );
+        assert_eq!(
+            floor.max_body,
+            floor.max_frame - (overhead + rk_fixed) as u64,
+            "the floor's max_body is its max_frame - 21 - 33"
+        );
         let entry_len = spec::frame_total("message entry");
         assert_eq!(entry_len, 48, "the entry arrays below are 48 bytes");
         K {
@@ -616,7 +642,7 @@ fn ix(side: Side) -> usize {
 
 impl World {
     /// I (profile `pi`) and R (profile `pr`) paired; I's install outputs
-    /// (the hello and, under R7-C8, its statement) are held, not carried.
+    /// (the hello alone: statements leave only at `tick`) are held, not carried.
     fn new(pi: Profile, pr: Profile) -> World {
         let k = K::read();
         let books = [Book::new(&k, "i2r"), Book::new(&k, "r2i")];
@@ -723,6 +749,26 @@ impl World {
         );
     }
 
+    /// A user send from `side` is refused by the exchange gate (K-09) with
+    /// nothing written and nothing released.
+    fn gated(&mut self, side: Side, what: &str) {
+        self.salt = self.salt.wrapping_add(1);
+        let message = body(5, self.salt);
+        let peer = side.other().fp();
+        let before = self.node(side).medium().mutations();
+        let got = self.node(side).send(&peer, &message);
+        assert_eq!(
+            got.as_ref().err().map(|e| format!("{e:?}")),
+            Some("Capability(K09)".to_string()),
+            "{what}: {side:?}'s user send is refused by the exchange gate: {got:?}"
+        );
+        assert_eq!(
+            self.node(side).medium().mutations(),
+            before,
+            "{what}: a gated send writes nothing"
+        );
+    }
+
     /// A body of `n` bytes from `side` is sent, every frame fits the
     /// receiver's own profile, and the receiver delivers it exactly once.
     fn delivered(&mut self, side: Side, n: usize, what: &str) {
@@ -822,7 +868,19 @@ impl Solo {
         self.node().on_carrier(frame)
     }
 
+    /// The peer's statement `s`. An `ack_generation` of 0 is sent as 1: the
+    /// test's peer acknowledges the node's first generation, so that the
+    /// exchange gate is open and the node may send (draft §7.8.5). A unit that
+    /// needs an acknowledgement of 0 uses `feed_stmt_raw`.
     fn feed_stmt(&mut self, s: &Stmt) -> (Vec<u8>, Vec<Output>) {
+        let mut s = *s;
+        if s.ack_generation == 0 {
+            s.ack_generation = 1;
+        }
+        self.feed_stmt_raw(&s)
+    }
+
+    fn feed_stmt_raw(&mut self, s: &Stmt) -> (Vec<u8>, Vec<Output>) {
         let body = self.k.statement_body(s);
         let frame = self.forge(&body);
         let out = self.feed(&frame);
@@ -903,6 +961,25 @@ impl Solo {
         read
     }
 
+    /// A user send is refused by the exchange gate (K-09), nothing written.
+    fn gated(&mut self, what: &str) {
+        self.salt = self.salt.wrapping_add(1);
+        let message = body(5, self.salt);
+        let peer = self.peer_fp();
+        let before = self.node().medium().mutations();
+        let got = self.node().send(&peer, &message);
+        assert_eq!(
+            got.as_ref().err().map(|e| format!("{e:?}")),
+            Some("Capability(K09)".to_string()),
+            "{what}: the user send is refused by the exchange gate: {got:?}"
+        );
+        assert_eq!(
+            self.node().medium().mutations(),
+            before,
+            "{what}: a gated send writes nothing"
+        );
+    }
+
     /// The largest user body the node sends now is exactly `limit`.
     fn limit_is(&mut self, limit: usize, what: &str) {
         self.refused(limit + 1, what);
@@ -923,44 +1000,46 @@ impl Solo {
 
 // ------------------------------------------------------------ units
 
-/// Unit `c8-sender-uses-floor-before-statement` (draft §7.8.4 "until one is
-/// accepted ... the floor"; R7-C8 item 3). Both sides on the fast link. I's
-/// statement is lost, R's not yet sent: each side sends at most the floor's
-/// largest body (the §12 row with the smallest frame), one byte more is
-/// `BodyTooLong` with nothing written. After the exchange each sends up to the
-/// fast link's own limit.
-pub fn c8_sender_uses_floor_before_statement() {
+/// Unit `c8-no-user-body-before-the-exchange` (draft §7.8.5 "Exchange gate",
+/// row K-09; R7-C8 item 2; C8O-2). Both sides on the fast link. No user send
+/// leaves a side until the peer has acknowledged one of its statements: I is
+/// refused before R's answer, R before I's acknowledgement, each with
+/// nothing written. After the exchange each sends up to the fast link's own
+/// limit, and one byte more is `BodyTooLong`.
+pub fn c8_no_user_body_before_the_exchange() {
     let mut w = World::new(FAST_LINK, FAST_LINK);
-    let floor = w.k.floor_limit();
     let fast =
         w.k.limit(&w.k.caps_of(&FAST_LINK), &w.k.caps_of(&FAST_LINK));
-    assert!(floor < fast);
-    let code = w.k.resync_code;
-    let hello: Vec<Vec<u8>> = carriers(&w.install)
-        .into_iter()
-        .filter(|f| f[0] == code)
-        .collect();
-    assert!(!hello.is_empty(), "I's install releases its hello");
+    let hello = carriers(&w.install);
     w.carry(Side::R, hello);
+    w.gated(Side::I, "I before any statement");
+    w.gated(Side::R, "R before any statement");
 
-    w.refused(Side::I, floor + 1, "I before R's statement");
-    w.delivered(Side::I, floor, "I before R's statement");
-    w.refused(Side::R, floor + 1, "R before I's statement");
-    w.delivered(Side::R, floor, "R before I's statement");
-
-    w.pump();
+    let first = w.tick(Side::I, 1);
+    w.carry(Side::R, first);
+    w.gated(Side::I, "I before R's answer");
+    w.gated(
+        Side::R,
+        "R, holding I's statement, before I acknowledges R's",
+    );
+    let answer = w.tick(Side::R, 1);
+    w.carry(Side::I, answer);
+    w.delivered(Side::I, 1, "I after R's answer acknowledges I");
+    w.gated(Side::R, "R before I acknowledges R's statement");
+    let last = w.tick(Side::I, 2);
+    w.carry(Side::R, last);
     for side in [Side::I, Side::R] {
         w.refused(side, fast + 1, "after the exchange");
-        w.delivered(side, floor + 1, "after the exchange");
         w.delivered(side, fast, "after the exchange");
     }
 }
 
 /// Unit `c8-mismatched-profiles-deliver-or-fail-loudly` (F3; draft §7.8.4,
 /// property K1). I on the fast link, R on Meshtastic. For bodies across every
-/// limit, before R's statement reaches I and after the exchange, each send
-/// either is delivered exactly once with every frame within the receiver's
-/// frame limit, or is `BodyTooLong` with nothing written. Never sent and lost.
+/// limit, after the exchange, each send either is delivered exactly once with
+/// every frame within the receiver's frame limit, or is `BodyTooLong` with
+/// nothing written; before it, each is refused by the exchange gate (K-09).
+/// Never sent and lost.
 pub fn c8_mismatched_profiles_deliver_or_fail_loudly() {
     let mut w = World::new(FAST_LINK, MESHTASTIC);
     let fast = w.k.caps_of(&FAST_LINK);
@@ -971,26 +1050,30 @@ pub fn c8_mismatched_profiles_deliver_or_fail_loudly() {
     let mut sizes = vec![1, floor, floor + 1, both, both + 1, fast_own];
     sizes.sort_unstable();
     sizes.dedup();
-    // R receives I's install outputs, its statement included; I has nothing from R.
+    // R receives I's hello, then I's statement from I's first tick; I has
+    // nothing from R (R has not ticked).
     let install = carriers(&w.install);
     w.carry(Side::R, install);
+    let first = w.tick(Side::I, 1);
+    assert_eq!(
+        statements(&w.k, w.book(Side::I), &first).len(),
+        1,
+        "I's first tick releases its statement"
+    );
+    w.carry(Side::R, first);
 
-    let phases = [
-        ("before R's statement reaches I", floor, both),
-        ("after the exchange", both, both),
-    ];
-    for (index, (what, limit_i, limit_r)) in phases.into_iter().enumerate() {
-        if index == 1 {
-            w.pump();
-        }
-        for &n in &sizes {
-            for (side, limit) in [(Side::I, limit_i), (Side::R, limit_r)] {
-                let what = format!("{what}, {side:?} sends {n} bytes (limit {limit})");
-                if n <= limit {
-                    w.delivered(side, n, &what);
-                } else {
-                    w.refused(side, n, &what);
-                }
+    // Before the exchange completes, every user send is refused loudly.
+    for side in [Side::I, Side::R] {
+        w.gated(side, "before the exchange");
+    }
+    w.pump();
+    for &n in &sizes {
+        for side in [Side::I, Side::R] {
+            let what = format!("after the exchange, {side:?} sends {n} bytes (limit {both})");
+            if n <= both {
+                w.delivered(side, n, &what);
+            } else {
+                w.refused(side, n, &what);
             }
         }
     }
@@ -1136,7 +1219,7 @@ pub fn c8_older_statement_is_refused() {
 /// Unit `c8-incompatible-version-is-explicit-error` (draft §7.8.2, row K-02;
 /// R7-C8 item 2; R9). I on the fast link; the test plays R. A statement of
 /// any other version, or with fragmentation bit 0 clear, is shown as K-02 and
-/// delivers nothing, and I stays at the floor. Reserved bits of fragmentation
+/// delivers nothing, and I's exchange gate stays shut. Reserved bits of fragmentation
 /// and features are ignored: such a statement is accepted.
 pub fn c8_incompatible_version_is_explicit_error() {
     let mut s = Solo::new(Side::I, FAST_LINK);
@@ -1169,7 +1252,7 @@ pub fn c8_incompatible_version_is_explicit_error() {
         s.assert_refused_as(&out, "K02", &format!("fragmentation {fragmentation:#04x}"));
         generation += 1;
     }
-    s.limit_is(k.floor_limit(), "after five refused statements, the floor");
+    s.gated("after five refused statements: no statement accepted, the gate stays shut");
 
     let tolerant = Caps {
         fragmentation: u64::from(k.frag_chunks) | 0x02,
@@ -1244,57 +1327,48 @@ pub fn c8_statement_survives_reboot() {
 
 /// Unit `c8-lost-statement-is-resent` (draft §7.8.5 "Sending",
 /// "Acknowledgement", §7.8.3 resend interval; R7-C8 item 5). I's statement
-/// from its install and R's first statement are lost. I sends nothing before
-/// the interval and resends at it: same generation and fields, a new frame.
-/// R answers it (acknowledging generation 1, asking for its own); I answers
-/// with `wants_ack` clear; then neither side sends another statement.
+/// from its first tick and R's first statement are lost. I sends nothing
+/// before the interval and resends at it: same generation and fields, a new
+/// frame. R answers it (acknowledging generation 1, asking for its own); I
+/// answers with `wants_ack` clear; then neither side sends another statement.
 pub fn c8_lost_statement_is_resent() {
     let mut w = World::new(FAST_LINK, FAST_LINK);
     let k = K::read();
     let gap = k.gap_ms;
     let fast = k.caps_of(&FAST_LINK);
     let wants = u64::from(k.wants_ack);
-    let install = carriers(&w.install);
-    let first = statements(&k, w.book(Side::I), &install);
-    assert_eq!(
-        first.len(),
-        1,
-        "I's install releases one statement, after its hello"
-    );
     let expect = Stmt {
         flags: wants,
         ..k.stmt(1, fast)
     };
-    assert_eq!(first[0], expect, "I's first statement");
-    let first_frame: Vec<u8> = install
+    let hello = carriers(&w.install);
+    w.carry(Side::R, hello);
+
+    let lost = w.tick(Side::I, 1);
+    assert_eq!(
+        statements(&k, w.book(Side::I), &lost),
+        vec![expect],
+        "I's first tick releases its first statement"
+    );
+    let first_frame: Vec<u8> = lost
         .iter()
         .find(|f| matches!(seen(&k, w.book(Side::I), f), Seen::Statement(_)))
         .cloned()
         .expect("statement frame");
-    let hello: Vec<Vec<u8>> = install
-        .into_iter()
-        .filter(|f| f[0] == k.resync_code)
-        .collect();
-    w.carry(Side::R, hello);
 
     let lost = w.tick(Side::R, 1);
-    let r_first = statements(&k, w.book(Side::R), &lost);
     assert_eq!(
-        r_first.len(),
-        1,
-        "R's first tick after its promotion sends its statement"
-    );
-    assert_eq!(
-        r_first[0], expect,
-        "R's first statement (R has not heard I's)"
+        statements(&k, w.book(Side::R), &lost),
+        vec![expect],
+        "R's first tick after its promotion sends its statement (R has not heard I's)"
     );
 
-    let early = w.tick(Side::I, gap - 1);
+    let early = w.tick(Side::I, gap);
     assert!(
         statements(&k, w.book(Side::I), &early).is_empty(),
         "no resend before the interval"
     );
-    let resent = w.tick(Side::I, gap);
+    let resent = w.tick(Side::I, 1 + gap);
     let again = statements(&k, w.book(Side::I), &resent);
     assert_eq!(again, vec![expect], "one resend at the interval, unchanged");
     let resent_frame = resent
@@ -1318,7 +1392,7 @@ pub fn c8_lost_statement_is_resent() {
     );
     w.carry(Side::I, answer);
 
-    let last = w.tick(Side::I, gap + 1);
+    let last = w.tick(Side::I, gap + 2);
     let got = statements(&k, w.book(Side::I), &last);
     assert_eq!(
         got,
@@ -1362,6 +1436,8 @@ pub fn c8_oversize_frame_is_loud() {
     let i = Side::I.fp();
     let content_for = |frame_len: usize| frame_len - k.overhead - k.app_len;
 
+    let (_, out) = s.feed_stmt(&k.stmt(1, k.caps_of(&FAST_LINK)));
+    assert!(deliveries(&out).is_empty(), "I's statement promotes R");
     let promote = s.forge(&k.user(b"hi"));
     let out = s.feed(&promote);
     assert_eq!(
@@ -1370,7 +1446,7 @@ pub fn c8_oversize_frame_is_loud() {
         "the content of a user message"
     );
 
-    let long = s.peer.seal(0, 1, &k.user(&body(content_for(max + 1), 1)));
+    let long = s.peer.seal(0, 2, &k.user(&body(content_for(max + 1), 1)));
     assert_eq!(long.len(), max + 1);
     let before = s.node().medium().mutations();
     let out = s.feed(&long);
@@ -1384,7 +1460,7 @@ pub fn c8_oversize_frame_is_loud() {
         "an oversize frame with a held tag is shown"
     );
     assert_eq!(s.node().medium().mutations(), before, "K-04 writes nothing");
-    let again = s.peer.seal(0, 1, &k.user(&body(content_for(max + 7), 2)));
+    let again = s.peer.seal(0, 2, &k.user(&body(content_for(max + 7), 2)));
     let out = s.feed(&again);
     assert!(deliveries(&out).is_empty());
     assert_eq!(
@@ -1394,14 +1470,14 @@ pub fn c8_oversize_frame_is_loud() {
     );
     assert_eq!(s.node().medium().mutations(), before);
 
-    let kept = s.peer.seal(0, 1, &k.user(b"kept"));
+    let kept = s.peer.seal(0, 2, &k.user(b"kept"));
     let out = s.feed(&kept);
     assert_eq!(
         deliveries(&out),
         vec![b"kept".to_vec()],
         "the entry an oversize frame named is kept"
     );
-    let long = s.peer.seal(0, 2, &k.user(&body(content_for(max + 1), 3)));
+    let long = s.peer.seal(0, 3, &k.user(&body(content_for(max + 1), 3)));
     let out = s.feed(&long);
     assert_eq!(
         shown(&out, i, "K04"),
@@ -1418,7 +1494,7 @@ pub fn c8_oversize_frame_is_loud() {
         "an oversize frame nobody holds stays silent: {out:?}"
     );
 
-    let wide = s.peer.seal(0, 3, &k.user(&body(content_for(max), 5)));
+    let wide = s.peer.seal(0, 4, &k.user(&body(content_for(max), 5)));
     assert_eq!(wide.len(), max, "a frame at R's limit");
     let out = s.feed(&wide);
     assert!(deliveries(&out).is_empty());
@@ -1432,7 +1508,7 @@ pub fn c8_oversize_frame_is_loud() {
 
     let stated = k.caps_of(&MESHTASTIC).max_body as usize;
     let content = body(stated - k.app_len, 6);
-    let fits = s.peer.seal(0, 4, &k.user(&content));
+    let fits = s.peer.seal(0, 5, &k.user(&content));
     let out = s.feed(&fits);
     assert_eq!(
         deliveries(&out),
@@ -1441,12 +1517,12 @@ pub fn c8_oversize_frame_is_loud() {
     );
 }
 
-/// Unit `c8-invalid-statement-is-refused` (draft §7.8.2 "Valid statement",
-/// rows K-01, K-06, K-07). I on the fast link; the test plays R. A statement
-/// of the wrong length, with a reserved flag bit, or with any field outside its
-/// range is K-01; one that acknowledges a generation I never stated is K-06;
-/// an unknown application type is K-07. None delivers anything or moves I off
-/// the floor. A statement exactly at the floor, and then a wide one, are accepted.
+/// Unit `c8-invalid-statement-is-refused` (draft §7.8.2 "Checks, in this
+/// order", rows K-01 and K-07). I on the fast link; the test plays R. An empty
+/// statement, one of the wrong length, with a reserved flag bit, of generation
+/// 0, or with any field outside its range is K-01; an unknown application type
+/// is K-07. None delivers anything or opens I's exchange gate. A statement
+/// exactly at the floor, and then a wide one, are accepted.
 pub fn c8_invalid_statement_is_refused() {
     let mut s = Solo::new(Side::I, FAST_LINK);
     let k = K::read();
@@ -1463,6 +1539,7 @@ pub fn c8_invalid_statement_is_refused() {
     let with = |caps: Caps| Stmt { caps, ..valid };
     let mut cases: Vec<(String, Vec<u8>, &str)> = Vec::new();
     let full = k.encode(&valid);
+    cases.push(("empty".into(), k.app(k.caps_type, &[]), "K01"));
     cases.push((
         "one byte short".into(),
         k.app(k.caps_type, &full[..k.stmt_len - 1]),
@@ -1528,12 +1605,12 @@ pub fn c8_invalid_statement_is_refused() {
         cases.push((what.into(), k.statement_body(&with(caps)), "K01"));
     }
     cases.push((
-        "ack_generation above I's own".into(),
+        "generation 0".into(),
         k.statement_body(&Stmt {
-            ack_generation: 2,
+            generation: 0,
             ..valid
         }),
-        "K06",
+        "K01",
     ));
     for ty in [0x02u8, 0xff] {
         assert!(ty != k.user_type && ty != k.caps_type);
@@ -1548,7 +1625,7 @@ pub fn c8_invalid_statement_is_refused() {
         let out = s.feed(&frame);
         s.assert_refused_as(&out, id, &what);
     }
-    s.limit_is(k.floor_limit(), "after every refused statement, the floor");
+    s.gated("after every refused statement: no statement accepted, the gate stays shut");
 
     let (_, out) = s.feed_stmt(&k.stmt(1, f));
     s.assert_accepted(&out, "a statement exactly at the floor");
@@ -1559,4 +1636,665 @@ pub fn c8_invalid_statement_is_refused() {
     });
     s.assert_accepted(&out, "a wide statement");
     s.limit_is(k.limit(&own, &valid.caps), "after the wide statement");
+}
+
+// ------------------------------------------------------------ round 2 units
+
+/// The statements a node released in `out`, read with `book`.
+fn released(k: &K, book: &Book, out: &[Output]) -> Vec<Stmt> {
+    statements(k, book, &carriers(out))
+}
+
+/// Unit `c8-statements-leave-only-at-tick` (draft §7.8.5 "Sending"; C8O-16).
+/// I's install releases one frame, its hello, so the pairing link carries the
+/// hello as today. A Pending R that ticks sends nothing. User sends (refused
+/// by the gate) and receipts release no statement; each side's first tick
+/// releases its own. A
+/// reboot onto a new profile releases no statement at boot; the first tick
+/// after it releases generation 2.
+pub fn c8_statements_leave_only_at_tick() {
+    let mut w = World::new(FAST_LINK, FAST_LINK);
+    let k = K::read();
+    let wants = u64::from(k.wants_ack);
+    let install = carriers(&w.install);
+    assert_eq!(install.len(), 1, "I's install releases one frame");
+    assert_eq!(
+        install[0][0], k.resync_code,
+        "and it is the hello, a RESYNC"
+    );
+    let pending = w.tick(Side::R, 1);
+    assert!(
+        pending.is_empty(),
+        "a Pending R sends nothing at a tick: {pending:?}"
+    );
+    w.carry(Side::R, install);
+
+    let marks = [w.sent[0].len(), w.sent[1].len()];
+    w.gated(Side::I, "a user send of I");
+    w.gated(Side::R, "a user send of R");
+    for side in [Side::I, Side::R] {
+        assert_eq!(
+            w.statements_since(side, marks[ix(side)]),
+            Vec::new(),
+            "{side:?}: neither a user send nor a receipt releases a statement"
+        );
+    }
+    let fast = k.caps_of(&FAST_LINK);
+    for side in [Side::I, Side::R] {
+        let frames = w.tick(side, 2);
+        assert_eq!(
+            statements(&k, w.book(side), &frames),
+            vec![Stmt {
+                flags: wants,
+                ..k.stmt(1, fast)
+            }],
+            "{side:?}'s first tick releases its statement"
+        );
+    }
+
+    let mark = w.sent[0].len();
+    w.reboot(Side::I, RETICULUM);
+    assert_eq!(
+        w.statements_since(Side::I, mark),
+        Vec::new(),
+        "a boot releases no statement"
+    );
+    let frames = w.tick(Side::I, 1);
+    assert_eq!(
+        statements(&k, w.book(Side::I), &frames),
+        vec![Stmt {
+            flags: wants,
+            ..k.stmt(2, k.caps_of(&RETICULUM))
+        }],
+        "the first tick after a boot onto a new profile releases generation 2"
+    );
+}
+
+/// Unit `c8-version-checked-before-length` (draft §7.8.2 "Checks, in this
+/// order", step 2; C8O-3, review probe `c8_probe_version_before_length`). An
+/// unknown version is K-02 whatever its length.
+pub fn c8_version_checked_before_length() {
+    let mut s = Solo::new(Side::I, FAST_LINK);
+    let k = K::read();
+    let own = k.caps_of(&FAST_LINK);
+    let v2 = k.encode(&Stmt {
+        version: 2,
+        ..k.stmt(1, own)
+    });
+    let mut longer = v2.clone();
+    longer.extend_from_slice(&[0, 0]);
+    let cases = [
+        ("version 0x02, 20 bytes", longer),
+        ("version 0x02, 17 bytes", v2[..k.stmt_len - 1].to_vec()),
+        ("version 0x02, 1 byte", v2[..1].to_vec()),
+    ];
+    for (what, content) in cases {
+        let frame = s.forge(&k.app(k.caps_type, &content));
+        let out = s.feed(&frame);
+        s.assert_refused_as(&out, "K02", what);
+    }
+    s.gated("after three refused statements: no statement accepted, the gate stays shut");
+}
+
+/// Unit `c8-k-rows-erase-the-entry` (draft §7.8.6 "Drop erases the entry";
+/// C8O-4, review probe `c8_probe_k_rows_erase_the_entry`). Every K-row on an
+/// authentic statement (K-01, K-02, K-03, K-06, K-07) erases its entry: the
+/// same frame again finds no tag, outputs nothing and writes nothing.
+pub fn c8_k_rows_erase_the_entry() {
+    let mut s = Solo::new(Side::I, FAST_LINK);
+    let k = K::read();
+    let own = k.caps_of(&FAST_LINK);
+    let wide = Caps {
+        max_body: 300,
+        ..own
+    };
+    let (_, out) = s.feed_stmt(&k.stmt(2, wide));
+    s.assert_accepted(&out, "generation 2");
+    let full = k.encode(&k.stmt(3, wide));
+    let cases: Vec<(&str, Vec<u8>, &str)> = vec![
+        (
+            "one byte short",
+            k.app(k.caps_type, &full[..k.stmt_len - 1]),
+            "K01",
+        ),
+        (
+            "version 0x02",
+            k.statement_body(&Stmt {
+                version: 2,
+                ..k.stmt(3, wide)
+            }),
+            "K02",
+        ),
+        (
+            "generation 1 after generation 2",
+            k.statement_body(&k.stmt(1, wide)),
+            "K03",
+        ),
+        (
+            "ack_generation above I's own",
+            k.statement_body(&Stmt {
+                ack_generation: 2,
+                ..k.stmt(3, wide)
+            }),
+            "K06",
+        ),
+        ("application type 0x02", k.app(0x02, &full), "K07"),
+    ];
+    for (what, bytes, id) in cases {
+        let frame = s.forge(&bytes);
+        let out = s.feed(&frame);
+        s.assert_refused_as(&out, id, what);
+        let before = s.node().medium().mutations();
+        let out = s.feed(&frame);
+        assert!(
+            out.is_empty(),
+            "{what}: the same frame again finds no tag, its entry was erased: {out:?}"
+        );
+        assert_eq!(
+            s.node().medium().mutations(),
+            before,
+            "{what}: the second copy writes nothing"
+        );
+    }
+}
+
+/// Unit `c8-resend-interval-doubles-to-ceiling` (draft §7.8.3 "Statement
+/// resend interval"; C8O-5, review probe
+/// `c8_probe_resend_interval_doubles_to_ceiling`, rebased on the first tick).
+/// Nothing is carried, so every statement of I is lost: after its first one,
+/// I resends at 60 s, then 120 s later, doubling, and never waits more than
+/// the ceiling.
+pub fn c8_resend_interval_doubles_to_ceiling() {
+    let mut w = World::new(FAST_LINK, FAST_LINK);
+    let k = K::read();
+    let text = constant("Statement resend interval");
+    let ceiling = text
+        .split("up to ")
+        .nth(1)
+        .and_then(number_prefix)
+        .expect("the interval's ceiling");
+    let first = w.tick(Side::I, 1);
+    assert_eq!(
+        statements(&k, w.book(Side::I), &first).len(),
+        1,
+        "I's first statement at its first tick"
+    );
+    let mut at = 1u64;
+    let mut gap = k.gap_ms;
+    for round in 0..9 {
+        let due = at + gap;
+        let early = w.tick(Side::I, due - 1);
+        assert!(
+            statements(&k, w.book(Side::I), &early).is_empty(),
+            "resend {round}: nothing at {} ms",
+            due - 1
+        );
+        let now = w.tick(Side::I, due);
+        assert_eq!(
+            statements(&k, w.book(Side::I), &now).len(),
+            1,
+            "resend {round}: one statement at {due} ms (gap {gap})"
+        );
+        at = due;
+        gap = (gap * 2).min(ceiling);
+    }
+    assert_eq!(gap, ceiling, "nine resends reach the ceiling");
+}
+
+/// Unit `c8-k-rows-counted` (draft §7.8.6 "Drop, count, show"; C8O-5, review
+/// probe `c8_probe_k_rows_counted`). K-01, K-05 and K-07 are counted once
+/// each; K-02, K-03 and K-06 are not. The unit reads the sum of the two
+/// `Diagnostics` counters, so it does not fix which one the build uses.
+pub fn c8_k_rows_counted() {
+    let mut s = Solo::new(Side::I, FAST_LINK);
+    let k = K::read();
+    let own = k.caps_of(&FAST_LINK);
+    let peer = s.peer_fp();
+    let total = |s: &mut Solo| {
+        let d = s.node().diagnostics(&peer).expect("a loaded session");
+        d.aead_failures + d.invalid_plaintexts
+    };
+    let (_, out) = s.feed_stmt(&k.stmt(2, own));
+    s.assert_accepted(&out, "generation 2");
+    let full = k.encode(&k.stmt(3, own));
+    let over = own.max_body as usize + 1 - k.app_len;
+    let cases: Vec<(&str, Vec<u8>, &str, u32)> = vec![
+        (
+            "K-01",
+            k.app(k.caps_type, &full[..k.stmt_len - 1]),
+            "K01",
+            1,
+        ),
+        ("K-05", k.user(&body(over, 9)), "K05", 1),
+        ("K-07", k.app(0x02, &full), "K07", 1),
+        (
+            "K-02",
+            k.statement_body(&Stmt {
+                version: 2,
+                ..k.stmt(3, own)
+            }),
+            "K02",
+            0,
+        ),
+        ("K-03", k.statement_body(&k.stmt(1, own)), "K03", 0),
+        (
+            "K-06",
+            k.statement_body(&Stmt {
+                ack_generation: 2,
+                ..k.stmt(3, own)
+            }),
+            "K06",
+            0,
+        ),
+    ];
+    for (what, bytes, id, more) in cases {
+        let before = total(&mut s);
+        let frame = s.forge(&bytes);
+        let out = s.feed(&frame);
+        s.assert_refused_as(&out, id, what);
+        assert_eq!(
+            total(&mut s),
+            before + more,
+            "{what}: counted {more} time(s)"
+        );
+    }
+}
+
+/// Unit `c8-refused-statement-acknowledges-nothing` (draft §7.8.5
+/// "Acknowledgement": an accepted statement is answered, a refused one is not
+/// and acknowledges nothing; C8O-4, review probe
+/// `c8_probe_refused_statement_acknowledges_nothing`, rebased so that I's own
+/// statement is acknowledged first and any later statement would be an answer).
+pub fn c8_refused_statement_acknowledges_nothing() {
+    let mut s = Solo::new(Side::I, FAST_LINK);
+    let k = K::read();
+    let own = k.caps_of(&FAST_LINK);
+    let wants = u64::from(k.wants_ack);
+    let out = s.node().tick(1);
+    assert_eq!(
+        released(&k, &s.own, &out),
+        vec![Stmt {
+            flags: wants,
+            ..k.stmt(1, own)
+        }],
+        "I's first statement"
+    );
+    let (_, out) = s.feed_stmt(&Stmt {
+        ack_generation: 1,
+        ..k.stmt(1, own)
+    });
+    s.assert_accepted(&out, "R's statement, acknowledging I's generation 1");
+    let out = s.node().tick(2);
+    assert_eq!(released(&k, &s.own, &out), Vec::new(), "nothing owed");
+
+    let wide = Caps {
+        max_body: 300,
+        ..own
+    };
+    let refused = [
+        (
+            "version 0x02",
+            Stmt {
+                version: 2,
+                flags: wants,
+                ..k.stmt(2, wide)
+            },
+            "K02",
+        ),
+        (
+            "generation 0",
+            Stmt {
+                flags: wants,
+                ..k.stmt(0, wide)
+            },
+            "K01",
+        ),
+        (
+            "generation 1 with other fields",
+            Stmt {
+                flags: wants,
+                ..k.stmt(1, wide)
+            },
+            "K03",
+        ),
+    ];
+    for (t, (what, stmt, id)) in (3u64..).zip(refused) {
+        let (_, out) = s.feed_stmt(&stmt);
+        s.assert_refused_as(&out, id, what);
+        let out = s.node().tick(t);
+        assert_eq!(
+            released(&k, &s.own, &out),
+            Vec::new(),
+            "{what}: a refused statement asking for an answer is not answered"
+        );
+    }
+
+    s.profile = RETICULUM;
+    s.reboot();
+    let ret = k.caps_of(&RETICULUM);
+    let restated = Stmt {
+        flags: wants,
+        ack_generation: 1,
+        ..k.stmt(2, ret)
+    };
+    let out = s.node().tick(1);
+    assert_eq!(
+        released(&k, &s.own, &out),
+        vec![restated],
+        "I restates its new profile as generation 2"
+    );
+    for (what, stmt, id) in [
+        (
+            "generation 1 with other fields, acknowledging 2",
+            Stmt {
+                ack_generation: 2,
+                ..k.stmt(1, wide)
+            },
+            "K03",
+        ),
+        (
+            "version 0x02, acknowledging 2",
+            Stmt {
+                version: 2,
+                ack_generation: 2,
+                ..k.stmt(2, wide)
+            },
+            "K02",
+        ),
+    ] {
+        let (_, out) = s.feed_stmt(&stmt);
+        s.assert_refused_as(&out, id, what);
+    }
+    let out = s.node().tick(1 + k.gap_ms);
+    assert_eq!(
+        released(&k, &s.own, &out),
+        vec![restated],
+        "the refused acknowledgements were not taken: I resends generation 2, still asking"
+    );
+    let (_, out) = s.feed_stmt(&Stmt {
+        ack_generation: 2,
+        ..k.stmt(1, own)
+    });
+    s.assert_accepted(&out, "an accepted resend acknowledging 2");
+    let out = s.node().tick(10 * k.gap_ms);
+    assert_eq!(released(&k, &s.own, &out), Vec::new(), "acknowledged");
+}
+
+/// Unit `c8-acknowledged-rollback-moves-own-generation` (draft §7.8.5
+/// "Accepting" step 2, rows K-06 and K-08; property K4; C8O-6 as ruled by the
+/// controller). I has stated generation 1; R acknowledges generation 5, so I's
+/// own state went back. I shows K-06 once, takes R's authentic fields, and at
+/// its next tick restates generation 6, asking for an answer; a reboot keeps
+/// generation 6; R's acknowledgement of 6 ends the exchange. An
+/// acknowledgement of 2^32 - 1 cannot be passed: K-08, shown once, nothing new
+/// stated.
+pub fn c8_acknowledged_rollback_moves_own_generation() {
+    let mut s = Solo::new(Side::I, FAST_LINK);
+    let k = K::read();
+    let own = k.caps_of(&FAST_LINK);
+    let wants = u64::from(k.wants_ack);
+    let out = s.node().tick(1);
+    assert_eq!(released(&k, &s.own, &out).len(), 1, "I's first statement");
+    let wide = Caps {
+        max_body: 300,
+        ..own
+    };
+    let (_, out) = s.feed_stmt(&Stmt {
+        ack_generation: 5,
+        ..k.stmt(1, wide)
+    });
+    s.assert_refused_as(&out, "K06", "an acknowledgement of generation 5");
+    s.limit_is(
+        k.limit(&own, &wide),
+        "the authentic fields of that statement are taken",
+    );
+    let six = Stmt {
+        flags: wants,
+        ack_generation: 1,
+        ..k.stmt(6, own)
+    };
+    let out = s.node().tick(2);
+    assert_eq!(
+        released(&k, &s.own, &out),
+        vec![six],
+        "I restates at generation 6 at its next tick, whatever the interval"
+    );
+    let (_, out) = s.feed_stmt(&Stmt {
+        ack_generation: 5,
+        ..k.stmt(1, wide)
+    });
+    s.assert_accepted(&out, "R's resend, still acknowledging 5: shown once only");
+
+    s.reboot();
+    let out = s.node().tick(1);
+    assert_eq!(
+        released(&k, &s.own, &out),
+        vec![six],
+        "after a reboot I states generation 6 again, neither 1 nor 7"
+    );
+    s.limit_is(k.limit(&own, &wide), "R's fields survive the reboot");
+    let (_, out) = s.feed_stmt(&Stmt {
+        ack_generation: 6,
+        ..k.stmt(1, wide)
+    });
+    s.assert_accepted(&out, "R acknowledges generation 6");
+    let out = s.node().tick(10 * k.gap_ms);
+    assert_eq!(released(&k, &s.own, &out), Vec::new(), "acknowledged");
+
+    let mut s = Solo::new(Side::I, FAST_LINK);
+    let out = s.node().tick(1);
+    assert_eq!(released(&k, &s.own, &out).len(), 1, "I's first statement");
+    let top = u64::from(u32::MAX);
+    for (what, shown_now) in [("first", 1), ("second", 0)] {
+        let (_, out) = s.feed_stmt(&Stmt {
+            ack_generation: top,
+            ..k.stmt(1, wide)
+        });
+        assert!(deliveries(&out).is_empty(), "{what}: nothing delivered");
+        assert_eq!(
+            shown(&out, s.peer_fp(), "K08"),
+            shown_now,
+            "{what} acknowledgement of 2^32 - 1: K-08 shown once"
+        );
+    }
+    for t in [2, 1 + k.gap_ms] {
+        let out = s.node().tick(t);
+        for stmt in released(&k, &s.own, &out) {
+            assert_eq!(stmt.generation, 1, "K-08: nothing new is stated");
+        }
+    }
+}
+
+/// Unit `c8-store-rollback-is-healed` (draft §7.8.5 "Accepting" step 2,
+/// property K4; C8O-6: "test it, including after a store rollback"). Two
+/// nodes booted and installed alike hold the same image: `b` is the snapshot
+/// of `a`. `a` states generation 1, boots onto Reticulum (generation 2) and
+/// Meshtastic (generation 3), and R acknowledges 3. The store then goes back
+/// to the snapshot (`b`), and the device boots on Meshtastic. It states
+/// generation 2 again, with other fields than the 2 R holds (it cannot know;
+/// R would refuse it as K-03, which K4 admits). R's next statement
+/// acknowledges 3: the node shows K-06 once and restates generation 4, above
+/// every generation R acknowledged, and keeps it across a reboot.
+pub fn c8_store_rollback_is_healed() {
+    let k = K::read();
+    let wants = u64::from(k.wants_ack);
+    let ret = k.caps_of(&RETICULUM);
+    let mesh = k.caps_of(&MESHTASTIC);
+    let mut a = Solo::new(Side::I, FAST_LINK);
+    let mut b = Solo::new(Side::I, FAST_LINK);
+
+    let out = a.node().tick(1);
+    assert_eq!(released(&k, &a.own, &out).len(), 1, "generation 1");
+    for (generation, profile, caps) in [(2, RETICULUM, ret), (3, MESHTASTIC, mesh)] {
+        a.profile = profile;
+        a.reboot();
+        let out = a.node().tick(1);
+        assert_eq!(
+            released(&k, &a.own, &out),
+            vec![Stmt {
+                flags: wants,
+                ..k.stmt(generation, caps)
+            }],
+            "the device states generation {generation} for its new profile"
+        );
+    }
+    let peer = Caps {
+        max_body: 300,
+        ..k.caps_of(&FAST_LINK)
+    };
+    let (_, out) = a.feed_stmt(&Stmt {
+        ack_generation: 3,
+        ..k.stmt(1, peer)
+    });
+    a.assert_accepted(&out, "R acknowledges generation 3");
+
+    b.next = a.next;
+    b.profile = MESHTASTIC;
+    b.reboot();
+    let out = b.node().tick(1);
+    assert_eq!(
+        released(&k, &b.own, &out),
+        vec![Stmt {
+            flags: wants,
+            ..k.stmt(2, mesh)
+        }],
+        "after the rollback the device states generation 2 again"
+    );
+    let (_, out) = b.feed_stmt(&Stmt {
+        ack_generation: 3,
+        ..k.stmt(1, peer)
+    });
+    b.assert_refused_as(&out, "K06", "R acknowledges generation 3, above the own 2");
+    b.limit_is(k.limit(&mesh, &peer), "R's authentic fields are taken");
+    let four = Stmt {
+        flags: wants,
+        ack_generation: 1,
+        ..k.stmt(4, mesh)
+    };
+    let out = b.node().tick(2);
+    assert_eq!(
+        released(&k, &b.own, &out),
+        vec![four],
+        "restated at generation 4, above every generation R acknowledged"
+    );
+    b.reboot();
+    let out = b.node().tick(1);
+    assert_eq!(
+        released(&k, &b.own, &out),
+        vec![four],
+        "generation 4 survives a reboot"
+    );
+    let (_, out) = b.feed_stmt(&Stmt {
+        ack_generation: 4,
+        ..k.stmt(1, peer)
+    });
+    b.assert_accepted(&out, "R acknowledges generation 4");
+    let out = b.node().tick(10 * k.gap_ms);
+    assert_eq!(released(&k, &b.own, &out), Vec::new(), "healed");
+}
+
+/// Unit `c8-refused-long-frame-makes-statement-due` (draft §7.8.5 "Receiving
+/// frames", last sentence; C8O-9). R on Meshtastic; the test plays I. While
+/// R's own statement is unacknowledged, a K-05 or a K-04 makes it due at R's
+/// next tick, before the interval. Once acknowledged, neither does.
+pub fn c8_refused_long_frame_makes_statement_due() {
+    let mut s = Solo::new(Side::R, MESHTASTIC);
+    let k = K::read();
+    let max = MESHTASTIC.max_frame;
+    let mesh = k.caps_of(&MESHTASTIC);
+    let wants = u64::from(k.wants_ack);
+    let content_for = |frame_len: usize| frame_len - k.overhead - k.app_len;
+    let (_, out) = s.feed_stmt_raw(&k.stmt(1, k.caps_of(&FAST_LINK)));
+    assert!(deliveries(&out).is_empty(), "I's statement promotes R");
+    let promote = s.forge(&k.user(b"hi"));
+    let out = s.feed(&promote);
+    assert_eq!(
+        deliveries(&out),
+        vec![b"hi".to_vec()],
+        "R delivers I's bodies"
+    );
+    let first = Stmt {
+        flags: wants,
+        ack_generation: 1,
+        ..k.stmt(1, mesh)
+    };
+    let out = s.node().tick(1);
+    assert_eq!(
+        released(&k, &s.own, &out),
+        vec![first],
+        "R's first statement, acknowledging I's generation 1"
+    );
+    let out = s.node().tick(2);
+    assert_eq!(released(&k, &s.own, &out), Vec::new(), "not yet due");
+
+    let wide = s.forge(&k.user(&body(content_for(max), 1)));
+    let out = s.feed(&wide);
+    assert_eq!(shown(&out, s.peer_fp(), "K05"), 1, "a body above max_body");
+    let out = s.node().tick(3);
+    assert_eq!(
+        released(&k, &s.own, &out),
+        vec![first],
+        "a K-05 makes the owed statement due at the next tick"
+    );
+    let entry = s.next;
+    let long = s
+        .peer
+        .seal(0, entry, &k.user(&body(content_for(max + 1), 2)));
+    let out = s.feed(&long);
+    assert_eq!(shown(&out, s.peer_fp(), "K04"), 1, "an oversize frame");
+    let out = s.node().tick(4);
+    assert_eq!(
+        released(&k, &s.own, &out),
+        vec![first],
+        "a K-04 makes the owed statement due at the next tick"
+    );
+
+    let (_, out) = s.feed_stmt_raw(&Stmt {
+        ack_generation: 1,
+        ..k.stmt(1, k.caps_of(&FAST_LINK))
+    });
+    s.assert_accepted(&out, "I acknowledges R's generation 1");
+    let wide = s.forge(&k.user(&body(content_for(max), 3)));
+    let out = s.feed(&wide);
+    assert_eq!(shown(&out, s.peer_fp(), "K05"), 1, "a body above max_body");
+    let out = s.node().tick(5);
+    assert_eq!(
+        released(&k, &s.own, &out),
+        Vec::new(),
+        "an acknowledged statement is not sent again"
+    );
+}
+
+/// Unit `c8-old-build-peer-is-never-delivered` (draft §7.8.5 "Exchange gate",
+/// row K-09; R7-C8 item 2; C8O-2 as ruled). I runs the envelope; the test
+/// plays a peer on a build without it, which sends v0.3 bodies and never a
+/// statement. Each body is refused loudly (K-09 for one that starts with
+/// 0x00, K-07 for text, K-02 for one that starts with 0x01 and a byte that is
+/// no statement version) and none is delivered, whole or one byte short. I's
+/// user sends are refused by the gate from the start, so nothing I's user
+/// writes reaches a reader that would misread it.
+pub fn c8_old_build_peer_is_never_delivered() {
+    let mut s = Solo::new(Side::I, FAST_LINK);
+    s.gated("before anything from the peer");
+    let cases: [(&str, &[u8], &str); 4] = [
+        ("a v0.3 text body", b"hello", "K07"),
+        ("a v0.3 body that starts with 0x00", b"\x00hi there", "K09"),
+        (
+            "a v0.3 body that starts with 0x01",
+            b"\x01hello, old build!",
+            "K02",
+        ),
+        ("a 2-byte v0.3 body 0x00 0x41", b"\x00A", "K09"),
+    ];
+    for (what, bytes, id) in cases {
+        let frame = s.forge(bytes);
+        let out = s.feed(&frame);
+        s.assert_refused_as(&out, id, what);
+        s.gated(what);
+    }
+    for t in [1, 2, 1 + s.k.gap_ms] {
+        let out = s.node().tick(t);
+        assert!(deliveries(&out).is_empty(), "a tick delivers nothing");
+    }
+    s.gated("after the old peer's bodies and the node's resends");
 }

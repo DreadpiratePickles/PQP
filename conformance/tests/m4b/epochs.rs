@@ -259,12 +259,13 @@ pub fn resync_frame(e: &Ep, dir: &str, f: ResyncFields) -> Vec<u8> {
     .unwrap()
 }
 
-/// A DATA frame of direction `dir` under message entry `(j, i)` of epoch `e`.
+/// A DATA frame of direction `dir` under message entry `(j, i)` of epoch `e`,
+/// carrying the user message `body` (R7-C8: `0x00 || body`).
 pub fn data_frame(e: &Ep, dir: &str, j: u32, i: u8, body: &[u8]) -> Vec<u8> {
     seal_frame(
         Entry::from_bytes(&msg_entry(&e.ck(dir), j, i), false),
         &Plain::Data {
-            body: body.to_vec(),
+            body: crate::limit::user_body(body),
         },
     )
     .unwrap()
@@ -373,7 +374,8 @@ impl Duo {
 /// Two fresh sessions from `establish_full`: I in Turn and R in Wait at
 /// cs = 0, empty absorb queues (the Braid is idle).
 pub fn duo() -> Duo {
-    let f0s::Pair { si, i, sr, r, .. } = f0s::full_pair();
+    // R7-C8: the capability exchange completed at setup.
+    let f0s::Pair { si, i, sr, r, .. } = crate::limit::full_pair();
     let side = |role, store, s, seed| Side {
         role,
         store,

@@ -284,6 +284,9 @@ pub fn hot(shape: &Shape) -> HotState {
             cadence_a: CADENCE_A,
             retention: RETENTION,
             braid: BRAID_HOT,
+            // R7-C8: the capability state (28 hot bytes); its default is
+            // "no state", the oracle does not pin its fields.
+            caps: Default::default(),
         },
         skipped,
     }
