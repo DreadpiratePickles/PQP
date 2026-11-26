@@ -1,0 +1,15 @@
+# C9 units: the persistent outbox of plan unit U6 (crate cairn-delivery), designed in
+# stages/00_design/output/u6_outbox_design.md and proposed there as ruling R7-C9 (the
+# holder of ruling R7-37). "Design" below is that note; T1 to T12, O1 and O2 are its
+# state machine rows and commit rules.
+# id<TAB>spec reference<TAB>deps (comma separated). Tests: conformance/tests/c9.rs.
+c9-accept-commits-before-the-core-is-asked	Design §3 O1, §4, T1; R7-37 (ii); R7-11 (max_frame - 21 - 33, lines 484, 516); §8 lines 667-680
+c9-power-loss-at-every-write-boundary	Design §5 (every row); §8 lines 667-682; R5	c9-accept-commits-before-the-core-is-asked,c9-no-body-sent-twice-as-two-messages
+c9-no-body-sent-twice-as-two-messages	Design §3 O2, §5; §7.3 step 4 line 569; §7.4 line 581; M2 line 613; line 600; R7-C9 item 5	c9-accept-commits-before-the-core-is-asked
+c9-capped-session-keeps-the-body-and-sends-it-after-recovery	R7-37 (iii), (iv); §7.6 lines 603, 607; Design T3	c9-accept-commits-before-the-core-is-asked
+c9-full-outbox-refuses-and-loses-nothing	Design §4; R7-C9 item 6; contact limit line 62	c9-accept-commits-before-the-core-is-asked
+c9-retry-timing-obeys-its-bound	Design §2 retry bound, T4; R7-C9 item 6	c9-accept-commits-before-the-core-is-asked
+c9-cancelled-and-delivered-entries-are-erased	R10 line 1086; §8 lines 672, 688; Design §7, T8, T9; R7-C9 item 7	c9-no-body-sent-twice-as-two-messages
+c9-reboot-resumes-every-pending-entry-exactly-once	Design T6, T2; R7-37 (iii); R7-C9 item 9 (O-3)	c9-no-body-sent-twice-as-two-messages
+c9-ended-session-shows-not-sent-and-keeps-the-body	R7-37 (v); Design T5, T9; R7-C9 item 10	c9-accept-commits-before-the-core-is-asked
+c9-a-region-that-is-not-an-outbox-is-refused	Design §6 (opening a region, domain separation); §8 line 680; R7-20	c9-accept-commits-before-the-core-is-asked

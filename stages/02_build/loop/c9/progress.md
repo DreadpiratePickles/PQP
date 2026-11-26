@@ -1,0 +1,67 @@
+# C9 (the persistent outbox of plan unit U6, crate `cairn-delivery`): oracle progress
+
+Design: `stages/00_design/output/u6_outbox_design.md`. Proposed ruling R7-C9 is at its end; the controller records it (it is not in `revision7_rulings.md` or `decisions.md` yet). The outbox is the holder of R7-37: it commits a message to its own flash region before it asks the core for a frame (O1), commits the frames before it hands them to the carrier (O2), and after a power loss re-releases those frames byte-identically instead of asking the core again, so the receiver delivers each message once (§7.4 line 581, M2 line 613).
+Branch `pqp/u6-design`, cut from `origin/P=QP` and fast-forwarded to `73ee1552aa3e828a2a59d3f85995d725d0bfe99c` before the first commit; that commit is the checklist baseline.
+Written by a design and oracle session that does not implement. No `crates/` file, `conformance/src/` file, manifest, lock, frozen specification, `tests/vectors/` file or existing test is changed. This oracle adds files only.
+
+## What was written
+
+- 10 units, `conformance/tests/c9.rs` (one-line wrappers) and `conformance/tests/c9/units.rs` (bodies). Two real nodes from `Node::boot` and `install_session`: I sends through its outbox, R receives through `Node::on_carrier`, and every body R delivers is counted across every reboot of I. A power loss is `MemMedium::fail_at` (plain and torn) on either of I's media, followed by `reboot` of both.
+- The M3 fixtures `m3/support.rs` are reused read-only through `#[path]`, as C7 and M4b do. Every constant comes from the specification: frame overhead and the DATA_RK plaintext size (`spec::frame_total`), the frame type codes, the cap, and the contact limit (`number_after`). The capped state is reached by M3's `boot_at` method (I's stored sending chain moved to block 240 through the codec). Bodies, seeds and fingerprints are arbitrary test values; there are no known-answer values, so no script is needed.
+- Two compile-time checks (`assert_not_impl!`, the method of `crates/cairn-store/tests/secret_hygiene.rs`): `Body` is neither `Clone` nor `Debug`.
+- `rules.tsv` (10 rule units) and `checklist.json` (10 units, all `pending`), generated with
+  `python3.11 scripts/gen_checklist.py m7 --baseline 73ee1552aa3e828a2a59d3f85995d725d0bfe99c --rules stages/02_build/loop/c9/rules.tsv`, with `milestone` then set to `c9` (as for C7). No script was changed.
+- `oracle_files.txt` (3 paths; `checklist.json` left out, as for M3 and C7) and `oracle.sha256`.
+
+**The units do not compile until the crate exists.** The builder creates `crates/cairn-delivery` with the API of section 9.1 of the design note, adds `Node::with_holder_entropy` (section 9.2), and adds `cairn-delivery = { path = "../crates/cairn-delivery" }` to `conformance/Cargo.toml` `[dependencies]` with the lock regenerated (section 9.3; protected manifests, the controller authorises). Until then `make verify` stays green (it formats the package and builds named targets only; the new files are rustfmt-clean), `make conformance-done` stays green (every unit is `pending`), and `make conformance` with no milestone fails to compile at `c9`.
+
+Run, once the crate exists: `make conformance MILESTONE=c9` (or `cargo test --manifest-path conformance/Cargo.toml --locked --test c9`).
+
+## Units
+
+| Unit | Claim |
+|---|---|
+| `c9-accept-commits-before-the-core-is-asked` | `max_body` is `max_frame - 21 - 33` from the specification; refusals write nothing; `accept` changes nothing on the node's medium (O1) and its entry survives a reboot; a body of exactly `max_body` is delivered; a power loss at every mutation of `accept` returns `Unknown { id }`, poisons the outbox, and leaves no entry or the whole entry, delivered iff found |
+| `c9-power-loss-at-every-write-boundary` | A script of three overlapping messages; a power loss, plain and torn, at every mutation it makes on the outbox region and on the node's medium. The call during which power failed emits no frame. After reboot and recovery (O-3 order): accepted bodies delivered exactly once, an interrupted accept's body once iff the open found it, an unstarted one never; the outbox ends empty |
+| `c9-no-body-sent-twice-as-two-messages` | Section 5 row by row: power lost at the first and the last mutation of the seal commit after the core committed; seal durable and frames lost; frames reached R; at every mutation of `carried`. Recovered frames are byte-identical; a `Sealed` entry is never offered to the core again; delivered once in all |
+| `c9-capped-session-keeps-the-body-and-sends-it-after-recovery` | I capped from load: `Waiting` shown once, no attempt counted, no write on either medium, body kept, kept across a reboot while capped; after I's flagged RESYNC and R's reply, exactly one message frame, delivered once |
+| `c9-full-outbox-refuses-and-loses-nothing` | `PeerFull` at `per_peer`, `Full` at `capacity`, each with no write and no entry changed; after a reboot every accepted message is delivered once, in order; room again after `carried` |
+| `c9-retry-timing-obeys-its-bound` | Base 1 s, ceiling 8 s, every node commit refused: offered exactly at `t + min(base * 2^(a-1), max)` and never before; the ceiling holds; a timer that went back counts as passed; no write on the region; RAM state only, delivered once after a reboot |
+| `c9-cancelled-and-delivered-entries-are-erased` | R10: no body on the dump at any time; once sealed, no older hot-record wrapping key on the dump and no record the store opens holds the body (a queued entry's does, the control); after `carried` and `cancel` no wrapping key the entry ever had is on the dump, before and after a reboot; `NotFound` |
+| `c9-reboot-resumes-every-pending-entry-exactly-once` | a sealed and delivered, b sealed and held, c and d queued: `open` returns the frames of a and b byte-identical, in `seq` order, and nothing else; c and d are offered once each, one per pump, in order; a, b, c, d delivered once each, in order |
+| `c9-ended-session-shows-not-sent-and-keeps-the-body` | a deleted session: `NotSent(NoSession)` shown once, body kept across a reboot, `cancel` erases it; a re-paired peer (another `th`): `NotSent(Replaced)`, never offered to the new session, which carries a new message once |
+| `c9-a-region-that-is-not-an-outbox-is-refused` | `open` on a node's medium is `NotAnOutbox`, and the node then boots from it and sends; `Node::boot` on an outbox region lists every row Lost and destroys nothing, and the outbox reopens with its entry and body |
+
+The heap half of R10 (a body freed from the heap is zeroed) needs an `unsafe` allocator; it is proposed as R7-C9 item 8 (`conformance/tests/c9_heap_scan.rs`, a verbatim copy of the M2 allocator) and is **not** written here: it needs the controller's ruling first, as the M2 and pairing heap scans did.
+
+## Check of the oracle against a prototype (not committed)
+
+To check that the units ask for the design and nothing else, the oracle session copied the repository to its scratch directory (outside the worktree), wrote a prototype `crates/cairn-delivery` of the design (about 850 lines, `no_std`, `forbid(unsafe_code)`), added `Node::with_holder_entropy` and the conformance dependency there, and ran the target. Nothing of it is in this branch.
+
+- First run: 9 of 10 failed. The prototype's hot record length was the design note's "80 bytes", but the fields add up to 76, so every entry read back as unreadable. The note now says 76. With that fixed: **10 of 10 pass** (0.2 s); rustfmt clean; no clippy warning in the C9 files.
+- 16 hand mutants of the prototype, each run against the whole target; every one is killed:
+
+| Mutant | Killed by |
+|---|---|
+| frames emitted before the seal commit (O2 broken) | no-body-sent-twice, power-loss |
+| `Body` derives `Clone` | compile-time check |
+| `carried` forgets the entry in RAM only | erased, no-body-sent-twice |
+| backoff without the ceiling; backoff not doubling | retry |
+| `Waiting` shown on every pump; a wait counts an attempt | capped |
+| a `Sealed` entry offered to the core again | no-body-sent-twice |
+| `open` re-releases no frames | reboot, no-body-sent-twice, power-loss |
+| no `capacity` check; no `per_peer` check | full |
+| `Replaced` not detected | ended-session |
+| two offers per peer per pump | 9 of 10 |
+| `accept` does not commit | 10 of 10 |
+| the seal keeps the body as the cold record | erased, reboot, no-body-sent-twice, power-loss |
+| no region marker check | region |
+
+## Open for the builder and the controller
+
+- The manifests (section 9.3) and `Node::with_holder_entropy` (section 9.2) are the only changes outside the new crate.
+- R7-C9 is proposed, not recorded; the units follow the proposal. If the controller changes an item, the units it names change with it, under the owner's grant of 2026-11-22.
+
+## Oracle freeze
+
+Oracle freeze: `ORACLE_c9` = (recorded by the next commit)
