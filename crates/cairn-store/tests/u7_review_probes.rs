@@ -191,64 +191,9 @@ fn u7_p5_a_written_slot_of_a_higher_generation_chooses_the_next_hot_key() {
     assert_eq!((opened.record_id, opened.generation), (HOT0, 10));
 }
 
-/// Question 3 (corrupted counter). The unauthenticated header of the cold slot
-/// the loaded hot record does not name is read at boot to continue the cold
-/// counter (M1-F9). A header claiming generation 2^64 - 1 makes every later
-/// cold change a refusal, at this boot and every later one, while the session
-/// is reported neither lost nor unavailable. Fail-closed, and a silent stall:
-/// no write can repair the slot, because only a cold write would.
-#[test]
-fn u7_p6_a_forged_cold_header_refuses_cold_changes_at_every_boot() {
-    let mut rng = entropy(7);
-    let mut store = fresh();
-    store
-        .create_session(0, fp(1), SessionStatus::Paired, b"h0", b"c0", &mut rng)
-        .unwrap();
-    let mut medium = store.into_medium();
-    let mut forged = vec![0x01u8];
-    forged.extend_from_slice(&2u16.to_be_bytes());
-    forged.extend_from_slice(&u64::MAX.to_be_bytes());
-    forged.extend_from_slice(&[0u8; 20]);
-    medium.write_record(2, RecordSlot::B, &forged).unwrap();
-    for round in 0..3u128 {
-        let (mut store, report) = boot(medium, 70 + round);
-        assert!(report.lost_sessions.is_empty() && report.unavailable_sessions.is_empty());
-        assert_eq!(
-            store.commit_session::<SeqEntropy>(0, b"h", Some(b"c-new"), None),
-            Err(StoreError::Parse),
-            "round {round}"
-        );
-        assert_eq!(store.poisoned(), None);
-        store
-            .commit_session::<SeqEntropy>(0, b"h", None, None)
-            .unwrap();
-        medium = store.into_medium();
-    }
-}
-
-/// Question 3 (full storage). A ring filled by a slot that only boot step 3
-/// would remove (one unlisted slot on a ring of two sectors of one slot)
-/// fails the global record's boot commit (S-04 for the whole node, R7-22 i)
-/// at every boot, and changes nothing. Boot step 3 runs after the boot
-/// commits, so it never frees the room: the refusal lasts until the medium
-/// is changed from outside. `store.rs`
-/// `boot_commit_without_an_erased_slot_is_s04_and_leaves_bytes_unchanged`
-/// shows one boot; this shows the next ones.
-#[test]
-fn u7_p7_a_ring_full_of_unlisted_slots_fails_every_boot() {
-    let store = Store::format_keeping(MemMedium::new(2, 1), &mut entropy(9)).expect("format");
-    let mut medium = store.into_medium();
-    medium
-        .write_key_slot(&encode_slot(99, 1, &SecretBytes::new([0x44; 32])), None)
-        .unwrap();
-    let before = medium.dump();
-    for round in 0..3u128 {
-        let kept = match Store::boot_keeping(medium.reboot(), &mut entropy(90 + round)) {
-            Ok(_) => panic!("round {round}: boot succeeded"),
-            Err(kept) => kept,
-        };
-        assert_eq!(kept.error, StoreError::BootCommit, "round {round}");
-        assert_eq!(kept.medium.dump(), before, "round {round}");
-        medium = kept.medium;
-    }
-}
+// Probe `u7_p6` (a forged cold header refused cold changes silently at every
+// boot) is replaced by `u7_fixes.rs`
+// `u7_s4_a_cold_counter_with_no_next_value_is_reported_at_every_boot`, and
+// probe `u7_p7` (a ring full of unlisted slots failed every boot) by
+// `u7_s5_an_unlisted_slot_does_not_block_the_global_boot_commit` (ruling
+// U7-S4/S5 of 2026-11-26).

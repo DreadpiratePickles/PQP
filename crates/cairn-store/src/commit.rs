@@ -853,6 +853,28 @@ pub(crate) fn advance<M: Medium, E: Entropy>(
     reseed: Option<&mut CheckedEntropy<E>>,
     loaded_elsewhere: Option<SlotAddr>,
 ) -> Result<LoadedKey, StepError> {
+    advance_lent(
+        medium,
+        record_id,
+        from,
+        &mut plain,
+        reseed,
+        loaded_elsewhere,
+    )
+}
+
+/// [`advance`] on a lent plaintext, which is wiped once it is sealed. A
+/// failure with `wrote` false and [`MediumError::NoErasedLocation`] is a
+/// refusal of step 1: nothing was sealed and `plain` is intact, so the caller
+/// may make room and call again (boot, ruling U7-S5).
+pub(crate) fn advance_lent<M: Medium, E: Entropy>(
+    medium: &mut M,
+    record_id: u16,
+    from: &LoadedKey,
+    plain: &mut SecretBuf,
+    reseed: Option<&mut CheckedEntropy<E>>,
+    loaded_elsewhere: Option<SlotAddr>,
+) -> Result<LoadedKey, StepError> {
     let generation = from.generation.checked_add(1).ok_or(StepError {
         error: StoreError::Parse,
         wrote: false,
@@ -876,7 +898,7 @@ pub(crate) fn advance<M: Medium, E: Entropy>(
         from.record_slot.other(),
         generation,
         &next,
-        &mut plain,
+        plain,
     ) {
         return Err(StepError {
             error: step.error,

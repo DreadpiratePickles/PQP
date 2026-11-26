@@ -675,7 +675,12 @@ fn boot_commit_without_an_erased_slot_is_s04_and_leaves_bytes_unchanged() {
     let mut rng = entropy(19);
     let store = Store::format_keeping(MemMedium::new(2, 1), &mut rng).unwrap();
     let mut medium = store.into_medium();
-    let blocker = encode_slot(99, 1, &SecretBytes::new([0x44; 32]));
+    // A valid global slot of a higher generation that opens no record: boot
+    // loads generation 0, and its commit may use neither sector. Until
+    // ruling U7-S5 of 2026-11-26 the blocker was an unlisted slot (record
+    // 99), which boot now destroys to make room (`u7_fixes.rs`
+    // `u7_s5_an_unlisted_slot_does_not_block_the_global_boot_commit`).
+    let blocker = encode_slot(0, 5, &SecretBytes::new([0x44; 32]));
     medium.write_key_slot(&blocker, None).unwrap();
     let before = medium.dump();
     let kept: KeptMedium<MemMedium> = Store::boot_keeping(medium, &mut rng).unwrap_err();

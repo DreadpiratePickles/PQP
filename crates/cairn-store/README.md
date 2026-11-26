@@ -61,7 +61,12 @@ before its hot record leaves a cold generation no hot record names. Boot reads
 the header of the cold slot the loaded hot record does not name, and the next
 cold write takes the generation above the highest of the two. The header is not
 authenticated; a wrong value can only raise the counter. A counter with no next
-value makes a cold change a refusal (`Parse`) that writes nothing.
+value makes a cold change a refusal (`Parse`) that writes nothing. When boot
+finds the counter with no next value (2^64 - 1: a damaged or written header,
+never a counter that really ran out), the session is unavailable and reported
+in `BootReport::unavailable_sessions` at every boot, instead of refusing its
+cold changes, and with them every Braid epoch, unreported (ruling U7-S4 of
+2026-11-26). Nothing of it is written or destroyed; a delete removes it.
 
 **Slots are found by content (M1-F8).** The store keeps no slot address between
 calls. Before step 1 it reads the ring to find the slot it supersedes; step 4
@@ -219,7 +224,15 @@ each listed session:
    generation is never sealed twice. The new slot is outside the sector of the
    highest key, and, when the ring has a third sector, also outside the sector
    of the generation that loaded (M1-F14, R7-23 c). Only after that commit are
-   the lower slots of the record and its invalid slots destroyed.
+   the lower slots of the record and its invalid slots destroyed. When the
+   ring has no room for the new slot (`NoErasedLocation`, which writes
+   nothing), the key slots that boot step 3 would destroy are destroyed first
+   and the commit is tried once more (ruling U7-S5 of 2026-11-26): a ring
+   filled by slots that only step 3 removes would otherwise fail every boot,
+   because step 3 runs after the boot commits. Their record slots are left
+   for step 3, the ids are reported in `BootReport::destroyed_unlisted`, and
+   nothing is destroyed this way in a boot that saw a read error (R7-22 ii).
+   If there is still no room, the commit fails as before (S-04).
 
 Then, for the whole medium:
 

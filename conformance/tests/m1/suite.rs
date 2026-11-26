@@ -590,7 +590,11 @@ pub fn m1_s13_s_04() {
     let mut rng = entropy(23);
     let store = Store::format_keeping(MemMedium::new(2, 1), &mut rng).expect("format");
     let mut medium = store.into_medium();
-    let blocker = encode_slot(99, 1, &SecretBytes::new([0x44; 32]));
+    // A valid global slot of a higher generation that opens no record: boot
+    // loads generation 0, and its commit may use neither sector. Until
+    // ruling U7-S5 of 2026-11-26 the blocker was an unlisted slot (record
+    // 99), which boot now destroys to make room.
+    let blocker = encode_slot(0, 5, &SecretBytes::new([0x44; 32]));
     medium.write_key_slot(&blocker, None).expect("block");
     let before = medium.dump();
     let kept = Store::boot_keeping(medium, &mut rng).expect_err("no slot");

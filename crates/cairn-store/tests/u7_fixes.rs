@@ -404,3 +404,242 @@ fn u7_s3_a_session_whose_key_is_gone_and_no_slot_is_invalid_is_lost() {
     assert_eq!(store.load_session(0), Err(StoreError::Lost));
     assert_eq!(session_0_material(store.medium()), before);
 }
+
+// ------------------------------------------------------------------ U7-S4
+
+/// U7-S4 (ruling 4; verdict test 6, `u7-exhausted-cold-counter-is-reported`),
+/// replaces probe `u7_p6`. The unauthenticated header of the cold slot the
+/// loaded hot record does not name claims generation 2^64 - 1, so the cold
+/// counter has no next value. Boot reports session 0 unavailable at every
+/// boot instead of refusing its first cold change silently; nothing of it is
+/// written or destroyed, and session 1 is in service.
+#[test]
+fn u7_s4_a_cold_counter_with_no_next_value_is_reported_at_every_boot() {
+    let mut rng = entropy(7);
+    let mut store = fresh();
+    store
+        .create_session(0, fp(1), SessionStatus::Paired, b"h0", b"c0", &mut rng)
+        .unwrap();
+    store
+        .create_session(1, fp(2), SessionStatus::Paired, b"s1", b"c1", &mut rng)
+        .unwrap();
+    let mut medium = store.into_medium();
+    let mut forged = vec![0x01u8];
+    forged.extend_from_slice(&2u16.to_be_bytes());
+    forged.extend_from_slice(&u64::MAX.to_be_bytes());
+    forged.extend_from_slice(&[0u8; 20]);
+    medium.write_record(2, RecordSlot::B, &forged).unwrap();
+    let before = session_0_material(&medium);
+    for round in 0..3u128 {
+        let (mut store, report) = boot(medium, 70 + round);
+        assert!(report.lost_sessions.is_empty(), "round {round}: {report:?}");
+        assert_eq!(report.unavailable_sessions, vec![0], "round {round}");
+        assert_eq!(store.load_session(0), Err(StoreError::Unavailable));
+        let mutations = store.medium().mutations();
+        for cold in [None, Some(&b"c-new"[..])] {
+            assert_eq!(
+                store.commit_session::<SeqEntropy>(0, b"h", cold, None),
+                Err(StoreError::Unavailable),
+                "round {round}"
+            );
+        }
+        assert_eq!(store.medium().mutations(), mutations);
+        assert_eq!(store.poisoned(), None);
+        assert_eq!(session_0_material(store.medium()), before, "round {round}");
+        store
+            .commit_session::<SeqEntropy>(1, b"s1", Some(b"c1-new"), None)
+            .unwrap();
+        medium = store.into_medium();
+    }
+}
+
+// ------------------------------------------------------------------ U7-S5
+
+/// Non-blank key slots of the ring, as (record id claimed, valid).
+fn ring_contents<M: Medium>(medium: &M) -> Vec<(u16, bool)> {
+    let mut out: Vec<(u16, bool)> = medium
+        .key_slots()
+        .expect("ring")
+        .iter()
+        .filter(|(_, bytes)| bytes.iter().any(|byte| *byte != 0))
+        .map(|(_, bytes)| {
+            (
+                u16::from_be_bytes([bytes[0], bytes[1]]),
+                decode_slot(bytes).is_some(),
+            )
+        })
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// U7-S5 (ruling 4; verdict test 7,
+/// `u7-unlisted-slots-do-not-block-the-boot-commit`), replaces probe `u7_p7`.
+/// On a ring of two sectors of one slot holding the global key and one
+/// unlisted valid slot, the global record's boot commit has no room. Boot
+/// destroys the unlisted slot first and then commits: the first boot
+/// succeeds, reports the unlisted id, and leaves only the global record's
+/// key; the next boot is ordinary.
+#[test]
+fn u7_s5_an_unlisted_slot_does_not_block_the_global_boot_commit() {
+    let store = Store::format_keeping(MemMedium::new(2, 1), &mut entropy(9)).expect("format");
+    let mut medium = store.into_medium();
+    let blocker = cairn_store::keyring::encode_slot(99, 1, &SecretBytes::new([0x44; 32]));
+    medium.write_key_slot(&blocker, None).unwrap();
+    let (store, report) = boot(medium, 90);
+    assert_eq!(report.destroyed_unlisted, vec![99], "{report:?}");
+    assert!(report.lost_sessions.is_empty() && report.unavailable_sessions.is_empty());
+    assert!(!store.medium().dump().windows(32).any(|w| w == [0x44; 32]));
+    assert_eq!(ring_contents(store.medium()), vec![(GLOBAL, true)]);
+    assert_eq!(valid_generations(store.medium(), GLOBAL), vec![1]);
+    let (store, report) = boot(store.into_medium(), 91);
+    assert!(report.destroyed_unlisted.is_empty(), "{report:?}");
+    assert_eq!(valid_generations(store.medium(), GLOBAL), vec![2]);
+}
+
+/// A medium with no room for a key slot of `record_id` while the ring holds
+/// `blocker` (always, when `blocker` is `None`): every such write is refused
+/// (`NoErasedLocation`, nothing written), as on a ring whose only free sector
+/// for that record is the one `blocker` sits in. Everything else is the
+/// in-memory medium.
+struct FullWhile {
+    inner: MemMedium,
+    record_id: u16,
+    blocker: Option<[u8; KEY_SLOT_LEN]>,
+}
+
+impl FullWhile {
+    fn blocked(&self, bytes: &[u8; KEY_SLOT_LEN]) -> bool {
+        if u16::from_be_bytes([bytes[0], bytes[1]]) != self.record_id {
+            return false;
+        }
+        let Some(blocker) = self.blocker else {
+            return true;
+        };
+        self.inner
+            .key_slots()
+            .is_ok_and(|ring| ring.iter().any(|(_, held)| *held == blocker))
+    }
+}
+
+impl Medium for FullWhile {
+    fn key_slots(&self) -> Result<Vec<(SlotAddr, [u8; KEY_SLOT_LEN])>, MediumError> {
+        self.inner.key_slots()
+    }
+    fn write_key_slot(
+        &mut self,
+        bytes: &[u8; KEY_SLOT_LEN],
+        not_in_sector_of: Option<SlotAddr>,
+    ) -> Result<SlotAddr, MediumError> {
+        self.write_key_slot_avoiding(bytes, not_in_sector_of, None)
+    }
+    fn write_key_slot_avoiding(
+        &mut self,
+        bytes: &[u8; KEY_SLOT_LEN],
+        not_in_sector_of: Option<SlotAddr>,
+        prefer_not_in_sector_of: Option<SlotAddr>,
+    ) -> Result<SlotAddr, MediumError> {
+        if self.blocked(bytes) {
+            return Err(MediumError::NoErasedLocation);
+        }
+        self.inner
+            .write_key_slot_avoiding(bytes, not_in_sector_of, prefer_not_in_sector_of)
+    }
+    fn destroy_key_slot(&mut self, at: SlotAddr) -> Result<(), MediumError> {
+        self.inner.destroy_key_slot(at)
+    }
+    fn record_ids(&self) -> Result<Vec<u16>, MediumError> {
+        self.inner.record_ids()
+    }
+    fn read_record(
+        &self,
+        record_id: u16,
+        slot: RecordSlot,
+    ) -> Result<Option<Vec<u8>>, MediumError> {
+        self.inner.read_record(record_id, slot)
+    }
+    fn write_record(
+        &mut self,
+        record_id: u16,
+        slot: RecordSlot,
+        bytes: &[u8],
+    ) -> Result<(), MediumError> {
+        self.inner.write_record(record_id, slot, bytes)
+    }
+    fn destroy_record(&mut self, record_id: u16, slot: RecordSlot) -> Result<(), MediumError> {
+        self.inner.destroy_record(record_id, slot)
+    }
+}
+
+/// U7-S5 (ruling 4), a session's boot commit. Session 0's boot commit has no
+/// room while an unlisted valid slot is on the ring; the global record's has.
+/// Boot destroys the unlisted slot before session 0's boot commit, which then
+/// succeeds: session 0 loads and nothing is reported unavailable.
+#[test]
+fn u7_s5_an_unlisted_slot_does_not_block_a_session_boot_commit() {
+    let mut rng = entropy(10);
+    let mut store = fresh();
+    store
+        .create_session(0, fp(1), SessionStatus::Paired, b"h0", b"c0", &mut rng)
+        .unwrap();
+    store
+        .create_session(1, fp(2), SessionStatus::Paired, b"s1", b"c1", &mut rng)
+        .unwrap();
+    let mut medium = store.into_medium().reboot();
+    let blocker = cairn_store::keyring::encode_slot(129, 4, &SecretBytes::new([0x45; 32]));
+    medium.write_key_slot(&blocker, None).unwrap();
+    let full = FullWhile {
+        inner: medium,
+        record_id: HOT0,
+        blocker: Some(blocker),
+    };
+    let (store, report) = match Store::boot_keeping(full, &mut entropy(92)) {
+        Ok(pair) => pair,
+        Err(kept) => panic!("boot failed: {:?}", kept.error),
+    };
+    assert!(report.unavailable_sessions.is_empty(), "{report:?}");
+    assert!(report.lost_sessions.is_empty(), "{report:?}");
+    assert_eq!(report.destroyed_unlisted, vec![129], "{report:?}");
+    assert_eq!(store.load_session(0).unwrap().0, b"h0");
+    assert_eq!(store.load_session(1).unwrap().0, b"s1");
+    assert_eq!(valid_generations(&store.medium().inner, HOT0), vec![1]);
+    assert!(!store
+        .medium()
+        .inner
+        .dump()
+        .windows(32)
+        .any(|w| w == [0x45; 32]));
+}
+
+/// U7-S5 (ruling 4), what stays refused. A ring that has no room for the
+/// global record's boot commit even after every unlisted slot is gone still
+/// fails the boot with `BootCommit` (S-04, R7-22 i); nothing but the unlisted
+/// slot was destroyed, and nothing was written.
+#[test]
+fn u7_s5_a_ring_still_full_after_the_unlisted_slots_fails_the_boot() {
+    let mut medium = fresh().into_medium().reboot();
+    let blocker = cairn_store::keyring::encode_slot(99, 1, &SecretBytes::new([0x46; 32]));
+    medium.write_key_slot(&blocker, None).unwrap();
+    let records: Vec<_> = [RecordSlot::A, RecordSlot::B]
+        .iter()
+        .map(|slot| medium.read_record(GLOBAL, *slot).expect("record"))
+        .collect();
+    let full = FullWhile {
+        inner: medium,
+        record_id: GLOBAL,
+        // No room whatever is destroyed: the refusal outlasts the clean-up.
+        blocker: None,
+    };
+    let kept = match Store::boot_keeping(full, &mut entropy(93)) {
+        Ok(_) => panic!("booted without room"),
+        Err(kept) => kept,
+    };
+    assert_eq!(kept.error, StoreError::BootCommit);
+    let medium = kept.medium.inner;
+    assert_eq!(ring_contents(&medium), vec![(GLOBAL, true)]);
+    let after: Vec<_> = [RecordSlot::A, RecordSlot::B]
+        .iter()
+        .map(|slot| medium.read_record(GLOBAL, *slot).expect("record"))
+        .collect();
+    assert_eq!(after, records);
+}
