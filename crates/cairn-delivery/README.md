@@ -31,6 +31,16 @@ twice and no entry is used twice by a power loss. No identifier goes on air.
   not-sent body until it expires (72 hours of the node's clock by default)
   or is cancelled, and for one boot after a power loss inside an erase. A
   sent body is unrecoverable from the region once its entry is sealed.
+- **Order to one peer across a row that did not read** (C9B-3). A new
+  entry's `seq` is one more than the largest `seq` of the rows that read at
+  that time. While a row of the region does not read (T10, shown
+  `NotSent(Unreadable)`), its `seq` is not counted, so an entry accepted
+  then can take the same `seq` and, in a lower row, be offered before it
+  once that row reads again: one peer then gets a later message first.
+  Nothing is lost or delivered twice by it: each entry is still offered at
+  most once to the core and its frames re-released only byte-identically,
+  and the receiver accepts at most one copy of each frame. Order is kept
+  whenever every row reads.
 - **Rollback detection** (P7). A writer of the region can roll an entry back
   to queued; the outbox then offers it again and the receiver delivers it a
   second time under a new counter. No counter or key is reused.

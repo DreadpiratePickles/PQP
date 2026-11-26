@@ -437,6 +437,11 @@ impl<M: Medium> Outbox<M> {
         let mut drawn = [0u8; 16];
         node.holder_id(&mut drawn).map_err(|_| DeliveryError::Rng)?;
         let id = MessageId(drawn);
+        // One more than the largest readable `seq`. An unreadable row's
+        // `seq` is not known, so an entry accepted while one is listed may
+        // take its `seq` and be offered before it once it reads (C9B-3,
+        // README): an order change to one peer, never a loss or a second
+        // delivery.
         let seq = self
             .rows
             .iter()
