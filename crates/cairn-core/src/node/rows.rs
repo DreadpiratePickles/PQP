@@ -26,9 +26,9 @@ pub(super) struct Row {
     /// Paired was not output yet (§6.4).
     pub(super) promotion_owed: bool,
     /// The same, for the RESULT paired to the phone (§6.4 Session status).
-    /// It waits while a pairing runs, and a session saved by a later pairing
-    /// drops it (M7FR-1): RESULT names no peer, so the phone reads it as the
-    /// answer to the latest ceremony.
+    /// PAIR_START drops it, and so does a pairing that runs when it falls due
+    /// (M7FR-1; ruling of 2026-11-26, item 1): RESULT names no peer, so the
+    /// phone reads it as the answer to the latest ceremony.
     pub(super) result_owed: bool,
     /// A RESYNC commit refused with nothing written was shown (M-08), and no
     /// poll of this row has succeeded since.

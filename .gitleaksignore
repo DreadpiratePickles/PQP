@@ -8,3 +8,6 @@ cd9f7c9712450de0e3dcd38201556afce1a118f1:spikes/incremental-mlkem/Cargo.lock:gen
 # now in the workspace lock file and the conformance package's lock file.
 42a4af48bc06c4e0389c32bb362696ebb85a2e74:Cargo.lock:generic-api-key:761
 42a4af48bc06c4e0389c32bb362696ebb85a2e74:conformance/Cargo.lock:generic-api-key:635
+# 2026-11-26: the same crate names in the dependency list of libcrux-ml-kem, in the
+# conformance-pairing package's lock file (line 677 is "libcrux-secrets").
+2c75a8880f3eec96008a9d3b373213f2c3342c18:conformance-pairing/Cargo.lock:generic-api-key:677
