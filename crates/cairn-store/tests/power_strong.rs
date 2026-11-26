@@ -878,3 +878,87 @@ fn retired_and_deleted_keys_are_not_in_the_dump_after_any_operation() {
     assert!(store.table().entries[0].is_none());
     assert!(store.table().entries[1].is_some());
 }
+
+/// The second-fault run of
+/// [`a_second_power_loss_at_every_mutation_of_the_recovery_boot`] over the
+/// first faults `first` of `ops` on `geometry`. Returns the number of
+/// double-fault runs.
+fn double_faults(geometry: (u16, u16), ops: &[Op], first: core::ops::Range<u64>) -> u32 {
+    let mut runs = 0u32;
+    for index in first {
+        for torn in [false, true] {
+            let label = format!("{geometry:?} fault {index} torn {torn}");
+            let stopped = run(geometry, ops, Some((index, torn)))
+                .err()
+                .unwrap_or_else(|| panic!("{label}: no power loss"));
+            let boot_mutations = recover_and_finish(geometry, ops, stopped, None, &label);
+            for offset in 0..boot_mutations {
+                for second_torn in [false, true] {
+                    let label = format!("{label}, then boot fault +{offset} torn {second_torn}");
+                    let stopped = run(geometry, ops, Some((index, torn)))
+                        .err()
+                        .unwrap_or_else(|| panic!("{label}: no power loss"));
+                    recover_and_finish(geometry, ops, stopped, Some((offset, second_torn)), &label);
+                    runs += 1;
+                }
+            }
+        }
+    }
+    runs
+}
+
+/// U7-S8 (verdict test 11, `u7-long-script-double-fault`): the second-fault
+/// run applied to the long script on a roomy ring, in four shards of the
+/// first faults so that the test harness runs them side by side.
+fn long_script_double_fault_shard(geometry: (u16, u16), shard: u64) {
+    let ops = long_script();
+    let total = total_mutations(geometry, &ops);
+    let size = total.div_ceil(4);
+    let start = (shard * size).min(total);
+    let end = ((shard + 1) * size).min(total);
+    let runs = double_faults(geometry, &ops, start..end);
+    println!("{geometry:?} shard {shard}: {runs} double-fault runs over first faults {start}..{end} of {total}");
+    assert!(start == end || runs > 0, "shard {shard} ran nothing");
+}
+
+#[test]
+fn u7_long_script_double_fault_8x16_shard_0() {
+    long_script_double_fault_shard((8, 16), 0);
+}
+
+#[test]
+fn u7_long_script_double_fault_8x16_shard_1() {
+    long_script_double_fault_shard((8, 16), 1);
+}
+
+#[test]
+fn u7_long_script_double_fault_8x16_shard_2() {
+    long_script_double_fault_shard((8, 16), 2);
+}
+
+#[test]
+fn u7_long_script_double_fault_8x16_shard_3() {
+    long_script_double_fault_shard((8, 16), 3);
+}
+
+/// The same on the small ring (3 sectors of 4 slots), which reclaims sectors
+/// during the script.
+#[test]
+fn u7_long_script_double_fault_3x4_shard_0() {
+    long_script_double_fault_shard((3, 4), 0);
+}
+
+#[test]
+fn u7_long_script_double_fault_3x4_shard_1() {
+    long_script_double_fault_shard((3, 4), 1);
+}
+
+#[test]
+fn u7_long_script_double_fault_3x4_shard_2() {
+    long_script_double_fault_shard((3, 4), 2);
+}
+
+#[test]
+fn u7_long_script_double_fault_3x4_shard_3() {
+    long_script_double_fault_shard((3, 4), 3);
+}
