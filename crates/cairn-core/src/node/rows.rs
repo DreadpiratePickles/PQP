@@ -22,9 +22,14 @@ pub(super) struct Row {
     /// Time of the last frame released for the row, for the pacing of a
     /// capped session; `None` before the first.
     pub(super) last_frame_ms: Option<u64>,
-    /// The table commit of this row's promotion succeeded and RESULT paired
-    /// was not output yet (§6.4).
+    /// The table commit of this row's promotion succeeded and its status
+    /// Paired was not output yet (§6.4).
     pub(super) promotion_owed: bool,
+    /// The same, for the RESULT paired to the phone (§6.4 Session status).
+    /// It waits while a pairing runs, and a session saved by a later pairing
+    /// drops it (M7FR-1): RESULT names no peer, so the phone reads it as the
+    /// answer to the latest ceremony.
+    pub(super) result_owed: bool,
     /// A RESYNC commit refused with nothing written was shown (M-08), and no
     /// poll of this row has succeeded since.
     pub(super) refusal_shown: bool,

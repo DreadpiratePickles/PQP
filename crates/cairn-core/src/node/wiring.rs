@@ -694,6 +694,7 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         };
         match self.install(seed, status_as, how) {
             Ok(out) => {
+                self.forget_owed_results(&peer);
                 for o in out {
                     match o {
                         Output::Carrier { peer, frame } => self.wiring.hello = Some((peer, frame)),
@@ -715,6 +716,29 @@ impl<M: Medium, E: Entropy> Node<M, E> {
                     status: shown,
                 });
                 false
+            }
+        }
+    }
+
+    /// Whether a pairing instance runs (§6.4): R's phone then reads a RESULT
+    /// as the answer to this ceremony, so a kept RESULT paired waits (M7FR-1).
+    pub(super) fn pairing_runs(&self) -> bool {
+        self.wiring.run.is_some()
+    }
+
+    /// M7FR-1, §6.4 lines 424 and 428: a pairing saved a session with `peer`,
+    /// and R's phone now waits for that session's RESULT. A RESULT paired kept
+    /// for an earlier session is dropped (it names no peer, so it would read
+    /// as this one's); for the replaced rows of `peer` the kept status
+    /// Paired goes too. The new session's own promotion shows both.
+    fn forget_owed_results(&mut self, peer: &Fingerprint) {
+        for index in 0..self.rows.len() {
+            let of_peer = self.entry(index).is_some_and(|(held, _)| held == *peer);
+            if let Some(row) = self.rows.get_mut(index) {
+                row.result_owed = false;
+                if of_peer {
+                    row.promotion_owed = false;
+                }
             }
         }
     }

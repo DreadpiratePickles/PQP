@@ -183,7 +183,6 @@ fn a_kept_promotion_sends_result_paired_once() {
 /// of the old session is output while a replacing pairing with the same peer
 /// has just left its new session Pending.
 #[test]
-#[ignore = "M7FR-1: RESULT paired of the replaced session is sent for the pending one"]
 fn a_kept_promotion_is_not_shown_for_the_session_that_replaces_it() {
     let skip = Rc::new(Cell::new(None));
     let (mut i, mut r, mut r_phone) = owed(&skip);
@@ -194,4 +193,47 @@ fn a_kept_promotion_is_not_shown_for_the_session_that_replaces_it() {
     assert_eq!(held, vec![SessionStatus::Paired, SessionStatus::Pending]);
     let out = r.tick(1);
     assert_eq!(results(&out), vec![], "the new session is Pending: {out:?}");
+}
+
+/// M7FR-1, §6.4 Session status (spec lines 424 and 428): the RESULT paired of
+/// the replacing session is sent when that session is promoted, once, and
+/// nothing of the replaced one's kept promotion is shown before it.
+#[test]
+fn the_replacing_session_shows_result_paired_once_at_its_own_promotion() {
+    let skip = Rc::new(Cell::new(None));
+    let (mut i, mut r, mut r_phone) = owed(&skip);
+    pair_without_hello(&mut i, &mut r, &mut r_phone, true);
+    let out = r.tick(1);
+    assert_eq!(results(&out), vec![], "{out:?}");
+    assert!(!statuses(&out).contains(&Status::Paired), "{out:?}");
+    let hello = carrier_frames(&i.log).pop().expect("I's second hello");
+    let out = r.on_carrier(&hello);
+    assert_eq!(results(&out), vec![PairResult::Paired], "{out:?}");
+    assert_eq!(statuses(&out), vec![Status::Paired], "{out:?}");
+    assert_eq!(statuses_of(&r), vec![SessionStatus::Paired]);
+    assert_eq!(results(&r.tick(2)), vec![]);
+}
+
+/// M7FR-1, §6.4: while a pairing runs, R's phone reads a RESULT as the answer
+/// to the ceremony in hand (RESULT carries no fingerprint), so a kept RESULT
+/// paired waits; the status, which names its peer, is shown. When the
+/// ceremony fails, the kept RESULT paired is sent, once.
+#[test]
+fn a_kept_result_paired_waits_while_a_pairing_runs() {
+    let skip = Rc::new(Cell::new(None));
+    let (i, mut r, mut r_phone) = owed(&skip);
+    r.set_pairing_role(Role::R);
+    let (start, _) = r_phone.pair_start(Mode::Optical.byte(), &OS);
+    assert_eq!(results(&r.on_controller(&start)), vec![]);
+    let out = r.tick(1);
+    assert_eq!(results(&out), vec![], "a pairing runs: {out:?}");
+    let shown_paired = out.iter().any(
+        |o| matches!(o, Output::Status { peer: Some(p), status: Status::Paired } if *p == i.fp()),
+    );
+    assert!(shown_paired, "{out:?}");
+    // A message of no defined type fails the running pairing (P-11).
+    let failed = r.on_controller(&[0xEE]);
+    assert_eq!(results(&failed), vec![PairResult::Failed], "{failed:?}");
+    assert_eq!(results(&r.tick(2)), vec![PairResult::Paired]);
+    assert_eq!(results(&r.tick(3)), vec![]);
 }

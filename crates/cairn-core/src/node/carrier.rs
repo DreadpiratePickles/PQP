@@ -21,6 +21,13 @@ fn gap_passed(now: u64, last: Option<u64>, gap: u64) -> bool {
 }
 
 impl<M: Medium, E: Entropy> Node<M, E> {
+    /// No pairing runs in a build without the `pairing` feature.
+    #[cfg(not(feature = "pairing"))]
+    #[allow(clippy::unused_self)]
+    fn pairing_runs(&self) -> bool {
+        false
+    }
+
     /// One frame from the carrier (§7.4). The tag is looked up once in the
     /// union of every served session's held tags; a frame no session holds
     /// costs no AEAD trial. The sessions that hold it are tried in table
@@ -144,26 +151,36 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         self.promote(index)?;
         if let Some(row) = self.rows.get_mut(index) {
             row.promotion_owed = true;
+            row.result_owed = true;
         }
         Ok(())
     }
 
-    /// The RESULT paired to R's phone (§6.4 Session status), once, after the
-    /// table commit of the promotion. Gone with the row when the session is
-    /// deleted or replaced.
+    /// The status Paired and the RESULT paired to R's phone (§6.4 Session
+    /// status), each once, after the table commit of the promotion. Gone with
+    /// the row when the session is deleted or replaced. The RESULT waits while
+    /// a pairing runs and is dropped when a later pairing saves a session
+    /// (M7FR-1, `Node::forget_owed_results`): it names no peer, and R's phone
+    /// takes it for the answer to the ceremony in hand (lines 424, 428).
     fn show_promotion(&mut self, index: usize, peer: Fingerprint, outputs: &mut Vec<Output>) {
+        let withheld = self.pairing_runs();
         let Some(row) = self.rows.get_mut(index) else {
             return;
         };
-        if !core::mem::take(&mut row.promotion_owed) {
-            return;
+        if core::mem::take(&mut row.promotion_owed) {
+            outputs.push(shown(peer, Status::Paired));
         }
-        outputs.push(shown(peer, Status::Paired));
+        let result = !withheld && core::mem::take(&mut row.result_owed);
         #[cfg(feature = "pairing")]
-        outputs.push(Output::Controller(
-            crate::controller::ControllerMsg::Result(crate::controller::PairResult::Paired)
-                .encode(),
-        ));
+        if result {
+            outputs.push(Output::Controller(
+                crate::controller::ControllerMsg::Result(crate::controller::PairResult::Paired)
+                    .encode(),
+            ));
+        }
+        // No controller link without the `pairing` feature.
+        #[cfg(not(feature = "pairing"))]
+        let _ = result;
     }
 
     /// Frames of row `index`, each already committed. A boot RESYNC still held
