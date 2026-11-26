@@ -1,0 +1,14 @@
+# C8 units: proposed ruling R7-C8 of stages/00_design/output/u5_capabilities_design.md
+# (last section; plan unit U5, finding F3): authenticated per-session capabilities,
+# carried as an application message inside DATA. Draft text: docs/spec-drafts/v0.4/capabilities.md (§7.8).
+# id<TAB>spec reference<TAB>deps (comma separated). Tests: conformance/tests/c8.rs.
+c8-sender-uses-floor-before-statement	draft §7.8.4 floor; R7-C8 item 3
+c8-mismatched-profiles-deliver-or-fail-loudly	F3; draft §7.8.4, K1; R7-C8 item 3	c8-sender-uses-floor-before-statement
+c8-no-body-above-peer-stated-maximum	draft §7.8.4; R7-C8 item 3	c8-sender-uses-floor-before-statement
+c8-replayed-statement-is-refused	draft §7.8.5, K2; §7.4 line 581; R7-C8 item 4	c8-no-body-above-peer-stated-maximum
+c8-older-statement-is-refused	draft §7.8.5 row K-03, K2; §7.5; R7-C8 items 4, 7	c8-replayed-statement-is-refused
+c8-incompatible-version-is-explicit-error	draft §7.8.2 row K-02; R7-C8 items 2, 8; R9	c8-no-body-above-peer-stated-maximum
+c8-statement-survives-reboot	draft §7.8.5, §7.8.7; R7-C8 items 5, 7	c8-mismatched-profiles-deliver-or-fail-loudly
+c8-lost-statement-is-resent	draft §7.8.5 Sending, Acknowledgement; §7.8.3; R7-C8 item 5	c8-sender-uses-floor-before-statement
+c8-oversize-frame-is-loud	draft §7.8.5 Receiving frames, rows K-04, K-05; R7-C8 item 6
+c8-invalid-statement-is-refused	draft §7.8.2 Valid statement, rows K-01, K-06, K-07; R7-C8 items 2, 4	c8-incompatible-version-is-explicit-error

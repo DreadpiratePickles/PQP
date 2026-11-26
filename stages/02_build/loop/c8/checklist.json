@@ -1,0 +1,122 @@
+{
+  "baseline": "88e9cf64a3800964f6dca262b70896d713a87273",
+  "milestone": "c8",
+  "units": [
+    {
+      "deps": [],
+      "id": "c8-sender-uses-floor-before-statement",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a77.8.4 floor; R7-C8 item 3",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c8_sender_uses_floor_before_statement"
+    },
+    {
+      "deps": [
+        "c8-sender-uses-floor-before-statement"
+      ],
+      "id": "c8-mismatched-profiles-deliver-or-fail-loudly",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "F3; draft \u00a77.8.4, K1; R7-C8 item 3",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c8_mismatched_profiles_deliver_or_fail_loudly"
+    },
+    {
+      "deps": [
+        "c8-sender-uses-floor-before-statement"
+      ],
+      "id": "c8-no-body-above-peer-stated-maximum",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a77.8.4; R7-C8 item 3",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c8_no_body_above_peer_stated_maximum"
+    },
+    {
+      "deps": [
+        "c8-no-body-above-peer-stated-maximum"
+      ],
+      "id": "c8-replayed-statement-is-refused",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a77.8.5, K2; \u00a77.4 line 581; R7-C8 item 4",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c8_replayed_statement_is_refused"
+    },
+    {
+      "deps": [
+        "c8-replayed-statement-is-refused"
+      ],
+      "id": "c8-older-statement-is-refused",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a77.8.5 row K-03, K2; \u00a77.5; R7-C8 items 4, 7",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c8_older_statement_is_refused"
+    },
+    {
+      "deps": [
+        "c8-no-body-above-peer-stated-maximum"
+      ],
+      "id": "c8-incompatible-version-is-explicit-error",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a77.8.2 row K-02; R7-C8 items 2, 8; R9",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c8_incompatible_version_is_explicit_error"
+    },
+    {
+      "deps": [
+        "c8-mismatched-profiles-deliver-or-fail-loudly"
+      ],
+      "id": "c8-statement-survives-reboot",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a77.8.5, \u00a77.8.7; R7-C8 items 5, 7",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c8_statement_survives_reboot"
+    },
+    {
+      "deps": [
+        "c8-sender-uses-floor-before-statement"
+      ],
+      "id": "c8-lost-statement-is-resent",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a77.8.5 Sending, Acknowledgement; \u00a77.8.3; R7-C8 item 5",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c8_lost_statement_is_resent"
+    },
+    {
+      "deps": [],
+      "id": "c8-oversize-frame-is-loud",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a77.8.5 Receiving frames, rows K-04, K-05; R7-C8 item 6",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c8_oversize_frame_is_loud"
+    },
+    {
+      "deps": [
+        "c8-incompatible-version-is-explicit-error"
+      ],
+      "id": "c8-invalid-statement-is-refused",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a77.8.2 Valid statement, rows K-01, K-06, K-07; R7-C8 items 2, 4",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c8_invalid_statement_is_refused"
+    }
+  ]
+}

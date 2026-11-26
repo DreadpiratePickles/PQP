@@ -1,0 +1,4 @@
+948bb3d4bdf0e48167c3609528d3671de286268fe71377def7d03c9b5c7e0b3e  conformance/tests/c8.rs
+b5881b6c86440ee1bb15cc21a3beb2e68ed4bd23cf80ba32e55f3c74a6bd6d0e  conformance/tests/c8/units.rs
+e4475b975f80f1fb858791559b7c52eadff4d2f74ba51f4bf41725597d27f3da  stages/02_build/loop/c8/rules.tsv
+12fe95c62face835cbe659edcbe2db4a9c18decd14a7d0cdabca4af1a0d243ed  docs/spec-drafts/v0.4/capabilities.md
