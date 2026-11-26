@@ -2,7 +2,7 @@
 
 Ruling: `stages/00_design/output/revision7_rulings.md`, section "R7-C7" (adopts proposal C7 of `docs/spec/proposals/v0.4-simplification.md`). Line 604 of `docs/spec/cairn-wire-v0.3.md` is read with w = max(b, r + 1); nothing else in §7.6 changes.
 Branch `pqp/oracle-c7`, cut from `pqp/u2-m7` at `1a2391a82be658c26dbd539de7e15249ed2ad2b0` (the ruling's commit); that commit is the checklist baseline.
-Written by an oracle session that does not implement. No `crates/` file, `conformance/src/` file, frozen specification, `tests/vectors/` file or existing test is changed. This oracle adds files only.
+Written by an oracle session that does not implement. No `crates/` file, `conformance/src/` file, frozen specification, `tests/vectors/` file or existing test is changed. This oracle adds files only. Round 2 (below) adjusts frozen M3 units under the owner's grant, as the ruling directs.
 
 ## What was written
 
@@ -51,6 +51,50 @@ To check that the red units ask for the ruling and nothing else, the oracle sess
 
 Two mutations of the prototype, each run against the nine session and machine units: the floor ignoring r (w = max(b, 1)) fails 6 of them; a late RESYNC that leaves k unset fails 6 of them. The prototype was restored after each run.
 
+## Round 2: the oracle review applied (2026-11-26)
+
+Review: `stages/03_verify/output/c7_oracle_review.md` (ACCEPT WITH CHANGES, C7O-1 to C7O-9), applied as the ruling's paragraph "Oracle review (2026-11-26) and how it is applied" says. Branch `pqp/oracle-c7-r2`, cut from `origin/pqp/u2-m7` at `9a05615132a0d661a86b16776671184bcf64842d`, the new checklist baseline (11 units, regenerated as above). Still tests only: no file under `crates/*/src` is changed.
+
+Prototypes used (scratch copies, never committed):
+- **C** (receiver only): the round 1 prototype, w = max(b, r + 1) in `WindowTags::build` and in `on_resync`'s floor.
+- **C+g**: C plus the rule (g) gate of item 3 in `session/window.rs` `accept_fresh_resync`: a report of the sending epoch older than A (read before `on_peer_ack`) is not acted on.
+
+The smallest correct change is C+g, not C: `c7-rule-g-ignores-older-report` fails on C.
+
+### New and changed C7 units
+
+| Unit | Today (`9a05615`) | C | C+g |
+|---|---|---|---|
+| `c7-rule-g-ignores-older-report` (new, C7O-1) | fails (the late RESYNC is M-03) | fails: at A = 7, R at block 8 releases F on the older report 6 | passes |
+| `c7-older-report-changes-nothing` (comment only, C7O-7: "not owed"; codec state because no frame sequence is known to reach it) | fails | passes | passes |
+| the other nine | as in round 1 | pass | pass |
+
+`c7/search.rs` has a scope note (C7O-9): epoch 0 and the pure functions only. The equal report (C7O-8) is the A = 6 case of `c7-older-report-changes-nothing`.
+
+### Frozen M3 units adjusted (C7O-2 to C7O-5; owner's grant of 2026-11-22, reason R7-C7)
+
+Recorded as erratum part 6 in `stages/02_build/loop/m3/progress.md`.
+
+| File | Unit | Reason | Today | C+g |
+|---|---|---|---|---|
+| `conformance/tests/m3/model.rs` | `m3-cap-liveness-trace-replay`, `m3-cap-liveness-exhaustive-small` | the model's window (`World::deliver`, `World::alive`) is w = max(b, r + 1), so the replay runs against real sessions again | fail | pass |
+| `conformance/tests/m3/receiver.rs` | `m3-window-bounds` | w = max(b, r + 1); b leaves the "no tag" list; b + 256 jump, M-03 at b + 257 kept | fails | passes |
+| `conformance/tests/m3/receiver.rs` | `m3-window-stops-at-last-block` | three tags at b = 2^19 - 3 (b held); top 2^19 - 1 kept | fails | passes |
+| `conformance/tests/m3/receiver.rs` | `m3-jump-walk-bound` | bound window + 2 (257 fresh tags and k), exactly at b 5, r 0, k 3 | fails | passes |
+| `conformance/tests/m3/session.rs` | `m3-reply-after-message-frame-is-fresh` | the M-03 line for the overtaken first reply removed (now accepted: `c7-capped-sender-recovers-under-swap`); the G9 check kept | passes | passes |
+
+All of M3 on today's code: 71 pass, these 5 fail. With C+g: 76 of 76 pass.
+
+### Accept replacements (C7O-6)
+
+`crates/cairn-accept/tests/c7_delivers.rs` replaces the eight tests of `crates/cairn-accept/tests/overtaken.rs`, which the C7 build retires with the class (the builder retires them, not this oracle):
+- `seed_4008_delivers_under_strict`: seed 4008 (40 % bursty, base seed 4000), and the other nine seeds of that 10-run cell, deliver with no violation. **Fails now** (`ProbeNotDelivered { from: 0 }`); passes with C+g.
+- `seeds_of_faults_a03_and_a16_deliver_under_strict`: the seeds that A03 and A16 broke under the class (2116, 4050; 1175, 2022, 3038, 3068, 3069, 3094, 4013, 4084) deliver. Passes now and with C+g.
+
+Both read the run's violations directly, so no classification can excuse a conversation. Measured against the faults (planted on C+g, scratch): **neither A03 nor A16 is a violation at the accept level**. The four `accept-smoke` cells under `--strict` give 0 violations in 800 conversations for A03, A16 and the clean C+g alike. With C7 a frame overtaken in the drain is accepted, so neither fault loses a message there. The ask "A03 and A16 are violations, not overtaken" therefore cannot be met by an accept test; it is not blocked by the class, which is gone. At the unit level:
+- A03 (rule (g) at 4 blocks behind) fails `m3-rule-g-peer-behind`, `m3-cap-liveness-trace-replay` and `c7-rule-g-ignores-older-report`.
+- **A16 (look-ahead lost when entry 0 was overtaken) survives** M3 (76 pass), C7 (11 pass) and the accept smoke cells. Not checked: m1, m2, m4b and the `cairn-core` unit tests. An oracle for the look-ahead after an overtaken entry 0 is open; this oracle does not add one without a ruling on which unit owns it.
+
 ## Oracle freeze
 
-**`ORACLE_c7` = `45704d6`** ("oracle(c7): units for ruling R7-C7, a RESYNC overtaken by data of its own block", 2026-11-25, on `pqp/oracle-c7`). `oracle.sha256` holds the 4 paths of `oracle_files.txt`. `shasum -a 256 -c stages/02_build/loop/c7/oracle.sha256` must pass at every later tip. Not yet reviewed: a slice review of this oracle comes before the C7 build, as for M3 (Stage C).
+**`ORACLE_c7` = `31d0197`** (`31d0197bc2a26e313604dad0dda7541874fb47ef`, "oracle(c7): oracle review applied (C7O-1 to C7O-7, C7O-9); M3 units adjusted for R7-C7", 2026-11-26, on `pqp/oracle-c7-r2`). It supersedes `45704d6`. `oracle.sha256` holds the 5 paths of `oracle_files.txt` (`crates/cairn-accept/tests/c7_delivers.rs` added). `shasum -a 256 -c stages/02_build/loop/c7/oracle.sha256` must pass at every later tip. `ORACLE_m3` = `31d0197` (erratum part 6).
