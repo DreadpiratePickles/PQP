@@ -256,6 +256,16 @@ impl Saved {
     }
 }
 
+/// Zero the whole buffer of a batch of pairing effects, its elements already
+/// carried out, before it is given back. The bytes of an effect that are not
+/// its fields were copied from the machine's stack and may hold a pairing
+/// secret: I's `S_0` and `B_init` lay in the effects buffer of PEER_OK in
+/// sas mode (M7FR-2 residue, line 612 and R10; as `session::ratchet::Row`).
+fn wipe_effects(mut batch: Vec<PairEffect>) {
+    batch.clear();
+    batch.spare_capacity_mut().zeroize();
+}
+
 /// The node's pairing-side state. RAM only, except the identity, which is
 /// loaded from the store at boot.
 pub(super) struct Wiring {
@@ -579,77 +589,95 @@ impl<M: Medium, E: Entropy> Node<M, E> {
 
     /// Carry out `effects` in order. Returns false when I's save failed: the
     /// effects after it (RESULT paired, the hello) are not carried out and
-    /// RESULT failed is sent instead.
+    /// RESULT failed is sent instead. The effects a commit's answer returns
+    /// follow those of `effects`, in order. Each batch's buffer is zeroed
+    /// before it is given back ([`wipe_effects`]).
     fn carry(&mut self, effects: Vec<PairEffect>, outputs: &mut Vec<Output>) -> bool {
-        let mut queue: VecDeque<PairEffect> = effects.into();
+        let mut batches: VecDeque<Vec<PairEffect>> = VecDeque::new();
+        batches.push_back(effects);
         let mut saved = true;
-        while let Some(front) = queue.front_mut() {
-            // The session's secrets leave the queue first, where they lie:
-            // `pop_front` alone would leave a copy in its buffer (R10).
-            let mut new = match front {
-                PairEffect::SavePending(session) | PairEffect::SavePaired(session) => {
-                    Some(Saved::take(session))
+        while let Some(mut batch) = batches.pop_front() {
+            for slot in &mut batch {
+                // The session's secrets leave the batch first, where they lie:
+                // moving the effect out alone would leave a copy in its
+                // buffer (R10).
+                let mut new = match slot {
+                    PairEffect::SavePending(session) | PairEffect::SavePaired(session) => {
+                        Some(Saved::take(session))
+                    }
+                    _ => None,
+                };
+                let effect = core::mem::replace(slot, PairEffect::Reject);
+                if !saved {
+                    continue;
                 }
-                _ => None,
-            };
-            let Some(effect) = queue.pop_front() else {
-                break;
-            };
-            if !saved {
-                continue;
+                self.carry_one(effect, new.take(), &mut batches, &mut saved, outputs);
             }
-            match effect {
-                PairEffect::SendFlight(mut flight) => {
-                    outputs.push(Output::PairingLink(link_record(&flight)));
-                    flight.zeroize();
-                }
-                PairEffect::ToPhone(msg) => outputs.push(controller(&msg)),
-                PairEffect::SavePending(_) => {
-                    // P-15: commit before flight 4. A failed create destroys
-                    // what it wrote of the session (§8); the machine then
-                    // Fails and sends no flight 4.
-                    let ok = self.save(new.take(), InstallStatus::Pending, outputs);
-                    let ev = if ok {
-                        PairEvent::CommitOk
-                    } else {
-                        PairEvent::CommitFailed
-                    };
-                    queue.extend(self.machine_event(ev));
-                }
-                PairEffect::SavePaired(_) => {
-                    if !self.save(new.take(), InstallStatus::Paired, outputs) {
-                        saved = false;
-                        outputs.push(result(PairResult::Failed));
-                    }
-                }
-                // Done in the same global commit as the save (I: the store's
-                // `create_replacing`).
-                PairEffect::EraseOldSession(_) => {}
-                // §6.4: the hello goes "over the pairing link while it is still
-                // connected and otherwise over the carrier". The node cannot
-                // know when the link closes, so it does both with the one
-                // frame the save sealed: a byte-identical copy is one
-                // ciphertext, not a second use of the entry, and a link closed
-                // early does not leave R Pending (controller's ruling of
-                // 2026-11-22).
-                PairEffect::SendHello => {
-                    if let Some((peer, frame)) = self.wiring.hello.take() {
-                        if let Ok(record) = fast_link_record(&frame) {
-                            outputs.push(Output::PairingLink(record));
-                        }
-                        outputs.push(Output::Carrier { peer, frame });
-                    }
-                }
-                PairEffect::Reject => {}
-                PairEffect::Fail(failure) => outputs.push(status(match failure {
-                    PairFailure::Row(id) => Status::PairingFailed(id),
-                    PairFailure::Cancelled | PairFailure::Restarted | PairFailure::Internal => {
-                        Status::PairingStopped
-                    }
-                })),
-            }
+            wipe_effects(batch);
         }
         saved
+    }
+
+    /// One effect of [`Self::carry`]. `new` is the session a save effect
+    /// carried, already taken out of it.
+    fn carry_one(
+        &mut self,
+        effect: PairEffect,
+        mut new: Option<Saved>,
+        batches: &mut VecDeque<Vec<PairEffect>>,
+        saved: &mut bool,
+        outputs: &mut Vec<Output>,
+    ) {
+        match effect {
+            PairEffect::SendFlight(mut flight) => {
+                outputs.push(Output::PairingLink(link_record(&flight)));
+                flight.zeroize();
+            }
+            PairEffect::ToPhone(msg) => outputs.push(controller(&msg)),
+            PairEffect::SavePending(_) => {
+                // P-15: commit before flight 4. A failed create destroys
+                // what it wrote of the session (§8); the machine then
+                // Fails and sends no flight 4.
+                let ok = self.save(new.take(), InstallStatus::Pending, outputs);
+                let ev = if ok {
+                    PairEvent::CommitOk
+                } else {
+                    PairEvent::CommitFailed
+                };
+                batches.push_back(self.machine_event(ev));
+            }
+            PairEffect::SavePaired(_) => {
+                if !self.save(new.take(), InstallStatus::Paired, outputs) {
+                    *saved = false;
+                    outputs.push(result(PairResult::Failed));
+                }
+            }
+            // Done in the same global commit as the save (I: the store's
+            // `create_replacing`).
+            PairEffect::EraseOldSession(_) => {}
+            // §6.4: the hello goes "over the pairing link while it is still
+            // connected and otherwise over the carrier". The node cannot
+            // know when the link closes, so it does both with the one
+            // frame the save sealed: a byte-identical copy is one
+            // ciphertext, not a second use of the entry, and a link closed
+            // early does not leave R Pending (controller's ruling of
+            // 2026-11-22).
+            PairEffect::SendHello => {
+                if let Some((peer, frame)) = self.wiring.hello.take() {
+                    if let Ok(record) = fast_link_record(&frame) {
+                        outputs.push(Output::PairingLink(record));
+                    }
+                    outputs.push(Output::Carrier { peer, frame });
+                }
+            }
+            PairEffect::Reject => {}
+            PairEffect::Fail(failure) => outputs.push(status(match failure {
+                PairFailure::Row(id) => Status::PairingFailed(id),
+                PairFailure::Cancelled | PairFailure::Restarted | PairFailure::Internal => {
+                    Status::PairingStopped
+                }
+            })),
+        }
     }
 
     /// Save a new session from a pairing (§8 Session creation): R Pending, I

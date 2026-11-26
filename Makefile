@@ -9,9 +9,15 @@
 # workspace. Do not reformat it. Its SHAKE path was rewritten to safe Rust on
 # 2026-11-20 (vendor/README.md); the AES and OpenSSL features were left as upstream.
 # `cargo deny --all-features` checks the optional dependency tree too.
+# conformance-pairing/ (ruling of 2026-11-26, item 2) is a host-only package
+# outside the workspace, whose one test file holds the heap-scan allocator; it
+# runs whole, and has its own licence and advisory line.
 verify:
 	cargo fmt --check
 	cargo fmt --manifest-path conformance/Cargo.toml --check
+	cargo fmt --manifest-path conformance-pairing/Cargo.toml --check
+	cargo clippy --manifest-path conformance-pairing/Cargo.toml --all-targets --locked -- -D warnings
+	cargo test --manifest-path conformance-pairing/Cargo.toml --locked
 	cargo clippy --workspace --all-targets --locked -- -D warnings
 	cargo test --workspace --locked
 	cargo test -p cairn-primitives --features pairing-frodo --locked
@@ -22,6 +28,7 @@ verify:
 	cargo build -p cairn-primitives --features pairing-frodo --target riscv32imac-unknown-none-elf --locked
 	cargo build -p cairn-core --features pairing --target riscv32imac-unknown-none-elf --locked
 	cargo deny --locked --all-features check licenses advisories bans sources
+	cargo deny --manifest-path conformance-pairing/Cargo.toml --locked check licenses advisories bans sources
 	cargo clippy -p cairn-primitives --all-targets --features pairing-frodo --locked -- -D warnings
 	cargo clippy -p cairn-core --all-targets --features pairing --locked -- -D warnings
 	cargo clippy -p cairn-core --all-targets --features pairing,test-hooks --locked -- -D warnings
