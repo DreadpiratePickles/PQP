@@ -1,4 +1,6 @@
 //! Epoch-0 send and receive over the state store.
+// Runs on the legacy session calls (`test-hooks`; `loop/m7/legacy_removal.md`).
+#![cfg(feature = "test-hooks")]
 #![forbid(unsafe_code)]
 
 use cairn_core::{

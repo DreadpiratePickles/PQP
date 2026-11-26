@@ -1,0 +1,422 @@
+//! The rows of a [`Node`]: loading them at boot, installing, deleting,
+//! promoting and halting sessions (§6.4, §8, §10.3, §13 S-01 to S-04).
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use cairn_primitives::{CheckedEntropy, Entropy};
+use cairn_store::{Medium, SessionStatus, StoreError, MAX_SESSIONS};
+
+use super::{InstallStatus, Node, Output, Status};
+use crate::error::{CoreError, FailureId};
+use crate::session::{scrub_stack, CreateAs, CreateHow, FullSeed, Notice, Session};
+use crate::{Fingerprint, Role};
+
+/// What the node holds in RAM for one session index.
+#[derive(Default)]
+pub(super) struct Row {
+    /// `None` for an empty row, and for a row that is lost or out of service
+    /// at this boot.
+    pub(super) session: Option<Session>,
+    /// The row's records did not load or were refused at this boot.
+    pub(super) lost: bool,
+    /// Time of the last frame released for the row, for the pacing of a
+    /// capped session; `None` before the first.
+    pub(super) last_frame_ms: Option<u64>,
+    /// The table commit of this row's promotion succeeded and its status
+    /// Paired was not output yet (§6.4).
+    pub(super) promotion_owed: bool,
+    /// The same, for the RESULT paired to the phone (§6.4 Session status).
+    /// PAIR_START drops it, and so does a pairing that runs when it falls due
+    /// (M7FR-1; ruling of 2026-11-26, item 1): RESULT names no peer, so the
+    /// phone reads it as the answer to the latest ceremony.
+    pub(super) result_owed: bool,
+    /// A RESYNC commit refused with nothing written was shown (M-08), and no
+    /// poll of this row has succeeded since.
+    pub(super) refusal_shown: bool,
+}
+
+/// A boot RESYNC, sealed and committed at boot, not yet released (Q-3).
+pub(super) struct Held {
+    pub(super) index: usize,
+    pub(super) peer: Fingerprint,
+    pub(super) frame: Vec<u8>,
+}
+
+/// The status output for `peer`.
+pub(super) fn shown(peer: Fingerprint, status: Status) -> Output {
+    Output::Status {
+        peer: Some(peer),
+        status,
+    }
+}
+
+impl<M: Medium, E: Entropy> Node<M, E> {
+    /// Load every listed session (§8 boot). A row that does not load stops
+    /// alone (R7-22) and nothing of it is written or destroyed.
+    pub(super) fn load_rows(&mut self, outputs: &mut Vec<Output>) {
+        for index in 0..MAX_SESSIONS {
+            let Some((peer, status)) = self.entry(index) else {
+                continue;
+            };
+            let Ok(s) = u8::try_from(index) else {
+                continue;
+            };
+            if status == SessionStatus::Lost {
+                self.refuse_row(index, peer, outputs);
+                continue;
+            }
+            let loaded = Session::load_served::<M, E>(
+                &mut self.store,
+                s,
+                &peer,
+                self.config.profile,
+                &mut *self.audit,
+            );
+            match loaded {
+                Ok((session, released)) => {
+                    if session.status() == SessionStatus::Pending {
+                        outputs.push(shown(peer, Status::Pending));
+                    }
+                    if let Some(row) = self.rows.get_mut(index) {
+                        row.session = Some(session);
+                    }
+                    for notice in released.notices {
+                        match notice {
+                            // Q-10: the halt in the hot record is the truth.
+                            Notice::HaltedAtLoad => {
+                                outputs.push(shown(peer, Status::RePairInPerson));
+                                if self.mirror(index).is_err() {
+                                    outputs.push(shown(peer, Status::StoreError));
+                                }
+                            }
+                            other => self.show(peer, other, outputs),
+                        }
+                    }
+                    self.held
+                        .extend(released.frames.into_iter().map(|frame| Held {
+                            index,
+                            peer,
+                            frame,
+                        }));
+                }
+                // M-08: the boot RESYNC's commit failed. S-04 and read errors
+                // (R7-22): out of service for this boot.
+                Err(CoreError::Reject(FailureId::M08)) => {
+                    outputs.push(shown(peer, Status::StoreError));
+                }
+                // S-01, S-02: the records do not load or do not parse, name
+                // another peer, or hold no ratchet.
+                Err(
+                    CoreError::Store(StoreError::Lost | StoreError::Parse) | CoreError::Reject(_),
+                ) => self.refuse_row(index, peer, outputs),
+                Err(_) => outputs.push(shown(peer, Status::StoreError)),
+            }
+        }
+    }
+
+    fn refuse_row(&mut self, index: usize, peer: Fingerprint, outputs: &mut Vec<Output>) {
+        if let Some(row) = self.rows.get_mut(index) {
+            row.lost = true;
+        }
+        outputs.push(shown(peer, Status::SessionLost));
+    }
+
+    /// Save a new session from a completed pairing, committed (§8 Session
+    /// creation) before this returns, so R's flight 4 may be released after
+    /// it (§6.4). R saves it `Pending`: it sends nothing until its first
+    /// accepted frame from I promotes it. I saves it `Paired` and its hello
+    /// (§7.6 rule (d), a RESYNC announcing block 1) is returned as a
+    /// `Carrier` output; the pairing wiring may send it over the pairing link
+    /// instead. The session starts at epoch 0 of the §9 ratchet. The secrets
+    /// of `seed` are wiped on every path (R10).
+    ///
+    /// # Errors
+    /// [`FailureId::P10`] when the RNG test failed (no key generation);
+    /// [`FailureId::P12`] when a session with this peer exists or the contact
+    /// limit is reached; a store error (P-15: the store destroys what it wrote
+    /// of the session, §8).
+    pub fn install_session(
+        &mut self,
+        seed: FullSeed,
+        status: InstallStatus,
+    ) -> Result<Vec<Output>, CoreError> {
+        self.install(seed.into_box(), status, CreateAs::Fresh)
+    }
+
+    /// [`Node::install_session`] with the store call a replacing pairing
+    /// needs: `Beside` keeps the old row until promotion (R beside a row that
+    /// is not Pending), `Replacing` removes the old row and every other row of
+    /// the peer in the same commit (I at Done; R replacing a Pending row,
+    /// which §6.4 erases when a later pairing reaches Done on R).
+    pub(super) fn install(
+        &mut self,
+        seed: Box<FullSeed>,
+        status: InstallStatus,
+        how: CreateAs,
+    ) -> Result<Vec<Output>, CoreError> {
+        // A pairing has just left its secrets in this part of the stack, and
+        // the outputs made below have unused bytes of their own (M7R-4).
+        scrub_stack();
+        self.install_scrubbed(seed, status, how)
+    }
+
+    #[inline(never)]
+    fn install_scrubbed(
+        &mut self,
+        seed: Box<FullSeed>,
+        status: InstallStatus,
+        how: CreateAs,
+    ) -> Result<Vec<Output>, CoreError> {
+        if !self.rng_ok {
+            return Err(CoreError::Reject(FailureId::P10));
+        }
+        let role = seed.role;
+        let peer = match role {
+            Role::I => seed.fp_r,
+            Role::R => seed.fp_i,
+        };
+        let listed = self.rows_of(&peer);
+        let allowed = match how {
+            CreateAs::Fresh => listed.is_empty(),
+            CreateAs::Beside => listed.len() == 1 && status == InstallStatus::Pending,
+            CreateAs::Replacing(old) => listed.contains(&usize::from(old)),
+        };
+        if !allowed {
+            return Err(CoreError::Reject(FailureId::P12));
+        }
+        let index = (0..MAX_SESSIONS)
+            .find(|index| self.entry(*index).is_none())
+            .ok_or(CoreError::Reject(FailureId::P12))?;
+        let s = u8::try_from(index).map_err(|_| CoreError::Reject(FailureId::P12))?;
+        let (stored, show) = match status {
+            InstallStatus::Pending => (SessionStatus::Pending, Status::Pending),
+            InstallStatus::Paired => (SessionStatus::Paired, Status::Paired),
+        };
+        let create = CreateHow {
+            index: s,
+            peer,
+            status: stored,
+            how,
+        };
+        let profile = self.config.profile;
+        let made =
+            Session::establish_full_as(&mut self.store, create, seed, profile, &mut self.rng);
+        let mut session = match made {
+            Ok(session) => session,
+            Err(error) => {
+                if error == CoreError::Store(StoreError::Entropy) {
+                    // The continuous test refused the draw (§6.5).
+                    self.rng_ok = false;
+                }
+                return Err(error);
+            }
+        };
+        if let CreateAs::Replacing(_) = how {
+            // Every older row of the peer went in the commit that listed this
+            // one (the store's `create_replacing`).
+            for old in listed {
+                self.clear_row(old);
+            }
+        }
+        let mut outputs = alloc::vec![shown(peer, show)];
+        let mut last_frame_ms = None;
+        if role == Role::I && stored == SessionStatus::Paired {
+            let hello = session.poll::<M, E>(&mut self.store, self.now_ms, &mut *self.audit, None);
+            match hello {
+                Ok(released) => {
+                    last_frame_ms = Some(self.now_ms);
+                    let frames = released.frames.into_iter();
+                    outputs.extend(frames.map(|frame| Output::Carrier { peer, frame }));
+                }
+                // The session is saved; its hello is still due (rule (d) is
+                // read from stored state) and `tick` asks again.
+                Err(_) => outputs.push(shown(peer, Status::StoreError)),
+            }
+        }
+        if let Some(row) = self.rows.get_mut(index) {
+            *row = Row {
+                session: Some(session),
+                last_frame_ms,
+                ..Row::default()
+            };
+        }
+        Ok(outputs)
+    }
+
+    /// DELETE_SESSION (§6.1, §8 Session deletion): commit the table without
+    /// the session, destroy its hot key slots, then discard its RAM state and
+    /// any boot RESYNC held for it. A lost or out-of-service session is
+    /// deleted the same way. While a replacement is in progress the peer has
+    /// two rows; then only the Pending one is deleted and the working session
+    /// stays, and a second call deletes the remaining row (controller's
+    /// ruling of 2026-11-22, `stages/00_design/output/decisions.md`).
+    ///
+    /// # Errors
+    /// [`FailureId::P14`] when no stored session has this fingerprint, and
+    /// nothing changes; a store error otherwise.
+    pub fn delete_session(&mut self, peer: &Fingerprint) -> Result<(), CoreError> {
+        let first = self.row_of(peer).ok_or(CoreError::Reject(FailureId::P14))?;
+        let index = self.pending_row_of(peer).unwrap_or(first);
+        let s = u8::try_from(index).map_err(|_| CoreError::Reject(FailureId::P14))?;
+        let result = self.store.delete_session(s, &mut self.rng);
+        // After a poisoned call the outcome is not known; the RAM state goes
+        // either way, and the next boot takes the store as the truth.
+        if result.is_ok() || self.store.poisoned().is_some() {
+            self.clear_row(index);
+        }
+        result.map_err(CoreError::Store)
+    }
+
+    /// The RAM state of row `index` and any boot RESYNC held for it, gone.
+    fn clear_row(&mut self, index: usize) {
+        if let Some(row) = self.rows.get_mut(index) {
+            *row = Row::default();
+        }
+        self.held.retain(|held| held.index != index);
+    }
+
+    /// The table's entry at `index`.
+    pub(super) fn entry(&self, index: usize) -> Option<(Fingerprint, SessionStatus)> {
+        self.store.table().entries.get(index).copied().flatten()
+    }
+
+    /// The session served in row `index`.
+    pub(super) fn session(&self, index: usize) -> Option<&Session> {
+        self.rows.get(index)?.session.as_ref()
+    }
+
+    /// The table rows of `peer`, whatever their status.
+    fn rows_of(&self, peer: &Fingerprint) -> Vec<usize> {
+        (0..MAX_SESSIONS)
+            .filter(|index| self.entry(*index).is_some_and(|(held, _)| held == *peer))
+            .collect()
+    }
+
+    /// The first table row of `peer`, whatever its status.
+    pub(super) fn row_of(&self, peer: &Fingerprint) -> Option<usize> {
+        self.rows_of(peer).first().copied()
+    }
+
+    /// The Pending row of `peer` when the table lists the peer twice (a
+    /// replacement in progress), by the status the node runs it under.
+    fn pending_row_of(&self, peer: &Fingerprint) -> Option<usize> {
+        let rows = self.rows_of(peer);
+        if rows.len() < 2 {
+            return None;
+        }
+        rows.into_iter()
+            .find(|index| self.status_at(*index) == Some(SessionStatus::Pending))
+    }
+
+    /// The row a send to `peer` uses: while a replacing pairing on R holds an
+    /// old row and a Pending one for the peer, the old one (a Pending session
+    /// sends nothing, §6.4).
+    pub(super) fn send_row_of(&self, peer: &Fingerprint) -> Option<usize> {
+        let rows = self.rows_of(peer);
+        let served = rows.iter().copied().find(|index| {
+            let session = self.session(*index);
+            !session.is_some_and(|session| session.status() == SessionStatus::Pending)
+        });
+        served.or_else(|| rows.first().copied())
+    }
+
+    /// The status row `index` runs under: the loaded session's, `Lost` for a
+    /// row refused at this boot, or the table's.
+    pub(super) fn status_at(&self, index: usize) -> Option<SessionStatus> {
+        let (_, stored) = self.entry(index)?;
+        let row = self.rows.get(index)?;
+        Some(match &row.session {
+            Some(session) if session.halted() => SessionStatus::Halted,
+            Some(session) => session.status(),
+            None if row.lost => SessionStatus::Lost,
+            None => stored,
+        })
+    }
+
+    /// Promotion of the Pending session in row `index` (§7.4 step 7, Q-5).
+    /// When another row lists the same peer (a replacing pairing on R, §6.4
+    /// "Re-keying in person"), one global commit promotes this row and
+    /// removes the other, whose keys are then destroyed. The other row is
+    /// removed only when it is not Pending itself: a Pending row never
+    /// supersedes another Pending row (S1 review B1; the node no longer
+    /// creates two, and this keeps an older one from winning if a table holds
+    /// them).
+    pub(super) fn promote(&mut self, index: usize) -> Result<(), CoreError> {
+        let Some((peer, _)) = self.entry(index) else {
+            return Ok(());
+        };
+        let other = self
+            .rows_of(&peer)
+            .into_iter()
+            .find(|at| *at != index)
+            .filter(|at| self.status_at(*at) != Some(SessionStatus::Pending));
+        let Some(other) = other else {
+            return self.commit_row(index, SessionStatus::Paired);
+        };
+        let keep = u8::try_from(index).map_err(|_| CoreError::Reject(FailureId::P12))?;
+        let drop = u8::try_from(other).map_err(|_| CoreError::Reject(FailureId::P12))?;
+        let result = self
+            .store
+            .supersede(keep, drop, SessionStatus::Paired, &mut self.rng);
+        if result.is_ok() || self.store.poisoned().is_some() {
+            self.clear_row(other);
+        }
+        result.map_err(CoreError::Store)
+    }
+
+    /// Commit the table with row `index` at `status`. Nothing to do when the
+    /// row already says so; a lost row is not the node's to change.
+    fn commit_row(&mut self, index: usize, status: SessionStatus) -> Result<(), CoreError> {
+        let mut table = self.store.table().clone();
+        let Some(Some((_, current))) = table.entries.get_mut(index) else {
+            return Ok(());
+        };
+        if *current == status || *current == SessionStatus::Lost {
+            return Ok(());
+        }
+        *current = status;
+        self.store
+            .commit_table(&table, &mut self.rng)
+            .map_err(CoreError::Store)
+    }
+
+    /// Q-10: a session that halted is mirrored into the table for listing, in
+    /// a commit after the one that halted it. Nothing to do for any other.
+    pub(super) fn mirror(&mut self, index: usize) -> Result<(), CoreError> {
+        match self.session(index) {
+            Some(session) if session.halted() => self.commit_row(index, SessionStatus::Halted),
+            _ => Ok(()),
+        }
+    }
+
+    /// What a session notice shows on the phone (§13, R7-37). `PromoteToPaired`
+    /// is the table commit of `carrier.rs`.
+    pub(super) fn show(&mut self, peer: Fingerprint, notice: Notice, outputs: &mut Vec<Output>) {
+        use crate::session::ShowError as E;
+        let status = match notice {
+            Notice::CapReleased => Status::CapReleased,
+            Notice::CappedAtLoad => Status::WaitingForPeer,
+            Notice::HaltedAtLoad => Status::RePairInPerson,
+            Notice::ShowError(E::CommitFailed) => Status::StoreError,
+            Notice::ShowError(
+                E::RatchetRngFailed | E::BraidDueRngFailed | E::BraidSlotRngFailed,
+            ) => {
+                // §6.5: a refused draw blocks key generation, pairing and
+                // every later proposal.
+                self.rng_ok = false;
+                Status::RngError
+            }
+            Notice::PromoteToPaired => return,
+        };
+        outputs.push(shown(peer, status));
+    }
+
+    /// The node's one entropy source for a proposal, or `None` after a failed
+    /// RNG test (§6.5, R-04).
+    pub(super) fn proposal_rng(
+        rng_ok: bool,
+        rng: &mut CheckedEntropy<E>,
+    ) -> Option<&mut CheckedEntropy<E>> {
+        rng_ok.then_some(rng)
+    }
+}

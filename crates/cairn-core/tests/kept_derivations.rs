@@ -1,6 +1,8 @@
 //! Kept derivation tests: moved verbatim by the controller from `resync.rs` and
 //! `ratchet.rs` when the rest of those files was retired by the rebuild (plan
 //! 2026-11-21, section 1.9, task C0).
+// Runs on the legacy session calls (`test-hooks`; `loop/m7/legacy_removal.md`).
+#![cfg(feature = "test-hooks")]
 #![forbid(unsafe_code)]
 
 use cairn_core::{

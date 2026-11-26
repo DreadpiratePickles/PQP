@@ -636,3 +636,505 @@ fn m4b_growing_the_chain_list_leaves_no_rsk() {
     let state = cairn_core::codec::decode_state(&hot, &cold).unwrap();
     assert_eq!(state.hot.others.len(), 2, "two chains are held");
 }
+
+// ---- Appended for the M7 review (finding M7R-4 of `m7_node_review.md`,
+// 2026-11-25; decisions.md "the M7 review, and M7-F1" item 1).
+//
+// The scan is the one above: a block is read just before it is freed, never
+// while it is live and never after. Every key field of a session state is
+// wiped when the state is dropped, so what the scan finds in the freed block of
+// a dropped session is a stale copy: in the place of an absent value or in
+// padding. `pairing` is not reachable from this package (its manifest is
+// frozen), so the sessions are made by `Node::install_session`, the call a
+// completed pairing ends in.
+
+use cairn_core::node::{InstallStatus, Node, NodeConfig, Output};
+use cairn_core::FullSeed;
+
+type ScanNode = Node<MemMedium, SeqEntropy>;
+
+const FP_I: [u8; 32] = [0x41; 32];
+const FP_R: [u8; 32] = [0x42; 32];
+
+/// `S_0`, `B_init` and `x_0` of pairing run `run` (fixed test bytes).
+fn run_secrets(run: u8) -> [(&'static str, [u8; 32]); 3] {
+    [
+        ("S_0", test_key(0x21u8.wrapping_add(run))),
+        ("B_init", test_key(0x57u8.wrapping_add(run))),
+        ("x_0", test_key(0x93u8.wrapping_add(run))),
+    ]
+}
+
+fn run_seed(role: Role, run: u8) -> FullSeed {
+    let [(_, s0), (_, b_init), (_, x0)] = run_secrets(run);
+    let x0 = SecretBytes::new(x0);
+    FullSeed {
+        role,
+        s0: SecretBytes::new(s0),
+        th: [0x11; 32],
+        fp_i: FP_I,
+        fp_r: FP_R,
+        x0_public: cairn_primitives::x25519::public_key(&x0),
+        x0_secret: (role == Role::R).then_some(x0),
+        b_init: SecretBytes::new(b_init),
+    }
+}
+
+fn scan_node(medium: MemMedium, start: u128) -> ScanNode {
+    let config = NodeConfig::new(MESHTASTIC);
+    ScanNode::boot(medium, SeqEntropy { next: start }, config)
+        .unwrap()
+        .0
+}
+
+fn carried(outputs: &[Output]) -> Vec<Vec<u8>> {
+    let frames = outputs.iter().filter_map(|output| match output {
+        Output::Carrier { frame, .. } => Some(frame.clone()),
+        _ => None,
+    });
+    frames.collect()
+}
+
+/// Deliver `frames` and what they call for, until nothing is left.
+fn settle(frames: Vec<Vec<u8>>, to: &mut ScanNode, from: &mut ScanNode) {
+    let mut replies = Vec::new();
+    for frame in &frames {
+        replies.extend(carried(&to.on_carrier(frame)));
+    }
+    for frame in &replies {
+        let _ = from.on_carrier(frame);
+    }
+}
+
+/// Install run `run` on both nodes; I's hello is delivered.
+fn install_both(i: &mut ScanNode, r: &mut ScanNode, run: u8, secret: &[u8; 32]) {
+    leave_on_stack(secret);
+    let hello = i
+        .install_session(run_seed(Role::I, run), InstallStatus::Paired)
+        .unwrap();
+    leave_on_stack(secret);
+    r.install_session(run_seed(Role::R, run), InstallStatus::Pending)
+        .unwrap();
+    settle(carried(&hello), r, i);
+}
+
+fn epoch_of(node: &ScanNode) -> u32 {
+    node.sessions()[0].view.unwrap().cs
+}
+
+/// Messages both ways until both nodes are past epoch 1: R has spent `x_0`
+/// (line 737) and I has spent the secret of its first proposal.
+fn past_two_steps(i: &mut ScanNode, r: &mut ScanNode) {
+    for n in 0..120u8 {
+        let out = i.send(&FP_R, &[n, 1]).unwrap();
+        settle(carried(&out), r, i);
+        let out = r.send(&FP_I, &[n, 2]).unwrap();
+        settle(carried(&out), i, r);
+    }
+    assert!(epoch_of(i) >= 2 && epoch_of(r) >= 2, "two ratchet steps");
+}
+
+/// How much dead stack below a node call holds copies of the secret. A pairing
+/// derives its secrets in the calls that run just before the install, and they
+/// return through frames of this order.
+const DEAD_STACK: usize = 32 * 1024;
+
+/// Leave copies of `secret` in the dead stack, as the pairing derivations that
+/// run before an install leave them there.
+#[inline(never)]
+fn leave_on_stack(secret: &[u8; 32]) {
+    let mut frame = [0u8; DEAD_STACK];
+    for place in frame.chunks_exact_mut(32) {
+        place.copy_from_slice(secret);
+    }
+    std::hint::black_box(&frame);
+}
+
+/// One scenario under the scan, once per secret of `run`. `work` makes the two
+/// nodes and everything up to the drop, calling `leave_on_stack` before each
+/// node call that takes the secret; then I and R are dropped, each armed.
+fn scan_nodes(what: &str, run: u8, work: impl Fn(&[u8; 32]) -> (ScanNode, ScanNode)) {
+    let mut found = Vec::new();
+    for (name, secret) in run_secrets(run) {
+        let needle: [u8; NEEDLE_LEN] = secret[..NEEDLE_LEN].try_into().unwrap();
+        let ((i, r), sizes) = freed_blocks_holding(&needle, || work(&secret));
+        found.push((name, "before the drop", sizes));
+        let (_, sizes) = freed_blocks_holding(&needle, || drop(i));
+        found.push((name, "dropping I", sizes));
+        let (_, sizes) = freed_blocks_holding(&needle, || drop(r));
+        found.push((name, "dropping R", sizes));
+    }
+    found.retain(|(_, _, sizes)| !sizes.is_empty());
+    assert!(
+        found.is_empty(),
+        "{what}: freed blocks holding a copy: {found:?}"
+    );
+}
+
+/// Positive control: a block whose live secret wiped itself and which still
+/// holds a stale copy beside it is found when it is freed; without the stale
+/// copy it is not.
+#[test]
+fn m7_scan_finds_a_stale_copy_beside_a_wiped_secret() {
+    struct Held {
+        live: SecretBytes<32>,
+        beside: [u8; 32],
+    }
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for (name, secret) in run_secrets(0) {
+        let needle: [u8; NEEDLE_LEN] = secret[..NEEDLE_LEN].try_into().unwrap();
+        for (stale, want) in [(secret, vec![64]), ([0u8; 32], NONE)] {
+            let held = std::hint::black_box(Box::new(Held {
+                live: SecretBytes::new(secret),
+                beside: stale,
+            }));
+            assert_eq!(held.live.expose(), &secret);
+            assert_eq!(held.beside, stale);
+            let (_, sizes) = freed_blocks_holding(&needle, || drop(held));
+            assert_eq!(sizes, want, "{name}");
+        }
+    }
+}
+
+/// M7R-4, line 612: no stale `S_0`, `B_init` or `x_0` in the state of either
+/// role right after it was installed (`x_0` is R's and not spent yet; its one
+/// legitimate place wipes itself when the state is dropped).
+#[test]
+fn m7_installed_session_keeps_no_stale_secret() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    scan_nodes("installed", 0, |secret| {
+        let mut i = scan_node(MemMedium::new(8, 32), 1 << 20);
+        let mut r = scan_node(MemMedium::new(8, 32), 1 << 24);
+        install_both(&mut i, &mut r, 0, secret);
+        (i, r)
+    });
+}
+
+/// M7R-4: the same after messages both ways and two ratchet steps, so `x_0`
+/// is spent.
+#[test]
+fn m7_stepped_session_keeps_no_stale_secret() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    scan_nodes("stepped", 0, |secret| {
+        let mut i = scan_node(MemMedium::new(8, 32), 1 << 20);
+        let mut r = scan_node(MemMedium::new(8, 32), 1 << 24);
+        install_both(&mut i, &mut r, 0, secret);
+        past_two_steps(&mut i, &mut r);
+        (i, r)
+    });
+}
+
+/// M7R-4: a session that was stepped and then replaced, by deletion and a new
+/// install with the same peer (the replacing store calls need `pairing`). The
+/// secrets of the first run are looked for while its sessions are dropped, and
+/// both runs' when the second's are.
+#[test]
+fn m7_replaced_session_keeps_no_stale_secret() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for run in [0, 1] {
+        scan_nodes("replaced", run, |secret| {
+            let mut i = scan_node(MemMedium::new(8, 32), 1 << 20);
+            let mut r = scan_node(MemMedium::new(8, 32), 1 << 24);
+            install_both(&mut i, &mut r, 0, secret);
+            past_two_steps(&mut i, &mut r);
+            i.delete_session(&FP_R).unwrap();
+            r.delete_session(&FP_I).unwrap();
+            install_both(&mut i, &mut r, 1, secret);
+            past_two_steps(&mut i, &mut r);
+            (i, r)
+        });
+    }
+}
+
+/// M7R-4: a session loaded from the store while `x_0` is still held (R
+/// rebooted before the step) keeps no copy of it once it is spent.
+#[test]
+fn m7_loaded_session_keeps_no_stale_secret() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    scan_nodes("loaded", 0, |secret| {
+        let mut i = scan_node(MemMedium::new(8, 32), 1 << 20);
+        let mut r = scan_node(MemMedium::new(8, 32), 1 << 24);
+        install_both(&mut i, &mut r, 0, secret);
+        let (i, r) = (i.into_medium(), r.into_medium());
+        leave_on_stack(secret);
+        let mut i = scan_node(i.reboot(), 1 << 28);
+        leave_on_stack(secret);
+        let mut r = scan_node(r.reboot(), 1 << 30);
+        past_two_steps(&mut i, &mut r);
+        (i, r)
+    });
+}
+
+/// M7R-4: refused installs (R without `x_0`; a peer that has a session, P-12;
+/// a store that refuses the creation) leave nothing in what they give back.
+#[test]
+fn m7_refused_install_keeps_no_secret() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    scan_nodes("refused", 0, |secret| {
+        let mut i = scan_node(MemMedium::new(8, 32), 1 << 20);
+        let mut r = scan_node(MemMedium::new(8, 32), 1 << 24);
+        let mut no_x0 = run_seed(Role::R, 0);
+        no_x0.x0_secret = None;
+        leave_on_stack(secret);
+        assert!(r.install_session(no_x0, InstallStatus::Pending).is_err());
+        install_both(&mut i, &mut r, 1, secret);
+        for (node, role, status) in [
+            (&mut i, Role::I, InstallStatus::Paired),
+            (&mut r, Role::R, InstallStatus::Pending),
+        ] {
+            leave_on_stack(secret);
+            assert!(node.install_session(run_seed(role, 0), status).is_err());
+        }
+        i.delete_session(&FP_R).unwrap();
+        r.delete_session(&FP_I).unwrap();
+        for (node, role, status) in [
+            (&mut i, Role::I, InstallStatus::Paired),
+            (&mut r, Role::R, InstallStatus::Pending),
+        ] {
+            let at = node.medium().mutations();
+            leave_on_stack(secret);
+            node.medium_mut().fail_at(at, false);
+            assert!(node.install_session(run_seed(role, 0), status).is_err());
+        }
+        (i, r)
+    });
+}
+
+/// M7R-4: rows are loaded one after another, so the decoding of one leaves its
+/// keys in the stack the next is decoded over. Three sessions of R, rebooted
+/// with every `x_0` held: no row keeps a copy of the first or second one's.
+#[test]
+fn m7_loaded_rows_keep_no_secret_of_each_other() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for run in [0, 1, 2] {
+        scan_nodes("rows", run, |secret| {
+            let i = scan_node(MemMedium::new(8, 32), 1 << 20);
+            let mut r = scan_node(MemMedium::new(8, 32), 1 << 24);
+            for other in [0, 1, 2] {
+                let mut seed = run_seed(Role::R, other);
+                seed.fp_i = [0x61 + other; 32];
+                r.install_session(seed, InstallStatus::Pending).unwrap();
+            }
+            let r = r.into_medium();
+            leave_on_stack(secret);
+            (i, scan_node(r.reboot(), 1 << 30))
+        });
+    }
+}
+
+// ---- Appended for the M7 fix review (finding M7FR-2 of `m7_fix_review.md`,
+// 2026-11-25). Line 612 ("M1 erasures": `RK_c` after `S_(c+1)` is computed,
+// `S_c` after its five values are derived) and R10: no freed block holds a
+// key the step consumed, or a stale copy of one it made. The scan is the one
+// above. The values are read from the stored state; the runs are
+// deterministic (fixed seeds and `SeqEntropy`), so a run that learns a value
+// and a second run under the scan see the same bytes. The pairing machines
+// and the pairing's own call of `combine` are not reachable from this package
+// (its manifest is frozen); `combine` is public and is scanned directly.
+
+/// The first 16 bytes of a stored key.
+fn needle_of(key: &SecretBytes<32>) -> [u8; NEEDLE_LEN] {
+    key.expose()[..NEEDLE_LEN].try_into().unwrap()
+}
+
+/// The decoded state of session 0 in `store`.
+fn stored(store: &mut FullStore) -> cairn_core::session::SessionState {
+    let (hot, cold) = store.load_session(0).unwrap();
+    cairn_core::codec::decode_state(&hot, &cold).unwrap()
+}
+
+fn epoch_of_stored(store: &mut FullStore) -> u32 {
+    stored(store).cold.ratchet.as_ref().unwrap().cs
+}
+
+/// What a scanned run of the first ratchet step found: the sizes of the blocks
+/// holding the needle freed by I's sends before its proposal, by the send that
+/// proposed (I's step, line 741), and by R's receipt of the proposal (R's
+/// step, line 737).
+#[derive(Debug, Default)]
+struct StepScan {
+    before: Vec<usize>,
+    propose: Vec<usize>,
+    accept: Vec<usize>,
+}
+
+/// `work` under the scan when a needle is given, plainly otherwise.
+fn maybe_scan<T>(needle: Option<&[u8; NEEDLE_LEN]>, work: impl FnOnce() -> T) -> (T, Vec<usize>) {
+    match needle {
+        Some(needle) => freed_blocks_holding(needle, work),
+        None => (work(), NONE),
+    }
+}
+
+/// Both sessions with the whole ratchet; messages from I until its send is
+/// the proposal for epoch 1, which R then receives. Each of I's sends and R's
+/// receipt of the proposal run under the scan for `needle`. Returns what the
+/// scan found and both stores after the step.
+fn first_step(needle: Option<&[u8; NEEDLE_LEN]>) -> (StepScan, FullStore, FullStore) {
+    let (mut si, mut i, mut ri) = ratchet_session(Role::I);
+    let (mut sr, mut r, mut rr) = ratchet_session(Role::R);
+    let mut scan = StepScan::default();
+    let mut proposal = None;
+    for _ in 0..60 {
+        let (frames, sizes) = maybe_scan(needle, || send_one(&mut si, &mut i, &mut ri));
+        if is_proposal(&frames) {
+            scan.propose = sizes;
+            proposal = Some(frames);
+            break;
+        }
+        scan.before.extend(sizes);
+        for frame in &frames {
+            let out = r
+                .on_frame(&mut sr, frame, 0, &mut NoAudit, Some(&mut rr))
+                .unwrap();
+            for reply in &out.frames {
+                i.on_frame(&mut si, reply, 0, &mut NoAudit, Some(&mut ri))
+                    .unwrap();
+            }
+        }
+    }
+    let proposal = proposal.expect("I proposes by the cadence rule");
+    let ((), sizes) = maybe_scan(needle, || {
+        for frame in &proposal {
+            r.on_frame(&mut sr, frame, 0, &mut NoAudit, Some(&mut rr))
+                .unwrap();
+        }
+    });
+    scan.accept = sizes;
+    assert_eq!(epoch_of_stored(&mut sr), 1, "R stepped to epoch 1");
+    drop((i, r));
+    (scan, si, sr)
+}
+
+/// The new epoch's keys as I holds them right after its proposal: its
+/// proposed sending chain's `CK_i2r` and `RSK_i2r`, and the `RSK_r2i` of the
+/// chain it holds ahead (§9.2 line 741, §7.5).
+fn epoch_1_keys() -> [(&'static str, [u8; NEEDLE_LEN]); 3] {
+    use cairn_core::session::ChainRole;
+    let (_, mut si, _) = first_step(None);
+    let state = stored(&mut si);
+    let proposed = state.hot.proposed.as_ref().expect("I's proposed chain");
+    assert_eq!(proposed.epoch, 1);
+    let ahead = state
+        .hot
+        .others
+        .iter()
+        .find(|o| o.role == ChainRole::Ahead && o.chain.epoch() == 1)
+        .expect("the chain of epoch 1 ahead");
+    [
+        ("CK_i2r of epoch 1", needle_of(&proposed.chain_key)),
+        ("RSK_i2r of epoch 1", needle_of(&proposed.rsk)),
+        (
+            "RSK_r2i of epoch 1",
+            needle_of(&ahead.resync.as_ref().unwrap().1),
+        ),
+    ]
+}
+
+fn assert_clean(what: &str, scan: &StepScan) {
+    assert!(
+        scan.before.is_empty() && scan.propose.is_empty() && scan.accept.is_empty(),
+        "{what}: freed blocks holding it: {scan:?}"
+    );
+}
+
+/// M7FR-2 (a), line 612 "`RK_c` after `S_(c+1)` is computed": `combine` builds
+/// its input in a buffer of its own; no block given back at I's step or at
+/// R's holds `RK_0`.
+#[test]
+fn m7fr2_combine_frees_no_rk_c_at_a_ratchet_step() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (mut si, i, _) = ratchet_session(Role::I);
+    drop(i);
+    let rk_0 = needle_of(&stored(&mut si).cold.ratchet.as_ref().unwrap().rk);
+    let (scan, mut si, _) = first_step(Some(&rk_0));
+    let rk_1 = needle_of(&stored(&mut si).cold.ratchet.as_ref().unwrap().rk);
+    assert_ne!(rk_1, rk_0, "RK_0 was replaced");
+    assert_clean("RK_0", &scan);
+}
+
+/// M7FR-2 (a), line 612 and the §6.3 erasure list: `combine` itself, called as
+/// the pairing calls it, with six components and ciphertexts and keys of
+/// several lengths (test bytes, not the pairing's sizes). No block it gives
+/// back holds any component's secret.
+#[test]
+fn m7fr2_combine_frees_no_component_secret() {
+    use cairn_core::{combine, Component};
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let secrets: Vec<[u8; 32]> = (0..6u8).map(|n| test_key(0xa1 + 16 * n)).collect();
+    let public: Vec<Vec<u8>> = [0usize, 32, 100, 1000, 3000, 20000]
+        .iter()
+        .map(|len| vec![0xc3; *len])
+        .collect();
+    let names = ["os", "ss_s_r", "ss_s_i", "ss_ee", "ss_1024", "ss_frodo"];
+    let mut found = Vec::new();
+    for (name, secret) in names.iter().zip(&secrets) {
+        let needle: [u8; NEEDLE_LEN] = secret[..NEEDLE_LEN].try_into().unwrap();
+        let (out, sizes) = freed_blocks_holding(&needle, || {
+            let components: Vec<Component<'_>> = (0..6)
+                .map(|n| Component {
+                    name: names[n],
+                    ss: &secrets[n],
+                    ct: &public[n],
+                    pk: &public[5 - n],
+                })
+                .collect();
+            let th = [0x11; 32];
+            let out = combine("test combine", 0x01, &FP_I, &FP_R, &th, b"", &components);
+            drop(components);
+            out.map(|key| needle_of(&key))
+        });
+        assert!(out.is_ok());
+        if !sizes.is_empty() {
+            found.push((name, sizes));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "freed blocks holding a component: {found:?}"
+    );
+}
+
+/// M7FR-2 (b), line 612 and R10: the new epoch's chain key. Every secret of a
+/// step's outcome is moved into the session in place (N5); no block given
+/// back at I's step or at R's holds a copy of `CK_i2r` of epoch 1.
+#[test]
+fn m7fr2_applied_step_frees_no_new_chain_key() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let [(name, ck), _, _] = epoch_1_keys();
+    let (scan, _, _) = first_step(Some(&ck));
+    assert_clean(name, &scan);
+}
+
+/// M7FR-2 (b): the same for the new epoch's two resync keys.
+#[test]
+fn m7fr2_applied_step_frees_no_new_resync_key() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let [_, i2r, r2i] = epoch_1_keys();
+    for (name, rsk) in [i2r, r2i] {
+        let (scan, _, _) = first_step(Some(&rsk));
+        assert_clean(name, &scan);
+    }
+}

@@ -1,0 +1,18 @@
+# C7 units: ruling R7-C7 of stages/00_design/output/revision7_rulings.md (adopts
+# proposal C7 of docs/spec/proposals/v0.4-simplification.md): line 604 read with
+# w = max(b, r + 1). The nine units the ruling names, the item 3 unit (oracle review
+# C7O-1), and the reorder search the
+# ruling asks the M3 liveness search to gain (a new search: m3/liveness.rs is frozen).
+# id<TAB>spec reference<TAB>deps (comma separated). Tests: conformance/tests/c7.rs.
+c7-resync-after-data-of-its-block-is-accepted	§7.6 line 604; R7-C7 ruling
+c7-late-resync-moves-no-position	§7.6 line 605; §7.5; R7-C7 item 1	c7-resync-after-data-of-its-block-is-accepted
+c7-older-report-changes-nothing	§7.6 line 605 A test; R7-C7 item 2	c7-resync-after-data-of-its-block-is-accepted
+c7-rule-g-ignores-older-report	§7.6 line 602 rule (g); R7-C7 item 3 (amended 2026-11-26); oracle review C7O-1	c7-older-report-changes-nothing
+c7-lookahead-kept-when-entry-0-overtaken	§7.5 look-ahead and skipped keys; R7-C7 item 1; owner of fault A16 (coordinator's ruling 2026-11-26)	c7-late-resync-moves-no-position
+c7-late-resync-plaintext-delivered-once	§7.4 step 7; R7-C7 items 2, 4; R7-29	c7-resync-after-data-of-its-block-is-accepted
+c7-resync-before-its-block-is-recognised-once	§7.6 lines 604, 605; G12; R7-29; R7-C7 item 4
+c7-resync-later-than-its-block-is-not-recognised	§7.6 line 605; R7-C7 item 5
+c7-late-resync-after-reboot	§7.5 stored versus derived; line 604; R7-C7	c7-late-resync-moves-no-position
+c7-two-carriers-interleaved-deliver	R7-C7 Why; proposal C7	c7-late-resync-moves-no-position,c7-late-resync-plaintext-delivered-once
+c7-capped-sender-recovers-under-swap	§7.6 line 607 claim (3); R7-C7 Why; G9; R7-37	c7-late-resync-moves-no-position
+c7-cap-liveness-reorder-small	R7-C7 units (reorder move); R7-02	c7-capped-sender-recovers-under-swap

@@ -8,8 +8,8 @@ mod wiring_support;
 
 use cairn_core::controller::{Mode, PairResult};
 use cairn_core::node::{InstallStatus, Status};
-use cairn_core::{CoreError, FailureId, Role, SessionSeed};
-use cairn_primitives::SecretBytes;
+use cairn_core::{CoreError, FailureId, FullSeed, Role};
+use cairn_primitives::{x25519, SecretBytes};
 use cairn_store::SessionStatus;
 use wiring_support::*;
 
@@ -225,10 +225,10 @@ fn rekeying_with_replace_swaps_only_at_done_and_at_promotion() {
     let mut seen_before_hello = None;
     let mut hook = |to: Who, bytes: &[u8], node: &mut N| {
         if to == Who::I && is_flight4(bytes) {
-            seen_before_f4 = Some(node.sessions());
+            seen_before_f4 = Some(rows(node));
         }
         if to == Who::R && !is_flight(bytes, 30993, 0x11) && !is_flight3(bytes) {
-            seen_before_hello = Some(node.sessions());
+            seen_before_hello = Some(rows(node));
         }
         true
     };
@@ -303,15 +303,18 @@ fn verdict_accept_for_a_known_peer_fails_p12() {
     exchange(&mut i, &mut r, 2, "old i to r");
 }
 
-fn fake_seed(n: u8, me: [u8; 32]) -> SessionSeed {
+fn fake_seed(n: u8, me: [u8; 32]) -> FullSeed {
     let mut peer = [0x77; 32];
     peer[0] = n;
-    SessionSeed {
+    FullSeed {
         role: Role::I,
         s0: SecretBytes::new([n; 32]),
         th: [0x11; 32],
         fp_i: me,
         fp_r: peer,
+        x0_public: [0x09; 32],
+        x0_secret: None,
+        b_init: SecretBytes::new([0x32; 32]),
     }
 }
 
@@ -328,6 +331,8 @@ fn sixty_four_sessions_held_refuse_a_new_peer() {
     }
     let mut seed = fake_seed(63, me);
     seed.role = Role::R;
+    seed.x0_public = x25519::public_key(&SecretBytes::new([0x33; 32]));
+    seed.x0_secret = Some(SecretBytes::new([0x33; 32]));
     std::mem::swap(&mut seed.fp_i, &mut seed.fp_r);
     r.node
         .install_session(seed, InstallStatus::Pending)

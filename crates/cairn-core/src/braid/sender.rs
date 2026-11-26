@@ -68,23 +68,39 @@ pub(super) fn due(_hot: &BraidHot, _ram: &BraidRam, _p: &BraidParams, _st: &Brai
 /// Epoch 1, I's state KeysUnsampled and R's NoHeaderReceived, with the
 /// authenticator of `Authenticator::init(1, B_init)`; `B_init` is erased.
 pub(super) fn init(role: Role, b_init: SecretBytes<32>) -> Result<BraidCold, CoreError> {
-    let auth = Authenticator::init(1, &b_init)?;
+    let mut cold = BraidCold::blank(role);
+    cold.auth = Authenticator::init(BraidCold::FIRST_EPOCH, &b_init)?;
     drop(b_init);
-    let state = match role {
-        Role::I => BraidState::KeysUnsampled,
-        Role::R => BraidState::NoHeaderReceived,
-    };
-    Ok(BraidCold {
-        state,
-        epoch: 1,
-        auth,
-        slots: BraidSlots {
-            dk: None,
-            hdr: None,
-            ek: None,
-            ct1: None,
-            ct2: None,
-            encaps: None,
-        },
-    })
+    Ok(cold)
+}
+
+impl BraidCold {
+    /// §10.1: the Braid starts at epoch 1.
+    pub(crate) const FIRST_EPOCH: u64 = 1;
+
+    /// The state of [`init`] with a zero authenticator.
+    pub(crate) fn blank(role: Role) -> Self {
+        let zero = || SecretBytes::new([0u8; 32]);
+        Self {
+            state: Self::first_state(role),
+            epoch: Self::FIRST_EPOCH,
+            auth: Authenticator::from_keys(zero(), zero()),
+            slots: BraidSlots {
+                dk: None,
+                hdr: None,
+                ek: None,
+                ct1: None,
+                ct2: None,
+                encaps: None,
+            },
+        }
+    }
+
+    /// §10.3: the state of `role` at epoch 1.
+    pub(crate) fn first_state(role: Role) -> BraidState {
+        match role {
+            Role::I => BraidState::KeysUnsampled,
+            Role::R => BraidState::NoHeaderReceived,
+        }
+    }
 }

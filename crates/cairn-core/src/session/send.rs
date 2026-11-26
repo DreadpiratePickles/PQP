@@ -1,8 +1,6 @@
 //! Sending (§7.3; §7.6 "When to send"; plan 2026-11-21, 1.7 "Order of
 //! evaluation on send"): the refusals before any change, the block-start
-//! rules, the new API's one-commit `send_message`, and the legacy `send` and
-//! `take_resync` of plan 1.9 as decided by Q-17 (decisions.md 2026-11-23, M3
-//! item 10).
+//! rules, and the one-commit `send_message`.
 
 use alloc::vec::Vec;
 use cairn_primitives::{CheckedEntropy, Entropy};
@@ -10,8 +8,8 @@ use cairn_store::{Medium, SessionStatus, Store};
 
 use super::commit::Undo;
 use super::ratchet::SendPlan;
-use super::sync::{bit, has, legacy_point};
-use super::{Notice, Released, Session, DATA_RK_FIXED};
+use super::sync::bit;
+use super::{place, Notice, Released, Session, DATA_RK_FIXED};
 use crate::audit::Audit;
 use crate::error::{CoreError, FailureId};
 use crate::frame::FRAME_OVERHEAD;
@@ -101,7 +99,7 @@ impl Session {
 
     /// A block entered without a RESYNC: "heard" is false (G1) and rule (g)
     /// acts at the next block start, which this is (G6 item 2).
-    fn entered_unannounced(&mut self) {
+    pub(super) fn entered_unannounced(&mut self) {
         self.sync.heard = false;
         self.sync.rule_g_owed = 0;
     }
@@ -189,138 +187,11 @@ impl Session {
 
     /// A message frame was sealed under an entry of the sending chain: m = 1
     /// (G1) and one more for cadence (a) (R7-25).
-    fn note_message_sealed(&mut self) {
+    pub(super) fn note_message_sealed(&mut self) {
         let hot = &mut self.state.hot;
-        hot.send_resync = resync::message_sealed(&hot.send_resync);
+        let sealed = resync::message_sealed(&hot.send_resync);
+        place::put_send_resync(&mut hot.send_resync, sealed);
         hot.counters.cadence_a = hot.counters.cadence_a.saturating_add(1);
-    }
-
-    /// Legacy send (M2, plan 1.9; Q-17): the message frame only. A block
-    /// entry commits the lease first, then the message commit (two commits at
-    /// a block entry, M2 tests e2 and f4). The RESYNC rules are the legacy
-    /// `take_resync`'s, which the node calls first.
-    ///
-    /// As in M2, RAM stays ahead of the store when a commit fails; a proposal
-    /// made by the failed call stays pending, and the next commit writes the
-    /// cold record with it. At Turn/LIMIT with the RNG test failed nothing is
-    /// sealed (R7-33) and the result is M-10: this path returns no notice.
-    pub fn send<M: Medium, E: Entropy>(
-        &mut self,
-        store: &mut Store<M>,
-        body: &[u8],
-        audit: &mut dyn Audit,
-        reseed: Option<&mut CheckedEntropy<E>>,
-    ) -> Result<Vec<u8>, CoreError> {
-        self.send_check(body)?;
-        let at_start = self.at_block_start();
-        let mut undo = self.undo_point()?;
-        let seal = match self.ratchet_send(reseed, Some(&mut undo)) {
-            Ok(SendPlan::Frame { seal, .. }) => seal,
-            Ok(SendPlan::Nothing(_)) => return Err(CoreError::Reject(FailureId::M10)),
-            Err(error) => {
-                self.roll_back(undo);
-                return Err(error);
-            }
-        };
-        drop(undo);
-        let ram = self.sync;
-        if at_start {
-            self.entered_unannounced();
-        }
-        let mut events = Vec::new();
-        let sealed = self.seal_message(
-            &seal,
-            body,
-            audit.wants_digests(),
-            &mut events,
-            |session, block| {
-                // §7.3 step 2: the lease of the block about to be entered is
-                // in the store before the block is derived.
-                session.legacy_commit::<M, E>(store, Some(block.saturating_add(1)), FailureId::M08)
-            },
-        );
-        self.ensure_window();
-        let frame = match sealed {
-            Ok(frame) => frame,
-            Err(error) => {
-                self.sync = ram;
-                return Err(error);
-            }
-        };
-        self.note_message_sealed();
-        // M2 emitted these before the message commit.
-        for event in events {
-            audit.event(event);
-        }
-        self.legacy_commit::<M, E>(store, None, FailureId::M08)?;
-        Ok(frame)
-    }
-
-    /// A RESYNC the rules require, committed before it is returned (legacy,
-    /// Q-17): at a block start the rules `send_message` evaluates there, else
-    /// the `Poll` rules, with the replies and rule (c) owed by the legacy
-    /// receive path. At most one RESYNC is sealed. While capped, F is
-    /// returned byte-identically when nothing fresh is allowed (G7 item 3).
-    pub fn take_resync<M: Medium, E: Entropy>(
-        &mut self,
-        store: &mut Store<M>,
-        audit: &mut dyn Audit,
-    ) -> Result<Option<Vec<u8>>, CoreError> {
-        if self.refuses_all() {
-            return Err(CoreError::Halted);
-        }
-        if self.status == SessionStatus::Pending {
-            return Err(CoreError::Pending);
-        }
-        let at_start = self.at_block_start();
-        let rules = if at_start {
-            self.block_start_rules()
-        } else {
-            self.poll_rules()
-        };
-        let owed = self.with_capped_bit(rules | self.deferred);
-        if owed == 0 && !self.capped_now() {
-            return Ok(None);
-        }
-        let decision = self.decide_now(owed, legacy_point(at_start));
-        let served = self.serves_rule_g(&decision);
-        let out = match decision {
-            ResyncDecision::Fresh {
-                block,
-                capped,
-                report,
-                rules,
-            } => {
-                let before = self.snapshot()?;
-                let ram = self.sync;
-                let wants = audit.wants_digests();
-                let (frame, event) = self.seal_resync(block, capped, report, rules, wants)?;
-                // A fresh seal only; emitted before the commit, as M2 did.
-                if let Some(event) = event {
-                    audit.event(event);
-                }
-                if let Err(error) = self.legacy_commit::<M, E>(store, None, FailureId::M08) {
-                    // Never released, so never sent again (finding 6).
-                    self.restore(&before);
-                    self.sync = ram;
-                    return Err(error);
-                }
-                Some(frame)
-            }
-            ResyncDecision::Retransmit => self.last_frame(),
-            ResyncDecision::Nothing => None,
-        };
-        self.deferred = 0;
-        // Only a decision that rule (g) was owed for settles it (line 602,
-        // G6 item 1); a seal for another rule leaves a pending (g) pending.
-        if has(owed, ResyncRule::PeerBehind) {
-            if served {
-                self.sync.rule_g_owed = 0;
-            } else {
-                self.rule_g_pending();
-            }
-        }
-        Ok(out)
     }
 
     /// G6 item 2: a decision serves rule (g) when it is a fresh RESYNC, or F

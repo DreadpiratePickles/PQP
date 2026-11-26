@@ -9,23 +9,38 @@
 # workspace. Do not reformat it. Its SHAKE path was rewritten to safe Rust on
 # 2026-11-20 (vendor/README.md); the AES and OpenSSL features were left as upstream.
 # `cargo deny --all-features` checks the optional dependency tree too.
-# The store's conformance suites (m1, m1_rulings, m1_rulings_reads) are in the
-# gate (M1-F15, ruling 7 of 2026-11-26); the other milestones' are not yet.
+# conformance-pairing/ (ruling of 2026-11-26, item 2) is a host-only package
+# outside the workspace, whose one test file holds the heap-scan allocator; it
+# runs whole, and has its own licence and advisory line.
+# conformance/tests/m2_heap_scan.rs (the session heap scan, with the M7R-4
+# and M7FR-2 units) runs in the test and the release profile, as the reviews
+# ran it (M7 slice review, M7S-2). The store's conformance suites (m1,
+# m1_rulings, m1_rulings_reads) are in the gate too (M1-F15, ruling 7 of
+# 2026-11-26); the other conformance milestone tests stay with
+# `conformance-done`.
 verify:
 	cargo fmt --check
 	cargo fmt --manifest-path conformance/Cargo.toml --check
+	cargo fmt --manifest-path conformance-pairing/Cargo.toml --check
+	cargo clippy --manifest-path conformance-pairing/Cargo.toml --all-targets --locked -- -D warnings
+	cargo test --manifest-path conformance-pairing/Cargo.toml --locked
 	cargo clippy --workspace --all-targets --locked -- -D warnings
 	cargo test --workspace --locked
 	cargo test -p cairn-primitives --features pairing-frodo --locked
 	cargo test -p cairn-core --features pairing --locked
+	cargo test -p cairn-core --features pairing,test-hooks --locked
 	cargo test --manifest-path conformance/Cargo.toml --locked --test spec_reader
+	cargo test --manifest-path conformance/Cargo.toml --locked --test m2_heap_scan
+	cargo test --manifest-path conformance/Cargo.toml --locked --release --test m2_heap_scan
 	cargo test --manifest-path conformance/Cargo.toml --locked --test m1 --test m1_rulings --test m1_rulings_reads
 	cargo build --workspace --exclude cairn-sim --exclude cairn-accept --target riscv32imac-unknown-none-elf --locked
 	cargo build -p cairn-primitives --features pairing-frodo --target riscv32imac-unknown-none-elf --locked
 	cargo build -p cairn-core --features pairing --target riscv32imac-unknown-none-elf --locked
 	cargo deny --locked --all-features check licenses advisories bans sources
+	cargo deny --manifest-path conformance-pairing/Cargo.toml --locked check licenses advisories bans sources
 	cargo clippy -p cairn-primitives --all-targets --features pairing-frodo --locked -- -D warnings
 	cargo clippy -p cairn-core --all-targets --features pairing --locked -- -D warnings
+	cargo clippy -p cairn-core --all-targets --features pairing,test-hooks --locked -- -D warnings
 	python3.11 scripts/check_baremetal_graph.py
 	python3.11 scripts/check_entropy_sites.py
 	python3.11 scripts/r7_budget.py docs/spec/cairn-wire-v0.3.md
@@ -141,6 +156,8 @@ conformance-list:
 # Simulated two-device conversations (crates/cairn-accept). Not part of
 # `verify`. Each run exits 0 only with zero violations. `accept-smoke` is 200
 # conversations in each of four cells with fixed seeds; `accept` is 2,000.
+# Every conversation either delivers or is a violation (ruling R7-C7 removed
+# the class OvertakenResync of M7-F1).
 ACCEPT = cargo run --release -p cairn-accept --bin accept --locked --
 
 demo:

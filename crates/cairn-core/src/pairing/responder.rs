@@ -21,8 +21,8 @@ use super::flights::{
     FlightKind, FLIGHT1_LEN, FLIGHT2_LEN, FLIGHT3_LEN,
 };
 use super::{
-    all_zero, fail, own_card, peer_key_ok, reject, replace_guard, unexpected, NewSession,
-    PairContext, PairEffect, PairEvent, PairFailure,
+    all_zero, fail, own_card, peer_key_ok, reject, replace_guard, take_secret, unexpected,
+    NewSession, PairContext, PairEffect, PairEvent, PairFailure,
 };
 use crate::cert::{boxed, parse_and_verify_certificate};
 use crate::controller::{ControllerMsg, Mode, PairResult, PairStart};
@@ -56,7 +56,10 @@ struct Encapsulated {
     ss_1024: SecretBytes<32>,
     ss_frodo: SecretBytes<32>,
     x_0: SecretBytes<32>,
-    n_r: Option<SecretBytes<32>>,
+    /// sas mode only; zero in optical mode. Not an `Option`: the 32 bytes of a
+    /// `None` are never written, and the box took whatever the stack held
+    /// there (a copy of `ss_frodo`, M7FR-2).
+    n_r: SecretBytes<32>,
     fp_r: Fingerprint,
     replaces: bool,
 }
@@ -72,13 +75,15 @@ pub struct Responder {
     state: State,
     mode: Mode,
     os: Option<SecretBytes<32>>,
-    draws: Option<PairingDraws>,
+    /// Boxed, as `enc`: taking `PRK_rng` out moves no secret (M7FR-2).
+    draws: Option<Box<PairingDraws>>,
     flight1: Vec<u8>,
     flight2: Vec<u8>,
     peer: Option<Peer>,
-    enc: Option<Encapsulated>,
+    /// Boxed, as `confirmed`, so that taking it out moves no secret.
+    enc: Option<Box<Encapsulated>>,
     /// sas mode: between flight 3 and SAS_OK.
-    confirmed: Option<Confirmed>,
+    confirmed: Option<Box<Confirmed>>,
     /// Committing: flight 4, released by CommitOk.
     flight4: Option<Vec<u8>>,
 }
@@ -242,7 +247,7 @@ impl Responder {
             phone_entropy,
         } = start;
         self.mode = mode;
-        self.draws = Some(PairingDraws::new(&phone_entropy, node_entropy));
+        self.draws = Some(Box::new(PairingDraws::new(&phone_entropy, node_entropy)));
         drop(phone_entropy);
         self.os = match mode {
             Mode::Optical => Some(os),
@@ -333,14 +338,14 @@ impl Responder {
                 frodo1344::encaps_derand(f1.epk_frodo, &seed).map_err(|_| Step::Ephemeral)?;
             let x_0: SecretBytes<32> = draws.draw(R_DRAW_X0.index).map_err(|_| Step::Internal)?;
             let rk0_r = x25519::public_key(&x_0);
-            let n_r: Option<SecretBytes<32>> = match self.mode {
-                Mode::Sas => Some(draws.draw(R_DRAW_N_R.index).map_err(|_| Step::Internal)?),
+            let n_r: SecretBytes<32> = match self.mode {
+                Mode::Sas => draws.draw(R_DRAW_N_R.index).map_err(|_| Step::Internal)?,
                 Mode::Optical => {
                     draws.skip(R_DRAW_N_R.index).map_err(|_| Step::Internal)?;
-                    None
+                    SecretBytes::new([0u8; 32])
                 }
             };
-            let mut n_r_bytes = n_r.as_ref().map_or([0u8; 32], |n| *n.expose());
+            let mut n_r_bytes = *n_r.expose();
             let f2 = encode_flight2(
                 ctx.own_cert,
                 &ct_s_i,
@@ -376,7 +381,7 @@ impl Responder {
             Err(Step::Static) => return self.fail_row(FailureId::P06),
             Err(Step::Ephemeral) => return self.fail_row(FailureId::P05),
         };
-        self.enc = Some(enc);
+        self.enc = Some(Box::new(enc));
         self.flight2 = flight2.clone();
         self.state = State::WaitF3;
         vec![PairEffect::SendFlight(flight2)]
@@ -392,7 +397,7 @@ impl Responder {
         let Some(peer) = self.peer.take() else {
             return self.fail(PairFailure::Internal);
         };
-        let Some(enc) = self.enc.take() else {
+        let Some(mut enc) = self.enc.take() else {
             return self.fail(PairFailure::Internal);
         };
         match self.mode {
@@ -429,11 +434,11 @@ impl Responder {
                 epk_frodo_i: f1.epk_frodo,
             };
             let d = derive::derive(self.mode, &peer.fp_i, &own.fp, &th, &inputs).ok()?;
-            let shown = match (&enc.n_r, self.mode) {
-                (Some(n_r), Mode::Sas) => {
-                    Some(sas(&self.flight1, &self.flight2, f3.n_i, n_r.expose()).ok()?)
+            let shown = match self.mode {
+                Mode::Sas => {
+                    Some(sas(&self.flight1, &self.flight2, f3.n_i, enc.n_r.expose()).ok()?)
                 }
-                _ => None,
+                Mode::Optical => None,
             };
             Some((d, shown, *f2.rk0_r))
         })();
@@ -444,13 +449,11 @@ impl Responder {
         if !conf_matches(&d.conf_i, f3.conf_i) {
             return self.fail_row(FailureId::P07);
         }
-        let Encapsulated {
-            x_0,
-            fp_r,
-            replaces,
-            ..
-        } = enc;
-        let confirmed = Confirmed {
+        let x_0 = take_secret(&mut enc.x_0);
+        let (fp_r, replaces) = (enc.fp_r, enc.replaces);
+        // The shared secrets and n_R, wiped where they lie.
+        drop(enc);
+        let confirmed = Box::new(Confirmed {
             session: NewSession {
                 role: Role::R,
                 fp_i: peer.fp_i,
@@ -464,7 +467,7 @@ impl Responder {
                 replaces_existing: replaces,
             },
             conf_r: d.conf_r,
-        };
+        });
         // Every pairing shared secret, os, n_R and the flights are no longer needed.
         self.os = None;
         self.flight1.zeroize();
@@ -484,10 +487,10 @@ impl Responder {
 
     /// The first half of the saving row: hand the Pending session to the caller and hold
     /// flight 4 until the commit is confirmed.
-    fn save_pending(&mut self, c: Confirmed) -> Vec<PairEffect> {
-        let Confirmed { session, conf_r } = c;
-        self.flight4 = Some(encode_flight4(conf_r.expose()));
-        drop(conf_r);
+    fn save_pending(&mut self, mut c: Box<Confirmed>) -> Vec<PairEffect> {
+        let session = c.session.take();
+        self.flight4 = Some(encode_flight4(c.conf_r.expose()));
+        drop(c);
         self.state = State::Committing;
         vec![PairEffect::SavePending(session)]
     }

@@ -1,7 +1,8 @@
 //! Smoke runs of the driver, and the failing cases `accept` found.
 #![forbid(unsafe_code)]
 
-use cairn_accept::{generate, run, Cell};
+use cairn_accept::{generate, run, Cell, Scenario, Step};
+use cairn_sim::LossModel;
 
 fn smoke(cell: Cell, base: u64, n: u64) {
     for seed in base..base + n {
@@ -39,6 +40,37 @@ fn twenty_conversations_at_20_percent_loss_are_clean() {
         1,
         20,
     );
+}
+
+/// The checker sees the ratchet move: a conversation of 400 messages at 20%
+/// loss with two power losses on each side steps at least three times in each
+/// direction (epochs are made by I and R in turn).
+#[test]
+fn a_long_conversation_steps_three_times_in_each_direction() {
+    let mut steps = Vec::new();
+    for n in 0..400usize {
+        if n % 100 == 50 {
+            steps.push(Step::PowerLoss {
+                side: (n / 100 % 2) as u8,
+                after: 3,
+                torn: n > 200,
+            });
+        }
+        steps.push(Step::Send {
+            side: (n % 2) as u8,
+            len: 8 + n % 90,
+        });
+    }
+    let scenario = Scenario {
+        seed: 77,
+        loss: LossModel::Independent { loss_ppm: 200_000 },
+        duplicate_ppm: 20_000,
+        steps,
+    };
+    let outcome = run(&scenario, false);
+    assert_eq!(outcome.violations, vec![]);
+    assert!(outcome.stats.long);
+    assert!(outcome.stats.steps >= 6, "{} steps", outcome.stats.steps);
 }
 
 #[test]

@@ -205,9 +205,19 @@ impl Side {
         released
     }
 
-    fn reload(&mut self) {
+    /// The legacy `Session::reload`, which seals nothing.
+    #[cfg(feature = "test-hooks")]
+    fn reload(&mut self) -> Released {
         self.boot();
         self.session = Session::reload(&self.store, 0, MESHTASTIC).unwrap();
+        Released::default()
+    }
+
+    /// Without `test-hooks` there is no `Session::reload` (M7): the same boot
+    /// through `Session::load`, which returns its boot RESYNC.
+    #[cfg(not(feature = "test-hooks"))]
+    fn reload(&mut self) -> Released {
+        self.load()
     }
 
     /// Both records' plaintexts as the store holds them.
@@ -245,7 +255,7 @@ impl Side {
     }
 
     /// Puts `key`, confirmed, into the stored absorb queue, and reloads.
-    fn queue_key(&mut self, epoch: u64, key: [u8; 32]) {
+    fn queue_key(&mut self, epoch: u64, key: [u8; 32]) -> Released {
         let mut state = self.stored();
         let queue = &mut state.cold.queue;
         queue.push(epoch, SecretBytes::new(key), true).unwrap();
@@ -253,7 +263,7 @@ impl Side {
         self.store
             .commit_session::<SeqEntropy>(0, &hot, Some(&cold), None)
             .unwrap();
-        self.reload();
+        self.reload()
     }
 }
 
@@ -619,6 +629,7 @@ fn the_lowest_block_is_tried_first_among_resync_entries() {
 /// §8 step 2, plan 1.9: the legacy send writes the cold record with a
 /// proposal, as the hot record names it. A reboot after it loads, and the
 /// session goes on in the epoch the proposal made.
+#[cfg(feature = "test-hooks")]
 #[test]
 fn a_legacy_proposal_is_durable_in_both_records() {
     let (mut i, mut r) = (Side::new(Role::I, 1), Side::new(Role::R, 2));
@@ -648,6 +659,7 @@ fn a_legacy_proposal_is_durable_in_both_records() {
     assert_eq!(i.session.view().cs, 1);
 }
 
+#[cfg(feature = "test-hooks")]
 fn roles_of(x: &Side) -> Vec<(ChainRole, u32)> {
     roles(&x.stored())
 }
@@ -779,6 +791,7 @@ fn until_proposal_from(r: &mut Side, i: &mut Side) -> Vec<Vec<u8>> {
 /// 1.5, G8: a refused acceptance puts back the RAM the switch reset. R owes
 /// its boot RESYNC (it was loaded by `reload`); the proposal it accepts is
 /// refused, so R is still in epoch 0 and its next poll owes the RESYNC.
+#[cfg(feature = "test-hooks")]
 #[test]
 fn a_refused_acceptance_keeps_the_boot_resync_owed() {
     let (mut i, mut r) = (Side::new(Role::I, 1), Side::new(Role::R, 2));
@@ -804,6 +817,7 @@ fn a_refused_acceptance_keeps_the_boot_resync_owed() {
 /// R7-26 (i), §9.2 Halted: the legacy receive path stores the halt too. After
 /// `reload`, and after `load`, the session is Halted, offers no tag and
 /// refuses every frame and message.
+#[cfg(feature = "test-hooks")]
 #[test]
 fn a_halt_on_the_legacy_receive_path_is_stored() {
     let (mut i, _r, _) = proposing_i();
@@ -1333,7 +1347,9 @@ fn conversation(seed: u64, moves: u32) -> (Books, u32) {
                     for (j, x) in s.iter_mut().enumerate() {
                         x.store.medium_mut().inner.fail_at(u64::MAX, false);
                         x.store.medium_mut().refuse_next = false;
-                        x.queue_key(next_key, sha256(&[&next_key.to_be_bytes()]));
+                        let booted = x.queue_key(next_key, sha256(&[&next_key.to_be_bytes()]));
+                        books.released(x, &booted, &at);
+                        net[1 - j].extend(booted.frames);
                         check_state(x, &mut gone[j], &mut prev[j], &at);
                     }
                     next_key += 1;

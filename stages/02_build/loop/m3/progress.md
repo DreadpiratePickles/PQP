@@ -392,6 +392,22 @@ Two states the reference model (`model.rs`) and the implementation treat differe
 
 **Erratum part 5 re-freeze: `ORACLE_m3` = `2d5651e`** (`2d5651e32c0e6bf5fe81a43b3ac14c3a71697f10`, on `m3/build`, after the merge of `main`). It supersedes `289c53b`. `oracle.sha256` covers the same 12 paths. Unit count 76.
 
+## M3 erratum, part 6: the window of ruling R7-C7 (2026-11-26)
+
+Ruling R7-C7 (`stages/00_design/output/revision7_rulings.md`, paragraph "Oracle review (2026-11-26) and how it is applied") reads line 604 with w = max(b, r + 1). The frozen units below encoded w = max(b, r) + 1; they are adjusted, not retired, under the owner's grant of 2026-11-22, with R7-C7 as the recorded reason. Written by the C7 oracle writer (`stages/02_build/loop/c7/progress.md` lists each change). No other assertion changes; the top at 2^19 - 1, the b + 256 jump, M-03 at b + 257 and rule (c) at 256 are kept.
+
+| File | Unit | Change |
+|---|---|---|
+| `model.rs` | `m3-cap-liveness-exhaustive-small`, `m3-cap-liveness-trace-replay` (the reference model) | `World::deliver` and `World::alive`: a RESYNC is fresh from w = max(b, r + 1) |
+| `receiver.rs` | `m3-window-bounds` | w = max(b, r + 1); block b is no longer in the "no tag" list |
+| `receiver.rs` | `m3-window-stops-at-last-block` | at b = 2^19 - 3, r = 0: three tags (b held), top still 2^19 - 1 |
+| `receiver.rs` | `m3-jump-walk-bound` | the build bound is window + 2 (257 fresh tags and k), and exactly that at b 5, r 0, k 3 |
+| `session.rs` | `m3-reply-after-message-frame-is-fresh` | the line asserting M-03 for the overtaken first reply is removed; the G9 fresh second reply and the release are kept |
+
+On the code at `9a05615` (old window): 71 pass, 5 fail (`m3-cap-liveness-exhaustive-small`, `m3-cap-liveness-trace-replay`, `m3-jump-walk-bound`, `m3-window-bounds`, `m3-window-stops-at-last-block`). With the C7 prototype (receiver window and the rule (g) gate, not committed): 76 of 76 pass. `m3-reply-after-message-frame-is-fresh` passes on both: only a window-dependent line was removed.
+
+**Erratum part 6 re-freeze: `ORACLE_m3` = `31d0197`** (`31d0197bc2a26e313604dad0dda7541874fb47ef`, "oracle(c7): oracle review applied (C7O-1 to C7O-7, C7O-9); M3 units adjusted for R7-C7", on `pqp/oracle-c7-r2`). Reason: R7-C7. It supersedes `2d5651e`. `oracle.sha256` covers the same 12 paths and checks clean. Unit count 76.
+
 ## Stage D (2026-11-23): done, 71 of 71
 
 Branch `m3/build`, cut from `origin/oracle/m3-m4a` at `3ce8599`, with M4a's `6572b84` fast-forwarded in. It has `oracle/m3-erratum` merged, parts 1 to 3 (`ORACLE_m3` = `873bc15`). Changed paths (plan 5.2):

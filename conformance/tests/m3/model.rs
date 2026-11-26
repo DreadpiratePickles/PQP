@@ -855,7 +855,10 @@ impl World {
             Frame::Resync { j, ack, flag, .. } => {
                 let q = &self.parts[y];
                 let top = (q.b + self.p.window).min(self.p.max_block - 1);
-                let hit = if j > q.b.max(q.rr.opened) && j <= top {
+                // R7-C7 (adjusted 2026-11-26, owner's grant of 2026-11-22): the
+                // window starts at w = max(b, r + 1), so a RESYNC overtaken by a
+                // message of its own block (j = b) is still fresh.
+                let hit = if j >= q.b.max(q.rr.opened + 1) && j <= top {
                     WindowHit::Fresh(j)
                 } else if q.rr.kept != 0 && j == q.rr.kept {
                     WindowHit::Kept(j)
@@ -1064,7 +1067,8 @@ impl World {
                 let q = &self.parts[1 - f.from()];
                 match *f {
                     Frame::Msg { j, i, .. } => j > q.b + 1 || q.unused.contains(&(j, i)),
-                    Frame::Resync { j, .. } => j > q.b.max(q.rr.opened) || j == q.rr.kept,
+                    // R7-C7: alive from w = max(b, r + 1) up, or as k.
+                    Frame::Resync { j, .. } => j >= q.b.max(q.rr.opened + 1) || j == q.rr.kept,
                 }
             })
             .collect();

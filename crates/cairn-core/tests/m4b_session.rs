@@ -71,8 +71,9 @@ impl Side {
             .frames
     }
 
-    /// Power loss, then `Session::reload`, which seals nothing (the path
-    /// `Node` uses; `load` seals a boot RESYNC, whose seal skips a block too).
+    /// Power loss, then the legacy `Session::reload`, which seals nothing
+    /// (`load` seals a boot RESYNC, whose seal skips a block too).
+    #[cfg(feature = "test-hooks")]
     fn power_loss(&mut self) {
         let blank = Store::format_keeping(MemMedium::new(8, 16), &mut self.rng).unwrap();
         let medium = std::mem::replace(&mut self.store, blank)
@@ -220,6 +221,7 @@ fn a_halt_under_an_ahead_chain_consumes_the_entry_and_nothing_else() {
 /// Line 589: after a boot the sender resumes at `(send_lease, 0)`, in the
 /// epoch-0 chain and in a chain a step made. A tag depends on the entry only,
 /// so a twin that did not lose power gives the tag of entry (1, 0).
+#[cfg(feature = "test-hooks")]
 #[test]
 fn reload_resumes_at_the_leased_block_in_every_epoch() {
     for stepped in [false, true] {
@@ -243,5 +245,47 @@ fn reload_resumes_at_the_leased_block_in_every_epoch() {
             .send(&mut side.store, b"after", &mut NoAudit, Some(&mut side.rng))
             .unwrap();
         assert_eq!(after[1..5], tags[32], "stepped {stepped}: entry (1, 0)");
+    }
+}
+
+/// The same through `Session::load`, the path `Node` uses (M7): the boot
+/// RESYNC announces the leased block and the next message is its entry 0.
+#[test]
+fn load_resumes_at_the_leased_block_in_every_epoch() {
+    for stepped in [false, true] {
+        let pair = || match stepped {
+            false => Side::new(Role::R),
+            true => stepped_to_one().1,
+        };
+        let (mut side, mut twin) = (pair(), pair());
+        let mut tags = Vec::new();
+        while tags.len() < 33 {
+            tags.push(twin.send(b"body").last().unwrap()[1..5].to_vec());
+        }
+        for tag in &tags[..3] {
+            assert_eq!(side.send(b"body").last().unwrap()[1..5], tag[..]);
+        }
+        assert_eq!(side.stored().hot.send.send_lease(), 1, "stepped {stepped}");
+        let blank = Store::format_keeping(MemMedium::new(8, 16), &mut side.rng).unwrap();
+        let medium = std::mem::replace(&mut side.store, blank)
+            .into_medium()
+            .reboot();
+        side.store = Store::boot(medium, &mut side.rng).unwrap().0;
+        let (session, released) = Session::load(
+            &mut side.store,
+            0,
+            MESHTASTIC,
+            false,
+            &mut NoAudit,
+            Some(&mut side.rng),
+        )
+        .unwrap();
+        side.session = session;
+        assert_eq!(released.frames.len(), 1, "stepped {stepped}");
+        assert_eq!(released.frames[0][0], 0x05, "stepped {stepped}");
+        assert_eq!(side.stored().hot.send.send_lease(), 2, "stepped {stepped}");
+        let after = side.send(b"after");
+        assert_eq!(after.len(), 1, "stepped {stepped}");
+        assert_eq!(after[0][1..5], tags[32], "stepped {stepped}: entry (1, 0)");
     }
 }
