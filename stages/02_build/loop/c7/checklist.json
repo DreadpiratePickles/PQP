@@ -50,6 +50,18 @@
     },
     {
       "deps": [
+        "c7-late-resync-moves-no-position"
+      ],
+      "id": "c7-lookahead-kept-when-entry-0-overtaken",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.5 look-ahead and skipped keys; R7-C7 item 1; owner of fault A16 (coordinator's ruling 2026-11-26)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c7_lookahead_kept_when_entry_0_overtaken"
+    },
+    {
+      "deps": [
         "c7-resync-after-data-of-its-block-is-accepted"
       ],
       "id": "c7-late-resync-plaintext-delivered-once",

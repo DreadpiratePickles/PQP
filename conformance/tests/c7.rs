@@ -4,7 +4,8 @@
 //! read with w = max(b, r + 1), so a RESYNC overtaken by message frames of
 //! its own block is still accepted. The nine units the ruling names, the unit
 //! for its amended item 3 (`c7-rule-g-ignores-older-report`, oracle review
-//! C7O-1), and the reorder search the ruling asks the M3 liveness search to gain
+//! C7O-1), the unit that owns fault A16
+//! (`c7-lookahead-kept-when-entry-0-overtaken`), and the reorder search the ruling asks the M3 liveness search to gain
 //! (`c7-cap-liveness-reorder-small`; the M3 search itself is frozen under
 //! `ORACLE_m3`, so the search is a new one beside it, `c7/search.rs`).
 //!
@@ -41,6 +42,11 @@ fn c7_older_report_changes_nothing() {
 #[test]
 fn c7_rule_g_ignores_older_report() {
     units::c7_rule_g_ignores_older_report()
+}
+
+#[test]
+fn c7_lookahead_kept_when_entry_0_overtaken() {
+    units::c7_lookahead_kept_when_entry_0_overtaken()
 }
 
 #[test]

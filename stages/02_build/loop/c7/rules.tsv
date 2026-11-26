@@ -8,6 +8,7 @@ c7-resync-after-data-of-its-block-is-accepted	§7.6 line 604; R7-C7 ruling
 c7-late-resync-moves-no-position	§7.6 line 605; §7.5; R7-C7 item 1	c7-resync-after-data-of-its-block-is-accepted
 c7-older-report-changes-nothing	§7.6 line 605 A test; R7-C7 item 2	c7-resync-after-data-of-its-block-is-accepted
 c7-rule-g-ignores-older-report	§7.6 line 602 rule (g); R7-C7 item 3 (amended 2026-11-26); oracle review C7O-1	c7-older-report-changes-nothing
+c7-lookahead-kept-when-entry-0-overtaken	§7.5 look-ahead and skipped keys; R7-C7 item 1; owner of fault A16 (coordinator's ruling 2026-11-26)	c7-late-resync-moves-no-position
 c7-late-resync-plaintext-delivered-once	§7.4 step 7; R7-C7 items 2, 4; R7-29	c7-resync-after-data-of-its-block-is-accepted
 c7-resync-before-its-block-is-recognised-once	§7.6 lines 604, 605; G12; R7-29; R7-C7 item 4
 c7-resync-later-than-its-block-is-not-recognised	§7.6 line 605; R7-C7 item 5

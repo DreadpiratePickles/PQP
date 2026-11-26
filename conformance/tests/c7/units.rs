@@ -248,7 +248,10 @@ fn i_run(p: &mut Pair, n: u32) -> Run {
 
 /// R accepts DATA `(j, i)` of `run` and delivers its body.
 fn r_accepts(p: &mut Pair, run: &Run, j: u32, i: u8) {
-    let got = must(p.r.recv(&run.msg(j, i)), "R accepts I's DATA");
+    let got = must(
+        p.r.recv(&run.msg(j, i)),
+        &format!("R accepts I's DATA ({j}, {i})"),
+    );
     assert_eq!(
         delivered(&got),
         Some(run.body(j, i)),
@@ -622,6 +625,98 @@ pub fn c7_rule_g_ignores_older_report() {
                 );
             }
         }
+    }
+}
+
+/// Y's receive block b in I's chain.
+fn r_block(p: &Pair) -> u32 {
+    p.r.stored().hot.recv.current_block()
+}
+
+/// A used entry is gone: a second copy of DATA `(j, i)` is M-03.
+fn assert_used(p: &mut Pair, run: &Run, j: u32, i: u8) {
+    assert_m03_no_trial(
+        &mut p.r,
+        &run.msg(j, i),
+        &format!("DATA ({j}, {i}) again: its entry was used once"),
+    );
+}
+
+/// Unit `c7-lookahead-kept-when-entry-0-overtaken` (§7.5 look-ahead and
+/// skipped keys; R7-C7 item 1; the coordinator's ruling of 2026-11-26 that
+/// the C7 milestone owns planted fault A16 of
+/// `stages/03_verify/output/m7_fix_review.md`). After a frame is overtaken by
+/// data of its own block, the receiver still recognises the message frames of
+/// blocks b and b + 1, and the unused entries of the block it left are skipped
+/// keys, each used once.
+///
+/// Part 1, unchanged by R7-C7 (message frames only): DATA (2, 3) reaches Y
+/// before DATA (2, 0), so entry 0 of block 2 is overtaken. Y moves to b = 2
+/// (look-ahead); (2, 0) and (2, 1) of block b are recognised; block 1's unused
+/// entries are skipped keys; the new look-ahead block 3 is recognised, again
+/// with its entry 0 overtaken by (3, 1).
+///
+/// Part 2, R7-C7: RESYNC(4) overtaken by DATA (4, 0), and RESYNC(5) overtaken
+/// by DATA (5, 2) with entry 0 of block 5 overtaken too. Each late RESYNC is
+/// accepted and moves no position (item 1), and the look-ahead and the
+/// skipped keys are as in part 1 afterwards.
+pub fn c7_lookahead_kept_when_entry_0_overtaken() {
+    let n = entries_per_block();
+    let last = (n - 1) as u8;
+    let mut q = pair();
+    let run = i_run(&mut q, 6 * n);
+    // Part 1.
+    r_accepts(&mut q, &run, 1, 0);
+    r_accepts(&mut q, &run, 1, 1);
+    assert_eq!(r_block(&q), 1);
+    r_accepts(&mut q, &run, 2, 3);
+    assert_eq!(r_block(&q), 2, "(2, 3) moves b to 2 (look-ahead)");
+    r_accepts(&mut q, &run, 2, 0);
+    r_accepts(&mut q, &run, 2, 1);
+    r_accepts(&mut q, &run, 1, 2);
+    r_accepts(&mut q, &run, 1, last);
+    r_accepts(&mut q, &run, 3, 1);
+    assert_eq!(
+        r_block(&q),
+        3,
+        "block 3 was held as the look-ahead after entry 0 of block 2 was overtaken"
+    );
+    r_accepts(&mut q, &run, 3, 0);
+    r_accepts(&mut q, &run, 2, 2);
+    r_accepts(&mut q, &run, 2, last);
+    for (j, i) in [(1u32, 2u8), (1, last), (2, 0), (2, 3), (2, 2), (3, 1)] {
+        assert_used(&mut q, &run, j, i);
+    }
+    // Part 2: RESYNC(4) overtaken by DATA (4, 0).
+    r_accepts(&mut q, &run, 4, 0);
+    assert_eq!(r_block(&q), 4);
+    let got = must(q.r.recv(&run.resync(4)), "RESYNC(4) after DATA (4, 0)");
+    assert!(got.deliver.is_none(), "RESYNC(4): nothing delivered");
+    assert_eq!(q.r.stored().hot.recv_resync, rr(4, 4), "RESYNC(4) accepted");
+    assert_eq!(r_block(&q), 4, "RESYNC(4) moves no position");
+    r_accepts(&mut q, &run, 4, 1);
+    r_accepts(&mut q, &run, 3, 2);
+    // RESYNC(5) and entry 0 of block 5 both overtaken by DATA (5, 2).
+    r_accepts(&mut q, &run, 5, 2);
+    assert_eq!(r_block(&q), 5, "(5, 2) moves b to 5 (look-ahead)");
+    let got = must(q.r.recv(&run.resync(5)), "RESYNC(5) after DATA (5, 2)");
+    assert!(got.deliver.is_none(), "RESYNC(5): nothing delivered");
+    assert_eq!(q.r.stored().hot.recv_resync, rr(5, 5), "RESYNC(5) accepted");
+    assert_eq!(r_block(&q), 5, "RESYNC(5) moves no position");
+    r_accepts(&mut q, &run, 5, 0);
+    r_accepts(&mut q, &run, 5, 1);
+    r_accepts(&mut q, &run, 4, 2);
+    r_accepts(&mut q, &run, 4, last);
+    r_accepts(&mut q, &run, 6, 1);
+    assert_eq!(
+        r_block(&q),
+        6,
+        "block 6 was held as the look-ahead after RESYNC(5) and entry 0 were overtaken"
+    );
+    r_accepts(&mut q, &run, 6, 0);
+    r_accepts(&mut q, &run, 5, 3);
+    for (j, i) in [(4u32, 0u8), (4, 2), (5, 0), (5, 2), (5, 3), (6, 1)] {
+        assert_used(&mut q, &run, j, i);
     }
 }
 
