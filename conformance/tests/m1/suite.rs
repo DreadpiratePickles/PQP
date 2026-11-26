@@ -562,7 +562,10 @@ pub fn m1_s13_s_02() {
     assert!(row[3].to_lowercase().contains("lost") || row[2].to_lowercase().contains("parse"));
     let (store, _rng) = fresh();
     let slot = highest(store.medium().key_slots().expect("ring").iter(), 0);
-    let frame = seal_record(0, slot.generation, &slot.key, b"not-a-table").expect("seal");
+    // The table's version byte 0x01, then bytes that are not a table (S-02).
+    // Until ruling U7-S1 of 2026-11-26 the plaintext was `b"not-a-table"`,
+    // whose first byte is now an unknown inner version (`Unavailable`).
+    let frame = seal_record(0, slot.generation, &slot.key, b"\x01not-a-table").expect("seal");
     let mut medium = store.into_medium();
     medium
         .write_record(0, RecordSlot::A, &frame)

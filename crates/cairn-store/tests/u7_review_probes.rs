@@ -10,7 +10,7 @@
 
 mod common;
 
-use cairn_primitives::{aead, hkdf_expand_sha256, SecretBytes};
+use cairn_primitives::{hkdf_expand_sha256, SecretBytes};
 use cairn_store::keyring::{decode_slot, encode_slot};
 use cairn_store::mem::MemMedium;
 use cairn_store::record::open_record;
@@ -21,8 +21,6 @@ use cairn_store::{
 
 use common::{entropy, fp, SeqEntropy};
 
-/// §8: `AAD = "cairn/v1/store/record" || version || record_id || generation`.
-const LABEL_RECORD: &[u8] = b"cairn/v1/store/record";
 /// §8 key ratchet, ordinary step: `Expand(wk_g, "cairn/v1/store/next", 32)`.
 const LABEL_NEXT: &[u8] = b"cairn/v1/store/next";
 /// Session 0's hot record id (2s+1).
@@ -37,18 +35,6 @@ fn boot(medium: MemMedium, seed: u128) -> (Store<MemMedium>, BootReport) {
         Ok(pair) => pair,
         Err(kept) => panic!("boot failed: {:?}", kept.error),
     }
-}
-
-/// A state-record frame laid out as §8 gives it, with any `version` byte.
-fn frame(version: u8, record_id: u16, generation: u64, key: &[u8; 32], plain: &[u8]) -> Vec<u8> {
-    let mut header = vec![version];
-    header.extend_from_slice(&record_id.to_be_bytes());
-    header.extend_from_slice(&generation.to_be_bytes());
-    let mut aad = LABEL_RECORD.to_vec();
-    aad.extend_from_slice(&header);
-    let sealed = aead::try_seal(&SecretBytes::new(*key), &[0u8; 12], &aad, plain).expect("seal");
-    header.extend_from_slice(&sealed);
-    header
 }
 
 /// The programmed bytes of the valid slot of `record_id` at `generation`.
@@ -82,10 +68,6 @@ fn valid_generations<M: Medium>(medium: &M, record_id: u16) -> Vec<u64> {
     out
 }
 
-fn key_of(bytes: &[u8; KEY_SLOT_LEN]) -> [u8; 32] {
-    *decode_slot(bytes).expect("valid slot").key.expose()
-}
-
 /// Session 0 committed to generation 2 with power lost on step 4 (the destroy
 /// of generation 1): slots 1 and 2 are both valid, record slot A holds
 /// generation 2 and record slot B generation 1. Session 1 is in service.
@@ -113,41 +95,10 @@ fn interrupted_destroy() -> MemMedium {
     medium
 }
 
-/// Question 4 (versioning). A frame of another `version` byte that opens
-/// under a still-valid lower key makes the session unavailable, although its
-/// highest generation opens as version 1 and loads in the control run. A
-/// lower (older) version byte is treated exactly like a later one. This is the
-/// shape a format migration interrupted before step 4 leaves if the next build
-/// keeps the same rule: the session stays out of service at every boot.
-#[test]
-fn u7_p1_a_lower_generation_of_another_version_blocks_a_loadable_session() {
-    // Control: the same medium untouched boots and loads generation 2.
-    let (store, report) = boot(interrupted_destroy(), 10);
-    assert!(report.unavailable_sessions.is_empty(), "{report:?}");
-    assert_eq!(store.load_session(0).unwrap().0, b"h2");
-
-    let mut medium = interrupted_destroy();
-    let wk1 = key_of(&slot_bytes(&medium, HOT0, 1).expect("slot 1"));
-    medium
-        .write_record(
-            HOT0,
-            RecordSlot::B,
-            &frame(0x00, HOT0, 1, &wk1, b"older layout"),
-        )
-        .unwrap();
-    for round in 0..2u128 {
-        let (store, report) = boot(medium, 20 + round);
-        assert_eq!(
-            report.unavailable_sessions,
-            vec![0],
-            "round {round}: {report:?}"
-        );
-        assert!(report.lost_sessions.is_empty());
-        assert_eq!(store.load_session(0), Err(StoreError::Unavailable));
-        assert_eq!(store.load_session(1).unwrap().0, b"s1");
-        medium = store.into_medium();
-    }
-}
+// Probe `u7_p1` (another version below the loaded generation blocked the
+// session) is replaced by `u7_fixes.rs`
+// `u7_s1_another_version_below_the_loaded_generation_does_not_block_it`
+// (ruling U7-S1 a of 2026-11-26).
 
 /// The in-memory medium with one silent misread: every read of the key ring
 /// returns byte 1 of each slot that claims record 1 with 0x40 set, so the

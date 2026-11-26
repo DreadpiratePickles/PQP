@@ -639,7 +639,10 @@ fn global_record_that_opens_but_does_not_parse_is_s02() {
     let mut rng = entropy(17);
     let store = fresh();
     let (_, slot) = highest_key(&store, 0);
-    let frame = seal_record(0, slot.generation, &slot.key, b"not-a-table").unwrap();
+    // The table's version byte 0x01, then bytes that are not a table (S-02).
+    // Until ruling U7-S1 of 2026-11-26 the plaintext was `b"not-a-table"`,
+    // whose first byte is now an unknown inner version (`Unavailable`).
+    let frame = seal_record(0, slot.generation, &slot.key, b"\x01not-a-table").unwrap();
     let mut medium = store.into_medium();
     medium.write_record(0, RecordSlot::A, &frame).unwrap();
     let error = Store::boot_keeping(medium, &mut rng).unwrap_err().error;
@@ -654,7 +657,10 @@ fn hot_record_that_opens_but_does_not_parse_marks_the_session_lost() {
         .create_session(0, fp(1), SessionStatus::Paired, b"h", b"c", &mut rng)
         .unwrap();
     let (_, slot) = highest_key(&store, 1);
-    let frame = seal_record(1, slot.generation, &slot.key, b"bad-envelope").unwrap();
+    // The envelope's version byte 0x01, then bytes that are not an envelope
+    // (S-02). Until ruling U7-S1 of 2026-11-26 the plaintext was
+    // `b"bad-envelope"`, whose first byte is now an unknown inner version.
+    let frame = seal_record(1, slot.generation, &slot.key, b"\x01bad-envelope").unwrap();
     store
         .medium_mut()
         .write_record(1, RecordSlot::A, &frame)

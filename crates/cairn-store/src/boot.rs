@@ -62,8 +62,9 @@ enum Scan {
     /// or both record slots of one generation open to different plaintexts.
     /// The record is lost (S-01).
     Conflict,
-    /// A record slot opens under a valid key of the record and carries a
-    /// `version` byte this build does not know (R7-20): unavailable.
+    /// The highest generation of the record that opens at all opens only as
+    /// a `version` byte this build does not know (R7-20, ruling U7-S1):
+    /// unavailable.
     OtherVersion,
     /// The key ring or a record slot of the record could not be read
     /// (R7-22 ii): not lost, unavailable, nothing destroyed. Which of the two
@@ -452,13 +453,13 @@ enum FormatState {
 
 fn format_state<M: Medium>(medium: &M) -> FormatState {
     match scan(medium, GLOBAL_ID) {
-        Scan::Open(found) => {
-            if record::decode_table(found.plaintext.as_slice()).is_ok()
-                && found.highest_generation != u64::MAX
-            {
-                return FormatState::Boots;
-            }
-        }
+        Scan::Open(found) => match record::decode_table(found.plaintext.as_slice()) {
+            Ok(_) if found.highest_generation != u64::MAX => return FormatState::Boots,
+            // A table of an inner version this build does not know is
+            // another build's global record (ruling U7-S1): keep it.
+            Err(StoreError::Unavailable) => return FormatState::Keep,
+            _ => {}
+        },
         Scan::OtherVersion => return FormatState::Keep,
         Scan::Unreadable => return FormatState::Unreadable,
         Scan::Missing | Scan::Conflict => {}
@@ -576,8 +577,12 @@ fn load_session_record<M: Medium, E: Entropy>(
     }
     // Every copy opened here (the envelope, the hot bytes inside it, the cold
     // plaintext) is in a wiping container, so each return path wipes them.
-    let Ok(parts) = record::decode_hot(found.plaintext.as_slice()) else {
-        return Ok(Loaded::Lost);
+    // An envelope of an inner version this build does not know was written
+    // by another build: unavailable, not S-02 (ruling U7-S1).
+    let parts = match record::decode_hot(found.plaintext.as_slice()) {
+        Ok(parts) => parts,
+        Err(StoreError::Unavailable) => return Ok(Loaded::Unavailable(StoreError::Unavailable)),
+        Err(_) => return Ok(Loaded::Lost),
     };
     match cold_state(
         medium,
@@ -726,22 +731,6 @@ fn scan<M: Medium>(medium: &M, record_id: u16) -> Scan {
     if keys.is_empty() {
         return Scan::Missing;
     }
-    // A record slot that opens under one of the record's keys with a version
-    // byte this build does not know was written by a later build: loading an
-    // older generation or committing over it would destroy that (R7-20).
-    for (_, _, key) in &keys {
-        for slot in [RecordSlot::A, RecordSlot::B] {
-            match medium.read_record(record_id, slot) {
-                Ok(Some(bytes)) => {
-                    if record::opens_as_other_version(&bytes, record_id, key) {
-                        return Scan::OtherVersion;
-                    }
-                }
-                Ok(None) => {}
-                Err(_) => return Scan::Unreadable,
-            }
-        }
-    }
     let mut order: Vec<usize> = (0..keys.len()).collect();
     order.sort_by_key(|position| core::cmp::Reverse(keys[*position].0));
     // wk_H, from which the boot commit derives wk_(H+1): one key per
@@ -749,6 +738,20 @@ fn scan<M: Medium>(medium: &M, record_id: u16) -> Scan {
     let highest = order[0];
     for position in &order {
         let (generation, addr, key) = &keys[*position];
+        // Ruling U7-S1 (R7-20): the generations are tried from the highest
+        // down, and the first one that opens decides. A record slot that
+        // opens under this generation's key with a `version` byte this build
+        // does not know was written by another build that held the key:
+        // loading a lower generation or committing over it would destroy
+        // that record, so the record is unavailable. A record of another
+        // version under a lower key than the one that opens is superseded
+        // and does not stop the record from loading (an interrupted
+        // migration leaves one).
+        match opens_as_other_version_in_either_slot(medium, record_id, key) {
+            Ok(true) => return Scan::OtherVersion,
+            Ok(false) => {}
+            Err(_) => return Scan::Unreadable,
+        }
         match open_both(medium, record_id, *generation, key) {
             OpenBoth::None => {}
             OpenBoth::One { slot, plaintext } => {
@@ -765,6 +768,23 @@ fn scan<M: Medium>(medium: &M, record_id: u16) -> Scan {
         }
     }
     Scan::Missing
+}
+
+/// True when either record slot of `record_id` holds a frame of another
+/// `version` that opens under `key` (R7-20).
+fn opens_as_other_version_in_either_slot<M: Medium>(
+    medium: &M,
+    record_id: u16,
+    key: &SecretBytes<32>,
+) -> Result<bool, MediumError> {
+    for slot in [RecordSlot::A, RecordSlot::B] {
+        if let Some(bytes) = medium.read_record(record_id, slot)? {
+            if record::opens_as_other_version(&bytes, record_id, key) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 enum OpenBoth {

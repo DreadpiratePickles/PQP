@@ -539,9 +539,18 @@ fn f5_format_destroys_nothing_while_session_records_remain() {
         let mut medium = store.into_medium();
         for slot in [RecordSlot::A, RecordSlot::B] {
             if parse_failure {
-                let frame =
-                    cairn_store::record::seal_record(0, global.generation, &global.key, b"x")
-                        .unwrap();
+                // The table's version byte 0x01, then contents that do not
+                // parse (S-02). Until ruling U7-S1 of 2026-11-26 this was
+                // `b"x"`, whose first byte is now an unknown inner version
+                // (`Unavailable`; `u7_fixes.rs`
+                // `u7_s1_a_global_record_of_an_unknown_inner_version_is_unavailable_and_not_formatted`).
+                let frame = cairn_store::record::seal_record(
+                    0,
+                    global.generation,
+                    &global.key,
+                    &[0x01, b'x'],
+                )
+                .unwrap();
                 medium.write_record(0, slot, &frame).unwrap();
             } else {
                 medium.destroy_record(0, slot).unwrap();

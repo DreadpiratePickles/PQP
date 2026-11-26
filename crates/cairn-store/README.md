@@ -161,7 +161,11 @@ secret settings length u16, secret settings bytes
 The secret settings field was added on 2026-11-22 (controller's ruling: the
 device identity of §5 lives in the global record's node-wide settings). A
 record that ends right after the settings bytes holds none; the store always
-writes the field. Secret settings longer than 65535 bytes are rejected. With 64
+writes the field. The layout changed under the same version byte `0x01`, and
+the build before it reads every record written since as S-02. No build was
+released or deployed before the change, so no compatibility with earlier
+builds is owed (ruling U7-S1 b of 2026-11-26). A version policy and a
+migration procedure are items of specification v0.4 (U7-S1 c). Secret settings longer than 65535 bytes are rejected. With 64
 rows, no plain settings and the node's identity (1 + 32 + 1 + 6655 bytes) the
 plaintext is 1 + 64 x 33 + 2 + 2 + 6689 = 8806 bytes, above the "about 2.2 KB"
 estimate of §8 and below the hot-record bound of about 12 KB.
@@ -196,14 +200,21 @@ each listed session:
 
 1. Two valid slots of one generation with the same key are one slot (R7-19 ii).
    Two valid slots of one generation with different keys, at any generation,
-   make the record lost (R7-19 iii, S-01), whichever of them opens a record. A
-   record slot that opens under one of the record's keys with a `version` byte
-   other than `0x01` makes the record unavailable (R7-20); bytes that do not
-   open are not such a record. Otherwise the highest generation whose record
-   opens under its own valid slot is loaded, searching every valid slot. A
-   record is also lost when both of its record slots open to different
-   plaintexts under one key, when nothing opens, when its contents do not parse
-   (S-02), and when its highest valid generation is `u64::MAX` (R7-22 iii).
+   make the record lost (R7-19 iii, S-01), whichever of them opens a record.
+   The valid generations are then tried from the highest down, and the first
+   one under whose key a record slot opens decides (ruling U7-S1 of
+   2026-11-26). If a record slot opens under that key with a `version` byte
+   other than `0x01`, the record is unavailable (R7-20): loading a lower
+   generation, or committing over it, would destroy another build's record.
+   Otherwise that generation is loaded. A record of another version under a
+   lower key than the one that opens is superseded and does not stop the
+   record from loading; an interrupted migration leaves one. Bytes that do not
+   open are not a record of another version. A record that opens as `0x01`
+   but whose plaintext starts with a version byte this build does not know
+   (the table's or the hot envelope's, below) is unavailable too, not S-02. A
+   record is lost when both of its record slots open to different plaintexts
+   under one key, when nothing opens, when its contents do not parse (S-02),
+   and when its highest valid generation is `u64::MAX` (R7-22 iii).
 2. The loaded state is committed as one past the highest valid key, so a
    generation is never sealed twice. The new slot is outside the sector of the
    highest key, and, when the ring has a third sector, also outside the sector
@@ -234,7 +245,7 @@ for the owner (R7-20).
 
 **An unavailable session (M1-F11, S-04, R7-20, R7-38).** A medium error other
 than a power loss during one session's boot commit, or a record of another
-`version`, takes that session out of service for this boot and leaves the
+`version` (in the frame or inside it), takes that session out of service for this boot and leaves the
 others in it. `BootReport::unavailable_sessions` lists it, `load_session` and
 `commit_session` return `BootCommit` (S-04) or `Unavailable` (another version)
 for it, nothing of it is destroyed, and the next boot tries again. A power loss
@@ -385,7 +396,8 @@ commit is `BootCommit` (S-04) and the bytes already programmed are left for the
 next boot; from `load_session` and `commit_session`, `BootCommit` means that
 session's boot commit failed. `Lost` is S-01, two keys for one generation
 (R7-19 iii) or an exhausted generation (R7-22 iii). `Unavailable` is a record
-of another `version` (R7-20), or `format` on a medium that holds sessions
+of another `version`, in the frame or inside it (R7-20, U7-S1), or `format`
+on a medium that holds sessions or a global record of another version
 (R7-21); nothing was destroyed in either case. `Medium(Io)` is also a
 failed read (R7-22 ii), after which nothing was destroyed. `Parse` is S-02, or an argument
 that cannot be stored (a lost status on create, settings that do not fit, a
