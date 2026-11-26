@@ -102,19 +102,37 @@ pub struct RegionGeometry {
 }
 
 impl RegionGeometry {
-    /// The sizing rule of design note section 4, for `capacity` entries:
-    /// `capacity + 1` live key slots (one per entry and the global record),
-    /// one transient slot (a commit programs the new slot before it destroys
-    /// the old one), and the reclaim reserve of one sector's worth of erased
-    /// locations (`crates/cairn-store/README.md`, "The medium"). At least
-    /// three sectors: a new slot never shares the sector of the slot it
-    /// supersedes (§8), and the reserve is a sector of its own.
+    /// The sizing rule for `capacity` entries (C9B-1, replacing the rule of
+    /// C9O-11): `sectors >= capacity + 5`, and at least one slot per sector.
+    ///
+    /// Why sectors and not slots. The ring keeps one sector's worth of erased
+    /// locations in reserve and reclaims when it falls below that
+    /// (`cairn_store::mem::MemMedium`, `keep_reserve`). A sector with nothing
+    /// live in it is erased with no copy. Otherwise a sector's live slots are
+    /// copied out first, and the ring may start such a copy with exactly as
+    /// many erased locations as it needs. One torn copy then leaves no room
+    /// to finish it, and the region never opens again (C9B-1). Spare slots
+    /// do not prevent this, because the reserve that triggers a reclaim is
+    /// one sector whatever the size: a region with two sectors' worth of
+    /// spare slots still wedged (`tests/sizing_power.rs`, 34,064 runs, one
+    /// wedge). What prevents it is that a sector with nothing live always
+    /// exists when a reclaim is due, so no copy is ever needed. Live slots
+    /// occupy at most `capacity + 3` sectors: `capacity + 1` records (one
+    /// per entry and the global record), the transient slot of a commit, and
+    /// what one power loss leaves (a record's next slot written before its
+    /// old one was destroyed, a torn slot, or the half-programmed slots of a
+    /// torn sector erase, all in one sector). Two more sectors with nothing
+    /// live hold, while at most one sector's worth of locations is erased,
+    /// at least one destroyed slot, so one of them can be erased.
+    ///
+    /// The rule is derived for the store's medium as `MemMedium` models it
+    /// and shown on it (`tests/sizing_power.rs`; the build review's sweep in
+    /// `stages/02_build/loop/c9/progress.md`). A real flash medium with
+    /// another reclaim has to be checked again (Phase 3). One power loss at
+    /// a time: a second one inside the recovery boot is not covered.
     #[must_use]
     pub fn holds(&self, capacity: usize) -> bool {
-        let per_sector = usize::from(self.slots_per_sector);
-        let locations = usize::from(self.sectors).saturating_mul(per_sector);
-        let needed = capacity.saturating_add(2).saturating_add(per_sector);
-        self.sectors >= 3 && per_sector >= 1 && locations >= needed
+        self.slots_per_sector >= 1 && usize::from(self.sectors) >= capacity.saturating_add(5)
     }
 }
 
@@ -135,12 +153,16 @@ pub struct OutboxConfig {
     /// Time of the node's clock after which a not-sent entry is erased (T13);
     /// any value, 0 erases at the first pump after it became not sent.
     pub not_sent_retention_ms: u64,
-    /// The region's key ring, when the platform declares it (C9O-11). `Some`:
-    /// [`Outbox::open`] refuses [`DeliveryError::Config`] unless
-    /// [`RegionGeometry::holds`] `capacity`. `None`: the sizing rule is the
-    /// platform's and is not checked; an undersized region refuses commits
-    /// with nothing lost, and may then refuse `cancel` and the T13 erase as
-    /// well (design note section 4, O-13).
+    /// The region's key ring, when the platform declares it (C9O-11, C9B-1).
+    /// `Some`: [`Outbox::open`] refuses [`DeliveryError::Config`] unless
+    /// [`RegionGeometry::holds`] `capacity`; such a region, on the store's
+    /// in-memory medium, keeps working after any one power loss (plain or
+    /// torn) at any write. `None`: nothing is checked. An undersized region
+    /// can then poison the outbox on `accept` (`Unknown`, then `Poisoned`),
+    /// refuse `cancel` and the T13 erase, and after a power loss refuse
+    /// every later `open` (`Store(BootCommit)`): its bodies then stay on
+    /// flash with no bound (C9B-2). The default is `None` only because the
+    /// frozen C9 oracle opens regions without declaring them.
     pub region: Option<RegionGeometry>,
 }
 
@@ -393,16 +415,18 @@ mod tests {
     }
 
     #[test]
-    fn the_sizing_rule_counts_live_transient_and_reserve_slots() {
+    fn the_sizing_rule_counts_sectors() {
         let g = |sectors, slots_per_sector| RegionGeometry {
             sectors,
             slots_per_sector,
         };
-        // 4 entries: 5 live, 1 transient, a reserve of 2.
-        assert!(g(4, 2).holds(4));
-        assert!(!g(3, 2).holds(4));
-        assert!(!g(2, 8).holds(1), "two sectors");
-        assert!(!g(8, 0).holds(1), "no slot");
-        assert!(g(8, 16).holds(MAX_ENTRIES));
+        // C9B-1: capacity + 5 sectors, whatever their size.
+        assert!(g(9, 1).holds(4));
+        assert!(!g(8, 64).holds(4), "spare slots do not replace sectors");
+        assert!(!g(4, 2).holds(4), "the rule of C9O-11 is not enough");
+        assert!(!g(9, 0).holds(4), "no slot");
+        assert!(g(69, 2).holds(MAX_ENTRIES));
+        assert!(!g(68, 2).holds(MAX_ENTRIES));
+        assert!(!g(8, 16).holds(DEFAULT_CAPACITY));
     }
 }

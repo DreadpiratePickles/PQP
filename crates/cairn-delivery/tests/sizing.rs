@@ -62,7 +62,18 @@ fn clean_pump(ob: &mut O, i: &mut N, now: u64, what: &str) -> Vec<Event> {
 #[test]
 fn a_declared_region_below_the_sizing_rule_is_refused() {
     let mut i = node();
-    for (capacity, sectors, per_sector) in [(4, 3, 2), (4, 4, 1), (6, 3, 3), (2, 2, 8), (1, 8, 0)] {
+    // The last three met the rule of C9O-11 and are below the rule of C9B-1
+    // (6 on 3 x 4 is the region the build review wedged).
+    for (capacity, sectors, per_sector) in [
+        (4, 3, 2),
+        (4, 4, 1),
+        (6, 3, 3),
+        (2, 2, 8),
+        (1, 8, 0),
+        (6, 3, 4),
+        (10, 4, 4),
+        (4, 8, 64),
+    ] {
         let region = MemMedium::new(sectors, per_sector);
         let refused = match O::open(region, &mut i, config(capacity, sectors, per_sector)) {
             Ok(_) => panic!("{capacity} entries opened on {sectors} x {per_sector}"),
@@ -82,23 +93,23 @@ fn a_declared_region_below_the_sizing_rule_is_refused() {
 /// erase, not-sent commit and T13 erase succeeds, over several rounds.
 #[test]
 fn a_region_at_the_sizing_rule_never_refuses_a_full_outbox() {
-    for (capacity, sectors, per_sector) in [(4, 4, 2), (6, 3, 4), (8, 5, 3), (10, 4, 4), (1, 4, 1)]
+    // C9B-1: the geometries of the rule of C9O-11, (4, 4, 2), (6, 3, 4),
+    // (8, 5, 3), (10, 4, 4) and (1, 4, 1), are replaced by regions exactly
+    // at the rule that replaced it.
+    for (capacity, sectors, per_sector) in
+        [(4, 9, 2), (6, 11, 4), (8, 13, 3), (10, 15, 4), (1, 6, 1)]
     {
         let geometry = RegionGeometry {
             sectors,
             slots_per_sector: per_sector,
         };
         assert!(geometry.holds(capacity), "premise: at the rule");
-        let smaller = RegionGeometry {
-            sectors,
-            slots_per_sector: per_sector - 1,
-        };
         let fewer = RegionGeometry {
             sectors: sectors - 1,
             slots_per_sector: per_sector,
         };
         assert!(
-            !smaller.holds(capacity) && !fewer.holds(capacity),
+            !geometry.holds(capacity + 1) && !fewer.holds(capacity),
             "premise: exactly at the rule for {capacity} on {sectors} x {per_sector}"
         );
         run_full_region(capacity, sectors, per_sector);

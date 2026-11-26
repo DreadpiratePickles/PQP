@@ -640,6 +640,9 @@ fn report(name: &str, mode: Mode, seeds: std::ops::Range<u64>, ops: usize) -> us
             refusal_runs += 1;
             if mode.region.is_some() {
                 eprintln!("{name} seed {s}: refusals at the sizing rule: {refusals:?}");
+                if violations.is_empty() {
+                    bad += 1;
+                }
             }
         }
         if !violations.is_empty() {
@@ -689,25 +692,29 @@ fn p2_power_loss_repair_unavailable_clock_back_at_most_once() {
     assert_eq!(report("p2", mode, 1_000..1_600, 50), 0);
 }
 
-/// P3: the sizing rule declared and the region exactly at it (C9O-11): a
-/// full or nearly full outbox, two peers, power losses: no
-/// `NoErasedLocation` outside a power loss, exactly once.
+/// P3: the sizing rule declared and the region exactly at it (C9O-11, and
+/// since C9B-1 the rule that replaced it): a full or nearly full outbox, two
+/// peers, power losses: no `NoErasedLocation` outside a power loss, no
+/// wedged region, exactly once. (Changed by the build for C9B-1: the
+/// geometries are exactly at the new rule, `sectors = capacity + 5`, and a
+/// run with a refusal at the rule now fails the probe as a run with a
+/// violation does; before, refusals were only printed.)
 #[test]
 fn p3_region_at_the_sizing_rule_never_refuses() {
     let mut bad = 0;
     let geometries: Vec<(usize, u16, u16)> = match std::env::var("PROBE_GEOMETRIES") {
         Ok(_) => vec![
-            (4, 4, 2),
-            (6, 3, 4),
-            (8, 5, 3),
-            (3, 3, 3),
-            (10, 4, 4),
-            (1, 4, 1),
-            (6, 4, 3),
-            (12, 3, 7),
-            (16, 4, 6),
+            (4, 9, 2),
+            (6, 11, 4),
+            (8, 13, 3),
+            (3, 8, 3),
+            (10, 15, 4),
+            (1, 6, 1),
+            (6, 11, 3),
+            (12, 17, 7),
+            (16, 21, 6),
         ],
-        Err(_) => vec![(4, 4, 2), (6, 3, 4), (8, 5, 3), (3, 3, 3)],
+        Err(_) => vec![(4, 9, 2), (6, 11, 4), (8, 13, 3), (3, 8, 3)],
     };
     let runs: u64 = std::env::var("PROBE_RUNS")
         .ok()
@@ -718,7 +725,7 @@ fn p3_region_at_the_sizing_rule_never_refuses() {
             sectors,
             slots_per_sector: per,
         };
-        assert!(region.holds(capacity));
+        assert!(region.holds(capacity) && !region.holds(capacity + 1));
         let mode = Mode {
             faults: true,
             region: Some((sectors, per)),
@@ -737,20 +744,29 @@ fn p3_region_at_the_sizing_rule_never_refuses() {
 }
 
 /// P3b, finding C9B-1: one run of P3's random script on a region exactly at
-/// the sizing rule (6 entries, 3 sectors of 4 slots; `RegionGeometry::holds`
-/// is true) where a torn power loss inside a seal leaves a region that
-/// boots with every entry unreadable, refuses `cancel` with
-/// `NoErasedLocation`, and then refuses `Outbox::open` with
-/// `Store(BootCommit)` at every boot. Ignored so that the gate stays green:
-/// run it with `cargo test -p cairn-delivery --release --test review_probes
-/// -- --ignored p3b`. It panics ("open refused three times") while the
-/// finding stands.
+/// the sizing rule of C9O-11 (6 entries, 3 sectors of 4 slots) where a torn
+/// power loss inside a seal leaves a region that boots with every entry
+/// unreadable, refuses `cancel` with `NoErasedLocation`, and then refuses
+/// `Outbox::open` with `Store(BootCommit)` at every boot. Ignored while the
+/// finding stood. (Changed by the build for C9B-1 and no longer ignored:
+/// that region is now refused `Config` when declared, and the same script,
+/// seed 2149, on a region of 6 entries exactly at the rule that replaced it,
+/// 11 sectors of 4 slots, neither wedges nor refuses.)
 #[test]
-#[ignore = "C9B-1: demonstrates a region at the sizing rule that a power loss wedges"]
 fn p3b_a_power_loss_wedges_a_region_at_the_sizing_rule() {
+    let (mut i, _) = boot(MemMedium::new(8, 16), 1);
+    let mut config = OutboxConfig::new(MESHTASTIC);
+    config.capacity = 6;
+    config.per_peer = 6;
+    config.region = Some(RegionGeometry {
+        sectors: 3,
+        slots_per_sector: 4,
+    });
+    let refused = O::open(MemMedium::new(3, 4), &mut i, config).err();
+    assert_eq!(refused.map(|r| r.error), Some(DeliveryError::Config));
     let mode = Mode {
         faults: true,
-        region: Some((3, 4)),
+        region: Some((11, 4)),
         capacity: 6,
         ..BASE
     };

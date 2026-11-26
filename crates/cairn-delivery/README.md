@@ -45,13 +45,25 @@ twice and no entry is used twice by a power loss. No identifier goes on air.
   to queued; the outbox then offers it again and the receiver delivers it a
   second time under a new counter. No counter or key is reused.
 - **A checked region size unless the platform declares it.** With
-  `OutboxConfig::region = Some(geometry)`, `open` refuses `Config` unless the
-  ring holds the sizing rule of design note section 4 (`capacity + 1` live
-  key slots, one transient slot, one sector of reclaim reserve, at least
-  three sectors). With `None` (the default), the rule is the platform's: an
-  undersized region refuses commits with nothing lost, but can then refuse
-  `cancel` and the T13 erase too, so a not-sent body can outlive its
-  retention; the pump reports that refusal in `Pumped::error` (C9O-11).
+  `OutboxConfig::region = Some(geometry)`, `open` refuses `Config` unless
+  the ring has at least `capacity + 5` erase sectors (C9B-1; the earlier
+  rule of C9O-11 counted slots, and a region exactly at it could be wedged
+  for good by one torn power loss). The reason is in the doc of
+  `RegionGeometry::holds`: a sector with nothing live must exist whenever
+  the ring reclaims, and spare slots cannot guarantee it. What the rule
+  gives, on the store's in-memory medium only: after any one power loss,
+  plain or torn, at any write, the region opens again and every `cancel`,
+  `carried`, seal, not-sent commit and T13 erase still succeeds
+  (`tests/sizing_power.rs`, and the build review's random sweep recorded in
+  `stages/02_build/loop/c9/progress.md`). It does not cover a second power
+  loss inside the recovery boot, or a real flash medium whose reclaim
+  differs (Phase 3). With `None` (the default, kept because the frozen C9
+  oracle opens regions without declaring them; C9B-2), nothing is checked:
+  an undersized region can poison the outbox on `accept` (`Unknown`, then
+  `Poisoned`), refuse `cancel` and the T13 erase, and after a power loss
+  refuse every later `open` (`Store(BootCommit)`). Its bodies then stay on
+  flash with no bound. Every one of these is a returned error; nothing is
+  lost silently or sent twice.
 
 ## Layout
 
@@ -79,10 +91,18 @@ as a defensive branch: with today's `Node` a session is served only from
   positive control. Their
   region is a log-free `Medium` in the test file, because `MemMedium`'s
   growing operation log frees old blocks holding the keys it logged.
-- `tests/sizing.rs` (C9O-11): a declared region below the sizing rule is
-  refused with the medium untouched; a region exactly at the rule cycles a
-  full outbox through accept, seal, carried, cancel and expiry, across
-  reboots, with no refusal.
+- `tests/sizing.rs` (C9O-11, C9B-1): a declared region below the sizing
+  rule is refused with the medium untouched; a region exactly at the rule
+  cycles a full outbox through accept, seal, carried, cancel and expiry,
+  across reboots, with no refusal (no power loss).
+- `tests/sizing_power.rs` (C9B-1): one power loss, plain or torn, at every
+  mutation of the region in scripts that keep the outbox full, on regions
+  exactly at the rule; after it every operation must still succeed. A
+  control shows the same sweep wedges a region at the earlier rule.
+- `tests/review_probes.rs`: the build review's send-once probes (P1 to P6),
+  P3 and P3b at the rule of C9B-1.
+- `tests/order_and_refusals.rs` (C9B-4): a refused erase keeps its entry
+  listed; `seq` order across freed rows.
 - `tests/expiry.rs`: an entry made not sent by a pump is shown `NotSent`
   by it and expires only at a later pump, even at retention 0.
 - Unit tests of the encodings and the config in `src/`.
