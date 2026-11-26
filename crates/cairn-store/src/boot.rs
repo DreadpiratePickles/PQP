@@ -264,27 +264,11 @@ impl<M> Watched<M> {
 }
 
 impl<M: Medium> Medium for Watched<M> {
-    /// Every read of the key ring that boot makes. When a slot fails its
-    /// check, the ring is read once more and that slot's bytes are taken from
-    /// the second read, so boot acts on a slot as failing only when two reads
-    /// in a row fail its check (decision of 2026-11-26, "Ruling 3 of the store
-    /// review replaced"). A transient misread of a slot's record id, into any
-    /// id, then destroys nothing; a slot that fails again is destroyed as boot
-    /// steps 2 and 3 destroy any invalid slot (erasure wins, R10).
+    /// One read of the key ring. Boot reads the ring through
+    /// [`KeySlots::read`], which reads it a second time when a slot fails its
+    /// check; each of those reads passes here and is watched.
     fn key_slots(&self) -> Result<Vec<(SlotAddr, [u8; KEY_SLOT_LEN])>, MediumError> {
-        let mut first = self.seen(KeySlots::read(&self.inner), true)?;
-        if first.iter().any(|(_, bytes)| fails_check(bytes)) {
-            let again = self.seen(KeySlots::read(&self.inner), true)?;
-            for (addr, bytes) in first.slots_mut() {
-                if !fails_check(bytes) {
-                    continue;
-                }
-                if let Some((_, reread)) = again.iter().find(|(at, _)| at == addr) {
-                    bytes.copy_from_slice(reread);
-                }
-            }
-        }
-        Ok(first.release())
+        self.seen(self.inner.key_slots(), true)
     }
 
     fn write_key_slot(
@@ -333,11 +317,6 @@ impl<M: Medium> Medium for Watched<M> {
     fn destroy_record(&mut self, record_id: u16, slot: RecordSlot) -> Result<(), MediumError> {
         self.inner.destroy_record(record_id, slot)
     }
-}
-
-/// A programmed slot whose check does not hold.
-fn fails_check(bytes: &[u8; KEY_SLOT_LEN]) -> bool {
-    !is_blank(bytes) && decode_slot(bytes).is_none()
 }
 
 /// What a boot that did not fail hands to [`Store::from_loaded`].

@@ -254,9 +254,12 @@ Then, for the whole medium:
 3 of the store review replaced").** A slot's record id is not authenticated: a
 read that returns wrong bytes in it makes a valid slot fail its check and
 claim another record, the global record or another listed session included.
-Whenever a read of the key ring at boot finds a slot that fails its check,
-boot reads the ring once more and takes that slot's bytes from the second
-read, before it acts on any of them. A slot that a transient misread altered
+Whenever a read of the key ring finds a slot that fails its check, the store
+reads the ring once more and takes that slot's bytes from the second read,
+before it acts on any of them. This holds for every read of the ring, at boot
+and at run time: the destroys of a create at a freed index (R7-19 i), of a
+delete and of the P-15 cleanup read twice too (review finding U7F-6), as they
+all destroy slots by the record id they claim. A slot that a transient misread altered
 is then the valid key it is, and nothing of it is destroyed. A slot that fails
 its check again is treated as failing and destroyed as boot steps 2 and 3
 destroy any invalid slot: erasure wins over availability, because a slot that
