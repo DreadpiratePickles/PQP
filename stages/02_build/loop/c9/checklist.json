@@ -120,6 +120,136 @@
       "spec_line": 0,
       "status": "pending",
       "test": "c9_a_region_that_is_not_an_outbox_is_refused"
+    },
+    {
+      "deps": [
+        "c9-no-body-sent-twice-as-two-messages"
+      ],
+      "id": "c9-sealed-entry-of-an-ended-session-is-not-sent",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "Design \u00a72 session classes, T6, T7; R7-37 (v); C9O-1, C9O-2; R7-C9 item 10",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c9_sealed_entry_of_an_ended_session_is_not_sent"
+    },
+    {
+      "deps": [
+        "c9-no-body-sent-twice-as-two-messages"
+      ],
+      "id": "c9-unavailable-session-keeps-a-sealed-entry",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "Design \u00a72 session classes, T3, T6u; R7-20, R7-22; C9O-2 (probe P1); R7-C9 item 10",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c9_unavailable_session_keeps_a_sealed_entry"
+    },
+    {
+      "deps": [
+        "c9-accept-commits-before-the-core-is-asked"
+      ],
+      "id": "c9-unreadable-entry-is-kept-and-loads-later",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "Design T10, O-7; R7-20; C9O-1",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c9_unreadable_entry_is_kept_and_loads_later"
+    },
+    {
+      "deps": [
+        "c9-no-body-sent-twice-as-two-messages"
+      ],
+      "id": "c9-wrong-state-calls-change-nothing",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "Design T11, T12; C9O-1",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c9_wrong_state_calls_change_nothing"
+    },
+    {
+      "deps": [
+        "c9-accept-commits-before-the-core-is-asked"
+      ],
+      "id": "c9-each-peer-gets-one-offer-per-pump",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "Design \u00a72 head of its peer; R7-37 (iii); C9O-1 (probe P3)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c9_each_peer_gets_one_offer_per_pump"
+    },
+    {
+      "deps": [
+        "c9-accept-commits-before-the-core-is-asked"
+      ],
+      "id": "c9-a-failed-rng-refuses-and-writes-nothing",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "Design \u00a79.2, O-2; \u00a78 line 665; C9O-1, C9O-3 (probe P2); R7-C9 item 8",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c9_a_failed_rng_refuses_and_writes_nothing"
+    },
+    {
+      "deps": [],
+      "id": "c9-the-node-lends-no-entropy-source",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "Design \u00a79.2; threat T7; C9O-3 (probe P4); R7-C9 item 8",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c9_the_node_lends_no_entropy_source"
+    },
+    {
+      "deps": [
+        "c9-sealed-entry-of-an-ended-session-is-not-sent"
+      ],
+      "id": "c9-power-loss-inside-cancel-not-sent-and-first-open",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "Design \u00a75 last row, T5, T7, T9, \u00a76 opening a region; \u00a78 lines 667-688; C9O-1",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c9_power_loss_inside_cancel_not_sent_and_first_open"
+    },
+    {
+      "deps": [
+        "c9-retry-timing-obeys-its-bound"
+      ],
+      "id": "c9-a-refused-seal-backs-off-and-keeps-the-resync",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "Design T2f, O2, \u00a74; \u00a77.6 rule (a) line 602; C9O-5; R7-C9 items 4, 6",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c9_a_refused_seal_backs_off_and_keeps_the_resync"
+    },
+    {
+      "deps": [
+        "c9-ended-session-shows-not-sent-and-keeps-the-body"
+      ],
+      "id": "c9-a-not-sent-body-expires",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "Design \u00a77 retention, T13; C9O-4; R7-C9 item 7",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c9_a_not_sent_body_expires"
+    },
+    {
+      "deps": [
+        "c9-no-body-sent-twice-as-two-messages"
+      ],
+      "id": "c9-boot-resync-first-order-delivers-at-most-once",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 rule (a) line 602; Design \u00a75, O-3; C9O-7; R7-C9 item 9",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c9_boot_resync_first_order_delivers_at_most_once"
     }
   ]
 }

@@ -14,9 +14,13 @@
 //! specification's constants and the epoch-0 key derivations; the file is not
 //! changed.
 //!
+//! Twenty-one units: ten of round 1, and eleven of round 2 after the oracle
+//! review (`stages/03_verify/output/c9_oracle_review.md`, C9O-1 to C9O-7).
+//!
 //! Does not compile until `crates/cairn-delivery` exists with the API of
-//! section 9.1 of the design note and `conformance/Cargo.toml` names it
-//! (section 9.3). Not in `make verify`; every unit is `pending`.
+//! section 9.1 of the design note, `Node` has the holder methods of section
+//! 9.2, and `conformance/Cargo.toml` names the crate (section 9.3). Not in
+//! `make verify`; every unit is `pending`.
 
 #[path = "m3/support.rs"]
 #[allow(unused_imports)]
@@ -72,4 +76,59 @@ fn c9_ended_session_shows_not_sent_and_keeps_the_body() {
 #[test]
 fn c9_a_region_that_is_not_an_outbox_is_refused() {
     units::c9_a_region_that_is_not_an_outbox_is_refused()
+}
+
+#[test]
+fn c9_sealed_entry_of_an_ended_session_is_not_sent() {
+    units::c9_sealed_entry_of_an_ended_session_is_not_sent()
+}
+
+#[test]
+fn c9_unavailable_session_keeps_a_sealed_entry() {
+    units::c9_unavailable_session_keeps_a_sealed_entry()
+}
+
+#[test]
+fn c9_unreadable_entry_is_kept_and_loads_later() {
+    units::c9_unreadable_entry_is_kept_and_loads_later()
+}
+
+#[test]
+fn c9_wrong_state_calls_change_nothing() {
+    units::c9_wrong_state_calls_change_nothing()
+}
+
+#[test]
+fn c9_each_peer_gets_one_offer_per_pump() {
+    units::c9_each_peer_gets_one_offer_per_pump()
+}
+
+#[test]
+fn c9_a_failed_rng_refuses_and_writes_nothing() {
+    units::c9_a_failed_rng_refuses_and_writes_nothing()
+}
+
+#[test]
+fn c9_the_node_lends_no_entropy_source() {
+    units::c9_the_node_lends_no_entropy_source()
+}
+
+#[test]
+fn c9_power_loss_inside_cancel_not_sent_and_first_open() {
+    units::c9_power_loss_inside_cancel_not_sent_and_first_open()
+}
+
+#[test]
+fn c9_a_refused_seal_backs_off_and_keeps_the_resync() {
+    units::c9_a_refused_seal_backs_off_and_keeps_the_resync()
+}
+
+#[test]
+fn c9_a_not_sent_body_expires() {
+    units::c9_a_not_sent_body_expires()
+}
+
+#[test]
+fn c9_boot_resync_first_order_delivers_at_most_once() {
+    units::c9_boot_resync_first_order_delivers_at_most_once()
 }

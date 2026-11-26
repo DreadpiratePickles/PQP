@@ -1,15 +1,19 @@
-//! The ten units of the U6 outbox (`stages/00_design/output/u6_outbox_design.md`,
-//! section 10; proposed ruling R7-C9 at its end). "T1" to "T12" are the rows of
-//! the design note's state machine, "O1" and "O2" its two commit rules.
+//! The twenty-one units of the U6 outbox (`stages/00_design/output/u6_outbox_design.md`,
+//! section 10; proposed ruling R7-C9 at its end). "T1" to "T13" are the rows of
+//! the design note's state machine, "O1" and "O2" its two commit rules. Units 11
+//! to 21 are round 2 (oracle review `stages/03_verify/output/c9_oracle_review.md`,
+//! findings C9O-1 to C9O-7).
 //!
-//! Two real nodes from `Node::boot` and `install_session` (the §9 ratchet's
-//! session, `establish_full_as`): I (`fp(1)`) sends through its outbox, R
-//! (`fp(2)`) receives through `Node::on_carrier`. The channel is the test: a
-//! frame handed to R is delivered at once and R's replies go straight back to
-//! I. A power loss is I's device losing power: both of I's media keep their
-//! bytes (`MemMedium::reboot`), and I's node and outbox are booted and opened
-//! again from them. R never loses power. Every body R delivers is recorded, so
-//! "delivered once" is counted at the receiver, across every reboot of I.
+//! Real nodes from `Node::boot` and `install_session` (the §9 ratchet's session,
+//! `establish_full_as`): I (`fp(1)`) sends through its outbox; R (`fp(2)`) and, in
+//! the units with two peers, R2 (`fp(3)`) receive through `Node::on_carrier`. The
+//! channel is the test: every frame I hands over is heard by every receiver (a
+//! broadcast medium; a frame of another session finds no tag), and the receivers'
+//! replies go straight back to I. A power loss is I's device losing power: both
+//! of I's media keep their bytes (`MemMedium::reboot`), and I's node and outbox
+//! are booted and opened again from them. R and R2 never lose power. Every body
+//! they deliver is recorded, so "delivered once" is counted at the receiver,
+//! across every reboot of I.
 //!
 //! Constants come from the specification through the M3 fixtures (frame
 //! overhead, the DATA_RK plaintext size, the frame type codes, the cap, the
@@ -25,11 +29,11 @@ use cairn_core::resync::SendResync;
 use cairn_core::{FullSeed, Role, MESHTASTIC};
 use cairn_delivery::{
     Body, Carriers, DeliveryError, EntryState, EntryView, Event, MessageId, NotSentReason, Outbox,
-    OutboxConfig, Pumped, MAX_ENTRIES,
+    OutboxConfig, Pumped, MAX_ENTRIES, NOT_SENT_RETENTION_MS,
 };
 use cairn_primitives::{x25519, SecretBytes};
 use cairn_store::keyring::decode_slot;
-use cairn_store::mem::{MemMedium, MemOp};
+use cairn_store::mem::{MemMedium, MemOp, ReadFault};
 use cairn_store::{SessionStatus, Store};
 
 use crate::support::{cap, fp, number_after, overhead, rng, send_chain, type_code, Seq, S0, TH};
@@ -40,6 +44,9 @@ type O = Outbox<MemMedium>;
 /// The second pairing of `c9-ended-session-shows-not-sent-and-keeps-the-body`.
 const S0_B: [u8; 32] = [0x3c; 32];
 const TH_B: [u8; 32] = [0x22; 32];
+/// I's session with R2 (`fp(3)`), in the units with two peers.
+const S0_2: [u8; 32] = [0x3d; 32];
+const TH_2: [u8; 32] = [0x33; 32];
 
 // ---------------------------------------------------------------------------
 // Compile-time checks (design note section 7, "Heap"): a body handed out by
@@ -79,10 +86,15 @@ fn ok<T, E: core::fmt::Debug>(result: Result<T, E>, what: &str) -> T {
     }
 }
 
-/// The seed both sides of one pairing derive (I is `fp(1)`, R is `fp(2)`).
-/// With `S0` and `TH` it is the M3 fixtures' session, so `send_chain` derives
-/// I's own block keys (§7.2, §9.1).
+/// The seed both sides of one pairing of I (`fp(1)`) with R (`fp(2)`). With
+/// `S0` and `TH` it is the M3 fixtures' session, so `send_chain` derives I's
+/// own block keys (§7.2, §9.1).
 fn seed(role: Role, s0: [u8; 32], th: [u8; 32]) -> FullSeed {
+    seed_with(role, s0, th, fp(2))
+}
+
+/// The seed of a pairing of I with `responder`.
+fn seed_with(role: Role, s0: [u8; 32], th: [u8; 32], responder: [u8; 32]) -> FullSeed {
     let x0 = SecretBytes::new([0x6b; 32]);
     let x0_public = x25519::public_key(&x0);
     FullSeed {
@@ -90,7 +102,7 @@ fn seed(role: Role, s0: [u8; 32], th: [u8; 32]) -> FullSeed {
         s0: SecretBytes::new(s0),
         th,
         fp_i: fp(1),
-        fp_r: fp(2),
+        fp_r: responder,
         x0_public,
         x0_secret: (role == Role::R).then_some(x0),
         b_init: SecretBytes::new([0x7c; 32]),
@@ -98,10 +110,24 @@ fn seed(role: Role, s0: [u8; 32], th: [u8; 32]) -> FullSeed {
 }
 
 fn boot(medium: MemMedium, start: u128) -> (N, Vec<Output>) {
-    ok(
-        N::boot(medium, Seq { next: start }, NodeConfig::new(MESHTASTIC)),
-        "Node::boot",
-    )
+    boot_cfg(medium, start, NodeConfig::new(MESHTASTIC))
+}
+
+fn boot_cfg(medium: MemMedium, start: u128, config: NodeConfig) -> (N, Vec<Output>) {
+    ok(N::boot(medium, Seq { next: start }, config), "Node::boot")
+}
+
+/// A platform whose RNG startup test fails (§6.5): the node boots with
+/// `rng_ok()` false and draws nothing until the next boot.
+fn rng_fails(_: &[u8]) -> bool {
+    false
+}
+
+fn failing_rng() -> NodeConfig {
+    NodeConfig {
+        rng_startup_test: rng_fails,
+        ..NodeConfig::new(MESHTASTIC)
+    }
 }
 
 fn open(node: &mut N, medium: MemMedium, config: OutboxConfig) -> (O, Vec<Event>) {
@@ -131,6 +157,18 @@ fn event_frames(events: &[Event]) -> Vec<(MessageId, Vec<u8>)> {
         .iter()
         .filter_map(|event| match event {
             Event::Carrier { id, frame, .. } => Some((*id, frame.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The frames of the node's own outputs passed through by the outbox
+/// (`Event::Node(Output::Carrier)`), with their peer.
+fn node_frames(events: &[Event]) -> Vec<([u8; 32], Vec<u8>)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Node(Output::Carrier { peer, frame }) => Some((*peer, frame.clone())),
             _ => None,
         })
         .collect()
@@ -183,6 +221,10 @@ fn entry(ob: &O, id: &MessageId) -> EntryView {
     found.expect("the outbox lists the entry")
 }
 
+fn listed(ob: &O, id: &MessageId) -> bool {
+    ob.entries().iter().any(|e| e.id == *id)
+}
+
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|window| window == needle)
 }
@@ -229,14 +271,77 @@ fn first_entry_record(ob: &O, mark: usize) -> u16 {
     panic!("no entry key was programmed since the mark");
 }
 
-/// I with its outbox, R, and everything R has delivered.
+/// R10 after an erase: no wrapping key that `record_id` had since `mark` is
+/// on the region's dump, and neither is `marker`.
+fn assert_erased(ob: &O, mark: usize, record_id: u16, marker: &[u8], what: &str) {
+    let dump = ob.medium().dump();
+    let keys = keys_logged(ob, mark, record_id);
+    assert!(!keys.is_empty(), "{what}: premise: the entry had keys");
+    for (g, key) in &keys {
+        assert!(!contains(&dump, key), "{what}: key of generation {g} kept");
+    }
+    assert!(!contains(&dump, marker), "{what}: a body on flash");
+}
+
+/// Everything of a `World` except I's node and outbox, which a power loss
+/// rebuilds.
+struct Rest {
+    r: N,
+    r2: Option<N>,
+    config: OutboxConfig,
+    got: Vec<Vec<u8>>,
+    got2: Vec<Vec<u8>>,
+    now: u64,
+    boots: u128,
+}
+
+impl Rest {
+    fn world(self, i: N, ob: O) -> World {
+        World {
+            i,
+            ob,
+            r: self.r,
+            r2: self.r2,
+            config: self.config,
+            got: self.got,
+            got2: self.got2,
+            now: self.now,
+            boots: self.boots,
+        }
+    }
+}
+
+/// How I's device comes back after a power loss.
+#[derive(Clone, Copy)]
+struct Reboot {
+    /// Armed on I's node medium before `Node::boot`.
+    node_fault: Option<ReadFault>,
+    /// Armed on the outbox region before `Outbox::open`.
+    outbox_fault: Option<ReadFault>,
+    node_config: fn() -> NodeConfig,
+}
+
+fn plain_config() -> NodeConfig {
+    NodeConfig::new(MESHTASTIC)
+}
+
+const PLAIN: Reboot = Reboot {
+    node_fault: None,
+    outbox_fault: None,
+    node_config: plain_config,
+};
+
+/// I with its outbox, R (and R2), and everything they have delivered.
 struct World {
     i: N,
     r: N,
+    r2: Option<N>,
     ob: O,
     config: OutboxConfig,
     /// Every body R delivered, in order, across every reboot of I.
     got: Vec<Vec<u8>>,
+    /// The same for R2.
+    got2: Vec<Vec<u8>>,
     now: u64,
     boots: u128,
 }
@@ -245,38 +350,95 @@ impl World {
     /// I and R paired (I's hello delivered, R promoted), I's outbox open on a
     /// blank region.
     fn new(config: OutboxConfig) -> Self {
+        Self::build(config, false, MemMedium::new(8, 16))
+    }
+
+    /// As `new`, and I paired with R2 (`fp(3)`) as well, after R.
+    fn new2(config: OutboxConfig) -> Self {
+        Self::build(config, true, MemMedium::new(8, 16))
+    }
+
+    fn build(config: OutboxConfig, two: bool, region: MemMedium) -> Self {
         let (mut i, _) = boot(MemMedium::new(8, 16), 1);
         let (mut r, _) = boot(MemMedium::new(8, 16), 1_000);
-        let hello = ok(
+        let mut hellos = carrier_frames(&ok(
             i.install_session(seed(Role::I, S0, TH), InstallStatus::Paired),
             "I's install",
-        );
+        ));
         ok(
             r.install_session(seed(Role::R, S0, TH), InstallStatus::Pending),
             "R's install",
         );
-        let (ob, recovered) = open(&mut i, MemMedium::new(8, 16), config);
+        let r2 = two.then(|| {
+            let (mut r2, _) = boot(MemMedium::new(8, 16), 2_000);
+            hellos.extend(carrier_frames(&ok(
+                i.install_session(seed_with(Role::I, S0_2, TH_2, fp(3)), InstallStatus::Paired),
+                "I's install with R2",
+            )));
+            ok(
+                r2.install_session(
+                    seed_with(Role::R, S0_2, TH_2, fp(3)),
+                    InstallStatus::Pending,
+                ),
+                "R2's install",
+            );
+            r2
+        });
+        let (ob, recovered) = open(&mut i, region, config);
         assert!(recovered.is_empty(), "a blank region recovers nothing");
         let mut world = World {
             i,
             r,
+            r2,
             ob,
             config,
             got: Vec::new(),
+            got2: Vec::new(),
             now: 0,
             boots: 1,
         };
-        world.exchange(carrier_frames(&hello));
+        world.exchange(hellos);
         assert_eq!(
             row(&world.r, fp(1)).status,
             SessionStatus::Paired,
             "premise: R promoted by I's hello"
         );
+        if let Some(r2) = &world.r2 {
+            assert_eq!(
+                row(r2, fp(1)).status,
+                SessionStatus::Paired,
+                "premise: R2 promoted by I's hello"
+            );
+        }
         world
     }
 
-    /// Hand `frames` to R in order; R's frames go back to I, and I's answers
-    /// to R, until both are quiet.
+    fn parts(self) -> (N, O, Rest) {
+        let World {
+            i,
+            r,
+            r2,
+            ob,
+            config,
+            got,
+            got2,
+            now,
+            boots,
+        } = self;
+        let rest = Rest {
+            r,
+            r2,
+            config,
+            got,
+            got2,
+            now,
+            boots,
+        };
+        (i, ob, rest)
+    }
+
+    /// Every receiver hears `frames` in order; their frames go back to I, and
+    /// I's answers to every receiver, until all are quiet.
     fn exchange(&mut self, frames: Vec<Vec<u8>>) {
         let mut for_r: VecDeque<Vec<u8>> = frames.into();
         let mut for_i: VecDeque<Vec<u8>> = VecDeque::new();
@@ -292,6 +454,15 @@ impl World {
                         _ => {}
                     }
                 }
+                if let Some(r2) = self.r2.as_mut() {
+                    for output in r2.on_carrier(&frame) {
+                        match output {
+                            Output::Deliver { body, .. } => self.got2.push(body),
+                            Output::Carrier { frame, .. } => for_i.push_back(frame),
+                            _ => {}
+                        }
+                    }
+                }
             }
             while let Some(frame) = for_i.pop_front() {
                 for output in self.i.on_carrier(&frame) {
@@ -301,11 +472,15 @@ impl World {
                 }
             }
         }
-        panic!("I and R did not go quiet");
+        panic!("I and its peers did not go quiet");
     }
 
     fn accept(&mut self, body: &[u8]) -> Result<MessageId, DeliveryError> {
         self.ob.accept(&mut self.i, &fp(2), body, Carriers::MESH)
+    }
+
+    fn accept_to(&mut self, peer: [u8; 32], body: &[u8]) -> Result<MessageId, DeliveryError> {
+        self.ob.accept(&mut self.i, &peer, body, Carriers::MESH)
     }
 
     fn pump(&mut self) -> Pumped {
@@ -313,15 +488,27 @@ impl World {
         self.ob.pump(&mut self.i, self.now)
     }
 
+    fn pump_at(&mut self, now: u64) -> Pumped {
+        self.now = now;
+        self.ob.pump(&mut self.i, now)
+    }
+
     fn tick(&mut self) {
         let out = self.i.tick(self.now);
         self.exchange(carrier_frames(&out));
     }
 
-    /// Hand every frame of `events` to R, then report each of their ids
-    /// carried (T8).
+    /// Hand every frame of `events` to the receivers (the outbox's own and
+    /// the node's passed through), then report each entry id carried (T8).
     fn carry(&mut self, events: &[Event]) {
-        let frames = event_frames(events).into_iter().map(|(_, f)| f).collect();
+        let mut frames: Vec<Vec<u8>> = Vec::new();
+        for event in events {
+            match event {
+                Event::Carrier { frame, .. } => frames.push(frame.clone()),
+                Event::Node(Output::Carrier { frame, .. }) => frames.push(frame.clone()),
+                _ => {}
+            }
+        }
         self.exchange(frames);
         for id in event_ids(events) {
             ok(self.ob.carried(&mut self.i, &id), "carried");
@@ -337,28 +524,23 @@ impl World {
     /// Power loss of I's device: RAM is gone, both media keep their bytes.
     /// Returns I's boot outputs (not yet sent) and what `open` recovered.
     fn reboot(self) -> (World, Vec<Output>, Vec<Event>) {
-        let World {
-            i,
-            r,
-            ob,
-            config,
-            got,
-            now,
-            boots,
-        } = self;
-        let ob_medium = ob.into_medium().reboot();
-        let (mut i, boot_out) = boot(i.into_medium().reboot(), 10_000 * (boots + 1));
-        let (ob, recovered) = open(&mut i, ob_medium, config);
-        let world = World {
-            i,
-            r,
-            ob,
-            config,
-            got,
-            now,
-            boots: boots + 1,
-        };
-        (world, boot_out, recovered)
+        self.reboot_as(PLAIN)
+    }
+
+    fn reboot_as(self, how: Reboot) -> (World, Vec<Output>, Vec<Event>) {
+        let (i, ob, mut rest) = self.parts();
+        let mut ob_medium = ob.into_medium().reboot();
+        let mut node_medium = i.into_medium().reboot();
+        if let Some(fault) = how.node_fault {
+            node_medium.fail_reads(fault);
+        }
+        if let Some(fault) = how.outbox_fault {
+            ob_medium.fail_reads(fault);
+        }
+        rest.boots += 1;
+        let (mut i, boot_out) = boot_cfg(node_medium, 10_000 * rest.boots, (how.node_config)());
+        let (ob, recovered) = open(&mut i, ob_medium, rest.config);
+        (rest.world(i, ob), boot_out, recovered)
     }
 
     /// `reboot` in the order of the design note's O-3 (ruling item 9): the
@@ -367,6 +549,15 @@ impl World {
         let (mut world, boot_out, recovered) = self.reboot();
         world.carry(&recovered);
         world.exchange(carrier_frames(&boot_out));
+        world
+    }
+
+    /// `reboot` in the literal order of line 602 rule (a): I's boot outputs
+    /// first, then the recovered frames (C9O-7).
+    fn resume_boot_resync_first(self) -> World {
+        let (mut world, boot_out, recovered) = self.reboot();
+        world.exchange(carrier_frames(&boot_out));
+        world.carry(&recovered);
         world
     }
 
@@ -399,16 +590,8 @@ impl World {
     /// region that holds no RAM of the outbox would open them. The outbox is
     /// opened again afterwards; I's node keeps running.
     fn records(self) -> (World, Vec<Vec<u8>>) {
-        let World {
-            mut i,
-            r,
-            ob,
-            config,
-            got,
-            now,
-            boots,
-        } = self;
-        let mut read_rng = rng(88_000 + boots);
+        let (mut i, ob, rest) = self.parts();
+        let mut read_rng = rng(88_000 + rest.boots);
         let (store, _) = ok(
             Store::boot(ob.into_medium().reboot(), &mut read_rng),
             "Store::boot of the outbox region",
@@ -422,17 +605,8 @@ impl World {
                 records.push(cold);
             }
         }
-        let (ob, _) = open(&mut i, store.into_medium(), config);
-        let world = World {
-            i,
-            r,
-            ob,
-            config,
-            got,
-            now,
-            boots,
-        };
-        (world, records)
+        let (ob, _) = open(&mut i, store.into_medium(), rest.config);
+        (rest.world(i, ob), records)
     }
 
     /// Power loss of I's device, and I's stored sending chain moved to block
@@ -440,15 +614,7 @@ impl World {
     /// fixture `boot_at`): I is capped from load (§7.6 line 603, G2). Returns
     /// I's boot outputs, not yet sent.
     fn cap_i(self) -> (World, Vec<Output>) {
-        let World {
-            i,
-            r,
-            ob,
-            config,
-            got,
-            now,
-            boots,
-        } = self;
+        let (i, ob, mut rest) = self.parts();
         let ob_medium = ob.into_medium().reboot();
         let mut edit_rng = rng(77_000);
         let (mut store, _) = ok(
@@ -470,19 +636,11 @@ impl World {
             store.commit_session::<Seq>(0, &hot, Some(&cold), None),
             "commit the capped state",
         );
-        let (mut i, boot_out) = boot(store.into_medium(), 10_000 * (boots + 1));
-        let (ob, recovered) = open(&mut i, ob_medium, config);
+        rest.boots += 1;
+        let (mut i, boot_out) = boot(store.into_medium(), 10_000 * rest.boots);
+        let (ob, recovered) = open(&mut i, ob_medium, rest.config);
         assert!(recovered.is_empty());
-        let world = World {
-            i,
-            r,
-            ob,
-            config,
-            got,
-            now,
-            boots: boots + 1,
-        };
-        (world, boot_out)
+        (rest.world(i, ob), boot_out)
     }
 }
 
@@ -1375,4 +1533,770 @@ pub fn c9_a_region_that_is_not_an_outbox_is_refused() {
     assert_eq!(e.len(), 1);
     assert_eq!((e[0].id, e[0].state), (id, EntryState::Queued));
     assert_eq!(body_of(&ob, &id), Ok(m));
+}
+
+// ---------------------------------------------------------------------------
+// Round 2 (oracle review C9O-1 to C9O-7).
+// ---------------------------------------------------------------------------
+
+/// Unit `c9-sealed-entry-of-an-ended-session-is-not-sent` (T6, T7; C9O-1 (a),
+/// C9O-2; ruling item 10). A `Sealed` entry whose frames never reached R:
+/// (1) I deletes the session and loses power. `open` releases none of its
+/// frames; the next pump commits it `NotSent(NoSession)`, shown once, never
+/// `Erased`. Its body was erased at the seal, so `body` is `WrongState`; the
+/// state is durable; `cancel` erases every key it had. (2) I and R pair
+/// again (another `th`) and I loses power: `open` releases nothing, the pump
+/// shows `NotSent(Replaced)`, the old message is never delivered, and the new
+/// session carries a new message once.
+pub fn c9_sealed_entry_of_an_ended_session_is_not_sent() {
+    let m = b"c9 sealed, then its session ended".to_vec();
+
+    let mut w = World::new(cfg());
+    let mark = w.ob.medium().op_log().len();
+    let id = ok(w.accept(&m), "accept");
+    let hot = first_entry_record(&w.ob, mark);
+    let pumped = w.pump();
+    assert_eq!(event_ids(&pumped.events), vec![id], "sealed; frames lost");
+    ok(w.i.delete_session(&fp(2)), "I deletes the session");
+    let (mut w, boot_out, recovered) = w.reboot();
+    assert!(
+        recovered.is_empty(),
+        "(1) open released frames of a deleted session"
+    );
+    assert_eq!(entry(&w.ob, &id).state, EntryState::Sealed);
+    w.exchange(carrier_frames(&boot_out));
+    let pumped = w.pump();
+    assert_eq!(pumped.error, None);
+    let shown = Event::NotSent {
+        id,
+        reason: NotSentReason::NoSession,
+    };
+    assert_eq!(pumped.events, vec![shown], "(1) not sent, not erased");
+    let e = entry(&w.ob, &id);
+    assert_eq!(e.state, EntryState::NotSent(NotSentReason::NoSession));
+    assert!(!e.body_kept, "(1) the body went at the seal");
+    assert_eq!(body_of(&w.ob, &id), Err(DeliveryError::WrongState));
+    assert!(w.pump().events.is_empty(), "(1) shown once");
+    let mut w = w.resume();
+    assert_eq!(
+        entry(&w.ob, &id).state,
+        EntryState::NotSent(NotSentReason::NoSession),
+        "(1) durable"
+    );
+    ok(w.ob.cancel(&mut w.i, &id), "(1) cancel");
+    assert!(!listed(&w.ob, &id));
+    assert_erased(&w.ob, mark, hot, &m, "(1)");
+    assert_eq!(w.count(&m), 0);
+
+    let mut w = World::new(cfg());
+    let id = ok(w.accept(&m), "accept");
+    let pumped = w.pump();
+    assert_eq!(event_ids(&pumped.events), vec![id], "sealed; frames lost");
+    ok(w.i.delete_session(&fp(2)), "I deletes the session");
+    ok(w.r.delete_session(&fp(1)), "R deletes the session");
+    let hello = ok(
+        w.i.install_session(seed(Role::I, S0_B, TH_B), InstallStatus::Paired),
+        "I pairs again",
+    );
+    ok(
+        w.r.install_session(seed(Role::R, S0_B, TH_B), InstallStatus::Pending),
+        "R pairs again",
+    );
+    w.exchange(carrier_frames(&hello));
+    let (mut w, boot_out, recovered) = w.reboot();
+    assert!(
+        recovered.is_empty(),
+        "(2) open released frames to a replaced session"
+    );
+    w.exchange(carrier_frames(&boot_out));
+    let pumped = w.pump();
+    assert_eq!(pumped.error, None);
+    let shown = Event::NotSent {
+        id,
+        reason: NotSentReason::Replaced,
+    };
+    assert_eq!(pumped.events, vec![shown], "(2) not sent, not erased");
+    let m2 = b"c9 for the session that replaced it".to_vec();
+    ok(w.accept(&m2), "accept for the new session");
+    w.settle(5);
+    assert_eq!(w.got, vec![m2], "(2) the old message never went");
+    assert_eq!(
+        entry(&w.ob, &id).state,
+        EntryState::NotSent(NotSentReason::Replaced)
+    );
+}
+
+/// Unit `c9-unavailable-session-keeps-a-sealed-entry` (C9O-2, the review's
+/// probe P1). a is sealed and its frames never reached R; b is queued. I boots
+/// with the hot record of its session unreadable (`ReadFault::Record(1)`), so
+/// the table lists the session and the node does not serve it this boot.
+/// `open` releases nothing and decides nothing; the pumps keep a `Sealed`,
+/// show b `Waiting` once, and write nothing. At the next boot, with the record
+/// readable, `open` releases a's frames byte-identical, and R delivers a and b
+/// once each, in order.
+pub fn c9_unavailable_session_keeps_a_sealed_entry() {
+    let (ma, mb) = (b"c9 sealed a".to_vec(), b"c9 queued b".to_vec());
+    let mut w = World::new(cfg());
+    let a = ok(w.accept(&ma), "accept a");
+    let pumped = w.pump();
+    let sent_a = frames_of(&pumped.events, a);
+    assert_eq!(message_frames(&sent_a), 1, "a sealed; frames lost");
+    let b = ok(w.accept(&mb), "accept b");
+    let unavailable = Reboot {
+        node_fault: Some(ReadFault::Record(1)),
+        ..PLAIN
+    };
+    let (mut w, boot_out, recovered) = w.reboot_as(unavailable);
+    assert!(
+        row(&w.i, fp(2)).view.is_none() && w.i.session_th(&fp(2)).is_none(),
+        "premise: listed, not served at this boot"
+    );
+    assert!(recovered.is_empty(), "nothing released while unavailable");
+    let before = w.ob.medium().mutations();
+    let mut shown = Vec::new();
+    for _ in 0..3 {
+        let pumped = w.pump();
+        assert_eq!(pumped.error, None);
+        shown.extend(pumped.events);
+    }
+    assert_eq!(
+        shown,
+        vec![Event::Waiting { id: b }],
+        "unavailable is not gone"
+    );
+    assert_eq!(w.ob.medium().mutations(), before, "a pump wrote");
+    assert_eq!(entry(&w.ob, &a).state, EntryState::Sealed);
+    assert_eq!(entry(&w.ob, &b).state, EntryState::Queued);
+    assert_eq!(body_of(&w.ob, &b), Ok(mb.clone()));
+    w.exchange(carrier_frames(&boot_out));
+
+    let (mut w, boot_out, recovered) = w.reboot();
+    assert_eq!(
+        frames_of(&recovered, a),
+        sent_a,
+        "released at the next boot, byte-identical"
+    );
+    w.carry(&recovered);
+    w.exchange(carrier_frames(&boot_out));
+    w.settle(5);
+    assert_eq!(w.got, vec![ma, mb], "each once, in order");
+}
+
+/// Unit `c9-unreadable-entry-is-kept-and-loads-later` (T10, O-7; C9O-1 (b);
+/// R7-20). With one entry's hot record unreadable at an open, the row is
+/// listed `NotSent(Unreadable)` with no peer and no body, is never offered,
+/// expires never (retention 0 here), its key stays on the region (the open
+/// writes only the store's own boot commit, §8 boot), and the pumps write
+/// nothing. At the next open the record reads again: the entry is `Queued`
+/// with its whole body and is delivered once.
+pub fn c9_unreadable_entry_is_kept_and_loads_later() {
+    let m = b"c9 read once, failed once".to_vec();
+    let mut config = cfg();
+    config.not_sent_retention_ms = 0;
+    let mut w = World::new(config);
+    let mark = w.ob.medium().op_log().len();
+    let id = ok(w.accept(&m), "accept");
+    let hot = first_entry_record(&w.ob, mark);
+    let unreadable = Reboot {
+        outbox_fault: Some(ReadFault::Record(hot)),
+        ..PLAIN
+    };
+    let (mut w, boot_out, recovered) = w.reboot_as(unreadable);
+    assert!(recovered.is_empty());
+    w.exchange(carrier_frames(&boot_out));
+    let e = entry(&w.ob, &id);
+    assert_eq!(e.state, EntryState::NotSent(NotSentReason::Unreadable));
+    assert_eq!((e.peer, e.th, e.body_kept), (None, None, false));
+    assert!(body_of(&w.ob, &id).is_err());
+    let keys = keys_logged(&w.ob, mark, hot);
+    let dump = w.ob.medium().dump();
+    assert!(
+        keys.iter().any(|(_, key)| contains(&dump, key)),
+        "the open destroyed the unreadable row's key"
+    );
+    let before = w.ob.medium().mutations();
+    for _ in 0..3 {
+        let pumped = w.pump();
+        assert_eq!(pumped.error, None);
+        assert!(pumped.events.is_empty(), "{:?}", pumped.events);
+    }
+    assert_eq!(
+        w.ob.medium().mutations(),
+        before,
+        "a pump wrote on a region with an unreadable row"
+    );
+    assert!(w.got.is_empty());
+
+    let (mut w, boot_out, recovered) = w.reboot();
+    assert!(recovered.is_empty());
+    w.exchange(carrier_frames(&boot_out));
+    let e = entry(&w.ob, &id);
+    assert_eq!((e.state, e.peer), (EntryState::Queued, Some(fp(2))));
+    assert_eq!(body_of(&w.ob, &id), Ok(m.clone()), "loaded whole");
+    w.settle(5);
+    assert_eq!(w.got, vec![m]);
+}
+
+/// Unit `c9-wrong-state-calls-change-nothing` (T11, T12; C9O-1 (c)). `carried`
+/// on a `Queued` or `NotSent` entry and `cancel` on a `Sealed` one return
+/// `WrongState`, write on neither medium and change no entry; an unknown id
+/// is `NotFound`. The message is then delivered once.
+pub fn c9_wrong_state_calls_change_nothing() {
+    let m = b"c9 wrong calls".to_vec();
+    let mut w = World::new(cfg());
+    let id = ok(w.accept(&m), "accept");
+    let still = |w: &World| {
+        (
+            w.ob.medium().mutations(),
+            w.i.medium().mutations(),
+            w.ob.entries(),
+        )
+    };
+    let before = still(&w);
+    assert_eq!(
+        w.ob.carried(&mut w.i, &id),
+        Err(DeliveryError::WrongState),
+        "carried on a Queued entry"
+    );
+    assert_eq!(still(&w), before, "carried on Queued changed something");
+    assert_eq!(body_of(&w.ob, &id), Ok(m.clone()));
+
+    let pumped = w.pump();
+    let sent = frames_of(&pumped.events, id);
+    let before = still(&w);
+    assert_eq!(
+        w.ob.cancel(&mut w.i, &id),
+        Err(DeliveryError::WrongState),
+        "cancel on a Sealed entry"
+    );
+    assert_eq!(still(&w), before, "cancel on Sealed changed something");
+    w.exchange(sent);
+    ok(w.ob.carried(&mut w.i, &id), "carried");
+    assert_eq!(w.ob.carried(&mut w.i, &id), Err(DeliveryError::NotFound));
+    assert_eq!(w.ob.cancel(&mut w.i, &id), Err(DeliveryError::NotFound));
+    let unknown = MessageId([0xee; 16]);
+    assert_eq!(
+        w.ob.cancel(&mut w.i, &unknown),
+        Err(DeliveryError::NotFound)
+    );
+
+    let m2 = b"c9 not sent".to_vec();
+    let id2 = ok(w.accept(&m2), "accept");
+    ok(w.i.delete_session(&fp(2)), "I deletes the session");
+    let pumped = w.pump();
+    assert_eq!(pumped.error, None);
+    let before = still(&w);
+    assert_eq!(
+        w.ob.carried(&mut w.i, &id2),
+        Err(DeliveryError::WrongState),
+        "carried on a NotSent entry"
+    );
+    assert_eq!(still(&w), before);
+    assert_eq!(body_of(&w.ob, &id2), Ok(m2.clone()));
+    assert_eq!((w.count(&m), w.count(&m2)), (1, 0));
+}
+
+/// Unit `c9-each-peer-gets-one-offer-per-pump` (T2; C9O-1 (d), the review's
+/// probe P3; R7-37 (iii) "one pass at a time"). With two entries for R and
+/// two for R2, the first pump offers the head of each peer, in `seq` order of
+/// the heads, and the second the next of each; R and R2 each deliver theirs
+/// once, in order.
+pub fn c9_each_peer_gets_one_offer_per_pump() {
+    let mut w = World::new2(cfg());
+    let bodies: Vec<Vec<u8>> = (0..4)
+        .map(|k| format!("c9 two peers {k}").into_bytes())
+        .collect();
+    let a1 = ok(w.accept_to(fp(2), &bodies[0]), "a1");
+    let b1 = ok(w.accept_to(fp(3), &bodies[1]), "b1");
+    let a2 = ok(w.accept_to(fp(2), &bodies[2]), "a2");
+    let b2 = ok(w.accept_to(fp(3), &bodies[3]), "b2");
+    let pumped = w.pump();
+    assert_eq!(pumped.error, None);
+    assert_eq!(event_ids(&pumped.events), vec![a1, b1], "one per peer");
+    w.carry(&pumped.events);
+    let pumped = w.pump();
+    assert_eq!(event_ids(&pumped.events), vec![a2, b2], "one per peer");
+    w.carry(&pumped.events);
+    assert!(event_frames(&w.pump().events).is_empty());
+    assert_eq!(w.got, vec![bodies[0].clone(), bodies[2].clone()]);
+    assert_eq!(w.got2, vec![bodies[1].clone(), bodies[3].clone()]);
+    assert!(w.ob.entries().is_empty());
+}
+
+/// Unit `c9-a-failed-rng-refuses-and-writes-nothing` (C9O-1 (e), the review's
+/// probe P2; §6.5; design note 9.2). With I's node booted after a failed RNG
+/// startup test (`rng_ok()` false): `accept` and `cancel` return `Rng`, and
+/// `open` returns `Rng` with the region unchanged; neither medium is written.
+/// The next boot with a passing test opens the region with the entry whole,
+/// and the message is delivered once.
+pub fn c9_a_failed_rng_refuses_and_writes_nothing() {
+    let m = b"c9 waits for a good RNG".to_vec();
+    let mut w = World::new(cfg());
+    let id = ok(w.accept(&m), "accept");
+    let (i, mut ob, rest) = w.parts();
+    let (mut bad, _) = boot_cfg(i.into_medium().reboot(), 31_000, failing_rng());
+    assert!(!bad.rng_ok(), "premise: the startup test failed");
+    let (ob_before, node_before) = (ob.medium().mutations(), bad.medium().mutations());
+    assert_eq!(
+        ob.accept(&mut bad, &fp(2), b"x", Carriers::MESH),
+        Err(DeliveryError::Rng)
+    );
+    assert_eq!(ob.cancel(&mut bad, &id), Err(DeliveryError::Rng));
+    assert_eq!(ob.medium().mutations(), ob_before, "a refusal wrote");
+    assert_eq!(entry(&ob, &id).state, EntryState::Queued);
+    assert_eq!(body_of(&ob, &id), Ok(m.clone()));
+
+    let region = ob.into_medium().reboot();
+    let log = region.op_log().len();
+    let refused = match O::open(region, &mut bad, cfg()) {
+        Ok(_) => panic!("open with a failed RNG test"),
+        Err(refused) => refused,
+    };
+    assert_eq!(refused.error, DeliveryError::Rng);
+    assert_eq!(refused.medium.mutations(), ob_before, "open wrote");
+    assert_eq!(refused.medium.op_log().len(), log, "open wrote");
+    assert_eq!(bad.medium().mutations(), node_before, "the node wrote");
+
+    let (mut good, boot_out) = boot(bad.into_medium().reboot(), 32_000);
+    let (ob, recovered) = open(&mut good, refused.medium.reboot(), cfg());
+    assert!(recovered.is_empty());
+    let mut w = rest.world(good, ob);
+    w.exchange(carrier_frames(&boot_out));
+    assert_eq!(body_of(&w.ob, &id), Ok(m.clone()), "kept whole");
+    w.settle(5);
+    assert_eq!(w.got, vec![m]);
+}
+
+/// The `.rs` files under `dir`, recursively, with their text.
+fn rust_sources(dir: &std::path::Path) -> Vec<(std::path::PathBuf, String)> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let listing = ok(std::fs::read_dir(&dir), "read_dir");
+        for item in listing {
+            let path = ok(item, "dir entry").path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                let text = ok(std::fs::read_to_string(&path), "read a source");
+                out.push((path, text));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Unit `c9-the-node-lends-no-entropy-source` (C9O-3, the review's probe P4;
+/// threat T7; design note 9.2). The node gives a holder narrow store calls
+/// that draw from its checked source, never the source itself: no public
+/// function of `Node` (`node.rs` and `node/`) takes or returns a
+/// `CheckedEntropy` in its signature, and `cairn-delivery` never names
+/// `CheckedEntropy` at all, so it can neither replace the node's source nor
+/// swap it with another. A static check of the source text: a reference that
+/// is never handed out cannot be written through.
+pub fn c9_the_node_lends_no_entropy_source() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let core = root.join("crates/cairn-core/src");
+    let mut node = vec![(
+        core.join("node.rs"),
+        ok(std::fs::read_to_string(core.join("node.rs")), "node.rs"),
+    )];
+    node.extend(rust_sources(&core.join("node")));
+    assert!(
+        node[0].1.contains("CheckedEntropy"),
+        "premise: the node holds its checked source"
+    );
+    for (path, text) in &node {
+        for (at, _) in text.match_indices("pub fn ") {
+            let rest = &text[at..];
+            let end = rest
+                .find('{')
+                .unwrap_or(rest.len())
+                .min(rest.find(';').unwrap_or(rest.len()));
+            let signature = &rest[..end];
+            assert!(
+                !signature.contains("CheckedEntropy"),
+                "{}: a public node method hands out the entropy source: {signature}",
+                path.display()
+            );
+        }
+    }
+    let delivery = rust_sources(&root.join("crates/cairn-delivery/src"));
+    assert!(!delivery.is_empty(), "premise: the crate's sources");
+    for (path, text) in &delivery {
+        assert!(
+            !text.contains("CheckedEntropy"),
+            "{}: the outbox names CheckedEntropy",
+            path.display()
+        );
+    }
+}
+
+/// The mutations one operation makes on the outbox region, in a fresh run:
+/// `setup` builds the state, `op` runs the operation.
+fn mutations_of(setup: impl Fn() -> World, op: impl Fn(&mut World)) -> (u64, u64) {
+    let mut v = setup();
+    let from = v.ob.medium().mutations();
+    op(&mut v);
+    let to = v.ob.medium().mutations();
+    assert!(to > from, "premise: the operation writes");
+    (from, to)
+}
+
+/// Unit `c9-power-loss-inside-cancel-not-sent-and-first-open` (C9O-1 (f);
+/// §8 lines 667 to 688; T9, T5, T7, T6). Power lost, plain and torn, at every
+/// mutation of: (1) `cancel` of a queued entry: after the reboot the entry is
+/// either listed whole (and a second `cancel` erases it) or gone, and no key
+/// it ever had is on the region's dump (boot step 3, line 680), nor its body;
+/// (2) the commit that makes a queued entry `NotSent` (T5): after the reboot
+/// it is `Queued` or `NotSent(NoSession)` with its whole body, and the next
+/// pump makes it `NotSent`; (3) the same commit of a `Sealed` entry (T7);
+/// (4) the first open of a blank region (format and marker commit): the
+/// region comes back, the next open succeeds and the outbox works. Nothing is
+/// ever delivered of (1) to (3).
+pub fn c9_power_loss_inside_cancel_not_sent_and_first_open() {
+    let m = b"c9 interrupted erase".to_vec();
+
+    let (from, to) = mutations_of(
+        || {
+            let mut v = World::new(cfg());
+            ok(v.accept(&m), "accept");
+            v
+        },
+        |v| {
+            let id = v.ob.entries()[0].id;
+            ok(v.ob.cancel(&mut v.i, &id), "cancel");
+        },
+    );
+    for n in from..to {
+        for torn in [false, true] {
+            let what = format!("(1) cancel mutation {n} (torn {torn})");
+            let mut w = World::new(cfg());
+            let mark = w.ob.medium().op_log().len();
+            let id = ok(w.accept(&m), "accept");
+            let hot = first_entry_record(&w.ob, mark);
+            w.ob.medium_mut().fail_at(n, torn);
+            assert!(w.ob.cancel(&mut w.i, &id).is_err(), "{what}");
+            let mut w = w.resume();
+            if listed(&w.ob, &id) {
+                assert_eq!(entry(&w.ob, &id).state, EntryState::Queued, "{what}");
+                assert_eq!(body_of(&w.ob, &id), Ok(m.clone()), "{what}");
+                ok(w.ob.cancel(&mut w.i, &id), "second cancel");
+            }
+            assert_erased(&w.ob, mark, hot, &m, &what);
+            for _ in 0..2 {
+                w.pump_and_carry();
+            }
+            assert_eq!(w.count(&m), 0, "{what}");
+        }
+    }
+
+    for sealed in [false, true] {
+        let setup = || {
+            let mut v = World::new(cfg());
+            ok(v.accept(&m), "accept");
+            if sealed {
+                let pumped = v.pump();
+                assert_eq!(event_ids(&pumped.events).len(), 1, "sealed; frames lost");
+            }
+            ok(v.i.delete_session(&fp(2)), "I deletes the session");
+            v
+        };
+        let (from, to) = mutations_of(setup, |v| {
+            let pumped = v.pump();
+            assert_eq!(pumped.events.len(), 1, "the not-sent commit");
+        });
+        for n in from..to {
+            for torn in [false, true] {
+                let part = if sealed { "(3) sealed" } else { "(2) queued" };
+                let what = format!("{part} not-sent mutation {n} (torn {torn})");
+                let mut w = setup();
+                let id = w.ob.entries()[0].id;
+                w.ob.medium_mut().fail_at(n, torn);
+                let pumped = w.pump();
+                assert!(pumped.error.is_some(), "{what}");
+                assert!(event_frames(&pumped.events).is_empty(), "{what}");
+                let (mut w, boot_out, recovered) = w.reboot();
+                assert!(recovered.is_empty(), "{what}");
+                w.exchange(carrier_frames(&boot_out));
+                let was = entry(&w.ob, &id).state;
+                let pumped = w.pump();
+                let gone = EntryState::NotSent(NotSentReason::NoSession);
+                match was {
+                    EntryState::Queued | EntryState::Sealed => assert_eq!(
+                        pumped.events,
+                        vec![Event::NotSent {
+                            id,
+                            reason: NotSentReason::NoSession
+                        }],
+                        "{what}"
+                    ),
+                    state => {
+                        assert_eq!(state, gone, "{what}");
+                        assert!(pumped.events.is_empty(), "{what}");
+                    }
+                }
+                assert_eq!(entry(&w.ob, &id).state, gone, "{what}");
+                if sealed {
+                    assert_eq!(body_of(&w.ob, &id), Err(DeliveryError::WrongState));
+                } else {
+                    assert_eq!(body_of(&w.ob, &id), Ok(m.clone()), "{what}");
+                }
+                assert_eq!(w.count(&m), 0, "{what}");
+            }
+        }
+    }
+
+    let mut w = World::new(cfg());
+    let (_, to) = {
+        let (fresh, _) = open(&mut w.i, MemMedium::new(8, 16), cfg());
+        (0, fresh.medium().mutations())
+    };
+    assert!(to > 0, "premise: the first open writes");
+    for n in 0..to {
+        for torn in [false, true] {
+            let what = format!("(4) first open mutation {n} (torn {torn})");
+            let mut region = MemMedium::new(8, 16);
+            region.fail_at(n, torn);
+            let refused = match O::open(region, &mut w.i, cfg()) {
+                Ok(_) => panic!("{what}: open returned Ok"),
+                Err(refused) => refused,
+            };
+            let (ob, recovered) = open(&mut w.i, refused.medium.reboot(), cfg());
+            assert!(recovered.is_empty(), "{what}");
+            assert!(ob.entries().is_empty(), "{what}");
+            w.ob = ob;
+            let body = format!("c9 after {what}").into_bytes();
+            ok(w.accept(&body), "accept after the interrupted open");
+            w.settle(5);
+            assert_eq!(w.count(&body), 1, "{what}");
+        }
+    }
+}
+
+/// The geometry of `c9-a-refused-seal-backs-off-and-keeps-the-resync`: an
+/// outbox region of 3 sectors of 2 key locations, too small for `FILL`
+/// entries (`crates/cairn-store/README.md`, "The medium": the ring keeps one
+/// sector's worth of erased locations in reserve). On it, after a reboot, the
+/// seal of the first of `FILL` entries finds no erased key location: a refusal
+/// of §8 step 1 with nothing written, which does not poison the store
+/// (`cairn-store` `poison_from`; "the caller may make room and call again").
+const FILL: usize = 4;
+
+/// Unit `c9-a-refused-seal-backs-off-and-keeps-the-resync` (C9O-5; T2f, T4;
+/// O2 for bodies only). I has sessions with R and R2; after a reboot the
+/// node still holds R2's boot RESYNC (rule (a); `Node::tick` releases it, or
+/// the first send to R2). The seal of an entry for R2 is refused with nothing
+/// written. That pump hands R2's RESYNC frame to the platform and drops only
+/// the message frame; the entry stays `Queued`, counts one attempt and is not
+/// offered again before `retry_base_ms`; I's sending position for R2 moves
+/// once per allowed offer and not between offers. Every body stays whole and
+/// none is sent. (Such a region is undersized for `capacity`, design note
+/// section 4: it cannot make room by itself, and nothing is lost.)
+pub fn c9_a_refused_seal_backs_off_and_keeps_the_resync() {
+    let mut config = cfg();
+    config.capacity = 8;
+    config.per_peer = 8;
+    config.retry_base_ms = 1_000;
+    config.retry_max_ms = 8_000;
+    let w = World::build(config, true, MemMedium::new(3, 2));
+    let (mut w, boot_out, recovered) = w.reboot();
+    assert!(recovered.is_empty());
+    let peers: Vec<[u8; 32]> = boot_out
+        .iter()
+        .filter_map(|o| match o {
+            Output::Carrier { peer, .. } => Some(*peer),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(peers, vec![fp(2)], "premise: R2's boot RESYNC is held");
+    w.exchange(carrier_frames(&boot_out));
+    let bodies: Vec<Vec<u8>> = (0..FILL)
+        .map(|k| format!("c9 refused seal {k}").into_bytes())
+        .collect();
+    let ids: Vec<MessageId> = bodies
+        .iter()
+        .map(|body| ok(w.accept_to(fp(3), body), "accept for R2"))
+        .collect();
+
+    let position = |w: &World| w.i.send_position(&fp(3));
+    let p0 = position(&w);
+    let pumped = w.pump_at(20_000);
+    assert!(
+        matches!(pumped.error, Some(DeliveryError::Store(_))),
+        "premise: the seal is refused: {pumped:?}"
+    );
+    assert_eq!(w.ob.poisoned(), None, "premise: nothing written");
+    assert!(
+        event_frames(&pumped.events).is_empty(),
+        "O2: no message frame"
+    );
+    let passed = node_frames(&pumped.events);
+    assert!(
+        !passed.is_empty() && passed.iter().all(|(peer, _)| *peer == fp(3)),
+        "the RESYNC frames go to the platform: {passed:?}"
+    );
+    let resync = type_code("RESYNC");
+    assert!(
+        passed
+            .iter()
+            .any(|(_, frame)| frame.first() == Some(&resync)),
+        "R2's held boot RESYNC was dropped"
+    );
+    assert_eq!(
+        message_frames(&passed.iter().map(|(_, f)| f.clone()).collect::<Vec<_>>()),
+        0,
+        "a message frame passed with the RESYNC"
+    );
+    let p1 = position(&w);
+    assert_ne!(p1, p0, "premise: the core spent an entry");
+    let e = entry(&w.ob, &ids[0]);
+    assert_eq!(e.state, EntryState::Queued);
+    assert_eq!((e.attempts, e.next_retry_ms), (1, Some(21_000)));
+    w.carry(&pumped.events);
+
+    let pumped = w.pump_at(20_999);
+    assert!(pumped.events.is_empty(), "offered before the backoff");
+    assert_eq!(position(&w), p1, "an entry spent while backing off");
+    let pumped = w.pump_at(21_000);
+    assert!(pumped.error.is_some(), "the ring is still full");
+    let p2 = position(&w);
+    assert_ne!(p2, p1, "offered at the backoff");
+    assert_eq!(entry(&w.ob, &ids[0]).attempts, 2);
+    assert_eq!(entry(&w.ob, &ids[0]).next_retry_ms, Some(23_000));
+    w.carry(&pumped.events);
+    let pumped = w.pump_at(22_999);
+    assert!(pumped.events.is_empty(), "offered before the backoff");
+    assert_eq!(position(&w), p2);
+    for (id, body) in ids.iter().zip(&bodies) {
+        assert_eq!(entry(&w.ob, id).state, EntryState::Queued);
+        assert_eq!(body_of(&w.ob, id), Ok(body.clone()), "nothing is lost");
+    }
+    assert!(w.got2.is_empty(), "a message frame went out unsealed");
+}
+
+/// Unit `c9-a-not-sent-body-expires` (C9O-4; T13; ruling item 7). A `NotSent`
+/// entry is erased once `not_sent_retention_ms` of the node's clock have
+/// passed since it became not sent, and shown `Expired`; a clock that went
+/// back counts as passed (erasure wins). The time it became not sent is
+/// stored, so a reboot does not restart it. A sealed entry that became not
+/// sent expires the same way. The default is `NOT_SENT_RETENTION_MS`, 72
+/// hours.
+pub fn c9_a_not_sent_body_expires() {
+    assert_eq!(cfg().not_sent_retention_ms, NOT_SENT_RETENTION_MS);
+    assert_eq!(NOT_SENT_RETENTION_MS, 72 * 3_600_000, "72 hours");
+    let mut config = cfg();
+    config.not_sent_retention_ms = 10_000;
+
+    let m = b"c9 expires".to_vec();
+    let mut w = World::new(config);
+    let mark = w.ob.medium().op_log().len();
+    let id = ok(w.accept(&m), "accept");
+    let hot = first_entry_record(&w.ob, mark);
+    ok(w.i.delete_session(&fp(2)), "I deletes the session");
+    let pumped = w.pump_at(1_000);
+    assert_eq!(pumped.events.len(), 1, "not sent at 1 000");
+    assert_eq!(entry(&w.ob, &id).not_sent_at_ms, Some(1_000));
+    let (mut w, boot_out, _) = w.reboot();
+    w.exchange(carrier_frames(&boot_out));
+    assert!(w.pump_at(10_999).events.is_empty(), "expired early");
+    assert_eq!(body_of(&w.ob, &id), Ok(m.clone()));
+    assert_eq!(w.pump_at(11_000).events, vec![Event::Expired { id }]);
+    assert!(!listed(&w.ob, &id));
+    assert_erased(&w.ob, mark, hot, &m, "expired");
+
+    let mut w = World::new(config);
+    let id = ok(w.accept(&m), "accept");
+    ok(w.i.delete_session(&fp(2)), "I deletes the session");
+    assert_eq!(w.pump_at(50_000).events.len(), 1);
+    assert_eq!(
+        w.pump_at(49_999).events,
+        vec![Event::Expired { id }],
+        "a clock that went back counts as passed"
+    );
+
+    let mut w = World::new(config);
+    let id = ok(w.accept(&m), "accept");
+    assert_eq!(event_ids(&w.pump_at(1_000).events), vec![id], "sealed");
+    ok(w.i.delete_session(&fp(2)), "I deletes the session");
+    assert_eq!(w.pump_at(2_000).events.len(), 1, "sealed, then not sent");
+    assert!(w.pump_at(11_999).events.is_empty());
+    assert_eq!(w.pump_at(12_000).events, vec![Event::Expired { id }]);
+    assert!(w.ob.entries().is_empty());
+}
+
+/// Unit `c9-boot-resync-first-order-delivers-at-most-once` (C9O-7; line 602
+/// rule (a), read literally: the boot RESYNC "before any other frame"). The
+/// rows of section 5 with the platform sending I's boot outputs first and the
+/// recovered frames after them: (a) the seal durable although power was lost
+/// in its last mutation, (b) sealed and the frames lost, (c) sealed and the
+/// frames delivered, (d) power lost at every mutation of `carried`. In every
+/// row the body is delivered at most once (exactly once where it reached R
+/// before the power loss) and the outbox ends empty.
+pub fn c9_boot_resync_first_order_delivers_at_most_once() {
+    /// (row, the fault: mutation and torn, whether R had the frames).
+    type OrderRow = (String, Option<(u64, bool)>, bool);
+    let m = b"c9 boot RESYNC first".to_vec();
+    let (_, seal_to) = mutations_of(
+        || {
+            let mut v = World::new(cfg());
+            ok(v.accept(&m), "accept");
+            v
+        },
+        |v| {
+            v.pump();
+        },
+    );
+    let (carry_from, carry_to) = mutations_of(
+        || {
+            let mut v = World::new(cfg());
+            let id = ok(v.accept(&m), "accept");
+            let pumped = v.pump();
+            v.exchange(frames_of(&pumped.events, id));
+            v
+        },
+        |v| {
+            let id = v.ob.entries()[0].id;
+            ok(v.ob.carried(&mut v.i, &id), "carried");
+        },
+    );
+    let mut rows: Vec<OrderRow> = vec![
+        ("(a) seal".into(), Some((seal_to - 1, false)), false),
+        ("(b) frames lost".into(), None, false),
+        ("(c) frames delivered".into(), None, true),
+    ];
+    for n in carry_from..carry_to {
+        for torn in [false, true] {
+            rows.push((
+                format!("(d) carried {n} torn {torn}"),
+                Some((n, torn)),
+                true,
+            ));
+        }
+    }
+    for (what, fault, reached) in rows {
+        let mut w = World::new(cfg());
+        let id = ok(w.accept(&m), "accept");
+        let carried = what.starts_with("(d)");
+        if let (Some((n, torn)), false) = (fault, carried) {
+            w.ob.medium_mut().fail_at(n, torn);
+        }
+        let pumped = w.pump();
+        if reached {
+            w.exchange(frames_of(&pumped.events, id));
+        }
+        if let (Some((n, torn)), true) = (fault, carried) {
+            w.ob.medium_mut().fail_at(n, torn);
+            assert!(w.ob.carried(&mut w.i, &id).is_err(), "{what}");
+        }
+        let mut w = w.resume_boot_resync_first();
+        w.settle(10);
+        let count = w.count(&m);
+        assert!(count <= 1, "{what}: delivered {count} times");
+        if reached {
+            assert_eq!(count, 1, "{what}");
+        }
+        assert!(w.ob.entries().is_empty(), "{what}");
+    }
 }

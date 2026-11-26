@@ -1,7 +1,8 @@
 # C9 units: the persistent outbox of plan unit U6 (crate cairn-delivery), designed in
 # stages/00_design/output/u6_outbox_design.md and proposed there as ruling R7-C9 (the
-# holder of ruling R7-37). "Design" below is that note; T1 to T12, O1 and O2 are its
-# state machine rows and commit rules.
+# holder of ruling R7-37). "Design" below is that note; T1 to T13, O1 and O2 are its
+# state machine rows and commit rules. Round 2 (2026-11-26) adds units 11 to 21 after the
+# oracle review stages/03_verify/output/c9_oracle_review.md (C9O-1 to C9O-9).
 # id<TAB>spec reference<TAB>deps (comma separated). Tests: conformance/tests/c9.rs.
 c9-accept-commits-before-the-core-is-asked	Design §3 O1, §4, T1; R7-37 (ii); R7-11 (max_frame - 21 - 33, lines 484, 516); §8 lines 667-680
 c9-power-loss-at-every-write-boundary	Design §5 (every row); §8 lines 667-682; R5	c9-accept-commits-before-the-core-is-asked,c9-no-body-sent-twice-as-two-messages
@@ -13,3 +14,14 @@ c9-cancelled-and-delivered-entries-are-erased	R10 line 1086; §8 lines 672, 688;
 c9-reboot-resumes-every-pending-entry-exactly-once	Design T6, T2; R7-37 (iii); R7-C9 item 9 (O-3)	c9-no-body-sent-twice-as-two-messages
 c9-ended-session-shows-not-sent-and-keeps-the-body	R7-37 (v); Design T5, T9; R7-C9 item 10	c9-accept-commits-before-the-core-is-asked
 c9-a-region-that-is-not-an-outbox-is-refused	Design §6 (opening a region, domain separation); §8 line 680; R7-20	c9-accept-commits-before-the-core-is-asked
+c9-sealed-entry-of-an-ended-session-is-not-sent	Design §2 session classes, T6, T7; R7-37 (v); C9O-1, C9O-2; R7-C9 item 10	c9-no-body-sent-twice-as-two-messages
+c9-unavailable-session-keeps-a-sealed-entry	Design §2 session classes, T3, T6u; R7-20, R7-22; C9O-2 (probe P1); R7-C9 item 10	c9-no-body-sent-twice-as-two-messages
+c9-unreadable-entry-is-kept-and-loads-later	Design T10, O-7; R7-20; C9O-1	c9-accept-commits-before-the-core-is-asked
+c9-wrong-state-calls-change-nothing	Design T11, T12; C9O-1	c9-no-body-sent-twice-as-two-messages
+c9-each-peer-gets-one-offer-per-pump	Design §2 head of its peer; R7-37 (iii); C9O-1 (probe P3)	c9-accept-commits-before-the-core-is-asked
+c9-a-failed-rng-refuses-and-writes-nothing	Design §9.2, O-2; §8 line 665; C9O-1, C9O-3 (probe P2); R7-C9 item 8	c9-accept-commits-before-the-core-is-asked
+c9-the-node-lends-no-entropy-source	Design §9.2; threat T7; C9O-3 (probe P4); R7-C9 item 8	
+c9-power-loss-inside-cancel-not-sent-and-first-open	Design §5 last row, T5, T7, T9, §6 opening a region; §8 lines 667-688; C9O-1	c9-sealed-entry-of-an-ended-session-is-not-sent
+c9-a-refused-seal-backs-off-and-keeps-the-resync	Design T2f, O2, §4; §7.6 rule (a) line 602; C9O-5; R7-C9 items 4, 6	c9-retry-timing-obeys-its-bound
+c9-a-not-sent-body-expires	Design §7 retention, T13; C9O-4; R7-C9 item 7	c9-ended-session-shows-not-sent-and-keeps-the-body
+c9-boot-resync-first-order-delivers-at-most-once	§7.6 rule (a) line 602; Design §5, O-3; C9O-7; R7-C9 item 9	c9-no-body-sent-twice-as-two-messages

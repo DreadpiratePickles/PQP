@@ -4,7 +4,9 @@ Design: `stages/00_design/output/u6_outbox_design.md`. Proposed ruling R7-C9 is 
 Branch `pqp/u6-design`, cut from `origin/P=QP` and fast-forwarded to `73ee1552aa3e828a2a59d3f85995d725d0bfe99c` before the first commit; that commit is the checklist baseline.
 Written by a design and oracle session that does not implement. No `crates/` file, `conformance/src/` file, manifest, lock, frozen specification, `tests/vectors/` file or existing test is changed. This oracle adds files only.
 
-## What was written
+**Round 2 (2026-11-26) supersedes round 1** where they differ: see "Round 2" below. The round 1 sections are kept as the record.
+
+## What was written (round 1)
 
 - 10 units, `conformance/tests/c9.rs` (one-line wrappers) and `conformance/tests/c9/units.rs` (bodies). Two real nodes from `Node::boot` and `install_session`: I sends through its outbox, R receives through `Node::on_carrier`, and every body R delivers is counted across every reboot of I. A power loss is `MemMedium::fail_at` (plain and torn) on either of I's media, followed by `reboot` of both.
 - The M3 fixtures `m3/support.rs` are reused read-only through `#[path]`, as C7 and M4b do. Every constant comes from the specification: frame overhead and the DATA_RK plaintext size (`spec::frame_total`), the frame type codes, the cap, and the contact limit (`number_after`). The capped state is reached by M3's `boot_at` method (I's stored sending chain moved to block 240 through the codec). Bodies, seeds and fingerprints are arbitrary test values; there are no known-answer values, so no script is needed.
@@ -17,7 +19,7 @@ Written by a design and oracle session that does not implement. No `crates/` fil
 
 Run, once the crate exists: `make conformance MILESTONE=c9` (or `cargo test --manifest-path conformance/Cargo.toml --locked --test c9`).
 
-## Units
+## Units (round 1)
 
 | Unit | Claim |
 |---|---|
@@ -34,7 +36,7 @@ Run, once the crate exists: `make conformance MILESTONE=c9` (or `cargo test --ma
 
 The heap half of R10 (a body freed from the heap is zeroed) needs an `unsafe` allocator; it is proposed as R7-C9 item 8 (`conformance/tests/c9_heap_scan.rs`, a verbatim copy of the M2 allocator) and is **not** written here: it needs the controller's ruling first, as the M2 and pairing heap scans did.
 
-## Check of the oracle against a prototype (not committed)
+## Check of the oracle against a prototype (round 1, not committed)
 
 To check that the units ask for the design and nothing else, the oracle session copied the repository to its scratch directory (outside the worktree), wrote a prototype `crates/cairn-delivery` of the design (about 850 lines, `no_std`, `forbid(unsafe_code)`), added `Node::with_holder_entropy` and the conformance dependency there, and ran the target. Nothing of it is in this branch.
 
@@ -59,9 +61,60 @@ To check that the units ask for the design and nothing else, the oracle session 
 
 ## Open for the builder and the controller
 
-- The manifests (section 9.3) and `Node::with_holder_entropy` (section 9.2) are the only changes outside the new crate.
+- The manifests (section 9.3, the `conformance/Cargo.toml` line authorised by the controller in round 2), the six holder methods on `Node` (section 9.2; round 1's `with_holder_entropy` is withdrawn), the outbox heap tests in `conformance/tests/m2_heap_scan.rs` (section 7) and the threat text of section 12 (the controller re-hashes `threat_model.md`) are the only changes outside the new crate.
 - R7-C9 is proposed, not recorded; the units follow the proposal. If the controller changes an item, the units it names change with it, under the owner's grant of 2026-11-22.
+
+## Round 2 (2026-11-26): the oracle review applied
+
+The review (`stages/03_verify/output/c9_oracle_review.md`, ACCEPT WITH CHANGES: 1 High, 4 Medium, 3 Low, 1 Info) was merged from `origin/pqp/review-c9-oracle` (tip `cfca74f`), and the controller's rulings on C9O-1 to C9O-9 are applied in the design note (its section 13 lists each) and in the oracle:
+
+- **11 new units** (21 in all), each kept as a one-line wrapper in `c9.rs`: `c9-sealed-entry-of-an-ended-session-is-not-sent`, `c9-unavailable-session-keeps-a-sealed-entry`, `c9-unreadable-entry-is-kept-and-loads-later`, `c9-wrong-state-calls-change-nothing`, `c9-each-peer-gets-one-offer-per-pump`, `c9-a-failed-rng-refuses-and-writes-nothing`, `c9-the-node-lends-no-entropy-source` (static source check), `c9-power-loss-inside-cancel-not-sent-and-first-open`, `c9-a-refused-seal-backs-off-and-keeps-the-resync`, `c9-a-not-sent-body-expires`, `c9-boot-resync-first-order-delivers-at-most-once`. The test world gained a second peer R2 (`fp(3)`), broadcast delivery to every receiver, and reboots with a node or outbox read fault or a failing RNG test.
+- **No round 1 unit's assertion was weakened.** The round 1 units changed only in shared helpers (the world now carries R2 and passes `Event::Node` RESYNC frames to the carrier) and in two clippy renames; their claims are unchanged.
+- `rules.tsv` 21 rows; `checklist.json` regenerated with the same command and baseline (`73ee155`: no code changed on this branch), `milestone` set to `c9`, 21 units all `pending`.
+
+### Prototype check (scratch copy, not committed)
+
+The prototype was revised to the round 2 design (84-byte hot record, states 0 to 3, the session classes, T6u, T6p, T7 to `NotSent`, T13 expiry, T2f backoff with RESYNC release, the six holder methods on a scratch `Node`). **21 of 21 units pass** (0.17 s); rustfmt clean; no clippy warning in the C9 files. 36 mutants, each run against the whole target with `--no-fail-fast`; **every one is killed**, including the review's six survivors:
+
+| Mutant | Killed by |
+|---|---|
+| `anyth`: open and pump ignore `th` (review survivor) | sealed-entry-of-an-ended-session, unavailable-session, ended-session, power-loss-inside, not-sent-body-expires |
+| `not7`: a sealed entry of a deleted session left `Sealed` (survivor) | sealed-entry-of-an-ended-session, power-loss-inside, not-sent-body-expires |
+| `carriedqueued`: `carried` erases a queued entry (survivor) | wrong-state-calls |
+| `cancelsealed`: `cancel` erases a sealed entry (survivor) | wrong-state-calls |
+| `unreadabledestroy`: an unreadable row is deleted at open (survivor) | unreadable-entry |
+| `onepeer`: one offer per pump in total (survivor) | each-peer-gets-one-offer |
+| `unavailablegone`: an unavailable session treated as gone (C9O-2, probe P1) | unavailable-session |
+| `rngignored`: holder methods and the outbox ignore `rng_ok` (probe P2) | failed-rng |
+| `closure`: a public `Node` method lends `&mut CheckedEntropy` (probe P4) | the-node-lends-no-entropy-source |
+| `outboxnamesrng`: the crate names `CheckedEntropy` | the-node-lends-no-entropy-source |
+| `sealnobackoff`, `sealdropresync` (C9O-5) | refused-seal |
+| `noexpiry`, `clockback` (a clock that went back keeps the body), `stampram` (retention time not stored) (C9O-4) | not-sent-body-expires |
+| `notsentram`: not sent in RAM only | ended-session, sealed-entry-of-an-ended-session, power-loss-inside, not-sent-body-expires |
+| `hidecancel`: `cancel` in RAM only | cancelled-and-delivered, no-body-sent-twice, power-loss-inside, failed-rng, sealed-entry, boot-resync-first-order |
+| `emitfirst` (O2 broken) | no-body-sent-twice, power-loss, refused-seal |
+| `reseal`: a sealed entry offered again | 8 units |
+| `lazy`: accept does not commit | 20 units |
+| `twice`: two `Node::send` per offer | 12 units |
+| `norecover`: open releases nothing | no-body-sent-twice, power-loss, reboot, unavailable-session, boot-resync-first-order |
+| `sealkeepsbody` | erased, no-body-sent-twice, power-loss, reboot, unavailable-session, boot-resync-first-order |
+| `order`: peers or entries out of `seq` order | power-loss, reboot, full, each-peer, refused-seal |
+| `twoperpeer` | each-peer, power-loss, reboot |
+| `nofull`, `noperpeer` | full |
+| `retryuncapped`, `timerback` | retry |
+| `retrynobackoff` | retry, refused-seal |
+| `waitattempt`, `dropcapped` | capped |
+| `waitevery` | capped, unavailable-session |
+| `replacedignored` | ended-session |
+| `nomarker` | region |
+| `bodyclone`: `Body` derives `Clone` | compile-time check |
+
+The literal order of line 602 (boot outputs before the recovered frames) delivered exactly once in every row of the order unit on the prototype; the unit asserts at most once, and once where R had the frames.
+
+The refused-seal unit showed that a full region refuses the seal, then `cancel`, then the next boot commit: it cannot make room by itself. The design note adds a sizing rule (section 4, O-13), and the unit asserts only what such a region must keep (every body, nothing sent, the backoff, the RESYNC).
 
 ## Oracle freeze
 
 Oracle freeze: **`ORACLE_c9` = `e8335d1`** (`e8335d10a7f092d8da76945a6c5d29085aa913b1`, "oracle(c9): U6 outbox design, proposed ruling R7-C9, and the C9 oracle", 2026-11-26, on `pqp/u6-design`). Checklist 10 units, all `pending`, baseline `73ee155`. `oracle.sha256` holds the 3 paths of `oracle_files.txt`. `shasum -a 256 -c stages/02_build/loop/c9/oracle.sha256` must pass at every later tip. The oracle review (a separate session) may change it before the build starts; a new freeze then supersedes this one.
+
+Round 2 freeze: see below; it supersedes `e8335d1`.
