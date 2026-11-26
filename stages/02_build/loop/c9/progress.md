@@ -64,4 +64,4 @@ To check that the units ask for the design and nothing else, the oracle session 
 
 ## Oracle freeze
 
-Oracle freeze: `ORACLE_c9` = (recorded by the next commit)
+Oracle freeze: **`ORACLE_c9` = `e8335d1`** (`e8335d10a7f092d8da76945a6c5d29085aa913b1`, "oracle(c9): U6 outbox design, proposed ruling R7-C9, and the C9 oracle", 2026-11-26, on `pqp/u6-design`). Checklist 10 units, all `pending`, baseline `73ee155`. `oracle.sha256` holds the 3 paths of `oracle_files.txt`. `shasum -a 256 -c stages/02_build/loop/c9/oracle.sha256` must pass at every later tip. The oracle review (a separate session) may change it before the build starts; a new freeze then supersedes this one.
