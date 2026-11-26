@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use cairn_core::controller::{ControllerMsg, Mode, PairResult};
 use cairn_core::node::{Node, Output, Status};
-use cairn_core::{CoreError, Role};
+use cairn_core::{CoreError, Fingerprint, Role};
 use cairn_sim::phone::Phone;
 use cairn_store::mem::MemMedium;
 use cairn_store::{Medium, MediumError, RecordSlot, SessionStatus, SlotAddr, KEY_SLOT_LEN};
@@ -216,8 +216,10 @@ fn the_replacing_session_shows_result_paired_once_at_its_own_promotion() {
 
 /// M7FR-1, §6.4: while a pairing runs, R's phone reads a RESULT as the answer
 /// to the ceremony in hand (RESULT carries no fingerprint), so a kept RESULT
-/// paired waits; the status, which names its peer, is shown. When the
-/// ceremony fails, the kept RESULT paired is sent, once.
+/// paired is not sent while it runs; the status, which names its peer, is
+/// shown. When the ceremony fails, the kept RESULT paired is not sent either:
+/// it was dropped when the pairing started (ruling of 2026-11-26, item 1,
+/// which replaced "sent, once, after the ceremony").
 #[test]
 fn a_kept_result_paired_waits_while_a_pairing_runs() {
     let skip = Rc::new(Cell::new(None));
@@ -234,6 +236,145 @@ fn a_kept_result_paired_waits_while_a_pairing_runs() {
     // A message of no defined type fails the running pairing (P-11).
     let failed = r.on_controller(&[0xEE]);
     assert_eq!(results(&failed), vec![PairResult::Failed], "{failed:?}");
-    assert_eq!(results(&r.tick(2)), vec![PairResult::Paired]);
+    assert_eq!(results(&r.tick(2)), vec![]);
     assert_eq!(results(&r.tick(3)), vec![]);
+}
+
+/// An optical pairing of `b` (as I) with `r` in which R's phone refuses B's
+/// certificate (PEER_VERDICT reject): the ceremony fails at R. R's outputs.
+fn pairing_refused_by_r(b: &mut Side, r: &mut FN, r_phone: &mut Phone) -> Vec<Output> {
+    b.node.set_pairing_role(Role::I);
+    r.set_pairing_role(Role::R);
+    let (start_r, _) = r_phone.pair_start(Mode::Optical.byte(), &OS);
+    let (start_b, _) = b.phone.pair_start(Mode::Optical.byte(), &OS);
+    // (to R, over the link, bytes)
+    let mut queue = VecDeque::from([(true, false, start_r), (false, false, start_b)]);
+    let mut log = Vec::new();
+    while let Some((to_r, link, bytes)) = queue.pop_front() {
+        let out = match (to_r, link) {
+            (true, true) => r.on_pairing_link(&bytes),
+            (true, false) => r.on_controller(&bytes),
+            (false, true) => b.node.on_pairing_link(&bytes),
+            (false, false) => b.node.on_controller(&bytes),
+        };
+        for o in &out {
+            match o {
+                Output::PairingLink(chunk) => queue.push_back((!to_r, true, chunk.clone())),
+                Output::Controller(m) => {
+                    if let Ok(ControllerMsg::PeerCert(cert)) = ControllerMsg::parse_from_node(m) {
+                        // R's phone rejects (its clock is at the certificate's
+                        // not_after); B's phone accepts.
+                        let verdict = if to_r {
+                            r_phone.peer_verdict(&cert[..], NOT_AFTER, false)
+                        } else {
+                            b.phone.peer_verdict(&cert[..], NOW, false)
+                        };
+                        queue.push_back((to_r, false, verdict));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if to_r {
+            log.extend(out);
+        } else {
+            b.log.extend(out);
+        }
+    }
+    log
+}
+
+/// A message each way between `a` and `r` over the carrier, each delivered
+/// once.
+fn usable(a: &mut Side, r: &mut FN) {
+    let r_fp = r.fingerprint().expect("provisioned");
+    let out = r.send(&a.fp(), b"to A").expect("R sends to A");
+    let mut got = Vec::new();
+    for frame in carrier_frames(&out) {
+        got.extend(delivered(&a.node.on_carrier(&frame)));
+    }
+    assert_eq!(got, vec![b"to A".to_vec()]);
+    let out = a.node.send(&r_fp, b"from A").expect("A sends to R");
+    let mut got = Vec::new();
+    for frame in carrier_frames(&out) {
+        got.extend(delivered(&r.on_carrier(&frame)));
+    }
+    assert_eq!(got, vec![b"from A".to_vec()]);
+}
+
+fn rows_of(r: &FN) -> Vec<(Fingerprint, SessionStatus)> {
+    r.sessions()
+        .into_iter()
+        .map(|row| (row.peer, row.status))
+        .collect()
+}
+
+/// Ruling of 2026-11-26, item 1 (M7FR-1 residue; v0.3 §6.4: RESULT names no
+/// peer): a RESULT paired owed for peer A is dropped, not held, when a pairing
+/// with peer B starts. B's ceremony fails; R's phone never receives RESULT
+/// paired, during the ceremony or after it, and the session with A stays
+/// established and usable.
+#[test]
+fn an_owed_result_paired_is_dropped_when_a_pairing_with_another_peer_starts() {
+    let skip = Rc::new(Cell::new(None));
+    let (mut a, mut r, mut r_phone) = owed(&skip);
+    let mut b = provisioned(73, 600_000);
+    let mut seen = pairing_refused_by_r(&mut b, &mut r, &mut r_phone);
+    assert_eq!(
+        results(&seen),
+        vec![PairResult::Failed],
+        "{:?}",
+        statuses(&seen)
+    );
+    for now in 1..=3 {
+        seen.extend(r.tick(now));
+    }
+    assert_eq!(
+        results(&seen),
+        vec![PairResult::Failed],
+        "{:?}",
+        statuses(&seen)
+    );
+    assert_eq!(rows_of(&r), vec![(a.fp(), SessionStatus::Paired)]);
+    usable(&mut a, &mut r);
+    assert!(!results(&r.tick(4)).contains(&PairResult::Paired));
+}
+
+/// The same ruling when the RESULT paired falls due while the pairing with B
+/// runs (the table commit of A's promotion succeeds only at a tick during the
+/// ceremony): it is not held for after the ceremony.
+#[test]
+fn a_result_paired_that_falls_due_during_a_pairing_is_not_held() {
+    let skip = Rc::new(Cell::new(None));
+    let mut a = provisioned(71, 400_000);
+    let (mut r, mut r_phone) = flaky_r(&skip);
+    let log = pair_without_hello(&mut a, &mut r, &mut r_phone, false);
+    assert_eq!(results(&log), vec![PairResult::Pending]);
+    let hello = carrier_frames(&a.log).pop().expect("A's hello");
+    // The receipt commit succeeds, the table commit of the promotion does not.
+    skip.set(Some(1));
+    let out = r.on_carrier(&hello);
+    assert!(statuses(&out).contains(&Status::StoreError), "{out:?}");
+    skip.set(None);
+    // A pairing starts; the next tick commits A's promotion and shows it.
+    r.set_pairing_role(Role::R);
+    let (start, _) = r_phone.pair_start(Mode::Optical.byte(), &OS);
+    let mut seen = r.on_controller(&start);
+    assert!(statuses(&seen).is_empty(), "{seen:?}");
+    let out = r.tick(1);
+    let shown_paired = out.iter().any(
+        |o| matches!(o, Output::Status { peer: Some(p), status: Status::Paired } if *p == a.fp()),
+    );
+    assert!(
+        shown_paired,
+        "A's promotion is committed during the pairing: {out:?}"
+    );
+    seen.extend(out);
+    // A message of no defined type fails the running pairing (P-11).
+    seen.extend(r.on_controller(&[0xEE]));
+    for now in 2..=4 {
+        seen.extend(r.tick(now));
+    }
+    assert_eq!(results(&seen), vec![PairResult::Failed], "{seen:?}");
+    usable(&mut a, &mut r);
 }

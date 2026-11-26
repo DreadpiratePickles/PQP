@@ -462,8 +462,10 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     }
 
     /// PAIR_START: the START row of a running instance, or a fresh instance
-    /// in Idle (§6.4). §6.2 framing is in force from here.
+    /// in Idle (§6.4). §6.2 framing is in force from here. A RESULT paired
+    /// still owed is dropped (ruling of 2026-11-26, item 1).
     fn pair_start(&mut self, start: PairStart) -> Vec<Output> {
+        self.drop_owed_results();
         self.wiring.framing = Framing::Flights;
         self.wiring.fast.reset();
         if self.wiring.run.is_some() {
@@ -721,9 +723,21 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     }
 
     /// Whether a pairing instance runs (§6.4): R's phone then reads a RESULT
-    /// as the answer to this ceremony, so a kept RESULT paired waits (M7FR-1).
+    /// as the answer to this ceremony, so a RESULT paired that falls due is
+    /// dropped (M7FR-1; ruling of 2026-11-26, item 1).
     pub(super) fn pairing_runs(&self) -> bool {
         self.wiring.run.is_some()
+    }
+
+    /// Ruling of 2026-11-26, item 1 (M7FR-1 residue): R's phone started a
+    /// ceremony, and reads the next RESULT as its answer (v0.3 §6.4: RESULT
+    /// names no peer). Every RESULT paired still owed is dropped, not held;
+    /// the sessions stay as they are and their status Paired, which names the
+    /// peer, is still shown.
+    fn drop_owed_results(&mut self) {
+        for row in &mut self.rows {
+            row.result_owed = false;
+        }
     }
 
     /// M7FR-1, §6.4 lines 424 and 428: a pairing saved a session with `peer`,

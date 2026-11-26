@@ -158,19 +158,20 @@ impl<M: Medium, E: Entropy> Node<M, E> {
 
     /// The status Paired and the RESULT paired to R's phone (§6.4 Session
     /// status), each once, after the table commit of the promotion. Gone with
-    /// the row when the session is deleted or replaced. The RESULT waits while
-    /// a pairing runs and is dropped when a later pairing saves a session
-    /// (M7FR-1, `Node::forget_owed_results`): it names no peer, and R's phone
-    /// takes it for the answer to the ceremony in hand (lines 424, 428).
+    /// the row when the session is deleted or replaced. The RESULT is dropped,
+    /// not held, while a pairing runs, as at PAIR_START and when a later
+    /// pairing saves a session (M7FR-1, `Node::forget_owed_results`; ruling of
+    /// 2026-11-26, item 1): it names no peer, and R's phone takes it for the
+    /// answer to the ceremony in hand (lines 424, 428).
     fn show_promotion(&mut self, index: usize, peer: Fingerprint, outputs: &mut Vec<Output>) {
-        let withheld = self.pairing_runs();
+        let dropped = self.pairing_runs();
         let Some(row) = self.rows.get_mut(index) else {
             return;
         };
         if core::mem::take(&mut row.promotion_owed) {
             outputs.push(shown(peer, Status::Paired));
         }
-        let result = !withheld && core::mem::take(&mut row.result_owed);
+        let result = core::mem::take(&mut row.result_owed) && !dropped;
         #[cfg(feature = "pairing")]
         if result {
             outputs.push(Output::Controller(
