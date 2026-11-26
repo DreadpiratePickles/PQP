@@ -115,3 +115,7 @@ A16 planted on C+g against the other suites, run once:
 ## Oracle freeze
 
 **`ORACLE_c7` = `e6ee488`** (`e6ee4884b1702b9af73b5025f3837dadc3e1e00d`, "oracle(c7): c7-lookahead-kept-when-entry-0-overtaken, the owner of fault A16", 2026-11-26, on `pqp/oracle-c7-r2`). It supersedes `f994704` (round 2), which superseded `45704d6`. Checklist 12 units. `oracle.sha256` holds the 5 paths of `oracle_files.txt`. `shasum -a 256 -c stages/02_build/loop/c7/oracle.sha256` must pass at every later tip. `ORACLE_m3` = `31d0197` (erratum part 6; no M3 file changed after it).
+
+## Controller, 2026-11-26: the ignore on the seed 4008 test is lifted
+
+The C7 build (`pqp/c7-build`, `95afc60`) passes every C7, M3, M4a, M4b and F0 unit and `make accept-smoke` with 0 violations in all four cells. `seed_4008_delivers_under_strict` passes with `--include-ignored`. The controller removed its `#[ignore]`, the one change the oracle writer left for the build (C7O-6), and re-recorded the hash of `crates/cairn-accept/tests/c7_delivers.rs` in `oracle.sha256`. No assertion changed. Ruling R7-C7 item 2 was corrected the same day: an equal report still lets the reply rules act (the build's reading, the prototype's, and the review's C7O-8); only a strictly older one is ignored.

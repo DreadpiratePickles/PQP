@@ -20,7 +20,6 @@ fn violations(seed: u64, loss_pct: u32, bursty: bool) -> Vec<Violation> {
 /// with nothing excused (the strict judgement). Red until the C7 build, which
 /// removes the `ignore` (a workspace test runs in `make verify`).
 #[test]
-#[ignore = "R7-C7 oracle (C7O-6): red until the C7 build removes this ignore"]
 fn seed_4008_delivers_under_strict() {
     assert_eq!(violations(4008, 40, true), vec![], "seed 4008, 40 % bursty");
     for seed in 4000..=4009 {
