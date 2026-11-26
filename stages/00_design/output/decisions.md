@@ -795,3 +795,17 @@ The owner pasted an outside AI review (Devin) and the instruction below in chat,
 4. **Mailbox descriptors are encrypted application control messages** carried in DATA, not a new core frame type (assessment F5).
 
 **Cost if wrong.** Item 1: a rule adopted before review that a cryptographer could reject; the repair is one ruling and one function. Item 2: CI shows red until U3.
+
+## 2026-11-26: Rulings on the fresh store review (U7, maintainer, owner-delegated, reversible)
+
+**Context.** `stages/03_verify/output/u7_store_review.md`: PASS WITH FIXES, 0 critical, 2 important, 7 minor. Specification §8 pins the record version byte to 0x01 (frozen v0.3), so no version bump is possible before v0.4.
+
+1. **U7-S1 (versions, migration).** (a) Fix now: the scan rule must not stall a session because a slot other than the one it loads holds a record of another version; a session whose highest valid generation opens is available. A record whose version this build does not know, outer or inside the ciphertext, makes the session *unavailable* (kept, reported, retried at the next boot), never *lost*. (b) The secret-settings layout change of 2026-11-22 under version 0x01: no build was ever released or deployed, so no compatibility with earlier builds is owed; stated in the crate README. (c) A version policy and a transactional migration procedure, with a test for an interrupted migration at every step, are specification v0.4 items and a prerequisite of Stage 1 (internet users), as the outside assessment asks (F8).
+2. **U7-S2 (rollback).** No code. `docs/pq-claims.md` P7 and the threat model are corrected to say what the review showed: one earlier key slot (50 bytes) and one record frame written back roll a session back unnoticed; no whole image is needed. A floor in the global record is not added: it lags by a boot and fails if the global record is restored too. Detection needs a counter outside the flash or the peer; recorded for Phase 3 and v0.4.
+3. **U7-S3.** A slot that fails its check at boot is not destroyed while it is the only key material of a record that is otherwise unopenable; the session is reported unavailable. Key material is destroyed only when superseded by a committed generation or by delete (R7-20's purpose).
+4. **U7-S4, U7-S5.** Fix so that neither a corrupted cold-record header nor a ring full of unlisted slots blocks every boot silently: report it, and remove unlisted slots before the boot commit that needs the room. The implementer proposes the exact rule in the pull request; fail closed, no key reuse.
+5. **U7-S6.** Documentation: slot validity is no evidence of who wrote the slot; a writer of the medium is the physical attacker of P7 and P8.
+6. **U7-S7, U7-S8, U7-S9.** Add the tests the verdict lists (including mutant F4); E8 (a missing wipe on drop) is not observable from safe Rust and is stated as such; README corrected.
+7. **M1-F15.** The store's conformance suites (`m1`, `m1_rulings`, `m1_rulings_reads`) join `make verify`.
+
+**Cost if wrong.** Items 3 and 4 change boot behaviour on damaged media; each is a liveness change that must keep R9 and never reuse a key. **Reversal:** each item alone.
