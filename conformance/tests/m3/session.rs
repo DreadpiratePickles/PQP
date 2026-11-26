@@ -744,7 +744,11 @@ pub fn m3_reply_fresh_or_retransmit() {
 
 /// Unit `m3-reply-after-message-frame-is-fresh` (G9; R7-03; W5 second case).
 /// First reply lost, the replier sends a user frame, the next reply is fresh
-/// and its delivery releases the capped peer.
+/// and its delivery releases the capped peer. Adjusted 2026-11-26 for ruling
+/// R7-C7 (owner's grant of 2026-11-22): the first reply is lost and never
+/// delivered; the line that asserted it finds no tag after DATA (1, 0) is
+/// removed, because under R7-C7 a reply overtaken by a message of its own
+/// block is accepted (`c7-capped-sender-recovers-under-swap`).
 pub fn m3_reply_after_message_frame_is_fresh() {
     let c = cap();
     let mut p = pair();
@@ -756,7 +760,7 @@ pub fn m3_reply_after_message_frame_is_fresh() {
     let got = must(p.r.recv(&data_frame), "X accepts Y's DATA (1, 0)");
     assert_eq!(delivered(&got).as_deref(), Some(&b"user"[..]));
     assert!(p.r.s.view().capped, "a message frame does not release X");
-    assert_m03_no_trial(&mut p.r, &lost, "the lost reply is below X's floor now");
+    let _ = lost;
     let again = must(p.r.poll(), "X retransmits");
     assert_eq!(again.frames, vec![f_x.clone()]);
     let reply = must(p.i.recv(&f_x), "Y reopens the kept entry");

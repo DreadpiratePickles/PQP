@@ -2,8 +2,9 @@
 //! The C7 units: ruling R7-C7 of `stages/00_design/output/revision7_rulings.md`
 //! (proposal C7 of `docs/spec/proposals/v0.4-simplification.md`). Line 604 is
 //! read with w = max(b, r + 1), so a RESYNC overtaken by message frames of
-//! its own block is still accepted. The nine units the ruling names, plus the
-//! reorder search the ruling asks the M3 liveness search to gain
+//! its own block is still accepted. The nine units the ruling names, the unit
+//! for its amended item 3 (`c7-rule-g-ignores-older-report`, oracle review
+//! C7O-1), and the reorder search the ruling asks the M3 liveness search to gain
 //! (`c7-cap-liveness-reorder-small`; the M3 search itself is frozen under
 //! `ORACLE_m3`, so the search is a new one beside it, `c7/search.rs`).
 //!
@@ -35,6 +36,11 @@ fn c7_late_resync_moves_no_position() {
 #[test]
 fn c7_older_report_changes_nothing() {
     units::c7_older_report_changes_nothing()
+}
+
+#[test]
+fn c7_rule_g_ignores_older_report() {
+    units::c7_rule_g_ignores_older_report()
 }
 
 #[test]

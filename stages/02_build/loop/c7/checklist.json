@@ -1,5 +1,5 @@
 {
-  "baseline": "1a2391a82be658c26dbd539de7e15249ed2ad2b0",
+  "baseline": "9a05615132a0d661a86b16776671184bcf64842d",
   "milestone": "c7",
   "units": [
     {
@@ -35,6 +35,18 @@
       "spec_line": 0,
       "status": "pending",
       "test": "c7_older_report_changes_nothing"
+    },
+    {
+      "deps": [
+        "c7-older-report-changes-nothing"
+      ],
+      "id": "c7-rule-g-ignores-older-report",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "\u00a77.6 line 602 rule (g); R7-C7 item 3 (amended 2026-11-26); oracle review C7O-1",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c7_rule_g_ignores_older_report"
     },
     {
       "deps": [

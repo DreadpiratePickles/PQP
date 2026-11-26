@@ -450,16 +450,18 @@ pub fn c7_late_resync_moves_no_position() {
 }
 
 /// Unit `c7-older-report-changes-nothing` (R7-C7 item 2; line 605 "raise A to
-/// `ack_block` if ... larger"). R holds A = 7 (state set through the codec; in
-/// the full protocol a newer report can reach R through another receive chain
-/// of the peer, see the report of this oracle). I's hello reports 6 and is
-/// overtaken by DATA (1, 0). It is accepted as a frame (r = k = 1) and changes
-/// nothing else: A stays 7, nothing is released or delivered. Its copy reopens
-/// as the kept entry and changes nothing; after a later frame of its block
-/// the copy finds no tag (entry used once). The same frame at A = 6 (equal)
-/// changes nothing either, and at A = 5 (behind the report) raises A to 6.
-/// R's sending block is 7, below 6 + 2, so rule (g) is owed under any reading
-/// of items 2 and 3.
+/// `ack_block` if ... larger"). A defensive unit: R holds A = 7, set through
+/// the codec, because no frame sequence is known to reach a late RESYNC whose
+/// report is older than A (oracle review C7O-7: within one chain a late
+/// RESYNC(b) carries the newest report, and a retained chain has no window).
+/// I's hello reports 6 and is overtaken by DATA (1, 0). It is accepted as a
+/// frame (r = k = 1) and changes nothing else: A stays 7, nothing is released
+/// or delivered. Its copy reopens as the kept entry and changes nothing; after
+/// a later frame of its block the copy finds no tag (entry used once). The
+/// same frame at A = 6 (equal) changes nothing either, and at A = 5 (behind
+/// the report) raises A to 6. R's sending block is 7, below 6 + 2, so rule (g)
+/// is not owed under any reading of items 2 and 3; item 3 has its own unit,
+/// `c7-rule-g-ignores-older-report`.
 pub fn c7_older_report_changes_nothing() {
     let report_b = 6u32;
     let r_block = 7u32;
@@ -512,6 +514,114 @@ pub fn c7_older_report_changes_nothing() {
             &hello.frames[0],
             &format!("{what}: copy after a frame of block 1"),
         );
+    }
+}
+
+/// Unit `c7-rule-g-ignores-older-report` (R7-C7 item 3 as amended on
+/// 2026-11-26: rule (g) acts on a late RESYNC's acknowledgement fields only
+/// where they are ahead of the report already acted on; oracle review C7O-1).
+/// R stands at block 8 and the late hello of I reports 6, so 8 >= 6 + 2: rule
+/// (g) would be owed on the report alone (line 602 (g)). With A = 7 held (set
+/// through the codec, as in `c7-older-report-changes-nothing`) the report is
+/// older and rule (g) does not act, now or at R's next block start. Control,
+/// A = 5: the report is ahead, A rises to 6 and rule (g) acts, which shows the
+/// unit sees rule (g). Two positions of R:
+/// - at its announced block 8 with F current: rule (g), when owed, is served
+///   at once by F byte-identical (G6 item 2) in the receipt's release;
+/// - in the middle of block 8: rule (g), when owed, seals RESYNC(9) at the
+///   next block start before DATA (9, 0) (line 602 (g), G6 item 2). R heard
+///   I's frames in block 8, so rule (b) is not owed there.
+pub fn c7_rule_g_ignores_older_report() {
+    let report_b = 6u32;
+    let r_block = 8u32;
+    assert!(
+        report_b + behind() <= r_block,
+        "premise: the report alone owes rule (g)"
+    );
+    for mid in [false, true] {
+        for (held, g_acts) in [(7u32, false), (5, true)] {
+            let what = format!(
+                "A = {held}, report {report_b}, R {} block {r_block}",
+                if mid { "mid" } else { "at the start of" }
+            );
+            let mut q = pair();
+            must(recv_at(&mut q.i, report_b), "I's receive chain at b = 6");
+            let boot = must(boot_at(&mut q.r, r_block, held), "R at block 8");
+            assert_eq!(boot.frames.len(), 1, "{what}: R's boot RESYNC");
+            let f_r = boot.frames[0].clone();
+            let (bj, _) = as_resync("r2i", &f_r, "R's boot RESYNC");
+            assert_eq!(bj, r_block, "{what}: announced block 8");
+            assert!(r_block < held + cap(), "{what}: premise: R is not capped");
+            if mid {
+                let first = must(q.r.send(b"r0"), "R's first message");
+                assert_eq!(
+                    as_message("r2i", first.frames.last().unwrap(), "R's message"),
+                    (FrameType::Data, r_block, 0),
+                    "{what}: R enters block 8"
+                );
+            }
+            let hello = must(q.i.send(b"m0"), "I's first send");
+            assert_eq!(hello.frames.len(), 2);
+            let (j, f) = as_resync(I2R, &hello.frames[0], "I's hello");
+            assert_eq!((j, f.ack_block), (1, report_b), "{what}: I reports 6");
+            let got = must(q.r.recv(&hello.frames[1]), "DATA (1, 0) first");
+            assert!(got.frames.is_empty(), "{what}: DATA owes nothing: {got:?}");
+            let got = must(q.r.recv(&hello.frames[0]), "the overtaken RESYNC(1)");
+            assert!(got.deliver.is_none());
+            assert_eq!(q.r.stored().hot.recv_resync, rr(1, 1), "{what}: accepted");
+            assert_eq!(
+                q.r.stored().hot.send_resync.acked,
+                held.max(report_b),
+                "{what}: A only rises"
+            );
+            if !mid {
+                if g_acts {
+                    assert_eq!(
+                        got.frames,
+                        vec![f_r.clone()],
+                        "{what}: control: rule (g) served by F at (a, 0)"
+                    );
+                } else {
+                    assert!(
+                        got.frames.is_empty(),
+                        "{what}: item 3: rule (g) does not act on an older report: {got:?}"
+                    );
+                }
+                let sent = must(q.r.send(b"r0"), "R's next send");
+                assert_eq!(
+                    sent.frames.len(),
+                    1,
+                    "{what}: R's next send is its message only: {sent:?}"
+                );
+                continue;
+            }
+            assert!(
+                got.frames.is_empty(),
+                "{what}: mid-block: nothing sealed now: {got:?}"
+            );
+            for i in 1..entries_per_block() as u8 {
+                let sent = must(q.r.send(&[i]), "R fills block 8");
+                assert_eq!(sent.frames.len(), 1, "{what}: mid-block send");
+            }
+            let sent = must(q.r.send(b"next"), "R's send at the start of block 9");
+            let last = sent.frames.last().expect("a message").clone();
+            assert_eq!(
+                as_message("r2i", &last, "R's message"),
+                (FrameType::Data, r_block + 1, 0)
+            );
+            if g_acts {
+                assert_eq!(sent.frames.len(), 2, "{what}: control: rule (g): {sent:?}");
+                let (gj, gf) = as_resync("r2i", &sent.frames[0], "rule (g) RESYNC");
+                assert_eq!(gj, r_block + 1, "{what}: control: at the next block start");
+                assert_eq!(gf.ack_block, 1, "{what}: control: R reports b = 1");
+            } else {
+                assert_eq!(
+                    sent.frames.len(),
+                    1,
+                    "{what}: item 3: no rule (g) RESYNC at the next block start: {sent:?}"
+                );
+            }
+        }
     }
 }
 

@@ -53,9 +53,10 @@ pub fn m3_entry_derivation() {
 }
 
 /// G12 (R7-08 (ii) for r, R7-36 for the top): the window holds exactly
-/// `resync_entry(j)` for j from w = max(b, r) + 1 to min(b + 256, 2^19 - 1),
-/// plus the kept block k; R7-04: a RESYNC at b + 256 is accepted, at b + 257
-/// there is no tag (f16, f20).
+/// `resync_entry(j)` for j from w = max(b, r + 1) to min(b + 256, 2^19 - 1),
+/// plus the kept block k below w; R7-04: a RESYNC at b + 256 is accepted, at
+/// b + 257 there is no tag (f16, f20). Adjusted 2026-11-26 for ruling R7-C7
+/// (w was max(b, r) + 1; owner's grant of 2026-11-22).
 pub fn m3_window_bounds() {
     let top = window();
     for (b, opened, kept) in [
@@ -66,7 +67,7 @@ pub fn m3_window_bounds() {
         (40, 30, 30),
     ] {
         let w = tags_at(b, opened, kept);
-        let from = b.max(opened) + 1;
+        let from = b.max(opened + 1);
         let to = (b + top).min(max_block() - 1);
         let k_extra = usize::from(kept != 0 && kept < from);
         assert_eq!(
@@ -80,7 +81,7 @@ pub fn m3_window_bounds() {
                 "fresh {j} at b {b}, r {opened}"
             );
         }
-        for j in [b, from - 1, to + 1] {
+        for j in [from - 1, to + 1] {
             if j != 0 {
                 assert!(
                     !holds(&w, WindowHit::Fresh(j)),
@@ -139,13 +140,18 @@ pub fn m3_window_bounds() {
 }
 
 /// R7-36 (MR-8), G12: with b = 2^19 - 3 the highest tag held is for block
-/// 2^19 - 1; none at or beyond 2^19 (line 560).
+/// 2^19 - 1; none at or beyond 2^19 (line 560). Adjusted 2026-11-26 for ruling
+/// R7-C7: with r = 0 < b the window also holds block b (w = max(b, r + 1)).
 pub fn m3_window_stops_at_last_block() {
     let last = max_block() - 1;
     let w = tags_at(max_block() - 3, 0, 0);
     assert!(holds(&w, WindowHit::Fresh(last)), "block 2^19 - 1 is held");
     assert!(holds(&w, WindowHit::Fresh(last - 1)));
-    assert_eq!(w.len(), 2, "blocks 2^19 - 2 and 2^19 - 1 only");
+    assert!(
+        holds(&w, WindowHit::Fresh(last - 2)),
+        "block b is held (R7-C7)"
+    );
+    assert_eq!(w.len(), 3, "blocks 2^19 - 3 to 2^19 - 1 only");
 }
 
 /// R7-01 check (1), line 605 "If j' > b + 1, set b := j' ... Otherwise change
@@ -257,15 +263,21 @@ pub fn m3_resync_plaintext_must_match_entry() {
 /// holding the look-ahead for the new position takes j' - b (at most 256)" one
 /// `Expand` of chain/next per block, plus the entries of blocks j' and j' + 1
 /// (§7.5 look-ahead, counted by `RecvChain::expands`); `WindowTags::build`
-/// costs at most window + 1 derivations (line 604 "at most 256 Expand calls",
-/// plus k).
+/// costs at most window + 2 derivations (line 604 as amended by R7-C7: "257
+/// Expand calls plus the kept entry"; adjusted 2026-11-26 from window + 1),
+/// and at b = 5, r = 0, k = 3 exactly that: blocks 5 to 261 and k.
 pub fn m3_jump_walk_bound() {
     let top = window();
     let w = tags_at(5, 0, 3);
     assert!(
-        w.expands() <= u64::from(top) + 1,
+        w.expands() <= u64::from(top) + 2,
         "build: {} derivations",
         w.expands()
+    );
+    assert_eq!(
+        w.len(),
+        top as usize + 2,
+        "b 5, r 0, k 3: 257 fresh tags and k (R7-C7)"
     );
     assert!(
         w.expands() >= w.len() as u64,

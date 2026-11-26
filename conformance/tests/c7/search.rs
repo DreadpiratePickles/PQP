@@ -25,6 +25,12 @@
 //!
 //! The control (line 604 as written) must fail the search: a check that
 //! passes it is void (R7-02). Its shortest failing trace is printed.
+//!
+//! Scope (oracle review C7O-9): epoch 0 only, and only the pure functions of
+//! `cairn_core::resync` and `WindowTags::build`; no `Session` runs here. The
+//! harness owns the message entries, so a re-derived erased message key, the
+//! commit, the reboot path and rule (g) at the session cannot show in it.
+//! Those are the units' (`c7/units.rs`) and `m3-cap-liveness-trace-replay`'s.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};

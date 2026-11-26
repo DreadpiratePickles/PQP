@@ -2,3 +2,4 @@ conformance/tests/c7.rs
 conformance/tests/c7/search.rs
 conformance/tests/c7/units.rs
 stages/02_build/loop/c7/rules.tsv
+crates/cairn-accept/tests/c7_delivers.rs
