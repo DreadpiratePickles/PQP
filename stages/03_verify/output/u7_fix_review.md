@@ -148,3 +148,59 @@ Every change listed in the pull request was checked against the diff. No other e
 ## make verify
 
 Run once, at the end, on the tip with this verdict in the tree, `CARGO_NET_OFFLINE=true make verify`: exit 0. 137 test binaries reported `ok`, among them `u7_fixes`, and the store conformance suites now in the gate (`m1` 23, `m1_rulings` 30, `m1_rulings_reads` 4). `cargo deny`: advisories, bans, licences and sources ok. `check_protected.py` passed with the new threat-model hash. The `required_missing` lines in the log come from the fixtures of the Python script tests, which passed; they are not the real manifest check.
+
+## Re-review of the rework (2026-11-26)
+
+PASS WITH FIXES (rework): 0 critical, 0 important, 1 minor, 1 informational. U7F-1 to U7F-5 are closed.
+
+Reviewer: the same AI session as above. Reviewed: `git diff 1fe4a8a origin/pqp/u7-fixes-impl` (tip `9d5a261`; commits `f9c74d8`, `9814cf8`, `0aa0fd0`, `f762158`, `9d5a261`) under the decision "2026-11-26: Ruling 3 of the store review replaced" (erasure wins; a failing slot is read again and acted on as failing only if the second read also fails). Probes and mutants ran in a scratch `git archive` copy of `9d5a261`. `diff` of its `crates/cairn-store` against the worktree showed no difference afterwards. No code was changed, so `make verify` was not run again.
+
+### 1. The re-read
+
+- **Where it lives.** `Watched::key_slots` (`boot.rs:274-288`): when the first read holds a slot that fails its check, the ring is read again (also watched, so a failure stops the node), and each failing slot takes its bytes from the second read at the same address. Every ring read made during boot goes through `Watched`, because each step is generic over the medium it is handed: `scan`, the boot commit's `locate`, `destroy_slots` (each round), `destroy_below`, `destroy_unlisted` and `destroy_unlisted_keys`. So no boot step acts on a single failing read.
+- **What can still act on one read.** Paths outside boot take the raw medium. (a) `erase_session_material` (`commit.rs:1087`), used before a create at a freed index (`:609`) and in the P-15 cleanup (`:701`), and `destroy_record_keys` (delete) destroy every slot that *claims* the session's ids, valid or not. Probe E (scratch): sessions 0 to 2, session 2 deleted, then re-created at index 2 while one ring read shows session 0's only slot (id 1) as claiming id 5. That single read destroys session 0's key, and the next boot reports session 0 lost. A delete needed a misread at every read of the call. This is not a regression: the parent has the same code, and the decision is worded for boot. It is the U7F-1 harm at run time (U7F-6). (b) `format_state` and `wipe` read the raw medium once. `format` is reached only after boot reported the global record lost on its double read, and only wipes a medium with no session record (R7-21) (U7F-7, informational).
+- **Torn writes and media that return different bytes.** A torn slot has stable bytes, so it fails both reads and is destroyed as before the U7 fixes (`u7_s3_a_deleted_sessions_damaged_slot_is_destroyed_at_the_first_boot`). The second read can make boot accept a slot only if that read passes the 64-bit check, the same standard every single read met in the parent. A medium that returns two different wrong images can at most change the record id a twice-failing slot is attributed to, never make it valid. No write happens between the two reads, so addresses are stable. A slot missing from the second read keeps its failing first-read bytes. Nothing found makes boot accept a slot that should fail.
+
+### 2. Earlier findings
+
+| Finding | State | Evidence on `9d5a261` |
+|---|---|---|
+| U7F-1 | Closed for boot | My probes A and B (a misread at every read) now destroy the slot and report the session lost, which the decision intends for a persistent misread. The transient case, one misread at each ring read of the boot in turn, into ids 65, 0 and 3, is `u7_s3_a_transient_misread_of_a_sessions_only_key_keeps_the_session`: session 0 loads at that boot and the next. Run-time paths: U7F-6 |
+| U7F-2 | Closed | Probe C passes: the deleted session's key bytes are gone after the first boot (it failed on `20b3811`). Probe C as a test: `u7_s3_a_deleted_sessions_damaged_slot_is_destroyed_at_the_first_boot` |
+| U7F-3 | Closed | S1h is killed by `u7f3_another_version_below_a_highest_key_without_a_record_is_unavailable`, S5b by `u7f3_no_room_after_a_read_error_destroys_nothing_to_make_room`. S5c and S5d mutated the keep rule and no longer exist. Probe D (persistent misread) now fails by design; its transient form is `u7f3_probe_d_a_transient_misread_survives_the_make_room_step` |
+| U7F-4 | Closed | `boot.rs:686-691`, README, and ruling 4's proposed rule say "before this boot commit" |
+| U7F-5 | Closed | A session whose only slot fails twice is lost and reported (probe C round 0 and 1: `lost_sessions: [0]`) |
+
+### 3. The retired test
+
+`u7_s3_a_misread_only_key_survives_boot_step_3_and_loads_at_the_next_boot` asserted the keep rule, a misread at every read of one boot leaving the session unavailable with its slot kept, which the decision reverses. For the behaviour that remains (a transient misread loses nothing), `u7_s3_a_transient_misread_of_a_sessions_only_key_keeps_the_session` is stronger. It covers three target ids (the retired test covered one, unlisted), every ring-read position (the retired test covered one shape), and loading at the same boot, not only the next. It also asserts nothing lost, unavailable or destroyed, and that the key goes on to generation 2. The reversed side has its own test, `u7_s3_a_persistent_misread_destroys_the_slot_and_the_session_is_lost`, which checks that the key bytes are gone from the dump.
+
+### 4. Mutants
+
+Each mutant is one text replacement in the scratch copy of `9d5a261`, run against the whole crate suite.
+
+| Id | Mutant | Result | Killed by (first) |
+|---|---|---|---|
+| R4 | the second read's error ignored (still recorded as a ring failure) | killed | `u7f3_a_failed_second_read_of_the_ring_stops_the_node` |
+| R5 | a slot that fails twice keeps the first read's bytes | survived | none |
+| S5g | the make-room retry runs even when nothing was freed | survived | none |
+| W1 | no second read | killed | `u7_s3_a_transient_misread_...`, `u7f3_probe_d_...` |
+| W2 | second read made, its bytes not taken | killed | same |
+| W3 | second read's bytes taken for the good slots instead of the failing ones | killed | same |
+| W4 | blank (destroyed) slots also trigger a second read and take its bytes | killed | `a_missing_global_key_at_the_boot_commit_is_medium_io_and_writes_nothing` |
+| W5 | second read not watched (its error not recorded) | killed | `u7f3_a_failed_second_read_of_the_ring_stops_the_node` |
+| W6 | second read matched by sector, not by address | killed | `f1_boot_step_3_covers_...`, the power-loss suites |
+
+7 of 9 are killed. **R5:** I agree it is harmless, though not strictly equivalent. With R5 a slot that fails both reads is attributed to the record id of its first image, not its second. That changes the outcome only when the two wrong images claim different ids, one of them a listed session that does not load (whose own failing slot is kept, R7-20). Either way the slot is treated as failing, which is all the decision asks. **S5g:** I agree it is equivalent in effect: one more refused attempt and, for the global record, one more RNG draw. Nothing is written.
+
+### Findings of the re-review
+
+#### U7F-6 (minor). Run-time destroys still act on a single failing read
+
+- **Evidence.** Question 1 (a), probe E: one misread during a create at a freed index destroys a listed session's only key through `erase_session_material`, and the next boot reports it lost. The P-15 cleanup uses the same function. A delete's `destroy_record_keys` does the same when the misread covers its own ring reads. The same on the parent. The decision and the README speak of boot only, so nothing claims otherwise, but the harm is the one U7F-1 named.
+- **Fix.** Use the same read-twice rule for the predicate that destroys *invalid* slots by claimed id at run time (`claims_record` in `erase_session_material` and `destroy_record_keys`), for example by moving the re-read from `Watched` into a helper that `destroy_slots` uses for every caller. Add probe E as a test. Or record the run-time scope in the decision.
+
+#### U7F-7 (informational). `format` reads the ring once
+
+- **Evidence.** `format_state` and `wipe` use the raw medium (`boot.rs:479-540`). They are reached only after boot has reported the global record lost (two failing reads), and they wipe only a medium with no session record (R7-21), so at most a node without sessions loses its global record and settings.
+- **Fix.** None required. If `format` ever runs other than after a failed boot, wrap it in `Watched` too.
