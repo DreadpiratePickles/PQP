@@ -42,9 +42,27 @@ What the probe cannot show: that the later assertions of each unit are reachable
 ## Notes for the builder
 
 - Section 13 of the design note lists the existing tests the build changes, by category. Each adjustment needs the reason "R7-C8" and the c8 unit that replaces the old expectation, in the pull request (owner's grant of 2026-11-22).
-- Unit `c8-lost-statement-is-resent` pins the timing of draft §7.8.5: I's statement comes in the install outputs after the hello; nothing before the interval; one resend at it; a reply at the next poll whatever the timer; nothing once both are acknowledged. R's clock in that unit is kept away from R's own resend time so that a reply and a resend never coincide.
+- (Round 1; superseded by round 2, below.) Unit `c8-lost-statement-is-resent` pinned the timing of draft §7.8.5: I's statement came in the install outputs after the hello; nothing before the interval; one resend at it; a reply at the next poll whatever the timer; nothing once both are acknowledged. R's clock in that unit is kept away from R's own resend time so that a reply and a resend never coincide.
 - Unit `c8-oversize-frame-is-loud` pins "shown once per peer until a frame from it is accepted" for K-04.
 
 ## Oracle freeze
 
 **`ORACLE_c8` = `5dc6687`** (`5dc66874027681eda025fdb3292bdcad09e3f59b`, "oracle(c8): units for proposed ruling R7-C8, authenticated per-session capabilities", 2026-11-26, on `pqp/u5-design`). Checklist 10 units, all `pending`. `oracle.sha256` holds the 4 paths of `oracle_files.txt`. `shasum -a 256 -c stages/02_build/loop/c8/oracle.sha256` must pass at every later tip. Not yet reviewed: the oracle review comes before the build.
+
+## Round 2: the oracle review (C8O-1 to C8O-16) applied (2026-11-26)
+
+Review: `stages/03_verify/output/c8_oracle_review.md` (ACCEPT WITH CHANGES; 0 High, 6 Medium, 10 Low), with its five probes from `origin/pqp/review-c8-oracle` (`b268426`) merged first. The controller's rulings and how each finding was taken are in the design note's "Round 2" table. The ruling stays proposed.
+
+- **Design commit `b29008e`** (`b29008e5b90119cef883a379556200fee6b08a20`) is the new checklist baseline.
+- **Units.** There are 20 (section 12 of the design note). The first is renamed to `c8-no-user-body-before-the-exchange`, because the floor-before-statement rule became the exchange gate K-09. The review's five probes are adopted as units. Two of them, `c8-resend-interval-doubles-to-ceiling` and `c8-refused-statement-acknowledges-nothing`, are rebased on "statements leave only at tick" (C8O-16). Five more units are new: `c8-statements-leave-only-at-tick`, `c8-acknowledged-rollback-moves-own-generation`, `c8-store-rollback-is-healed`, `c8-refused-long-frame-makes-statement-due` and `c8-old-build-peer-is-never-delivered`. The floor is read from three fixed draft constants (C8O-7) and cross-checked against the §12 MeshCore row.
+- **API target** `conformance/tests/c8_api.rs`: 5 tests. It is outside the checklist and compiles only once the API of design section 10 exists; the slice review runs it. It is listed in `oracle_files.txt`, which now has 5 paths.
+- **Checklist.** It was regenerated with `python3.11 scripts/gen_checklist.py m7 --baseline b29008e5b90119cef883a379556200fee6b08a20 --rules stages/02_build/loop/c8/rules.tsv`, then `milestone` was set to `c8`. It has 20 units, all `pending`.
+
+**Evidence.**
+- Baseline: `python3.11 scripts/conformance_done.py --list c8` gives pass 0, not-implemented 0, fail 20, missing 0.
+- Build check: `cargo test --manifest-path conformance/Cargo.toml --test c8 --no-run` compiles with no warning. `cargo fmt --check` passes on the conformance package.
+- Prototype: the reviewer's throwaway prototype, updated to the round-2 rules (scratchpad `c8proto`, never committed; no pairing or derivation change), was run with the committed files. Results: c8 20 passed, c8_api 5 passed, f0 47 passed, m4b 54 passed with 1 ignored.
+
+**F0 and M4b adjusted** for R7-C8 (C8O-13). The units and their one-line reasons are in `stages/02_build/loop/f0/progress.md` ("Fifth oracle correction") and `stages/02_build/loop/m4b/progress.md` ("R7-C8 adjustment"). Against today's code F0 does not compile and M4b fails 52 of 54, so `make conformance-done` fails for those two milestones until the C8 build lands (design note section 13).
+
+**Re-freeze: `ORACLE_c8` = `fca4fd9`** (`fca4fd9bef66a9807a9a35c9e5275a7d9a5967de`, "oracle(c8, f0, m4b): round 2, twenty units and the API target; F0 and M4b adjusted for R7-C8", on `pqp/u5-design`). It supersedes `5dc6687`. `oracle.sha256` holds the 5 paths and checks clean. The oracle is not yet re-reviewed.

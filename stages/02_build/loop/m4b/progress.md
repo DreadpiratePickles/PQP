@@ -353,3 +353,32 @@ cargo test --manifest-path conformance/Cargo.toml --locked --test m2_heap_scan
 make conformance-done
 cargo test --manifest-path conformance/Cargo.toml --locked --test m4b   # 54; about 30 minutes or more under load
 ```
+
+## R7-C8 adjustment (2026-11-26, branch `pqp/u5-design`, by the U5 design and oracle session)
+
+Under the owner's grant of 2026-11-22, with proposed ruling R7-C8 as the reason (`stages/00_design/output/u5_capabilities_design.md`; draft `docs/spec-drafts/v0.4/capabilities.md`, §7.8), on the controller's round-2 instruction for C8O-13. The controller records the ruling; until then it is proposed. R7-C8 does three things these units meet:
+- it puts a one-byte application type before every full-session body;
+- it refuses user messages until the capability exchange is done (K-09);
+- it bounds a body by the peer's statement.
+
+No unit is retired, and no assertion is removed or loosened. Each change is listed with its one-line reason.
+
+**Fixture changes** (`m4b/limit.rs` unless noted):
+- New `exchange`, `exchanged_store` and `full_pair`. These complete the exchange at setup. At the session level no call releases a statement (statements leave only at `Node::tick`), and a statement the test sealed under the peer's entries would take an entry the real peer then uses. So the fixture writes into each fresh store the state a finished exchange leaves: each side holds the other's generation-1 statement and `acked` is 1. It then commits, reloads, and checks that the load released nothing. No message entry is used, so no frame position, count or cadence of any unit moves. `pair_with`, `rules::duo`, `epochs::duo`, `property::nodes` and `rows::W::new` use it. Reason: the K-09 gate.
+- New `user_body` puts the 0x00 type byte first (an empty DATA_RK body stays empty). `data_rk_under`, the new `data_under` and `data`, `rows::forge_rk`, `rows::forge_data` and `epochs::data_frame` use it, and the `m3s::data` and `f0s::data_under` calls in `halt.rs`, `retention.rs` and `rules.rs` switch to them. Reason: the envelope.
+- `rows::open_from` now checks that a sealed body's type byte is 0x00 and returns the content. Reason: the envelope; this is a stricter check, not a looser one.
+
+**Units with their own change:**
+- `m4_body_limit_is_uniform`: `body_limit` is the R7-C8 formula `min(min(own.mf, peer.mf) - 54, peer.max_body) - 1`, with both sides stating the same profile, and the expected frame length gains the type byte. Kept: `BodyTooLong` at limit + 1, delivered once, within the largest frame. Added: the largest DATA_RK fills the frame exactly.
+- `m4_long_body_refused_without_state_change`: the same new limit. Kept, in every state: `Err(BodyTooLong)`, no entropy drawn, and nothing changed (stored records, state, view, tags, writes). Kept for the halted case: `HaltedBy`, then `Halted`.
+- `m4_limit_level_allows_proposal_sends`: the proposal's body is checked as `0x00 || held`. Kept: the `Capped` and M-10 refusals with nothing changed, `CapReleased` exactly once, and the same X and absorb on every repeat.
+
+**Halt units (must not weaken):** R-01 to R-04, `m4_halt_survives_reboot`, `m4_halting_frame_not_delivered_after_reboot`, `m4_release_not_reported_for_halting_frame`, `ratchet_17/18/19_c0` and `m4_s9_2_rows_through_session`. In these, only the hand-sealed body gained its type byte. Kept: `Err(HaltedBy(Table(R0x)))`, one hot-only commit, the halt stored, the entry erased, nothing else applied, `view().halted`, an empty tag table, and `Halted` after reboots.
+
+All other M4b units change only through the fixture.
+
+**What the adjusted suite no longer covers.** Because of the fixture, no statement frame travels alongside ratchet traffic in M4b. The c8 units cover the exchange itself. A statement carried in DATA_RK, while Proposing or capped, is left to the C8 slice review (design note, section 12).
+
+**State.** Against the C8 prototype (round-2 rules; scratchpad, never committed), `--test m4b` gives 54 passed, 1 ignored as before. Against today's code, 2 pass and 52 fail: every one of the 52 stops at the fixture's check that the record is codec version 3. `m4_wrong_turn_parity_record_is_s02` and `m3_cap_liveness_across_step` do not use the fixture. As in M3 erratum part 6, `make conformance-done` fails for M4b until the C8 build lands (design note section 13).
+
+**Re-freeze: `ORACLE_m4b` = `fca4fd9`** (`fca4fd9bef66a9807a9a35c9e5275a7d9a5967de`, "oracle(c8, f0, m4b): round 2, twenty units and the API target; F0 and M4b adjusted for R7-C8", on `pqp/u5-design`). Reason: R7-C8 (proposed). It supersedes `eea9a14`. `oracle.sha256` covers the same 10 paths and checks clean.

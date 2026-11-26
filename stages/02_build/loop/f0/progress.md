@@ -321,3 +321,17 @@ Result on the merged code: `cargo test --manifest-path conformance/Cargo.toml --
 `oracle.sha256` was regenerated (23 paths). `ORACLE_f0` moves to the M4b freeze commit, which `stages/02_build/loop/m4b/progress.md` ("Freeze") records.
 
 **`ORACLE_f0` = `8617111`** (`861711125aff54bb1c20c8909801a34820ca3b81`, "oracle(m4b, f0): frozen after review", on `oracle/m4b`). It supersedes `9f05b87`. `shasum -a 256 -c stages/02_build/loop/f0/oracle.sha256` passes (23 paths).
+
+## Fifth oracle correction: the capability state of proposed ruling R7-C8 (2026-11-26, branch `pqp/u5-design`, by the U5 design and oracle session)
+
+Under the owner's grant of 2026-11-22, with proposed ruling R7-C8 as the reason (`stages/00_design/output/u5_capabilities_design.md`, section 9; draft `docs/spec-drafts/v0.4/capabilities.md`, §7.8.7), on the controller's round-2 instruction for C8O-13. The controller records the ruling; until then it is proposed. R7-C8 adds 28 bytes of capability state to the hot record and moves the core codec version from 2 to 3. Four units and one fixture line are adjusted. No unit is retired, and no assertion is removed or loosened.
+
+- `f0-hot-v2-round-trip`: the version byte is 3, not 2. The round trip is unchanged.
+- `f0-hot-v2-strict`: the refused versions are 0, 1 and 2 (every version below 3), each still S-02. The counters row is found 28 bytes earlier, before the capability state. Every other S-02 case is kept.
+- `f0-hot-prefix-is-m2-layout`: the version byte is 3. Every M2 prefix offset is unchanged.
+- `f0-hot-bound-fullest`: the fullest record is exactly 28 bytes longer (10,317 bytes). It is still checked equal to `hot_bound()` and within the frozen 11,932.
+- Fixture `f0/state.rs::hot`: `SessionCounters` gains `caps: Default::default()`. The oracle does not pin the field's own members. The design note (section 9) records what this pins on the build: a field `caps` whose type implements `Default`, and the 28 bytes placed after the counters row and before the skipped-key section, in the order own generation, own fields, peer generation, peer fields, `acked`, all big-endian.
+
+**State.** Against the C8 prototype (the round-2 rules; scratchpad, never committed), `--test f0` gives 47 passed. Against today's code `--test f0` does not compile (no `caps` field), so all 47 units fail until the C8 build lands. As in M3 erratum part 6, `make conformance-done` fails for F0 in that interval (design note section 13). This oracle's file list also names `crates/cairn-core/src/{lib.rs,error.rs,session/state.rs}`. The C8 build changes them and re-hashes those entries; the controller records that re-freeze.
+
+**Re-freeze: `ORACLE_f0` = `fca4fd9`** (`fca4fd9bef66a9807a9a35c9e5275a7d9a5967de`, "oracle(c8, f0, m4b): round 2, twenty units and the API target; F0 and M4b adjusted for R7-C8", on `pqp/u5-design`). Reason: R7-C8 (proposed). It supersedes `8617111`. `oracle.sha256` covers the same 23 paths and checks clean.
