@@ -376,6 +376,12 @@ read freed memory, so this is shown by unit tests of the containers
 (`src/wipe.rs`), by compile-time checks that the public secret-carrying types
 are not `Clone` or `Debug` (`tests/secret_hygiene.rs`), and by reading.
 
+A missing wipe on drop is not observable from safe Rust (U7 review, mutant E8;
+ruling 6 of 2026-11-26). The unit tests call `wipe()` directly; a `Drop` that
+no longer calls it leaves every test passing, because after the drop no safe
+code can reach the bytes. That each of these types keeps a `Drop` that wipes
+is a review check, not a test result.
+
 ## The medium
 
 `Medium` is the whole device: key slots in erase sectors, two record slots per

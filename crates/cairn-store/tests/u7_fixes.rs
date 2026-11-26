@@ -643,3 +643,40 @@ fn u7_s5_a_ring_still_full_after_the_unlisted_slots_fails_the_boot() {
         .collect();
     assert_eq!(after, records);
 }
+
+// ------------------------------------------------------------------ U7-S7
+
+/// U7-S7 (ruling 6; verdict test 8, `u7-two-openings-under-one-key-is-lost`,
+/// kills mutant F4). Both record slots of session 0 hold frames of its one
+/// generation that open under its one valid key to different plaintexts: a
+/// key encrypted two different writes, so boot cannot know which is the
+/// state. The session is lost, `load_session` returns `Lost`, nothing of it
+/// is written or destroyed, the same at the next boot, and session 1 loads.
+#[test]
+fn u7_s7_two_openings_under_one_key_lose_the_session_and_destroy_nothing() {
+    let mut rng = entropy(11);
+    let mut store = fresh();
+    store
+        .create_session(0, fp(1), SessionStatus::Paired, b"h0", b"c0", &mut rng)
+        .unwrap();
+    store
+        .create_session(1, fp(2), SessionStatus::Paired, b"s1", b"c1", &mut rng)
+        .unwrap();
+    let mut medium = store.into_medium().reboot();
+    assert_eq!(valid_generations(&medium, HOT0), vec![0]);
+    let wk0 = SecretBytes::new(key_of(&slot_bytes(&medium, HOT0, 0).expect("slot 0")));
+    let other = seal_record(HOT0, 0, &wk0, b"\x01another state").expect("seal");
+    medium.write_record(HOT0, RecordSlot::B, &other).unwrap();
+    // Slot A still holds the record create wrote, which loads on its own.
+    assert!(medium.read_record(HOT0, RecordSlot::A).unwrap().is_some());
+    let before = session_0_material(&medium);
+    for round in 0..2u128 {
+        let (store, report) = boot(medium, 110 + round);
+        assert_eq!(report.lost_sessions, vec![0], "round {round}: {report:?}");
+        assert!(report.unavailable_sessions.is_empty(), "round {round}");
+        assert_eq!(store.load_session(0), Err(StoreError::Lost));
+        assert_eq!(session_0_material(store.medium()), before, "round {round}");
+        assert_eq!(store.load_session(1).unwrap().0, b"s1");
+        medium = store.into_medium();
+    }
+}
