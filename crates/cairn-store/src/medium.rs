@@ -84,8 +84,8 @@ pub enum StoreError {
     /// Out of service until the next boot, and nothing was destroyed: a record
     /// whose highest generation that opens carries a `version` byte this build
     /// does not know, in the frame or inside the ciphertext (R7-20, ruling
-    /// U7-S1); a listed session with no valid key slot while the ring holds a
-    /// slot that fails its check (ruling U7-S3); or
+    /// U7-S1); a session whose cold counter has no next value (ruling
+    /// U7-S4); or
     /// [`Store::format`](crate::Store::format) on a medium
     /// whose global record does not load and that is not an interrupted first
     /// format (R7-21).
@@ -193,9 +193,9 @@ pub struct BootReport {
     /// power loss (S-04; [`StoreError::BootCommit`]), or the highest
     /// generation of a record that opens carries a `version` byte this build
     /// does not know, in the frame or inside it (R7-20, ruling U7-S1;
-    /// [`StoreError::Unavailable`]), or the session has no valid key slot
-    /// while a slot on the ring fails its check (ruling U7-S3;
-    /// [`StoreError::Unavailable`]). [`crate::Store::load_session`] and
+    /// [`StoreError::Unavailable`]), or its cold counter has no next value
+    /// (ruling U7-S4; [`StoreError::Unavailable`]).
+    /// [`crate::Store::load_session`] and
     /// [`crate::Store::commit_session`] return that error until a later boot.
     pub unavailable_sessions: Vec<u8>,
 }

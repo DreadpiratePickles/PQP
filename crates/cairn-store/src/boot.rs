@@ -56,14 +56,9 @@ struct Found {
 }
 
 enum Scan {
-    /// No valid key slot while no slot on the ring fails its check, or no
-    /// generation opens under its own slot (S-01).
+    /// No valid key slot of the record, or no generation opens under its own
+    /// slot (S-01).
     Missing,
-    /// No valid key slot of the record, while the ring holds a slot that
-    /// fails its check. A slot's record id is not authenticated, so that slot
-    /// may be this record's key read wrongly (ruling U7-S3): for a session
-    /// that is unavailable, not lost, and boot step 3 keeps every such slot.
-    OnlyInvalid,
     /// Two valid key slots of one generation hold different keys (R7-19 iii),
     /// or both record slots of one generation open to different plaintexts.
     /// The record is lost (S-01).
@@ -269,8 +264,27 @@ impl<M> Watched<M> {
 }
 
 impl<M: Medium> Medium for Watched<M> {
+    /// Every read of the key ring that boot makes. When a slot fails its
+    /// check, the ring is read once more and that slot's bytes are taken from
+    /// the second read, so boot acts on a slot as failing only when two reads
+    /// in a row fail its check (decision of 2026-11-26, "Ruling 3 of the store
+    /// review replaced"). A transient misread of a slot's record id, into any
+    /// id, then destroys nothing; a slot that fails again is destroyed as boot
+    /// steps 2 and 3 destroy any invalid slot (erasure wins, R10).
     fn key_slots(&self) -> Result<Vec<(SlotAddr, [u8; KEY_SLOT_LEN])>, MediumError> {
-        self.seen(self.inner.key_slots(), true)
+        let mut first = self.seen(KeySlots::read(&self.inner), true)?;
+        if first.iter().any(|(_, bytes)| fails_check(bytes)) {
+            let again = self.seen(KeySlots::read(&self.inner), true)?;
+            for (addr, bytes) in first.slots_mut() {
+                if !fails_check(bytes) {
+                    continue;
+                }
+                if let Some((_, reread)) = again.iter().find(|(at, _)| at == addr) {
+                    bytes.copy_from_slice(reread);
+                }
+            }
+        }
+        Ok(first.release())
     }
 
     fn write_key_slot(
@@ -321,6 +335,11 @@ impl<M: Medium> Medium for Watched<M> {
     }
 }
 
+/// A programmed slot whose check does not hold.
+fn fails_check(bytes: &[u8; KEY_SLOT_LEN]) -> bool {
+    !is_blank(bytes) && decode_slot(bytes).is_none()
+}
+
 /// What a boot that did not fail hands to [`Store::from_loaded`].
 struct Booted {
     table: SessionTable,
@@ -341,7 +360,7 @@ fn boot_steps<M: Medium, E: Entropy>(
 ) -> Result<Booted, StoreError> {
     let found = match scan(medium, GLOBAL_ID) {
         Scan::Open(found) => found,
-        Scan::Missing | Scan::OnlyInvalid | Scan::Conflict => return Err(StoreError::Lost),
+        Scan::Missing | Scan::Conflict => return Err(StoreError::Lost),
         Scan::OtherVersion => return Err(StoreError::Unavailable),
         Scan::Unreadable => return Err(StoreError::Medium(MediumError::Io)),
     };
@@ -377,9 +396,6 @@ fn boot_steps<M: Medium, E: Entropy>(
     let mut lost = [false; MAX_SESSIONS];
     let mut lost_sessions = Vec::new();
     let mut unavailable_sessions = Vec::new();
-    // Ruling U7-S3: a session found without a valid key while the ring holds
-    // slots that fail their check keeps every such slot through boot step 3.
-    let mut keep_invalid = false;
     for (index, (entry, session_slot)) in table.entries.iter().zip(sessions.iter_mut()).enumerate()
     {
         if entry.is_none() {
@@ -404,13 +420,6 @@ fn boot_steps<M: Medium, E: Entropy>(
                 down[index] = Some(error);
                 unavailable_sessions.push(id);
             }
-            Ok(Loaded::NoValidKey) => {
-                // Ruling U7-S3: one of the invalid slots may be its key; the
-                // next boot reads the ring again.
-                down[index] = Some(StoreError::Unavailable);
-                unavailable_sessions.push(id);
-                keep_invalid = true;
-            }
             Ok(Loaded::Unreadable) => {
                 // R7-22 (ii): not lost; nothing of it is written or
                 // destroyed, and the next boot reads it again.
@@ -431,7 +440,7 @@ fn boot_steps<M: Medium, E: Entropy>(
     let mut destroyed_unlisted = if medium.read_failed.get() {
         Vec::new()
     } else {
-        match destroy_unlisted(medium, &table, keep_invalid) {
+        match destroy_unlisted(medium, &table) {
             Ok(ids) => ids,
             Err(StepError {
                 error,
@@ -487,7 +496,7 @@ fn format_state<M: Medium>(medium: &M) -> FormatState {
         },
         Scan::OtherVersion => return FormatState::Keep,
         Scan::Unreadable => return FormatState::Unreadable,
-        Scan::Missing | Scan::OnlyInvalid | Scan::Conflict => {}
+        Scan::Missing | Scan::Conflict => {}
     }
     // R7-21: every read succeeded. The ring, the listing of record ids and
     // both slots of the global record and of every hot and cold record id are
@@ -574,11 +583,6 @@ enum Loaded {
     /// [`StoreError::BootCommit`]), or a record is of a later `version`
     /// (R7-20, [`StoreError::Unavailable`]).
     Unavailable(StoreError),
-    /// No valid key slot of its hot record while the ring holds a slot that
-    /// fails its check (ruling U7-S3): out of service for this boot
-    /// ([`StoreError::Unavailable`]), nothing written or destroyed, and boot
-    /// step 3 keeps the slots that fail their check.
-    NoValidKey,
     /// A record slot of it could not be read (R7-22 ii): out of service for
     /// this boot, nothing written or destroyed. (A ring read error is not
     /// this session's: boot stops the node, see [`Watched`].)
@@ -598,7 +602,6 @@ fn load_session_record<M: Medium, E: Entropy>(
     let found = match scan(medium, hot_id(index)) {
         Scan::Open(found) => found,
         Scan::Missing | Scan::Conflict => return Ok(Loaded::Lost),
-        Scan::OnlyInvalid => return Ok(Loaded::NoValidKey),
         Scan::OtherVersion => return Ok(Loaded::Unavailable(StoreError::Unavailable)),
         Scan::Unreadable => return Ok(Loaded::Unreadable),
     };
@@ -795,10 +798,8 @@ fn scan<M: Medium>(medium: &M, record_id: u16) -> Scan {
         return Scan::Unreadable;
     };
     let mut keys: Vec<(u64, SlotAddr, SecretBytes<32>)> = Vec::with_capacity(slots.len());
-    let mut invalid_seen = false;
     for (addr, bytes) in slots.iter() {
         let Some(decoded) = decode_slot(bytes) else {
-            invalid_seen |= !is_blank(bytes);
             continue;
         };
         if decoded.record_id != record_id {
@@ -819,11 +820,7 @@ fn scan<M: Medium>(medium: &M, record_id: u16) -> Scan {
         keys.push((decoded.generation, addr, decoded.key));
     }
     if keys.is_empty() {
-        return if invalid_seen {
-            Scan::OnlyInvalid
-        } else {
-            Scan::Missing
-        };
+        return Scan::Missing;
     }
     let mut order: Vec<usize> = (0..keys.len()).collect();
     order.sort_by_key(|position| core::cmp::Reverse(keys[*position].0));
@@ -969,11 +966,6 @@ fn destroy_below<M: Medium>(
 /// the ring is walked, not the record ids. Keys go before record slots, so a
 /// power loss inside this step leaves at most ciphertext without a key.
 ///
-/// With `keep_invalid` (a listed session had no valid key at this boot, while
-/// slots failed their check: ruling U7-S3) a slot that fails its check is not
-/// destroyed, whatever record id it claims: its record id is not
-/// authenticated, and it may be that session's only key, read wrongly.
-///
 /// The ring and the record ids are read before anything is destroyed. If the
 /// listing of record ids fails, this step destroys nothing (R7-22 ii) and the
 /// next boot does it; if the ring cannot be read, the boot fails with that
@@ -981,10 +973,9 @@ fn destroy_below<M: Medium>(
 fn destroy_unlisted<M: Medium>(
     medium: &mut M,
     table: &SessionTable,
-    keep_invalid: bool,
 ) -> Result<Vec<u16>, StepError> {
     let listed = listed_rows(table);
-    let doomed = |bytes: &[u8; KEY_SLOT_LEN]| unlisted_doomed(bytes, &listed, keep_invalid);
+    let doomed = |bytes: &[u8; KEY_SLOT_LEN]| unlisted_doomed(bytes, &listed);
     let Ok(ids) = medium.record_ids() else {
         return Ok(Vec::new());
     };
@@ -1003,7 +994,7 @@ fn destroy_unlisted<M: Medium>(
     destroy_slots(medium, doomed).map_err(destroyed_any)?;
     // Every invalid slot left now claims the hot id of a listed session that
     // did not load at this boot (an invalid slot of a loaded record went with
-    // its boot commit, boot step 2), or is kept by `keep_invalid`. It is that
+    // its boot commit, boot step 2). It is that
     // session's material and stays until a later boot commits the session or
     // a delete unlists it (R7-20).
     for id in ids {
@@ -1025,40 +1016,29 @@ fn destroy_unlisted<M: Medium>(
 
 /// The key-slot half of boot step 3, run before a boot commit that has no
 /// room (ruling U7-S5): every key slot that [`destroy_unlisted`] would
-/// destroy is destroyed now, the record slots are left for step 3. A slot
-/// that fails its check is kept when a listed session has no valid key slot
-/// on the ring (ruling U7-S3: it may be that session's key, read wrongly).
-/// Returns the record ids claimed by the slots destroyed. `Err` with `wrote`
+/// destroy is destroyed now, the record slots are left for step 3. Returns the record ids claimed by the slots destroyed. `Err` with `wrote`
 /// false (the ring could not be read) destroyed nothing.
 fn destroy_unlisted_keys<M: Medium>(
     medium: &mut M,
     table: &SessionTable,
 ) -> Result<Vec<u16>, StepError> {
     let listed = listed_rows(table);
-    let (ids, keep_invalid) = {
+    let ids = {
         let slots = KeySlots::read(medium).map_err(|error| StepError {
             error: StoreError::Medium(error),
             wrote: false,
         })?;
-        let keyless = (0..MAX_SESSIONS).any(|index| {
-            listed[index]
-                && !slots.iter().any(|(_, bytes)| {
-                    decode_slot(bytes).is_some_and(|slot| slot.record_id == hot_id(index))
-                })
-        });
         let mut ids: Vec<u16> = slots
             .iter()
-            .filter(|(_, bytes)| !is_blank(bytes) && unlisted_doomed(bytes, &listed, keyless))
+            .filter(|(_, bytes)| !is_blank(bytes) && unlisted_doomed(bytes, &listed))
             .map(|(_, bytes)| claimed_id(bytes))
             .collect();
         ids.sort_unstable();
         ids.dedup();
-        (ids, keyless)
+        ids
     };
-    destroy_slots(medium, |bytes| {
-        unlisted_doomed(bytes, &listed, keep_invalid)
-    })
-    .map_err(|error| StepError { error, wrote: true })?;
+    destroy_slots(medium, |bytes| unlisted_doomed(bytes, &listed))
+        .map_err(|error| StepError { error, wrote: true })?;
     Ok(ids)
 }
 
@@ -1076,14 +1056,9 @@ fn claimed_id(bytes: &[u8; KEY_SLOT_LEN]) -> u16 {
     u16::from_be_bytes([bytes[0], bytes[1]])
 }
 
-/// Boot step 3's rule for one key slot: its claimed record id is not listed,
-/// and it is not an invalid slot that `keep_invalid` keeps (ruling U7-S3).
-fn unlisted_doomed(
-    bytes: &[u8; KEY_SLOT_LEN],
-    listed: &[bool; MAX_SESSIONS],
-    keep_invalid: bool,
-) -> bool {
-    !key_listed(claimed_id(bytes), listed) && !(keep_invalid && decode_slot(bytes).is_none())
+/// Boot step 3's rule for one key slot: its claimed record id is not listed.
+fn unlisted_doomed(bytes: &[u8; KEY_SLOT_LEN], listed: &[bool; MAX_SESSIONS]) -> bool {
+    !key_listed(claimed_id(bytes), listed)
 }
 
 /// Only the global record and the hot record of a listed session have key

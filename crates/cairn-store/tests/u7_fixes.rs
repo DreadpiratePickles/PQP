@@ -7,6 +7,8 @@
 
 mod common;
 
+use core::cell::Cell;
+
 use cairn_primitives::{aead, SecretBytes};
 use cairn_store::keyring::decode_slot;
 use cairn_store::mem::MemMedium;
@@ -281,21 +283,56 @@ fn u7_s1_a_global_record_of_an_unknown_inner_version_is_unavailable_and_not_form
 
 // ------------------------------------------------------------------ U7-S3
 
-/// The in-memory medium with one silent misread: every read of the key ring
-/// returns byte 1 of each slot that claims record 1 with 0x40 set, so the
-/// slot claims record 65 (the hot id of session 32, unlisted) and fails its
-/// check. Every other call is passed through unchanged. (The reviewer's
-/// `Misread` of `u7_review_probes.rs`.)
-struct Misread {
-    inner: MemMedium,
+/// When [`Remap`] misreads the key ring.
+#[derive(Clone, Copy)]
+enum Bad {
+    /// Only the read with this number (counted from 0) of this medium.
+    At(u64),
+    /// Every read.
+    Always,
 }
 
-impl Medium for Misread {
+/// The in-memory medium with silent misreads of the key ring: in each read
+/// that `bad` names, every slot that claims record `from` is returned
+/// claiming record `to`, so it fails its check (the reviewer's `Remap` of
+/// probes A and B, `u7_fix_review.md`). Every other call is passed through.
+struct Remap {
+    inner: MemMedium,
+    from: u16,
+    to: u16,
+    bad: Option<Bad>,
+    reads: Cell<u64>,
+}
+
+impl Remap {
+    fn new(inner: MemMedium, from: u16, to: u16, bad: Option<Bad>) -> Self {
+        Self {
+            inner,
+            from,
+            to,
+            bad,
+            reads: Cell::new(0),
+        }
+    }
+}
+
+impl Medium for Remap {
     fn key_slots(&self) -> Result<Vec<(SlotAddr, [u8; KEY_SLOT_LEN])>, MediumError> {
+        let n = self.reads.get();
+        self.reads.set(n + 1);
         let mut slots = self.inner.key_slots()?;
-        for (_, bytes) in &mut slots {
-            if bytes[0] == 0 && bytes[1] == 1 {
-                bytes[1] |= 0x40;
+        let misread = match self.bad {
+            Some(Bad::At(at)) => at == n,
+            Some(Bad::Always) => true,
+            None => false,
+        };
+        if misread {
+            for (_, bytes) in &mut slots {
+                if bytes.iter().any(|byte| *byte != 0)
+                    && u16::from_be_bytes([bytes[0], bytes[1]]) == self.from
+                {
+                    bytes[..2].copy_from_slice(&self.to.to_be_bytes());
+                }
             }
         }
         Ok(slots)
@@ -342,45 +379,168 @@ impl Medium for Misread {
     }
 }
 
-/// U7-S3 (ruling 3; verdict test 5,
-/// `u7-misread-slot-of-lost-session-survives-boot-step-3`), replaces probe
-/// `u7_p2`. One boot whose ring reads alter the record-id bytes of session
-/// 0's only key slot finds no valid key for session 0 while the ring holds a
-/// slot that fails its check: the session is reported unavailable, not lost,
-/// and boot step 3 leaves that slot on the medium. The next clean boot loads
-/// session 0.
-#[test]
-fn u7_s3_a_misread_only_key_survives_boot_step_3_and_loads_at_the_next_boot() {
-    let (store, report) = boot(interrupted_destroy(), 30);
-    assert!(report.lost_sessions.is_empty());
-    let medium = store.into_medium().reboot();
-    assert_eq!(valid_generations(&medium, HOT0), vec![3]);
-    let only_key = slot_bytes(&medium, HOT0, 3).expect("slot 3");
-
-    let misread = Misread { inner: medium };
-    let (store, report) = match Store::boot_keeping(misread, &mut entropy(31)) {
-        Ok(pair) => pair,
-        Err(kept) => panic!("misread boot failed: {:?}", kept.error),
-    };
-    assert!(report.lost_sessions.is_empty(), "{report:?}");
-    assert_eq!(report.unavailable_sessions, vec![0], "{report:?}");
-    assert!(!report.destroyed_unlisted.contains(&65), "{report:?}");
-    assert_eq!(store.load_session(0), Err(StoreError::Unavailable));
-    assert_eq!(store.load_session(1).unwrap().0, b"s1");
-    let medium = store.into_medium().inner;
-    assert_eq!(valid_generations(&medium, HOT0), vec![3]);
-    assert_eq!(slot_bytes(&medium, HOT0, 3), Some(only_key));
-
-    let (store, report) = boot(medium, 32);
-    assert!(report.lost_sessions.is_empty(), "{report:?}");
-    assert!(report.unavailable_sessions.is_empty(), "{report:?}");
-    assert_eq!(store.load_session(0).unwrap().0, b"h2");
-    assert_eq!(store.load_session(1).unwrap().0, b"s1");
+/// Sessions 0 and 1 created, each with one key slot (generation 0).
+fn two_sessions() -> MemMedium {
+    let mut rng = entropy(12);
+    let mut store = fresh();
+    store
+        .create_session(0, fp(1), SessionStatus::Paired, b"h0", b"c0", &mut rng)
+        .unwrap();
+    store
+        .create_session(1, fp(2), SessionStatus::Paired, b"s1", b"c1", &mut rng)
+        .unwrap();
+    store.into_medium().reboot()
 }
 
-/// U7-S3 (ruling 3), the other side of the rule. A listed session with no
-/// valid key slot while no slot on the ring fails its check has lost its key:
-/// it is lost (S-01), as before, and nothing of it is written or destroyed.
+/// The ids a misread of session 0's hot id (1) turns it into: an unlisted
+/// id (65, session 32's hot id), the global record's id (0, one bit: probe
+/// A) and session 1's hot id (3, one bit: probe B).
+const MISREAD_TO: [u16; 3] = [65, GLOBAL, 3];
+
+/// Ring reads of a boot of `medium` through [`Remap`] with no misread.
+fn ring_reads_of_a_clean_boot(medium: MemMedium) -> u64 {
+    let remap = Remap::new(medium, HOT0, HOT0, None);
+    let (store, _) = Store::boot_keeping(remap, &mut entropy(13)).expect("clean boot");
+    store.medium().reads.get()
+}
+
+/// The replacement of ruling 3 (decision of 2026-11-26, "Ruling 3 of the store
+/// review replaced"), probes A and B of `u7_fix_review.md` as tests. One
+/// silent misread, at each ring read of the boot in turn, turns session 0's
+/// only key slot into a slot that claims the global record, session 1 or an
+/// unlisted record and fails its check; the read that follows is good. Boot
+/// reads the slot again before it acts on it: session 0 loads at that boot
+/// and at the next, nothing is reported lost or unavailable, and no key of a
+/// listed record is destroyed.
+#[test]
+fn u7_s3_a_transient_misread_of_a_sessions_only_key_keeps_the_session() {
+    let reads = ring_reads_of_a_clean_boot(two_sessions());
+    assert!(reads >= 4, "a boot reads the ring {reads} times");
+    for to in MISREAD_TO {
+        for at in 0..reads {
+            let label = format!("misread to {to} at ring read {at}");
+            let remap = Remap::new(two_sessions(), HOT0, to, Some(Bad::At(at)));
+            let (store, report) = match Store::boot_keeping(remap, &mut entropy(14)) {
+                Ok(pair) => pair,
+                Err(kept) => panic!("{label}: boot failed: {:?}", kept.error),
+            };
+            assert!(report.lost_sessions.is_empty(), "{label}: {report:?}");
+            assert!(report.unavailable_sessions.is_empty(), "{label}");
+            assert!(report.destroyed_unlisted.is_empty(), "{label}: {report:?}");
+            assert_eq!(store.load_session(0).unwrap().0, b"h0", "{label}");
+            assert_eq!(store.load_session(1).unwrap().0, b"s1", "{label}");
+            let (store, report) = boot(store.into_medium().inner, 15);
+            assert!(report.lost_sessions.is_empty(), "{label}, next boot");
+            assert_eq!(store.load_session(0).unwrap().0, b"h0", "{label}");
+            assert_eq!(valid_generations(store.medium(), HOT0), vec![2], "{label}");
+        }
+    }
+}
+
+/// The replacement of ruling 3, the other side. A misread that persists
+/// (the slot reads wrong at every read, the second read included) is a slot
+/// that fails its check, and boot destroys it at the first boot as before
+/// the U7 fixes (erasure wins, R10). Session 0 is reported lost at that boot
+/// and the next, its key bytes are gone from the medium, and session 1 is in
+/// service.
+#[test]
+fn u7_s3_a_persistent_misread_destroys_the_slot_and_the_session_is_lost() {
+    for to in MISREAD_TO {
+        let medium = two_sessions();
+        let key = key_of(&slot_bytes(&medium, HOT0, 0).expect("slot 0"));
+        let remap = Remap::new(medium, HOT0, to, Some(Bad::Always));
+        let (store, report) = match Store::boot_keeping(remap, &mut entropy(16)) {
+            Ok(pair) => pair,
+            Err(kept) => panic!("to {to}: boot failed: {:?}", kept.error),
+        };
+        assert_eq!(report.lost_sessions, vec![0], "to {to}: {report:?}");
+        assert!(
+            report.unavailable_sessions.is_empty(),
+            "to {to}: {report:?}"
+        );
+        assert_eq!(store.load_session(0), Err(StoreError::Lost), "to {to}");
+        assert_eq!(store.load_session(1).unwrap().0, b"s1", "to {to}");
+        let medium = store.into_medium().inner;
+        assert!(
+            medium.dump().windows(32).all(|window| window != key),
+            "to {to}: session 0's key is still on the medium"
+        );
+        let (store, report) = boot(medium, 17);
+        assert_eq!(report.lost_sessions, vec![0], "to {to}, next boot");
+        assert_eq!(store.load_session(1).unwrap().0, b"s1");
+    }
+}
+
+/// `bytes` with one byte of its check changed: the slot fails its check, its
+/// claimed record id and all 32 key bytes are intact.
+fn with_a_bad_check(bytes: &[u8; KEY_SLOT_LEN]) -> [u8; KEY_SLOT_LEN] {
+    let mut damaged = *bytes;
+    damaged[KEY_SLOT_LEN - 1] ^= 0x01;
+    damaged
+}
+
+fn addr_of<M: Medium>(medium: &M, bytes: &[u8; KEY_SLOT_LEN]) -> SlotAddr {
+    medium
+        .key_slots()
+        .expect("ring")
+        .iter()
+        .find(|(_, held)| held == bytes)
+        .map(|(at, _)| *at)
+        .expect("slot on the ring")
+}
+
+/// Probe C of `u7_fix_review.md` (U7F-2) as a test. Session 2 is deleted and
+/// its key slot comes back with one check byte wrong and its 32 key bytes
+/// intact; session 0's only slot is damaged the same way, for good. The
+/// first boot destroys session 2's remnant: its key bytes are gone from the
+/// medium (R10). Session 0 has no valid key and is reported lost (§8 "No
+/// restore and no rollback"), at every boot; session 1 is in service.
+#[test]
+fn u7_s3_a_deleted_sessions_damaged_slot_is_destroyed_at_the_first_boot() {
+    let mut rng = entropy(18);
+    let mut store = fresh();
+    for (s, peer) in [(0u8, 1u8), (1, 2), (2, 3)] {
+        store
+            .create_session(s, fp(peer), SessionStatus::Paired, b"h", b"c", &mut rng)
+            .unwrap();
+    }
+    let medium = store.into_medium().reboot();
+    let session_2 = slot_bytes(&medium, 5, 0).expect("session 2's slot");
+    let (mut store, _) = boot(medium, 19);
+    store.delete_session(2, &mut rng).unwrap();
+    let mut medium = store.into_medium();
+    medium
+        .write_key_slot(&with_a_bad_check(&session_2), None)
+        .unwrap();
+    let session_0 = slot_bytes(&medium, HOT0, 1).expect("session 0's slot");
+    medium
+        .destroy_key_slot(addr_of(&medium, &session_0))
+        .unwrap();
+    medium
+        .write_key_slot(&with_a_bad_check(&session_0), None)
+        .unwrap();
+    assert!(valid_generations(&medium, HOT0).is_empty());
+    let deleted_key = key_of(&session_2);
+    for round in 0..2u128 {
+        let (store, report) = boot(medium, 20 + round);
+        assert_eq!(report.lost_sessions, vec![0], "round {round}: {report:?}");
+        assert!(report.unavailable_sessions.is_empty(), "round {round}");
+        assert_eq!(store.load_session(1).unwrap().0, b"h");
+        assert!(
+            store
+                .medium()
+                .dump()
+                .windows(32)
+                .all(|window| window != deleted_key),
+            "round {round}: the deleted session's key bytes are on the medium"
+        );
+        medium = store.into_medium();
+    }
+}
+
+/// U7-S3, control. A listed session with no key slot left at all has lost
+/// its key: it is lost (S-01), as before the U7 fixes, and nothing of it is
+/// written or destroyed.
 #[test]
 fn u7_s3_a_session_whose_key_is_gone_and_no_slot_is_invalid_is_lost() {
     let mut medium = interrupted_destroy();

@@ -72,8 +72,9 @@ fn valid_generations<M: Medium>(medium: &M, record_id: u16) -> Vec<u64> {
 
 // Probe `u7_p2` (one misread boot destroyed a listed session's only key) is
 // replaced by `u7_fixes.rs`
-// `u7_s3_a_misread_only_key_survives_boot_step_3_and_loads_at_the_next_boot`
-// (ruling U7-S3 of 2026-11-26).
+// `u7_s3_a_transient_misread_of_a_sessions_only_key_keeps_the_session` and
+// `u7_s3_a_persistent_misread_destroys_the_slot_and_the_session_is_lost`
+// (decision of 2026-11-26, "Ruling 3 of the store review replaced").
 
 /// Session 0 at generation 3 with no cold change since creation. Returns the
 /// medium, the frame of generation 1 and the key slot of generation 1, both

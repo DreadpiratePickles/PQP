@@ -62,6 +62,17 @@ impl KeySlots {
         self.0.iter().map(|(addr, bytes)| (*addr, bytes))
     }
 
+    /// The slots, to be corrected in place by a second read of the ring.
+    pub(crate) fn slots_mut(&mut self) -> &mut [(SlotAddr, [u8; KEY_SLOT_LEN])] {
+        &mut self.0
+    }
+
+    /// Hand the list to a caller that wraps it again (the boot's watched
+    /// medium returns it from [`Medium::key_slots`]). Nothing is copied.
+    pub(crate) fn release(mut self) -> Vec<(SlotAddr, [u8; KEY_SLOT_LEN])> {
+        core::mem::take(&mut self.0)
+    }
+
     pub(crate) fn wipe(&mut self) {
         for (_, bytes) in &mut self.0 {
             bytes.zeroize();

@@ -245,25 +245,27 @@ Then, for the whole medium:
    was never visited). Keys go before record slots, so a power loss inside this
    step leaves at most ciphertext without a key. Invalid slots that claim the
    hot id of a listed session that did not load are that session's material
-   and stay (R7-20). When a listed session had no valid key at this boot,
-   every invalid slot stays, whatever record id it claims (ruling U7-S3,
-   below).
+   and stay (R7-20).
 
-**A session without a valid key (ruling U7-S3 of 2026-11-26).** A slot's
-record id is not authenticated: a read that returns wrong bytes in it makes a
-valid slot fail its check and claim another record. A listed session that has
-no valid key slot while the ring holds a slot that fails its check is
-therefore unavailable (`Unavailable`), not lost, because that slot may be its
-only key read wrongly. Nothing of it is written, boot step 3 keeps every slot
-that fails its check at that boot, and the next boot reads the ring again. A
-listed session with no valid key while no slot fails its check is lost (S-01).
-Key material is destroyed only when a committed generation supersedes it or by
-a delete. The cost: while such a session stays listed, a torn slot of another
-record (for example a deleted session's, half destroyed by a power loss) also
-stays on the medium; it fails its check and is no key, and it goes at the
-first boot after the session loads or is deleted. The global record is not
-covered: with no valid key it is lost (S-01), as before, so that an
-interrupted first format can still be formatted (R7-21).
+**A slot that fails its check is read again (decision of 2026-11-26, "Ruling
+3 of the store review replaced").** A slot's record id is not authenticated: a
+read that returns wrong bytes in it makes a valid slot fail its check and
+claim another record, the global record or another listed session included.
+Whenever a read of the key ring at boot finds a slot that fails its check,
+boot reads the ring once more and takes that slot's bytes from the second
+read, before it acts on any of them. A slot that a transient misread altered
+is then the valid key it is, and nothing of it is destroyed. A slot that fails
+its check again is treated as failing and destroyed as boot steps 2 and 3
+destroy any invalid slot: erasure wins over availability, because a slot that
+fails only its check may still hold all 32 bytes of a deleted session's key
+(R10). A listed session whose only key slot fails twice has no valid key and
+is lost (S-01): it is reported in `BootReport::lost_sessions`, so the user is
+asked to re-pair. A slot that fails twice and still claims that session's own
+hot id is the lost session's material and stays until a delete (R7-20). The
+cost: a slot that reads wrong twice in a row loses its session. This replaces
+the keep rule of ruling U7-S3, which kept every failing slot while a listed
+session had no valid key and so also kept a deleted session's damaged slot
+(review U7F-2).
 
 **A lost session (M1-F4, R7-20 default).** A lost session is reported in
 `BootReport::lost_sessions` and shown as `Lost` by `table()`; `load_session`
@@ -278,8 +280,8 @@ for the owner (R7-20).
 
 **An unavailable session (M1-F11, S-04, R7-20, R7-38).** A medium error other
 than a power loss during one session's boot commit, a record of another
-`version` (in the frame or inside it), or no valid key while a slot fails its
-check (U7-S3), takes that session out of service for this boot and leaves the
+`version` (in the frame or inside it), or a cold counter with no next value
+(U7-S4), takes that session out of service for this boot and leaves the
 others in it. `BootReport::unavailable_sessions` lists it, `load_session` and
 `commit_session` return `BootCommit` (S-04) or `Unavailable` (the other
 cases) for it, nothing of it is destroyed, and the next boot tries again. A power loss
