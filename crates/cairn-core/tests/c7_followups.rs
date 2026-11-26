@@ -258,3 +258,41 @@ fn an_equal_report_moves_no_a_and_rule_g_still_acts() {
         "an equal report moves no acknowledgement position"
     );
 }
+
+/// M7S-4, R7-C7 item 3 as amended for M7S-4: the gate "holds for every
+/// accepted RESYNC, not only the late one at block b; a reply rule never acts
+/// on a report strictly older than one already acted on". R at epoch 0 with A
+/// = 3; a fresh RESYNC above b (not late) reports block 1 of epoch 0, strictly
+/// older than A, while R's block is at least 3, so the report alone would owe
+/// rule (g). Nothing is released, A stays 3, and R's next send is its message
+/// only. Kills the mutant that limits the gate to a late RESYNC (j = b), the
+/// reading of the ruling's text before the amendment.
+#[test]
+fn a_fresh_resync_above_b_with_an_older_report_does_not_fire_rule_g() {
+    let acked = 3u32;
+    let report_block = 1u32;
+    let (mut r, _) = r_with_a(false, 160, acked);
+    let block = sending_block(&r);
+    assert!(
+        block >= report_block + 2,
+        "premise: the report alone owes rule (g) at R's block {block}"
+    );
+    let state = r.stored();
+    let b = state.hot.recv.current_block();
+    let frame = r.fresh_resync(0, report_block);
+    let got = r.recv(&frame);
+    assert!(got.deliver.is_none());
+    let after = r.stored();
+    assert!(
+        after.hot.recv_resync.opened > b,
+        "premise: accepted, fresh, above b = {b}"
+    );
+    assert!(
+        got.frames.is_empty(),
+        "rule (g) does not act on a strictly older report: {:?}",
+        got.frames.len()
+    );
+    assert_eq!(after.hot.send_resync.acked, acked, "A only rises");
+    let sent = r.send(b"next");
+    assert_eq!(sent.len(), 1, "R's next send is its message only");
+}
