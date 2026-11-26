@@ -117,4 +117,4 @@ The refused-seal unit showed that a full region refuses the seal, then `cancel`,
 
 Oracle freeze: **`ORACLE_c9` = `e8335d1`** (`e8335d10a7f092d8da76945a6c5d29085aa913b1`, "oracle(c9): U6 outbox design, proposed ruling R7-C9, and the C9 oracle", 2026-11-26, on `pqp/u6-design`). Checklist 10 units, all `pending`, baseline `73ee155`. `oracle.sha256` holds the 3 paths of `oracle_files.txt`. `shasum -a 256 -c stages/02_build/loop/c9/oracle.sha256` must pass at every later tip. The oracle review (a separate session) may change it before the build starts; a new freeze then supersedes this one.
 
-Round 2 freeze: see below; it supersedes `e8335d1`.
+**Round 2 freeze (supersedes `e8335d1`): `ORACLE_c9` = `de0e8cd`** (`de0e8cd7984ee2c7ba40f889939042c89b7bea5b`, "oracle(c9): round 2, apply the oracle review C9O-1 to C9O-9", 2026-11-26, on `pqp/u6-design`). Checklist 21 units, all `pending`, baseline `73ee155`. `oracle.sha256` holds the 3 paths of `oracle_files.txt` at that commit; `shasum -a 256 -c stages/02_build/loop/c9/oracle.sha256` must pass at every later tip.
