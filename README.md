@@ -154,7 +154,7 @@ make model-phase1       # the absorb-queue model; about 7 minutes
 
 On 2026-11-21, on the branch that carries this page, every line of `make verify` exited 0 when run one at a time (with `cargo deny` in offline mode), and so did `cargo test --workspace --locked`, `make conformance-done` and `make push-check`. `make model-phase1` exited 0 the same day. `make model` exited 0 on 2026-11-21 as well. The continuous integration runs of the same day failed at the secret-scan step for the reason the Status section gives. A passing gate does not contradict the FAIL verdicts above: the reviews found defects that the existing tests do not catch.
 
-`make conformance` runs every milestone's conformance tests. They stay out of `make verify` on purpose, and only the store and message-chain milestones have any ([conformance/README.md](conformance/README.md)).
+`make conformance` runs every milestone's conformance tests; only the store and message-chain milestones have any ([conformance/README.md](conformance/README.md)). The store's suites (`m1`, `m1_rulings`, `m1_rulings_reads`) also run in `make verify` (M1-F15, ruling 7 of 2026-11-26); the message chain's do not.
 
 ## Repository map
 
