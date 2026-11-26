@@ -30,3 +30,14 @@ This session is research and a proposal only. No code, no specification edit, no
 ## State
 
 done-unverified: a proposal document. No code, no specification change, no claim changed. Branch `docs/reimagine-internet-2026-11-25`, pushed, not merged.
+
+## Later the same session: branch P=QP and its plan
+
+- Owner instruction (chat): branch off `main` as `P=QP`; follow the outside assessment (Kimi) he pasted "to the t"; come back with an implementation plan.
+- Created `P=QP` from `origin/main` at `8662305`; fast-forwarded the proposal branch into it.
+- Saved the assessment verbatim: `research_notes/Internet privacy reimagining/kimi-assessment-2026-11-25.md`.
+- Re-read findings F0 to F4 and F6 against the code on `main` and `m7/node-ratchet`: all confirmed by reading; no failing test written yet.
+- Wrote `docs/superpowers/plans/2026-11-25-p-eq-qp.md`. Rulings taken under the delegation and stated in its section 2: C7 adopted by ruling ahead of the cryptographer's answer; the `accept-smoke` CI job is added while red; the freeze on the internet carrier lifts only after Stage 0's exit gate; the assessment overrides this session's earlier lean toward C1a. These are not yet recorded in `decisions.md`; that is the first step when the plan starts.
+- The email of the chat transcript was sent at the owner's request from his Gmail account (address not recorded here).
+
+State: plan written, not reviewed by a second session, not started. Nothing merged to `main`.
