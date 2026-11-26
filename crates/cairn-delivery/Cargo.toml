@@ -1,0 +1,20 @@
+[package]
+name = "cairn-delivery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Persistent outbox over a Cairn node: the message holder of ruling R7-37 (plan unit U6, ruling R7-C9)"
+
+[lints]
+workspace = true
+
+[dependencies]
+cairn-core = { path = "../cairn-core", version = "=0.0.0" }
+cairn-primitives = { path = "../cairn-primitives", version = "=0.0.0" }
+cairn-store = { path = "../cairn-store", version = "=0.0.0" }
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+# The tests use the in-memory medium, `cairn_store::mem` (feature `test-util`);
+# never a normal dependency (M1-F12).
+cairn-store = { path = "../cairn-store", version = "=0.0.0", features = ["test-util"] }
