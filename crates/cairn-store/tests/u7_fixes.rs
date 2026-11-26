@@ -304,6 +304,9 @@ struct Remap<M> {
     reads: Cell<u64>,
     /// The ring read with this number fails with `Io`.
     fails_at: Option<u64>,
+    /// While true, the next key write for the global record fails with `Io`
+    /// before it reaches the medium (and clears this).
+    global_write_io: Cell<bool>,
 }
 
 impl<M> Remap<M> {
@@ -315,6 +318,7 @@ impl<M> Remap<M> {
             bad,
             reads: Cell::new(0),
             fails_at: None,
+            global_write_io: Cell::new(false),
         }
     }
 }
@@ -348,7 +352,7 @@ impl<M: Medium> Medium for Remap<M> {
         bytes: &[u8; KEY_SLOT_LEN],
         not_in_sector_of: Option<SlotAddr>,
     ) -> Result<SlotAddr, MediumError> {
-        self.inner.write_key_slot(bytes, not_in_sector_of)
+        self.write_key_slot_avoiding(bytes, not_in_sector_of, None)
     }
     fn write_key_slot_avoiding(
         &mut self,
@@ -356,6 +360,10 @@ impl<M: Medium> Medium for Remap<M> {
         not_in_sector_of: Option<SlotAddr>,
         prefer_not_in_sector_of: Option<SlotAddr>,
     ) -> Result<SlotAddr, MediumError> {
+        if self.global_write_io.get() && u16::from_be_bytes([bytes[0], bytes[1]]) == GLOBAL {
+            self.global_write_io.set(false);
+            return Err(MediumError::Io);
+        }
         self.inner
             .write_key_slot_avoiding(bytes, not_in_sector_of, prefer_not_in_sector_of)
     }
@@ -814,6 +822,148 @@ fn u7_s5_a_ring_still_full_after_the_unlisted_slots_fails_the_boot() {
         .map(|slot| medium.read_record(GLOBAL, *slot).expect("record"))
         .collect();
     assert_eq!(after, records);
+}
+
+// ------------------------------------------------------------------ U7F-6
+
+/// Sessions 0, 1 and 2 created, then session 2 deleted when `delete` is
+/// true, booted through a [`Remap`] that misreads session 0's hot id (1) as
+/// session 2's (5) when told to.
+fn three_sessions_on_remap(delete: bool) -> Store<Remap<MemMedium>> {
+    let mut rng = entropy(30);
+    let mut store = fresh();
+    for (s, peer) in [(0u8, 1u8), (1, 2), (2, 3)] {
+        store
+            .create_session(s, fp(peer), SessionStatus::Paired, b"h", b"c", &mut rng)
+            .unwrap();
+    }
+    if delete {
+        store.delete_session(2, &mut rng).unwrap();
+    }
+    let remap = Remap::new(store.into_medium().reboot(), HOT0, 5, None);
+    Store::boot_keeping(remap, &mut entropy(31))
+        .map(|(store, _)| store)
+        .unwrap_or_else(|kept| panic!("boot failed: {:?}", kept.error))
+}
+
+/// Ring reads `call` makes on a store of `setup`, with no misread.
+fn ring_reads_of(
+    setup: fn() -> Store<Remap<MemMedium>>,
+    call: fn(&mut Store<Remap<MemMedium>>),
+) -> (u64, u64) {
+    let mut store = setup();
+    let start = store.medium().reads.get();
+    call(&mut store);
+    (start, store.medium().reads.get() - start)
+}
+
+/// After a run-time call made with one misread: the medium rebooted and
+/// booted cleanly loads session 0 (the decision of 2026-11-26 applied to
+/// every destroy, review finding U7F-6).
+fn session_0_survives(store: Store<Remap<MemMedium>>, label: &str) {
+    let (store, report) = boot(store.into_medium().inner, 32);
+    assert!(!report.lost_sessions.contains(&0), "{label}: {report:?}");
+    assert_eq!(store.load_session(0).unwrap().0, b"h", "{label}");
+    assert_eq!(store.load_session(1).unwrap().0, b"h", "{label}");
+}
+
+/// U7F-6, probe E of the re-review. Session 2 was deleted; a create at the
+/// freed index first destroys every slot that claims session 2's ids (R7-19
+/// i). One misread, at each ring read of the create in turn, shows session
+/// 0's only key slot as claiming session 2's hot id. The destroy reads the
+/// ring again before it acts on a failing slot, so session 0's key stays:
+/// the create succeeds and session 0 loads after a reboot.
+#[test]
+fn u7f6_probe_e_a_misread_during_a_create_at_a_freed_index_keeps_session_0() {
+    let setup = || three_sessions_on_remap(true);
+    let call = |store: &mut Store<Remap<MemMedium>>| {
+        store
+            .create_session(
+                2,
+                fp(4),
+                SessionStatus::Paired,
+                b"new",
+                b"c",
+                &mut entropy(33),
+            )
+            .expect("create");
+    };
+    let (start, reads) = ring_reads_of(setup, call);
+    assert!(reads >= 2, "a create reads the ring {reads} times");
+    for k in 0..reads {
+        let mut store = setup();
+        store.medium_mut().bad = Some(Bad::At(start + k));
+        call(&mut store);
+        session_0_survives(store, &format!("create, misread at read {k}"));
+    }
+}
+
+/// U7F-6, delete. One misread, at each ring read of a delete of session 2
+/// in turn, shows session 0's only key slot as claiming session 2's hot id.
+/// The delete destroys session 2's key and nothing of session 0's.
+#[test]
+fn u7f6_a_misread_during_a_delete_keeps_session_0() {
+    let setup = || three_sessions_on_remap(false);
+    let call = |store: &mut Store<Remap<MemMedium>>| {
+        store.delete_session(2, &mut entropy(34)).expect("delete");
+    };
+    let (start, reads) = ring_reads_of(setup, call);
+    assert!(reads >= 2, "a delete reads the ring {reads} times");
+    for k in 0..reads {
+        let mut store = setup();
+        let deleted = slot_bytes(&store.medium().inner, 5, 1).expect("session 2's key");
+        store.medium_mut().bad = Some(Bad::At(start + k));
+        call(&mut store);
+        let label = format!("delete, misread at read {k}");
+        assert!(
+            store
+                .medium()
+                .inner
+                .dump()
+                .windows(32)
+                .all(|window| window != key_of(&deleted)),
+            "{label}: session 2's key is on the medium"
+        );
+        session_0_survives(store, &label);
+    }
+}
+
+/// U7F-6, P-15 cleanup. A create at index 2 whose global commit fails with
+/// `Io` destroys what it wrote (R7-39). One misread, at each ring read of
+/// the create and its cleanup in turn, shows session 0's only key slot as
+/// claiming the new session's hot id. The cleanup destroys nothing of
+/// session 0's, and session 0 loads after the reboot.
+#[test]
+fn u7f6_a_misread_during_the_p15_cleanup_keeps_session_0() {
+    let setup = || {
+        let store = three_sessions_on_remap(true);
+        store.medium().global_write_io.set(true);
+        store
+    };
+    let call = |store: &mut Store<Remap<MemMedium>>| {
+        assert_eq!(
+            store.create_session(
+                2,
+                fp(4),
+                SessionStatus::Paired,
+                b"new",
+                b"c",
+                &mut entropy(35)
+            ),
+            Err(StoreError::Medium(MediumError::Io))
+        );
+    };
+    let (start, reads) = ring_reads_of(setup, call);
+    assert!(
+        reads >= 3,
+        "the create and cleanup read the ring {reads} times"
+    );
+    for k in 0..reads {
+        let mut store = setup();
+        store.medium_mut().bad = Some(Bad::At(start + k));
+        call(&mut store);
+        session_0_survives(store, &format!("P-15, misread at read {k}"));
+    }
 }
 
 // ------------------------------------------------------------------ U7F-3

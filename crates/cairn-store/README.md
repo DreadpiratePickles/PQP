@@ -254,9 +254,12 @@ Then, for the whole medium:
 3 of the store review replaced").** A slot's record id is not authenticated: a
 read that returns wrong bytes in it makes a valid slot fail its check and
 claim another record, the global record or another listed session included.
-Whenever a read of the key ring at boot finds a slot that fails its check,
-boot reads the ring once more and takes that slot's bytes from the second
-read, before it acts on any of them. A slot that a transient misread altered
+Whenever a read of the key ring finds a slot that fails its check, the store
+reads the ring once more and takes that slot's bytes from the second read,
+before it acts on any of them. This holds for every read of the ring, at boot
+and at run time: the destroys of a create at a freed index (R7-19 i), of a
+delete and of the P-15 cleanup read twice too (review finding U7F-6), as they
+all destroy slots by the record id they claim. A slot that a transient misread altered
 is then the valid key it is, and nothing of it is destroyed. A slot that fails
 its check again is treated as failing and destroyed as boot steps 2 and 3
 destroy any invalid slot: erasure wins over availability, because a slot that
@@ -317,6 +320,15 @@ an unloadable global record does not show that the sessions are gone, and
 rebuilding the table from the records could bring back a deleted session
 (R7-21). Such a node stays unusable and tries again at the next boot. Whether
 it should instead erase everything waits for the owner (R7-21).
+
+`format` does not read through the boot's watched medium, and before U7F-6 it
+read the key ring once (U7 fix re-review, U7F-7). Since U7F-6 its ring reads
+pass through the same read-twice rule as every other, but a single read would
+be acceptable here as well. `format` is reached only after boot has reported
+the global record lost on two reads, and it wipes only a medium that holds no
+session record (R7-21). Its wipe destroys every key slot whatever its check
+says, so a misread can change nothing it destroys. The most a misread could
+cost is the global record and the settings of a node that has no sessions.
 
 The one-loadable-generation rule holds once `format` has returned. A power loss
 while the first global record is not yet durable is S-01: there was never a

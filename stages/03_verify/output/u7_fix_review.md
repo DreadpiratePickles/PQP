@@ -204,3 +204,25 @@ Each mutant is one text replacement in the scratch copy of `9d5a261`, run agains
 
 - **Evidence.** `format_state` and `wipe` use the raw medium (`boot.rs:479-540`). They are reached only after boot has reported the global record lost (two failing reads), and they wipe only a medium with no session record (R7-21), so at most a node without sessions loses its global record and settings.
 - **Fix.** None required. If `format` ever runs other than after a failed boot, wrap it in `Watched` too.
+
+## Delta review of U7F-6 (2026-11-26)
+
+PASS: 0 critical, 0 important, 0 minor. U7F-6 and U7F-7 are closed.
+
+Reviewer: the same AI session. Reviewed: `git diff origin/P=QP...origin/pqp/u7f6`, commits `2e54813` and `cdeae84`, tip `cdeae84`. Probes and mutants ran in a scratch `git archive` copy of `cdeae84`. `diff` of its `crates/cairn-store` against the worktree showed no difference afterwards. No code was changed, so `make verify` was not run.
+
+1. **One ring-read helper.** The re-read now lives in `KeySlots::read` (`wipe.rs:63-78`). In `crates/cairn-store/src/` the only calls to `key_slots()` are that helper's two reads and the two trait implementations (`Watched`, which now passes one read through and watches it, and `MemMedium`). Every other ring read, nine `KeySlots::read` sites, goes through the helper: `scan`, `format_state`, `destroy_unlisted` and `destroy_unlisted_keys`, the commit's `locate`, `session_is_listed`, and `destroy_slots` on every round. `destroy_slots` serves step 4, `destroy_below`, boot step 3, `erase_session_material` (create at a freed index, P-15 cleanup) and `destroy_record_keys` (delete). No path reads the ring around the helper. `cairn-core` does not call `key_slots()`.
+2. **Probe E and the run-time cases.** My probe E (scratch): one misread at the first ring read of a re-create at a freed index, and of a delete, now leaves session 0's only key, and the next boot loads it. On `9d5a261` the re-create destroyed it. A misread at every read of the call still destroys it and reports session 0 lost, which is the ruling's "erasure wins" cost. The implementer's three `u7f6_*` tests (create at a freed index, delete, P-15 cleanup) pass. The whole crate suite passes.
+3. **Boot unchanged.** Each of the helper's two reads goes through `Watched::key_slots` and is recorded, so a failed second read still sets `ring_failed` and stops the node (`u7f3_a_failed_second_read_of_the_ring_stops_the_node` passes; mutant K4 below). There is no longer a nested double read: the old `Watched` re-read inside `KeySlots::read` is gone. The transient and persistent misread tests and probe D's test pass unchanged. `format` now reads twice as well, which closes U7F-7. The README paragraph from `cdeae84` is accurate.
+4. **Mutants of `KeySlots::read`.** Each mutant is one text replacement, run against the whole crate suite.
+
+| Id | Mutant | Result | Killed by (first) |
+|---|---|---|---|
+| K1 | no second read | killed | `u7_s3_a_transient_misread_...`, `u7f6_a_misread_during_the_p15_cleanup_keeps_session_0` |
+| K2 | second read made, bytes not taken | killed | same |
+| K3 | second read's bytes taken for the good slots instead | killed | same, `u7f6_probe_e_...` |
+| K4 | second read's error ignored | killed | `u7f3_a_failed_second_read_of_the_ring_stops_the_node` |
+| K5 | blank slots trigger and take a second read | killed | `a_missing_global_key_at_the_boot_commit_is_medium_io_and_writes_nothing` |
+| K6 | second read matched by sector, not address | killed | `f1_boot_step_3_covers_...`, the power-loss suites |
+
+6 of 6 are killed.

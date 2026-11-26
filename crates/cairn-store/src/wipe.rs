@@ -8,7 +8,7 @@
 use alloc::vec::Vec;
 use zeroize::Zeroize;
 
-use crate::keyring::KEY_SLOT_LEN;
+use crate::keyring::{decode_slot, KEY_SLOT_LEN};
 use crate::medium::{Medium, MediumError, SlotAddr};
 
 /// A heap buffer holding record plaintext, wiped when dropped.
@@ -48,10 +48,33 @@ impl Drop for SecretBuf {
 pub(crate) struct KeySlots(Vec<(SlotAddr, [u8; KEY_SLOT_LEN])>);
 
 impl KeySlots {
+    /// The ring, with every slot that fails its check read a second time
+    /// (decision of 2026-11-26, "Ruling 3 of the store review replaced", which
+    /// covers every destroy: review finding U7F-6). When a slot fails its
+    /// check, the ring is read once more and that slot's bytes are taken from
+    /// the second read, so the store acts on a slot as failing only when two
+    /// reads in a row fail its check. A transient misread of a slot's record
+    /// id, into any id, then destroys nothing, at boot or in a create, a
+    /// delete or the P-15 cleanup; a slot that fails again is destroyed as
+    /// any invalid slot is (erasure wins, R10). Every key-ring read of the
+    /// store, `destroy_slots` included, comes through here.
+    ///
     /// # Errors
-    /// The medium's read error: there is then no list at all.
+    /// The medium's read error, of either read: there is then no list at all.
     pub(crate) fn read<M: Medium>(medium: &M) -> Result<Self, MediumError> {
-        medium.key_slots().map(Self)
+        let mut first = Self(medium.key_slots()?);
+        if first.iter().any(|(_, bytes)| fails_check(bytes)) {
+            let again = Self(medium.key_slots()?);
+            for (addr, bytes) in &mut first.0 {
+                if !fails_check(bytes) {
+                    continue;
+                }
+                if let Some((_, reread)) = again.iter().find(|(at, _)| at == addr) {
+                    bytes.copy_from_slice(reread);
+                }
+            }
+        }
+        Ok(first)
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -60,17 +83,6 @@ impl KeySlots {
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = (SlotAddr, &[u8; KEY_SLOT_LEN])> {
         self.0.iter().map(|(addr, bytes)| (*addr, bytes))
-    }
-
-    /// The slots, to be corrected in place by a second read of the ring.
-    pub(crate) fn slots_mut(&mut self) -> &mut [(SlotAddr, [u8; KEY_SLOT_LEN])] {
-        &mut self.0
-    }
-
-    /// Hand the list to a caller that wraps it again (the boot's watched
-    /// medium returns it from [`Medium::key_slots`]). Nothing is copied.
-    pub(crate) fn release(mut self) -> Vec<(SlotAddr, [u8; KEY_SLOT_LEN])> {
-        core::mem::take(&mut self.0)
     }
 
     pub(crate) fn wipe(&mut self) {
@@ -84,6 +96,11 @@ impl Drop for KeySlots {
     fn drop(&mut self) {
         self.wipe();
     }
+}
+
+/// A programmed slot whose check does not hold.
+pub(crate) fn fails_check(bytes: &[u8; KEY_SLOT_LEN]) -> bool {
+    !is_blank(bytes) && decode_slot(bytes).is_none()
 }
 
 /// True for a destroyed key slot (programmed to zero), which holds no key.
