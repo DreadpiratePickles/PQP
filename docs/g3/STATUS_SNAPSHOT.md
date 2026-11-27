@@ -3,6 +3,10 @@
 The live page is [docs/status.md](../../docs/status.md); this snapshot is
 the picture at G3 packaging time.
 
+## Update, 2026-11-26
+
+On `P=QP` (commit `daa0fea`): M7 merged, with ruling R7-C7 built (a RESYNC overtaken by data of its own block is recognised; question 6 of the packet asks whether that is sound). `make accept-smoke` passes all 800 conversations, seed 4008 included, and runs in CI. Also merged: the store fixes (U7), regression tests for a capped sender (U4), and the persistent outbox `cairn-delivery` (U6, ruling R7-C9). Authenticated capabilities (U5) are in design. Each was reviewed by separate AI sessions only; no human cryptographer has seen any of it. The hashes in [ARTIFACTS.md](ARTIFACTS.md) are over `daa0fea`.
+
 ## Update, 2026-11-25
 
 Since this snapshot: M3 and M4a merged (pull request 32) and M4b merged
