@@ -405,3 +405,180 @@ O-1 to O-11 of the note stand. Added or sharpened by this review:
 - The mailbox layer beyond S1-U1's delete rule (S1-U2 control messages, the mailbox region and M8, rotation).
 - Any §11 user object design (O-11).
 - The m4b and m3 suites were checked only for how they build `NodeConfig`, not unit by unit.
+
+## Delta review of round 2 (2026-11-28)
+
+**Verdict: ACCEPT WITH CHANGES.** A0 is simpler than round 1 and its cut walks hold against the store code, with two exceptions. The undo of a failed receipt does not cover a body held outside the codec (INB-19). The platform's duty to keep a body before its next call is not enforceable, and the planned mailbox fetch cycle breaks it as written (INB-20). Both must be fixed in the text before any unit is written. Every figure re-derives. I am not a cryptographer and certify nothing; every property below is checked by reading, not by running.
+
+Read: round 2 at `0d2d195`, `stages/00_design/output/inbox_design.md` (sections 3.F, 4, 5, 6, 7.4, 10, 11, 13, 14) and `docs/spec-drafts/v0.4/inbox.md` in full. Code checked again: `crates/cairn-core/src/session.rs:327` to `:338` (undo snapshot and restore), `crates/cairn-core/src/node/carrier.rs:387` to `:470` (`tick`, `poll_row`), `crates/cairn-core/src/session/commit.rs` (commit order, `destroy_generation`), `crates/cairn-core/src/session/load.rs:71` and `legacy.rs:109` (`decode_state`), `conformance/tests/c8/session.rs:165` to `:179`. The mailbox fetch cycle is read from `docs/superpowers/plans/2026-11-28-stage1-internet-slice.md` lines 50 to 57.
+
+### D1. Cut walks for A0
+
+The commit is m0 (key slot g+1), m1 (hot record into the other slot), m2 (destroy slot g). Boot loads the highest generation that opens, commits H+1, then destroys lower and invalid slots.
+
+| Case | Cut or failure | After boot | Holds? |
+|---|---|---|---|
+| Receipt of X | Before m1 completes | g opens: entry held, no body. Frame acceptable again | Yes |
+| Receipt of X | After m1, in or after m2 | g+1 opens: entry consumed, X held; boot releases X | Yes |
+| Receipt of X | Commit refused at m0, store not stopped (`NoErasedLocation`) | No boot. Codec hot state is restored; the held body is not (INB-19) | **No** |
+| Removal by a later call's commit | Before m1 completes | g opens with X; boot releases X again (same id) | Yes, with dedup |
+| Removal by a later call's commit | After m1 | g+1 opens without X; boot destroys g | Yes |
+| Removal by tick's own commit | Either side of m1, as above | As above. A cut in tick's m2 leaves g+1 valid, so X is not released | Yes |
+| Boot release, cut before boot returned | Boot's own H+1 commit may or may not have returned | Next boot loads a record that still holds X and releases it again | Yes, with dedup |
+| Boot release, then a cut tick removal | Cut before the tick commit's m1 | Next boot releases X again | Yes, with dedup |
+| Two receipts before any tick | X in call 1, Y in call 2 | Call 2's receipt commit is the first commit of a later call, so it removes X and adds Y in one record | Yes, if call 1 returned |
+| Two receipts, call 1 did not return | Cut in call 1 after m1 | Boot releases X; boot has returned before call 2, so Y's receipt removes a released X | Yes |
+| A send, RESYNC, statement or ratchet commit between receipt and tick | Any of these is "the first commit in a later call" | It removes X. If the platform had not kept X, X is lost (INB-20) | Only with the keep point |
+| Emission commit of a DATA_RK in the same call | After the receipt commit | Carries X (§8.6.3 item 2); a cut there boots with X held | Yes |
+
+Can a second body overwrite an unreleased first? Not through a returned call: a body is released when its call returns, and the next receipt is in a later call. It can through the undo gap: a refused receipt of Y leaves Y (or nothing) in the RAM slot while the medium still holds X, and the next commit writes the RAM slot (INB-19, sequence B).
+
+### D2. The application's obligation
+
+The rule is "keep every released body before calling the node again" (§8.6.3 item 5; design 5.4 rule 1). The node cannot check it. Every call into the node can make a commit (a receipt, `send`, `Outbox::pump`, `tick`), and that commit removes the body and destroys the slot that held it. So a platform that calls the node before its keep is durable loses the body, and nothing in the node or the checker sees it.
+
+**The loss sequence.** `on_carrier(F_X)` returns `Received { id_X, X }`. The platform puts X in RAM and calls `on_carrier(F_Y)`, `send`, `pump` or `tick`. That call's commit returns, so slot g (holding X) is destroyed. Power is cut before the platform's own write of X. After boot, X is gone from the node, and F_X's entry is consumed. On LoRa the message is lost. On the mailbox, F_X's cell is on the end-of-cycle delete list; if the DELETE was sent, the message is lost; if not, the cell comes back as `NoTag` and is later counted in `expired_total`, a false "expired" (the limitation of design 6.3, now reachable by a cause other than a residue).
+
+**The mailbox fetch cycle.** The plan calls `on_carrier` once per cell in a tight loop and sends DELETE at the end of the cycle. Neither the plan nor the draft puts a keep point between two offers. A client written to the plan as it stands breaks rule 1 on every cycle with two or more cells for one session. The acceptance harness keeps bodies in memory, so it would not catch this.
+
+**Redelivery, case by case.** A body is released again only at a boot whose loaded record still holds it:
+- a cut after the release and before the removing commit's m1 (the normal case);
+- a cut in the removing commit before m1;
+- a removal refused (H-02) and not yet retried with success: released again at every boot until a retry succeeds, which can be long after the message was handled;
+- a node whose platform never calls `tick` and makes no other call for that session: the body stays and is released at every boot, with no time bound;
+- a session halted in RAM (`ram_halt`, from a failed restore) if it cannot commit (INB-22);
+- a flash rollback (P7).
+The draft states the first two and rollback. It does not state the last four, and does not say how much the platform must remember. Only the latest body of a session can repeat, so remembering the last id per session, durably, is enough. That is worth saying (INB-21).
+
+**Answer.** The obligation is not enforceable by the node. It is a real ordering rule on the platform, and the stage 1 mailbox client as planned does not meet it. It must be stated as a hard platform requirement with its loss sequence, the mailbox plan must add a durable keep point before the next offer, and a unit must cut after `Received` and before the platform's keep.
+
+### D3. Wrapper 0x83 and the strictness units
+
+- **f0 codec units** (`conformance/tests/f0.rs`, `f0/state.rs`): they test `decode_state` and `decode_hot`, which are unchanged. They keep their meaning. They do not test the wrapper; `i-wrapper-strict` must.
+- **C8 stored-state unit** (`c8/session.rs:169`): asserts `hot[0] == 3` and reads fields at fixed offsets from the end, on a fresh full pair with no receipt. It holds a body never, so it is unaffected. It stays valid only while it runs with the inbox off or before any receipt.
+- **m4b fixtures**: not checked unit by unit. Any m4b or m3 unit that reads a stored hot record after a receipt, with a config that turns the inbox on, would see 0x83. The default is off, so none does today.
+- **s1a twin comparisons**: valid only if both twins run one config. A twin with the inbox on and one with it off produce different record bytes after the same receipt. The build plan should say the comparisons pin the config.
+- **"Decoding never depends on config."** True as written: the wrapper is decoded by fixed limits (len 1 to 65,480, then the strict codec). The budget depends on config, but only at the receipt, never at decode.
+- **A build without the feature** reads 0x83 as an unknown codec version: S-02, session lost. That is closed. What is lost is the whole session (keys, counters, peer), not only the body, but only for sessions that held a body at the moment of the downgrade, which A0 makes short (until the next commit or tick). Design 7.4 and O-6 say so. Fine.
+- **Load path.** `load.rs:71` and `legacy.rs:109` call `decode_state(&hot, &cold)` on the stored hot bytes. The wrapper must be split off before that call, and only there. The build plan names the load path; it should also name the undo path (INB-19).
+
+### D4. Arithmetic
+
+Re-derived, all match:
+- `hot_bound()` 10,317 (codec/hot.rs:26 to :73, as in the first review).
+- Wrapper overhead 11 = 1 + 4 + 4 + 2.
+- Budget at the default: 11,932 - 10,317 - 11 = 1,604.
+- 65,480 = 65,535 - 21 - 33 - 1.
+- Meshtastic: 233 - 55 = 178; 10,317 + 11 + 178 = 10,506; + 73 = 10,579.
+- MeshCore: 182 - 55 = 127; 10,455; 10,528.
+- Reticulum: 465 - 55 = 410; 10,738; 10,811.
+- Fast link: 10,317 + 11 + 1,604 = 11,932; 12,005.
+- The 73 = 27-byte record frame + 46-byte hot envelope.
+- H-04 floor: a 1-byte body needs `hot_bound() + 12`. Correct.
+
+**Fast link over the budget.** A body of 1,605 to 65,480 bytes is delivered as in v0.3 (H-01), so a cut at the receipt's m2, or before the platform kept it, loses it. That is stated in §8.6.4 and is today's behaviour. On the fast link most bodies may be above 1,604 bytes, so the inbox may protect few of them there; the draft could say that in one line.
+
+**The slot figure.** `record_plaintext_bytes` is the platform's word: the node cannot measure its slots. The draft defines it as the largest core hot bytes a slot holds. It should say in one line that the 73 bytes of frame and envelope are not in it, and that an over-declared figure turns a receipt into an `Io` at m1 (INB-21).
+
+### D5. The removing commit on a halted or capped session, and failures
+
+- **Placement in `tick`.** `poll_row` (carrier.rs:403) returns early for a held boot RESYNC, a halted session, a session not Paired, and a capped session within its gap. The draft says the removal is made "before its other work", and design 5.4 says before `poll_row`. That is right, but the removal must be outside every early return, including the not-Paired case and the held-RESYNC case, and the draft should say so in those words (INB-22).
+- **Halted.** Design 5.4 decides the removal runs on a halted session (D-4). A session halted by a protocol row can commit. A session halted in RAM (`ram_halt`, set by a failed `restore`) holds state the code no longer trusts; it should not commit. The text should say what happens to its body: it stays on the flash until reboot, and the reboot releases it again (INB-22).
+- **Capped.** The cap governs sends, not commits; the removal is not a send. Fine.
+- **Store stopped (poisoned).** H-03: resolved by the reboot, which releases the body again. Fine.
+- **Commit refused without poisoning.** H-02: retried at every tick, shown once. The exposure is then unbounded in time; P11 says so. Fine.
+- **Can tick's commit be the last-step cut?** Yes. A cut in tick's m2 leaves g+1 complete; boot loads g+1 (no body), commits H+1, and destroys g. A failed check of g at m2 is the "failed its check twice" row of §8.6.6. Both hold.
+- **Ordering at boot.** A body is released at boot "before any other output for that session"; a held boot RESYNC is released later, at `tick` (`release_next_held`). The tick's removal commit then precedes the RESYNC release. No conflict seen.
+
+### D6. Status of INB-1 to INB-18
+
+| ID | Status in round 2 |
+|---|---|
+| INB-1 | Closed: the codec is unchanged; the wrapper is a separate tag. |
+| INB-2 | Closed, provided the platform declares the slot figure truthfully (D4). |
+| INB-3 | Moot under A0 (no capacity); parked in section 13 soundly. |
+| INB-4 | (a) and (b) moot; (c) stated as a limitation (design 6.3). |
+| INB-5 | Closed by reading; the F0 owner's confirmation is still open as O-8. |
+| INB-6 | Closed. |
+| INB-7 | Closed: 41-byte id with direction. |
+| INB-8 | Moot under A0; parked in section 13. |
+| INB-9 | Closed. |
+| INB-10 | Mostly closed; the units listed in D7 are still missing. |
+| INB-11 | Moot under A0; parked in section 13. |
+| INB-12 | Closed: the id is computed, never carried. |
+| INB-13 | Closed. |
+| INB-14 | Closed. |
+| INB-15 | Moot under A0; parked in section 13. |
+| INB-16 | Closed. |
+| INB-17 | Closed for A0 by design 5.4's crash rule; reopened in part by INB-20, since the same rule depends on the keep point. |
+| INB-18 | Closed. |
+
+Moving INB-3, INB-8, INB-11, INB-15 and INB-17 (with INB-4 (a) and (b)) to section 13 is sound: each exists only with an acknowledgement or a capacity, which A0 does not have.
+
+### D7. Do the twenty units cover tasks 1 to 3?
+
+They cover the receipt cuts, both removal forms, boot cuts, two receipts, ids, the halted removal, config change, the budget, the wrapper, the refused erase, the residue and the no-loss check. Missing:
+- a receipt commit refused at m0 without poisoning, then a later commit and a boot: no body is released for an unconsumed entry (INB-19);
+- the platform calling the node before its keep, with a cut: shows the loss, and checks that a platform following the rule loses nothing (INB-20);
+- the mailbox fetch cycle with two cells for one session and a cut between them (INB-20);
+- a boot followed at once by `on_carrier`, without a tick: the receipt removes the boot-released body;
+- `tick` removal for a not-Paired session and for a session with a held boot RESYNC (INB-22);
+- a `ram_halt` session holding a body (INB-22);
+- a build without the feature finding 0x83: S-02, session lost, shown;
+- a removing commit that poisons the store, made by a `send` rather than by `tick`;
+- the held body in RAM covered by the m2 heap scan (zeroized after removal).
+
+### D8. Claims
+
+- **P11** matches A0 except for two points. "At the latest the commit the node makes at the first tick after the release" is bounded only if the platform calls `tick`; the claim should say the bound is the platform's tick interval, open until O-3 sets one. And a `ram_halt` session's body (INB-22) is not covered.
+- **Threat-model line.** "Accepted since that session's last commit or the last tick" is wrong: a body accepted just before a commit is still held after it if that commit is in the same call, and a body is removed at the first commit or tick after its release, not before. Suggested: "the received message of each contact, from its receipt until that session's next commit in a later call or the node's next tick (at most one per session at one time), and that of any session the node could not load".
+- **Residual risk 12.** "At that session's next commit" has the same flaw (the next commit may be in the same call and keeps it); write "next commit in a later call". It also omits the refused removal (H-02), which P11 states.
+- **Design section 4, fail closed (2).** "The entry is hot state, so the existing undo removes it" is true for the entry and false for the body, which sits outside the codec and outside the undo snapshot (INB-19).
+- **Design 3.F, "No sequence was found in which A0 loses a body ... while the platform keeps rule (1)."** True by my walks, with INB-19 fixed. The sentence rests entirely on rule (1), which INB-20 shows the planned client does not keep.
+
+### New findings
+
+| ID | Severity | One line |
+|---|---|---|
+| INB-19 | High | The undo of a failed receipt restores only codec hot state; the held body and its released flag sit outside it, so a refused receipt commit leaves a body for an unconsumed entry that a later commit writes to the flash. |
+| INB-20 | High | "Keep before the next call" cannot be checked by the node; the stage 1 mailbox fetch cycle as planned breaks it, losing the body and turning its cell into a false "expired". |
+| INB-21 | Low | Redelivery long after handling (refused removal, no tick, `ram_halt`) and the platform's dedup memory (last id per session, durable) are not stated; the slot figure's definition does not say it excludes the 73 bytes or what an over-declared figure does. |
+| INB-22 | Low | The tick removal must sit outside every `poll_row` early return (not Paired, held boot RESYNC, halted, capped), and a `ram_halt` session's body is not addressed. |
+| INB-23 | Low | The threat-model line, residual risk 12 and P11's "at the latest" are not exact for A0 (D8). |
+
+**INB-19 (High).** `Session::snapshot` is `codec::encode_hot(&self.state.hot)` and `restore` is `codec::decode_hot` (session.rs:327 to :338). The codec is unchanged, so it neither writes nor restores the held body or its released flag.
+- *Sequence A.* The receipt of X adds X. The receipt commit is refused at m0 (`NoErasedLocation`), so the store is not stopped. `roll_back` restores the codec state: the entry is held again. The body slot still holds X. A later call's commit (a `send`) writes a record with X held and its entry unconsumed. A cut and a boot release X. This breaks IB1 and I1, and the draft's own rule that nothing is released for a receipt whose commit did not return.
+- *Sequence B.* X is held and released. The receipt of Y replaces the slot with Y and is refused without stopping the store. The medium holds X; RAM holds Y with Y's entry unconsumed. The next commit writes Y, as in A.
+- *Fix.* Make the held body and the released flag part of the undo point (snapshot and restore them with the codec state, or snapshot the whole record including the wrapper). Correct design section 4, fail closed (2), and §8.6.3 item 1 to say so. Add the unit in D7.
+
+**INB-20 (High).** See D2 for the loss sequence.
+- *Fix in the draft.* State rule (1) as a platform requirement in §8.6.3 item 5, with the loss sequence. Say that "keep" means durable before the next call, and that any call, `tick` included, can remove the body.
+- *Fix in the plan.* The stage 1 plan must add a durable keep of each `Received` before the next `on_carrier` in the fetch cycle. Keep the DELETE at the end of the cycle.
+- *Units.* Add the two units in D7. The acceptance harness's platform must model a durable keep with its own cut point, not keep bodies in memory.
+- *Owner's choice.* An alternative removes the hazard rather than stating it: the removal waits for the next `tick` only, or for a thin platform signal. That reintroduces part of what A0 removed, so it is the owner's decision, not this review's.
+
+**INB-21 (Low).** Add the redelivery cases of D2 to §8.6.3. Say the platform must remember, durably, the last released id per session. Define `record_plaintext_bytes` as excluding the 27-byte record frame and the 46-byte hot envelope. Say an over-declared figure makes a receipt fail at m1 with `Io`, which the inbox does not prevent.
+
+**INB-22 (Low).** In §8.6.3 item 4, say the tick removal is made for every loaded session holding a released body, whatever its state, before `release_next_held` and before any of `poll_row`'s early returns. Say what happens to a `ram_halt` session's body (no commit; it stays until reboot; the reboot releases it again).
+
+**INB-23 (Low).** Apply the wording in D8 to the threat-model line, residual risk 12 and P11.
+
+### What must change before any test is written
+
+1. INB-19: put the held body and its released flag under the receipt's undo; correct design section 4 (2) and §8.6.3 item 1; add the refused-receipt unit.
+2. INB-20: state the keep point as a platform requirement with its loss sequence in §8.6.3 item 5 and design 5.4; add a durable keep before the next offer to the stage 1 mailbox plan; make the acceptance platform model a durable keep; add the two units. Or the owner picks the alternative in INB-20.
+3. INB-22: place the tick removal outside every `poll_row` early return and say what a `ram_halt` session does.
+4. INB-21 and INB-23: the redelivery cases, the dedup memory, the slot figure's definition, and the claims wording.
+5. Add the other missing units of D7 to section 11.1 before the units are frozen.
+
+### Decisions that are the owner's (delta)
+
+- Whether to accept the keep-before-next-call rule (INB-20) or move the removal to the next `tick` or a platform signal.
+- A maximum tick interval (O-3), which sets P11's time bound.
+- Whether P11's text, as corrected, is acceptable (the cryptographer's view first, C-1 to C-4).
+
+### What this delta did not cover
+
+- Nothing was compiled or run. The m4b and m3 suites were not read unit by unit.
+- How `on_carrier` hands outputs back when a later commit in the same call fails: whether a `Received` already produced still reaches the platform. If it does not, the body is not released and the boot releases it, which is safe; the text should still say which.
+- The cryptography, the real device and the mailbox layer, as in the first review.
