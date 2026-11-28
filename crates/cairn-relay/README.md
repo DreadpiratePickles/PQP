@@ -16,13 +16,17 @@ CONFLICT, REFUSED, QUOTA or BUSY with nothing changed. A request that changes
 state commits once, and the answer is sent only after the commit. The store
 (`Store`, `MemStore`) can be told to fail the next commit (the relay then
 answers BUSY) or to crash before or after it (the relay answers nothing until
-`restart`). Capabilities are compared in constant time. `InProcessLink` is the
-in-process transport: one request, one response, with one-shot loss of either,
-for tests and the host harness.
+`restart`). The final comparison of a presented capability's verifier with the
+stored one is constant time (see "What it does not give" for the lookups before
+it). `InProcessLink` is the in-process transport: one request, one response,
+with one-shot loss of either, for tests and the host harness.
 
 **The in-process transport is not a network transport.** It is never built into
 a node image (this crate is host only) and it does not carry the link of draft
-section 5.
+section 5. It is a test device that carries capabilities in the clear because
+there is no link handshake yet: every request holds `send_cap` or `recv_cap`.
+It keeps only the last 64 requests and 64 responses for tests to read, and wipes
+what it keeps when it is dropped.
 
 ## What it does not give
 
@@ -44,8 +48,8 @@ section 5.
 
 ## Dependencies (one line each)
 
-- `cairn-mailbox`: the wire codes and sizes, the `Transport` trait the in-process link implements, the cell digest and the verifier functions.
-- `cairn-primitives`: `SecretBytes`, for the constant-time comparison of capabilities.
+- `cairn-mailbox`: the wire codes and sizes, the `Transport` trait the in-process link implements, the cell digest and the verifier functions, and its re-export of `Zeroize`, which wipes the in-process link's kept requests and responses (they hold capabilities) when they are dropped.
+- `cairn-primitives`: `SecretBytes`, for the constant-time comparison of verifiers.
 
 The API target, the units and the vectors are in
 `stages/02_build/loop/s1/progress.md` and `conformance/tests/s1.rs`.

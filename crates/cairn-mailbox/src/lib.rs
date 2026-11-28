@@ -22,3 +22,6 @@ pub use client::{
     RecvQueue,
 };
 pub use transport::{Transport, TransportError};
+/// Re-exported so a host crate can wipe a buffer that carries a capability
+/// (the in-process link's log) without a dependency of its own.
+pub use zeroize::Zeroize;
