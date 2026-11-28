@@ -1,6 +1,6 @@
 # Review of the persistent inbox design (R7-C11, draft §8.6)
 
-**Verdict: PASS WITH FIXES** (interim: tasks 1 to 3 written; tasks 4 to 10 follow in the next commit of this file).
+**Verdict: PASS WITH FIXES.** The central claim holds against the store code: no cut of the receipt, the ack, the boot or two receipts in a row loses a body, gives it two ids or releases it after its ack. Two High findings must change before any test is written: the decoding rule turns a configuration change into a lost session (INB-1), and nothing keeps a hot record within the platform's record slot, whose overflow poisons the whole store (INB-2). 0 critical, 2 high, 8 medium, 8 low.
 
 **What was reviewed.** Branch `pqp/inbox-design` at `22864eb`: `stages/00_design/output/inbox_design.md` (the note) and `docs/spec-drafts/v0.4/inbox.md` (the draft). "Line N" is line N of the frozen `docs/spec/cairn-wire-v0.3.md`; its SHA-256 was checked and is `24c5da1cfc63bf0143a427385de54cbe8d01ad7e75f95f7a19009cc9de11a894`, as the note says. Code is cited as `file:line` on that tip. Nothing was compiled or run (the disk is nearly full); every statement about behaviour is from reading the code and the text, and every figure marked "computed" is this review's arithmetic.
 
@@ -58,7 +58,7 @@ For DATA_RK the emission commit that follows (m4 to m7 in the s1a sweep) carries
 | Boot commit, slot H+1 programmed, record not (or torn) | same G (every valid slot is searched, line 678 r3) | same | correct |
 | Boot commit complete, during the destroy of lower slots | H+1, same content | same | correct |
 | After all boot commits, before or after the release, before the application kept the bodies | H+1 or a later boot generation | same bodies, same ids | correct: redelivery by id |
-| The session's boot commit fails without a power loss (S-04), or one of its record reads fails | the session is out of service for this boot | **none this boot**; at the first boot that serves it | correct, but contradicts I3's "at the latest at the next boot" (INB-13) |
+| The session's boot commit fails without a power loss (S-04), or one of its record reads fails | the session is out of service for this boot | **none this boot**; at the first boot that serves it | correct, but contradicts I3's "at the latest at the next boot" (INB-16) |
 | The session is lost at this boot (S-01, S-02) | not loaded | **never**, unless a later boot loads it; the material stays until a delete (R7-20), bodies included | a lost session's bodies are neither released nor bounded in exposure (INB-1, INB-6 e) |
 
 Release happens only after the boot commits returned (draft §8.6.3 item 4), so no release is made from a generation that a later cut could supersede by an older one.
@@ -111,7 +111,7 @@ The fetch cycle (plan `docs/superpowers/plans/2026-11-28-stage1-internet-slice.m
 3. The next pass offers them again; none is accepted; the cycle ends.
 4. The next poll fetches the whole page again from `after_seq` 0. One message moves per poll, plus one ack commit, unless the coordinator calls `Node::ack` between two offers of one cycle.
 
-Neither the note nor the plan says the coordinator acknowledges inside the cycle. Workable only if it does, and then every message costs two 75 KB commits. Not workable as written (INB-16).
+Neither the note nor the plan says the coordinator acknowledges inside the cycle. Workable only if it does, and then every message costs two 75 KB commits. Not workable as written (INB-8).
 
 ## Task 3. Liveness under a full inbox
 
@@ -130,7 +130,7 @@ Row I-01 refuses every frame with a held tag of a full session before any trial 
 | **Mailbox client** | Refused cells are `Kept`; the client never deletes on `Kept`; each fetch re-offers them at no AEAD cost (I-01 runs before the trial); the relay's quota for that queue fills; the sender's PUT gets QUOTA (Q-03, shown once to the sender); the sender's entry is sealed and not carried, so it waits with **no time bound** (R7-C9 T13 expires only `NotSent` entries; `u6_outbox_design.md` line 78) until `per_peer` (8) blocks new `accept`s; kept cells that outlive the relay's `retention_s` are erased and counted in `expired_total`, shown to the recipient (Q-07) | Progress resumes in sequence order; nothing is lost that is still at the relay | No deadlock. Losses happen at the relay's retention, shown to the recipient. The note says the opposite (INB-4) |
 | Reporting | The receiver shows `InboxFull` once per session until an ack, with no count of refused frames; the sender sees QUOTA on the mailbox and nothing on LoRa | — | — |
 
-**One more liveness case the note does not list: a body the application cannot process.** A body that makes the application crash is released again at every boot and on every pull. If the application acknowledges only after processing, it boot-loops on that body, and the only way out is deleting the session (INB-14).
+**One more liveness case the note does not list: a body the application cannot process.** A body that makes the application crash is released again at every boot and on every pull. If the application acknowledges only after processing, it boot-loops on that body, and the only way out is deleting the session (INB-17).
 
 ### 3b. I-01 against O-4
 
@@ -139,6 +139,269 @@ O-4: try the frame and refuse only user bodies after the trial, with nothing com
 - **What O-4 lets move.** Statements, RESYNCs, DATA_RK without a body and ratchet steps are accepted while full. A RESYNC with j' > b + 1 turns the unused entries of the old blocks b and b+1 into skipped keys and evicts the oldest beyond 64 (line 586, line 605). A ratchet step starts a new epoch, and the previous epoch's chain is retained only until 64 frames are accepted in the new one or a further epoch begins (line 590). Either can destroy the entry of a refused frame. On the mailbox, that frame's kept cell can then never be opened: a message lost by the inbox's own refusal.
 - **What I-01 guarantees.** No entry, key or window of the session changes while it is full, so every refused frame stays openable, and on the mailbox nothing is lost while the cell is at the relay.
 - **Fail closed.** The fail-closed rule here is "never consume or evict an entry whose body is not durable". **I-01 is the fail-closed choice**; O-4 is the choice that keeps the control plane alive. The evidence is lines 586, 590 and 605.
-- **But on LoRa the freeze protects nothing.** A refused LoRa frame is gone whether or not its entry is kept, so I-01 there only costs liveness (the capped peer, the statements, the post-ack M-03 run of 3a). A carrier-aware rule is possible: the frame type is in clear and authenticated as AAD (line 486), so a RESYNC (type 0x05, which carries no body) could be let through when its block does not move b (j' at most b + 1, which evicts nothing), without any trial on DATA frames. That is an owner decision; the note's argument that "telling a user body from a statement needs the AEAD" is right for statements but not for RESYNC frames.
+- **But on LoRa the freeze protects nothing.** A refused LoRa frame is gone whether or not its entry is kept, so I-01 there only costs liveness (the capped peer, the statements, the post-ack M-03 run of 3a). A carrier-aware rule is possible: the frame type is in clear and authenticated as AAD (line 486), so a RESYNC (type 0x05, which carries no body) can be told apart without a trial. Letting RESYNCs through on LoRa would keep the cap and reply rules alive; the entries it could evict (line 605) belong to frames that LoRa already lost. On the mailbox, letting through only a RESYNC whose block is at most b + 1 changes no position and evicts nothing (line 605, "Otherwise change no position"), but a capped peer's RESYNC is usually further ahead, so that helps little. Either needs the platform to tell the node which carrier a frame came from, which `on_carrier` does not take today. That is an owner decision; the note's argument that "telling a user body from a statement needs the AEAD" is right for statements but not for RESYNC frames.
 
 **Answer to task 3.** No deadlock and no permanent desynchronisation was found: every stopped exchange resumes once the application acknowledges, by the existing §7.6 machinery. The cost is a delay on the mailbox and a systematic, unreported loss on LoRa that continues after the ack until a RESYNC lands. I-01 is the fail-closed rule; O-4 is not, because it lets RESYNCs and ratchet steps evict the entries of refused frames.
+
+## Task 4. I-01 as an unauthenticated signal and an attack surface
+
+- **Who can make an inbox full.** Only the peer, with authentic user bodies, and only while the application does not acknowledge. An outsider cannot fill it: every append follows an AEAD-Open and every decision row.
+- **What an outsider sees.** On LoRa, nothing directly: I-01 sends nothing on air, as no K-row does. Indirectly, a capped peer's flagged RESYNCs stop getting replies (rule (f)) and the receiver stops sending rule (g) answers, so an observer of the air can tell that one contact has gone quiet in one direction. On the mailbox, the relay sees a recipient that keeps fetching a queue and stops deleting its cells. Today it sees that only for the rare residue cell. The note's "which it already sees for an offline recipient" is not the same signal: an offline recipient does not fetch. It is new metadata at the relay: this contact's messages are not being read.
+- **Replays.** A replayed frame whose entry was erased finds no tag (M-03), as today. A frame refused by I-01 and replayed later, by anyone, is accepted once the inbox has room: it is authentic and its entry is held. That is correct. While full, replays and forged frames under a held tag cost no AEAD trial at all (today up to four): I-01 lowers the CPU cost of forged frames.
+- **Order of existing rows.** With the inbox off nothing changes. With it on: K-04 stays first (`node/carrier.rs:57` to `:65`, before M-01 and M-02), then M-01, M-02, M-03 (and the CHUNK and ACK drop), then I-01, then the trials. Frames that would have been M-04 while full are now I-01, so the M-04 counter (`count_aead_failure`) no longer counts them: diagnostics only. K-04's "shown once until a frame of it is accepted" stays shown for as long as the inbox is full. No frozen unit runs with the inbox on, so none changes.
+- **Several sessions hold the tag.** `on_carrier_with_disposition` tries every session that holds the tag within one shared budget of four (`node/carrier.rs:83` to `:138`). The draft says "the session holding the tag has `capacity` entries: refuse the frame". With a tag collision, a frame for a session with room would be refused because another session is full (INB-11).
+
+## Task 5. The id
+
+- **Within one session and one direction: unique.** (epoch, counter) names one message entry of the receive direction (§7.2: n = 32 j + i, at most 2^24 - 1; c a u32). Each entry opens at most one frame and is erased in the receipt commit (M2, line 613). Ratchet epochs give distinct c; a retained epoch keeps its own c; skipped keys keep their (epoch, counter) (`Held::Skipped`); a RESYNC moves b but reuses no (epoch, counter); resync entries carry no body.
+- **Across sessions.** `th` is new at every pairing run (`node.rs`, `session_th`: "it is new at every pairing run"). A replacing pairing with the same peer gets a new `th`, so a new id space. Two sessions sharing one `th` would need two identical pairing transcripts.
+- **Across the two directions: not unique.** Both sides of one session hold the same `th`, and (epoch, counter) are numbered per direction. The message Bob sent at (c, n) and the message Alice sent at (c, n) get the same 40 bytes, one on each device (INB-7). The checker of note 6.2, which keys a seal record by (th, epoch, counter), and any application that keeps sent and received messages in one store (the wallet link already derives identifiers from `send_position`) can collide.
+- **One body, two ids.** Not found (task 1d): a re-accepted frame opens under the same entry.
+- **Two bodies, one id.** Only by rollback of the flash (P7), as the note says, and across directions as above.
+- **What exposing `th` adds.** Little. `th` is already public to the application through `Node::session_th` ("Read only, and public"), and it is plaintext in the cold record on the flash, so a seized device gives it up today. An application that stores ids stores a pairing identifier beside each message, which a contact fingerprint already links. C-2 should say that `session_th` is already public.
+- **Location.** `th` is in the cold record (`codec/cold.rs:142`; line 625), not the hot record as note 5.3 says (INB-12). It changes nothing in the argument.
+
+## Task 6. Versions and downgrade
+
+- **The F0 units.** `f0-hot-v2-strict` (`conformance/tests/f0/codec.rs:127` to `:292`) patches byte 0 of a fullest version-3 record to 0, 1, 2, 4 and 0xFF and expects S-02. With a decoder that knows version 4, the patched record (version 4, no section) still fails, but only because the count byte is missing. The unit passes by accident; its meaning, "a version above the current one is refused" (C8O-17), is gone. The decoder (`codec::decode_hot`) is global and does not see `NodeConfig`, so "off by default" does not protect the codec units. `f0-hot-bound-fullest` (`:636` to `:650`) asserts `codec::hot_bound() == total` for the version-3 layout: if the build grows `hot_bound()` by the inbox (note 7.4 places the section "after the last section of `hot_bound()`'s sum"; unit `i-record-bound` adds to "bound"), that frozen unit fails (INB-5).
+- **Two encodings of one state.** The draft makes the empty inbox version 3 but does not list version 4 with count 0 as a decoding failure. Then one state has two encodings, and F0's round-trip property ("re-encodes to identical bytes", `codec.rs:118` to `:121`) holds only for records the encoder wrote. The draft must refuse version 4 with count 0.
+- **"No migration" (R7-C8 item 8).** A content-dependent version is a presence flag spelled as a version. It breaks no record the current build writes. But the next codec version must handle two predecessors, and the version policy that U7-S1 (c) leaves to v0.4 should say whether a version byte may carry a flag.
+- **A build without the inbox finding version 4.** `decode` refuses it as S-02 (`codec/hot.rs:335`); `Session::load` returns S-02 (`session/load.rs:78`); the node shows `SessionLost`. The store has loaded and boot-committed the record as opaque bytes, so nothing is destroyed, and "its row and records stay until DELETE_SESSION or a new pairing" (`node.rs:157` to `:159`). That is fail closed: no partial decode, nothing delivered, nothing destroyed. The session is not gone: upgrading again loads it, unless the user re-pairs or deletes it, which the `SessionLost` text invites. The note's "a downgrade while bodies wait loses that session" should read "unusable on the older build, and lost if re-paired". Acceptable if the owner says so: it is the same class as R7-C8's upgrade loss.
+- **A build with the inbox switched off finding version 4.** The draft (I-03) keeps and releases the entries, but its decoding rule refuses a count above `capacity`, and with the inbox off there is no capacity (INB-1).
+
+## Task 7. Interactions
+
+- **`Accepted`.** With the inbox on, `Accepted` for a user message implies "entry consumed and body durable". The converse does not hold: a cut or `Io` at m2 is `NotCommitted` with the body durable. `Accepted` also still covers the erasing rows, which have no body, and the reopened kept RESYNC. So `Accepted` is not exactly "entry consumed and body durable"; it implies it for user messages.
+- **The `NotCommitted`-but-durable asymmetry** becomes harmless for loss, not for the user. The mailbox rule (plan lines 50 to 57) for that cell: (1) offer: `NotCommitted`; the client sends DELETE for the list as it stands and ends the cycle; (2) reboot; boot releases the body; (3) the next fetch offers the cell: `NoTag` (entry consumed): kept, never deleted on `NoTag`; (4) every later cycle the same; (5) at `retention_s` the relay erases it and counts it in `expired_total`, which the client shows (Q-07; internet-slice draft line 393: "never a silent loss"). The user is told a message expired that was delivered. Until then the cell holds one quota slot. The note's "costs quota, not a message" misses the false report (INB-4). O-7 (a frame digest per entry) would let the client delete it.
+- **R7-C9 outbox and the node's other stored state.** No ordering obligation between the two regions was found: the inbox lives in the node's store and commits only with the receipt and the ack; the outbox commits only around sends. Boot `Received` outputs go to the application, not the carrier, so R7-C9 item 9 (outbox frames before the node's boot outputs to the carrier) is unaffected; the note should say so. A failed ack commit poisons the node's store only.
+- **R7-C8 control messages.** Draft §8.6.3 item 1 places the append "at §7.4 step 7, after every decision row (steps 1 to 6, §7.8's K-rows, the §9 rows) has passed", and its "Changes" section says only application type 0x00 enters; statements and every other type "never enter the inbox". The type is checked at step 6 by `app_check` (`session/statement.rs:165` to `:190`), before the append. Correct. The planned 0x02 (plan S1-U2, a `Control` output) stays at most once: a cut at m2 consumes its entry and loses the output. That is acceptable only because the mailbox layer resends a descriptor until acknowledged; the note should say so.
+- **§11 objects.** Not worse: no user object exists, and CHUNK and ACK are dropped before the lookup. If one is defined, the entry's `len` rule ("1 to `max_body - 1`", draft §8.6.1) would make an object entry of up to 15,936 bytes fail decoding and lose the session, and I-01 would refuse a later chunk while the reassembler holds earlier ones in RAM.
+- **Deletion and halts.** Deletion discards waiting bodies in the deletion's commit; a cut between the global commit and the key destroys leaves them openable until boot step 3 (line 680), which the erase table should list. A halted session keeps its entries, releases them at boot and accepts acks (D-4). Correct. The ack and the pull take a peer fingerprint, but a replacing pairing may list one fingerprint twice (store README "A replacing pairing"); the calls must say which session (INB-15).
+
+## Task 8. Forward secrecy and claims
+
+**What a device seized at time t gives up**, by this review's reading:
+
+| | Today | With the outbox (P10) | With the inbox on |
+|---|---|---|---|
+| Accepted received bodies, flash | none | none | every waiting body of every loaded session: at most `capacity` per session at one time, so at most 64 x `capacity` (256 at the LoRa default, 1,024 at 16), from its receipt commit until its ack commit's step 4 returned |
+| After a cut in the ack commit | — | — | those bodies until the next boot completes |
+| A session lost or unavailable at t | nothing of received bodies | its queued bodies, until expiry | its waiting bodies **with no bound**: no ack can commit for it and its material stays until a delete (R7-20) |
+| A session whose deletion was cut | — | — | its bodies until boot step 3 |
+| Received bodies, RAM | a body until the application takes it | — | every waiting body (the inbox is hot state), plus whatever the application kept |
+| What makes it unrecoverable | — | sealing, expiry, cancel | the destruction of the superseded key slot: R10 on real flash, unverified on the ESP32-S3 (line 684, §15) |
+| Message keys | erased at receipt (M1) | — | unchanged |
+
+**The drafted P11** (note section 10) says: readable from receipt until the ack commit returns, no time bound, at most `capacity` per session, after a power loss inside that commit until the next boot, unrecoverable once the superseded key is destroyed, message key still erased, rollback re-releases. Missing or too strong: (a) lost and unavailable sessions, unbounded; (b) a cut deletion; (c) the reliance on the slot destroy being a real destroy on the device, which until now protected keys and now protects plaintext; (d) "at most `capacity` bodies per session" holds per session at one time, and the threat-model line says "per contact", while a contact can have two sessions during a replacing pairing. Residual risk 12 has the same gaps.
+
+**Sentences that claim more than is shown.** The phrase "on paper" does not occur in either document. These are the places that go beyond the walks:
+
+1. Note section 0: "nothing it holds moves and nothing is lost on the mailbox". Kept cells are erased at the relay's `retention_s` (internet-slice draft line 393).
+2. Note 3.A "Forward secrecy": "so at most `capacity` bodies per session are ever exposed". At one time, not ever.
+3. Note 4 item 2: "no new failure path is added between the decision and the commit". The record can now outgrow the slot (INB-2), and the encoder can refuse the section.
+4. Note 5.5 "What the sender sees": "Nothing is lost while every limit holds; beyond them the outbox's expiry applies, shown to the sender"; and 7.1: the 72-hour not-sent expiry "bounds how long a mailbox sender waits". A QUOTA'd entry is sealed, not `NotSent`, and has no expiry; the loss beyond the limits is at the relay, shown to the recipient (INB-4).
+5. Note 5.5 erase table and draft §8.6.6: erased "in RAM (zeroized, `Body` drop)". The copies in `Output::Received`, handed out in the call, at every boot and on every pull, are plain `Vec<u8>` owned by the application, as `Deliver` is today (`node/carrier.rs:207` to `:210`).
+6. Note 6.2 item 5 and R7-C11 item 8: "The in-doubt class is removed ... every cell is decided by the id". Only cells with a user body have an id (INB-9).
+7. Note 6.1 I3: "at the latest at the next boot". Not for a session unavailable or lost at that boot (INB-16).
+8. Note 5.2: "every `match` on it found on this tip either has a wildcard arm or is a `filter_map` with one". `crates/cairn-accept/src/driver.rs:439` to `:467` does not (INB-13).
+9. Note 5.3: "`th` ... already in the hot record". It is in the cold record (INB-12).
+10. Note 8: "With the inbox off by default (this design): none". Not shown for F0 (INB-5).
+11. Draft §8.6 introduction: "A cut or a store failure at any point of the receipt therefore leaves either the frame still acceptable or its body in the inbox". True of the store; the body reaches the application only if the session loads (INB-1, INB-2).
+12. R7-C11 "Why": "with ... no change to the store". The store code is unchanged; its medium sizing and the §8 bound are not.
+
+## Task 9. Rejected candidates
+
+- **A2 (cold record).** Sound: every user receipt and ack would rewrite about 7.3 KB of Braid state (line 687).
+- **A3 (third record).** Sound as a rejection on review cost. But it is the only atomic placement that keeps a fast-link body out of every commit's hot record. With INB-2, A3 (or B) for the fast link alone deserves the owner's look before the fast-link capacity is fixed.
+- **B (region and reconciliation).** Sound: the three ordering obligations, the plaintext of frames never accepted and the entropy draw per message (store README: every global commit reseeds) are each real.
+- **C (keep the key).** Sound: it fails on LoRa and changes line 581 and M2.
+- **D with A1.** Combining them removes no loss window: A1 already releases the body at the next boot. D shortens the delay in the power-on case only, and because D reports `Accepted`, the mailbox client could delete that cell, which removes INB-4's false `expired_total` for that one case. No contradiction was found: the body D releases at once is also in the durable record, so the boot after the required reboot releases it again under the same id, which the application accepts by id. The cost stays a change to the store's error contract ("`Some(error)`: the outcome of the failed call is not known from its error", store README). The note's assessment is right.
+- **3.E.** All three rejections are sound.
+- **A simpler design the note did not list: A1 with an implicit acknowledgement.** Keep the body in the record only until the session's next non-boot commit: no ack API, no capacity, no I-01. It covers exactly the measured losses (the m2 cut) and S1A-1, adds at most one plaintext body per session to the flash until that session's next commit, and needs no backpressure row. It does not cover an application crash after the handover, which today's guarantee excludes as well (note 1.2: "the core's guarantee ends at the handover"), and it gives redeliveries by id after a cut between the release and the next commit. It belongs in the comparison, because most of this review's Medium findings (INB-3, INB-4, INB-8) and INB-17 come from the ack and I-01, not from the same-commit idea.
+
+## Task 10. The unit list and the build plan
+
+| Defect | Caught by | Gap |
+|---|---|---|
+| A body appended before a decision row | `i-only-user-bodies-enter` (statements, K-05, M-06, §9-only frames) | Not listed: a halting DATA_RK with a user body (R-rows, `halt_receipt`), K-09 (gate shut), K-07, M-05 |
+| A body released before its commit | `i-received-after-commit`, `i-early-cut-leaves-frame-acceptable` ("`Received` once") | The by-id checker allows a repeat, so the unit must assert "no `Received` in a call whose receipt commit did not return", at every cut and for `Io` at m2 |
+| An ack that does not erase | `i-ack-removes`, `i-acked-body-is-gone` | none |
+| An id reused | none | ids across a ratchet step, a retained epoch, a skipped key, a RESYNC jump, a replacing pairing with the same peer, and the two directions of one session |
+| I-01 applied after the trial | `i-full-inbox-refuses-before-trial` | none |
+| A control message in the inbox | `i-only-user-bodies-enter` (0x01) | 0x02 when S1-U2 lands |
+| A boot that releases twice under different ids | `i-redelivered-until-acked`, `i-destroy-cut-releases-at-boot` | a second power loss at every mutation of the recovery boot (as `power_strong.rs` does for the store) |
+| The superseded record still openable | `i-acked-body-is-gone` (dumps after the ack and after the next boot) | a dump after a1 complete and after a cut at a2 (openable until the boot, not after it) |
+
+Missing units: a configuration change between boots with bodies waiting (capacity lowered, inbox off, profile changed; INB-1); a record larger than the platform's slot (INB-2); I-01 with two sessions holding the tag (INB-11); `ack` on a capped and on a halted session (D-4); `inbox(peer)` commits nothing; the 16-id ack limit; boot order D-7; a deletion cut between the global commit and the key destroys; a lost or unavailable session with bodies waiting; the residue cell after an m2 cut and its `expired_total` (INB-4); the LoRa run of M-03 after the ack (INB-3) as an acceptance cell; non-body frames cut at m2 in the checker (INB-9); version 4 with count 0 refused; `hot_bound()` unchanged.
+
+**"Off by default, so no frozen oracle changes", suite by suite** (read, not run):
+
+| Suite | Frozen files (`stages/02_build/loop/*/oracle_files.txt`) | With the inbox off |
+|---|---|---|
+| s1a | `conformance/tests/s1a*`, its `rules.tsv` | unchanged: `NodeConfig::new` (`s1a/support.rs:453`) |
+| c8 | its units and the capabilities draft | unchanged: `config(profile)` uses `NodeConfig::new` (`c8/units.rs:423`) |
+| c9 | its units | unchanged: `NodeConfig::new` and `..NodeConfig::new` (`c9/units.rs:143`, `:341`) |
+| m4b | its units | unchanged as far as read (no codec or bound unit found); not checked unit by unit |
+| s1 | `conformance/tests/s1/*`, its vectors | unchanged; `cairn-accept` is not frozen, but its exhaustive `match` must gain an arm (INB-13) |
+| f0 | `conformance/tests/f0/*` | **not shown**: `f0-hot-bound-fullest` fails if `hot_bound()` grows; `f0-hot-v2-strict`'s version-4 case passes only because the section is missing (INB-5) |
+| node tests | `node_support`, `u4_capped_driver` (protected) | unchanged: no new pattern on `Deliver` |
+
+The loop check for build step 4 (build-down; oracle the frozen I-U1 units plus `make verify`) is acceptable once the gaps above are units. Step 6 changes the acceptance judge; the plan protects the checker files from the implementer, which is right, but the change must keep a rule for non-body frames (INB-9).
+
+**Cryptographer questions C-1 to C-4.** Posed accurately, with these corrections. C-1 should name the lost-session case and the reliance on the slot destroy for plaintext. C-2 should say that `th` is already public through `Node::session_th`. C-3 is accurate: the same plaintext body is resealed under many successive one-way wrapping keys with the fixed zero nonce, which the store review examined only for session state. C-4 is accurate, but the signal comes from local state, not from unauthenticated input, and the only outside trace is the absence of replies.
+
+## Findings
+
+| ID | Severity | One line |
+|---|---|---|
+| INB-1 | High | The decoding rule bounds entries by the running capacity and profile, so a configuration change at boot loses the session and its bodies, against D-6 and I-03 |
+| INB-2 | High | Nothing keeps the hot record within the platform's record slot; an oversized receipt poisons the whole store, and on the mailbox the same cell does it again after every reboot |
+| INB-3 | Medium | On LoRa a full inbox loses every frame and pushes the sender past the look-ahead, so frames sent after the ack are lost too; the sender is told nothing |
+| INB-4 | Medium | The mailbox text is wrong: QUOTA'd entries have no expiry, losses happen at the relay's retention, and residue cells produce a false "expired" report |
+| INB-5 | Medium | "No frozen oracle changes" is not shown for F0 (`hot_bound()`, the version-4 case), and version 4 with count 0 is not refused |
+| INB-6 | Medium | Erasure and exposure claims are stronger than the code: RAM copies, "ever", reliance on the slot destroy, the run-time destroy corner, lost sessions |
+| INB-7 | Medium | The id does not name the direction; both sides of one session give the same 40 bytes to different messages |
+| INB-8 | Medium | Capacity 1 on the fast link moves one message per poll on the mailbox unless the coordinator acks inside the fetch cycle, which nothing specifies |
+| INB-9 | Medium | Removing the checker's in-doubt class misjudges non-body frames (statements, RESYNCs, erasing rows) cut at m2 |
+| INB-10 | Medium | The sixteen units miss ids, configuration changes, slot overflow, a second power loss at boot, and several decision rows |
+| INB-11 | Low | I-01 with a tag held by two sessions refuses a frame meant for a session with room |
+| INB-12 | Low | `th` is in the cold record, not the hot record |
+| INB-13 | Low | `cairn-accept/src/driver.rs` matches `Output` exhaustively; the new variant breaks its build |
+| INB-14 | Low | Non-full (legacy) sessions are not addressed |
+| INB-15 | Low | `ack` and `inbox` take a fingerprint that may name two sessions |
+| INB-16 | Low | I3 and the boot-release order are worded more strongly than boot allows |
+| INB-17 | Low | A body that crashes the application becomes a boot loop |
+| INB-18 | Low | Small figures: the first entry costs 11 bytes; the code's bound is 10,317, and Reticulum then exceeds line 687 |
+
+### INB-1 High: a configuration change at boot loses the session
+
+- **What.** Draft §8.6.1 "Decoding": "count above `capacity` ... len 0 or above the session's `max_body - 1` ...: the record does not decode, and the session is lost". Both bounds come from the running configuration: `capacity` from `NodeConfig::inbox`, `max_body` from the session's profile (`Capabilities::of(&self.profile)`, `session/statement.rs:176`). R7-C8 item 6 lets the profile change at load; the owner may set capacities (O-3); D-6 lets the inbox be switched off with entries waiting.
+- **Where.** Draft §8.6.1 "Decoding" and row I-03; note 5.1 second paragraph, which says both "refused at boot for that session" and "entries are kept and released"; D-6.
+- **Sequence.** (1) Reticulum profile, capacity 4; three bodies of 300 bytes wait. (2) The platform reboots with capacity 2, or the Meshtastic profile (`max_body - 1` = 178), or the inbox off. (3) The hot record has count 3 above 2, or len 300 above 178, or no capacity at all: S-02, `SessionLost`. (4) No body is released and no ack can commit; the user is told to re-pair, which discards the bodies; until then they sit on the flash with no bound (INB-6 e).
+- **What to do.** Decode against fixed limits (count at most 16, len 1 to 65,480, strictly increasing), never against the running configuration; apply `capacity` and `max_body` only to new appends; a session over its new capacity takes no new entry until acks bring it under. Rewrite 5.1, I-03 and D-6 as one rule, with a unit for each change.
+
+### INB-2 High: an oversized hot record poisons the store, again and again
+
+- **What.** The inbox can make a hot record larger than the platform's record slot. A real medium refuses it with `Io` after the key slot was programmed, which poisons the store (`crates/cairn-store/tests/u7_power.rs:562`, verdict test 12; store README "Failures while running"). The `Medium` trait has no call that gives the core the slot size, and I-01 counts entries, not bytes.
+- **Where.** Draft §8.6.4 ("A platform sizes its hot record slots for the grown bound"); note 3.A "Size"; note 4 item 2.
+- **Sequence (mailbox).** (1) A fast-link node whose platform sized its record slots below about 75 KB (the draft gives the bound but no flash budget: about 9.9 MB for 64 sessions, computed). (2) The peer sends a long user body. (3) Receipt commit: m0 programmed, m1 refused with `Io`: the store is poisoned, `NotCommitted`, `StoreError`, and every session of the node stops. (4) Reboot; boot loads g; the cell is still at the relay. (5) The next fetch offers it again, and steps 3 and 4 repeat. One authentic message wedges the node. On LoRa the same happens once per such frame, and the frame is lost.
+- **What to do.** Give the core a byte budget per session (a platform-declared slot size, or a per-profile constant the platform must meet, checked at boot), and refuse a frame whose body would exceed it before any commit, as I-01 does (kept, nothing written). State the flash budget per profile in §8.6.4. Have the owner decide the fast-link case (capacity 1 at 65 KB, a smaller fast-link body limit, or A3 or B for that profile).
+
+### INB-3 Medium: on LoRa the loss continues after the ack
+
+- **What.** I-01 refuses every frame of a full session, and on LoRa each refused frame is lost. A sender that has moved more than one block past the receiver's b is outside the look-ahead (line 585), so its frames sent after the ack are M-03 until a RESYNC lands (task 3a). The receiver shows `InboxFull` once with no count; the sender sees nothing.
+- **Where.** Note 5.5 "What the sender sees", LoRa item; O-5; draft §8.6.5 I-01.
+- **What to do.** State the post-ack loss and its end conditions in 5.5 and O-5; count refused frames in the status; give the owner the carrier-aware option of task 3b; add an acceptance cell for it.
+
+### INB-4 Medium: the mailbox consequences are misstated
+
+- **What.** (a) A sender's entry refused by QUOTA is sealed, not `NotSent`, so R7-C9's 72-hour expiry does not apply (`u6_outbox_design.md` T13, line 78): it waits with no time bound, and `per_peer` (8) then refuses new messages. (b) Kept cells that outlive the relay's `retention_s` are erased and shown to the recipient as expired (internet-slice draft line 393): that is where messages are lost. (c) After a cut at m2 the residue cell is `NoTag` for good and is later counted in `expired_total`, although its body was delivered.
+- **Where.** Note section 0; 5.5 "What the sender sees", mailbox item; 6.3; 7.1.
+- **What to do.** Correct the four places. Make O-7 (a frame digest per entry, so the client deletes the residue cell after the boot) a requirement, or state the false report as a limitation. Add a unit.
+
+### INB-5 Medium: F0 is not shown unchanged
+
+- **What.** Task 6: `f0-hot-bound-fullest` fails if `hot_bound()` grows; `f0-hot-v2-strict`'s version-4 case passes only because the section is missing; version 4 with count 0 is not refused, so one state has two encodings.
+- **Where.** Note 7.4, section 8 (f0 row), 11.1 `i-record-bound`; draft §8.6.1 "Codec version" and "Decoding".
+- **What to do.** Keep `hot_bound()` as the version-3 bound and add a separate inbox bound; refuse version 4 with count 0; ask the F0 oracle's owner to confirm in writing that `f0-hot-v2-strict` keeps its meaning, or re-freeze it with a version-4 case that carries a valid section, if that is the intent.
+
+### INB-6 Medium: erasure and exposure claims go beyond the code
+
+- **What.** (a) RAM: the application's copies are not erased by the ack (task 8, sentence 5). (b) "ever exposed" means "at one time" (task 8, sentence 2). (c) The body's erasure now rests on the slot destroy being a real destroy on the device (line 684, §15), which until now protected only keys. (d) A superseded slot that fails its check twice at the ack's step 4 is not destroyed (`destroy_generation` matches valid slots only, `commit.rs:1042` to `:1044`); the ack returns `Ok` and the key bytes stay until the next boot (task 1b). (e) The bodies of a session lost or unavailable at a boot have no bound at all.
+- **Where.** Note 3.A "Forward secrecy", 5.5 erase table, section 10 (P11, threat-model line, residual risk 12); draft §8.6.6.
+- **What to do.** Rewrite P11 and residual risk 12 with (c), (d) as "within the store's destroy rule", (e), "at one time" and the cut deletion; limit "in RAM" in the erase tables to the core's own copies.
+
+### INB-7 Medium: the id does not name the direction
+
+- **What.** Task 5. Both sides of one session give the same 40 bytes to the two messages at (c, n).
+- **Where.** Note 5.3 "Unique"; draft §8.6.2; note 6.2 items 1 and 5.
+- **What to do.** Add a direction byte (`th || dir || epoch || counter`, 41 bytes), or state that the id is unique per receiving device only and key the checker by (th, direction, epoch, counter).
+
+### INB-8 Medium: capacity 1 on a fast link stalls the mailbox
+
+- **What.** Task 2c: one message per poll, and two commits of about 75 KB per message.
+- **Where.** Note 5.5 "Capacity"; D-3; O-3; plan lines 50 to 57.
+- **What to do.** Specify that the delivery coordinator acks between two offers of one cycle, or choose a capacity with a byte budget (INB-2); decide with the owner.
+
+### INB-9 Medium: the in-doubt class cannot be removed for non-body frames
+
+- **What.** Note 6.2 item 5 decides a held cell by "`Accepted` or its body was `Received` under the id". A statement, a RESYNC, an empty DATA_RK or an erasing-row frame whose receipt was cut at m2 is consumed, has no body and no id, and returned `NotCommitted`: the rule calls its cell `CellNeverAccepted`, a false violation.
+- **Where.** Note 6.2 item 5; R7-C11 item 8.
+- **What to do.** Decide such cells with the `would_open` hook of item 3 (consumed means residue), or keep the in-doubt class for frames without a user body.
+
+### INB-10 Medium: unit gaps
+
+- **What.** Task 10: no unit for ids, configuration changes, slot overflow, a second power loss in the recovery boot, the halting DATA_RK and K-09 rows, and the other cases listed there.
+- **Where.** Note 11.1; R7-C11 "Units".
+- **What to do.** Add them to I-U1's oracle before it is frozen.
+
+### INB-11 Low: I-01 and tag collisions
+
+- **What.** Task 4, last item.
+- **What to do.** I-01 skips the full session's candidates and goes on with the other sessions that hold the tag; `Kept` only when none takes the frame. One unit.
+
+### INB-12 Low: where `th` lives
+
+- **What.** `th` is in the cold record (`codec/cold.rs:142`; line 625), not the hot record (note 5.3).
+- **What to do.** Correct the sentence.
+
+### INB-13 Low: an exhaustive `match` on `Output`
+
+- **What.** `crates/cairn-accept/src/driver.rs:439` to `:467` matches every variant without a wildcard. Adding `Output::Received` in I-U1 breaks `cairn-accept`'s build, and `make verify`, until I-U3 edits it.
+- **What to do.** Correct 5.2 and give I-U1 the one arm (never reached with the inbox off), or order I-U3's change first.
+
+### INB-14 Low: non-full sessions
+
+- **What.** `app_check` returns `App::Legacy` for a session without the Braid (`session/statement.rs:166`), whose body has no type byte. The design names only type 0x00. R7-C8 item 1 keeps that path to `test-hooks`.
+- **What to do.** Say that the inbox applies to full sessions only and that `Legacy` keeps today's behaviour.
+
+### INB-15 Low: `ack(peer, ...)` and `inbox(peer)`
+
+- **What.** A replacing pairing lists one fingerprint twice while the new session is Pending (store README "A replacing pairing"). The calls do not say which session.
+- **What to do.** Route `ack` by the id's `th`, and give `inbox` a session selector or return both.
+
+### INB-16 Low: boot wording
+
+- **What.** I3 says "at the latest at the next boot", which is false for a session out of service at that boot (S-04, a read error) or lost. Draft §8.6.3 item 4 releases "before any other output of that boot", but `Node::boot` already outputs `Status::RngError` before the store boots (`node.rs:262` to `:267`).
+- **What to do.** "At the first boot that loads the session"; "before any other output for that session".
+
+### INB-17 Low: a body that crashes the application
+
+- **What.** A body released at every boot and pull makes a crash permanent if the application acknowledges only after processing.
+- **What to do.** State in 5.4 that the application keeps the body first, acknowledges, then processes, or offer a discard by id.
+
+### INB-18 Low: small figures
+
+- **What.** The first entry costs 11 bytes plus the content (the count byte). The code's version-3 bound is 10,317 bytes (computed), not 11,932; Reticulum at capacity 4 then needs 11,998, above line 687. With one ack per message the hot-record programs per received message double.
+- **What to do.** Correct note 3.A "Flash work" and "Size" and R7-C11 "Cost", and add the wear line in §8's terms (line 692).
+
+## What must change before any test is written
+
+1. Decode inbox entries against fixed limits, and write one rule for a configuration change with bodies waiting (INB-1).
+2. Add a byte budget per session tied to the platform's record slot, refuse before any commit when a body would exceed it, state the flash budget per profile, and get the owner's decision on the fast link (INB-2, INB-8).
+3. Fix the id's scope: a direction byte, or a stated per-device scope and a checker keyed by direction (INB-7).
+4. Keep `hot_bound()` as it is, refuse version 4 with count 0, and get the F0 owner's written confirmation (INB-5).
+5. Keep the in-doubt class, or use `would_open`, for frames without a user body (INB-9).
+6. Specify I-01 when several sessions hold the tag (INB-11).
+7. Correct the mailbox, LoRa and erasure statements and the P11 and residual-risk text (INB-3, INB-4, INB-6).
+8. Add the missing units of task 10 to I-U1's oracle (INB-10).
+
+## Decisions that are the owner's
+
+O-1 to O-11 of the note stand. Added or sharpened by this review:
+
+- Whether a full inbox stops the whole receive side on every carrier (I-01), or RESYNCs are let through on LoRa (task 3b, INB-3).
+- The fast-link case: capacity, a body limit, or A3 or B for that profile (INB-2, INB-8).
+- Whether the residue cell's false "expired" report is accepted, or O-7 becomes required (INB-4).
+- Whether the implicit-acknowledgement variant of A1 (task 9) is preferred to an ack API with backpressure.
+- Whether a downgrade that makes a session unusable on the older build is accepted (task 6).
+- Acceptance of P11 and residual risk 12 as corrected, including lost sessions and the reliance on the slot destroy (INB-6).
+
+## What this review did not cover
+
+- Nothing was compiled or run, and no mutant was tried. Every figure marked computed is arithmetic; no timing or flash endurance is known.
+- The cryptography: resealing one plaintext under many AES-256-GCM-SIV keys, the label question C-2, and whether P11 is acceptable are the cryptographer's (C-1 to C-4).
+- The real device: flash geometry, slot sizes, and whether the slot destroy destroys on the ESP32-S3 (§15).
+- The mailbox layer beyond S1-U1's delete rule (S1-U2 control messages, the mailbox region and M8, rotation).
+- Any §11 user object design (O-11).
+- The m4b and m3 suites were checked only for how they build `NodeConfig`, not unit by unit.
