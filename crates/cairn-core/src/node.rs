@@ -262,10 +262,7 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         let rng_ok = startup_test(&mut rng, config.rng_startup_test);
         let mut outputs = Vec::new();
         if !rng_ok {
-            outputs.push(Output::Status {
-                peer: None,
-                status: Status::RngError,
-            });
+            rows::push_shown(&mut outputs, None, Status::RngError);
         }
         let store = match Store::boot_keeping(medium, &mut rng) {
             Ok((store, _report)) => store,
