@@ -97,3 +97,5 @@ The session-level units drive `Session::poll` where a node would tick (`Node::ti
 - `cargo test --manifest-path conformance/Cargo.toml --test c8 --no-run` compiles with no warning. `cargo fmt --check` passes on the conformance package. Against today's code all 25 units fail at an R7-C8 assertion.
 - `python3.11 scripts/conformance_done.py --list c8`: pass 0, not-implemented 0, fail 25, missing 0.
 - `c8_api.rs` is unchanged and still compiles only once the API of design section 10 exists.
+
+**Re-freeze: `ORACLE_c8` = `336f4c4`** (`336f4c4efcc426f0d5f53e721d448d104210b1aa`, "oracle(c8, f0): round 3 re-freeze, twenty-five c8 units; F0 adjusted for C8O-17 and C8O-20", on `pqp/u5-round3`). It supersedes `fca4fd9`. `oracle.sha256` holds the 10 paths of `oracle_files.txt` and checks clean. `ORACLE_m4b` stays `fca4fd9` (no M4b file changed). The round-3 oracle is not yet reviewed.

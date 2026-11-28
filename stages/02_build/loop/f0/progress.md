@@ -348,3 +348,5 @@ Review: "Delta review of round 2 (2026-11-26)" in `stages/03_verify/output/c8_or
 No other F0 unit changes; the checklist (47 units) is unchanged. Checked by compiling only: against today's code `--test f0` still fails to compile only on the `caps` field (`SessionCounters` has none yet); the round-2 prototype no longer exists, so nothing was run against one.
 
 **Hash note.** Regenerating `oracle.sha256` also re-hashes `conformance/Cargo.toml`, which was already stale on the base (`origin/pqp/u5-base`): the U6 build (`56e5b1c`, "build(c9): the persistent outbox, crate cairn-delivery (U6, R7-C9)") added the `cairn-delivery` dependency after the F0 freeze without re-hashing, so `shasum -c` failed on that one entry before this round. This round does not change the file; the controller records the re-hash with the R7-C9 change as its reason.
+
+**Re-freeze: `ORACLE_f0` = `336f4c4`** (`336f4c4efcc426f0d5f53e721d448d104210b1aa`, on `pqp/u5-round3`). Reason: R7-C8 (proposed), round 3. It supersedes `fca4fd9`. `oracle.sha256` covers the same 23 paths and checks clean.
