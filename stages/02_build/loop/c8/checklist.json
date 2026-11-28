@@ -1,5 +1,5 @@
 {
-  "baseline": "b29008e5b90119cef883a379556200fee6b08a20",
+  "baseline": "41141229103852f2393fdf3f8db2ab43487e6a28",
   "milestone": "c8",
   "units": [
     {
@@ -237,6 +237,64 @@
       "spec_line": 0,
       "status": "pending",
       "test": "c8_old_build_peer_is_never_delivered"
+    },
+    {
+      "deps": [
+        "c8-no-user-body-before-the-exchange"
+      ],
+      "id": "c8-gated-send-makes-statement-due",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a77.8.5 Exchange gate, K-09 send trigger; C8O-23",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c8_gated_send_makes_statement_due"
+    },
+    {
+      "deps": [],
+      "id": "c8-impossible-capability-state-does-not-decode",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a77.8.7 stored state; S-02; C8O-20",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c8_impossible_capability_state_does_not_decode"
+    },
+    {
+      "deps": [
+        "c8-acknowledged-rollback-moves-own-generation"
+      ],
+      "id": "c8-halting-data-rk-statement-still-halts",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a77.8.1 last paragraph, \u00a77.4 step 6; R-02; C8O-19",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c8_halting_data_rk_statement_still_halts"
+    },
+    {
+      "deps": [
+        "c8-no-user-body-before-the-exchange"
+      ],
+      "id": "c8-statement-in-data-rk-through-the-exchange",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a77.8.5 Sending; design note section 5; C8O-25",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c8_statement_in_data_rk_through_the_exchange"
+    },
+    {
+      "deps": [
+        "c8-acknowledged-rollback-moves-own-generation"
+      ],
+      "id": "c8-capped-session-holds-its-statement",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a77.8.5 Sending, send cap; C8O-25",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "c8_capped_session_holds_its_statement"
     }
   ]
 }

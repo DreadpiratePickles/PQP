@@ -335,3 +335,16 @@ Under the owner's grant of 2026-11-22, with proposed ruling R7-C8 as the reason 
 **State.** Against the C8 prototype (the round-2 rules; scratchpad, never committed), `--test f0` gives 47 passed. Against today's code `--test f0` does not compile (no `caps` field), so all 47 units fail until the C8 build lands. As in M3 erratum part 6, `make conformance-done` fails for F0 in that interval (design note section 13). This oracle's file list also names `crates/cairn-core/src/{lib.rs,error.rs,session/state.rs}`. The C8 build changes them and re-hashes those entries; the controller records that re-freeze.
 
 **Re-freeze: `ORACLE_f0` = `fca4fd9`** (`fca4fd9bef66a9807a9a35c9e5275a7d9a5967de`, "oracle(c8, f0, m4b): round 2, twenty units and the API target; F0 and M4b adjusted for R7-C8", on `pqp/u5-design`). Reason: R7-C8 (proposed). It supersedes `8617111`. `oracle.sha256` covers the same 23 paths and checks clean.
+
+## Round 3: the delta review of the R7-C8 adjustment (2026-11-27, branch `pqp/u5-round3`, by the U5 oracle session)
+
+Review: "Delta review of round 2 (2026-11-26)" in `stages/03_verify/output/c8_oracle_review.md`, findings C8O-17 and C8O-20, with the controller's rulings. The ruling stays proposed.
+
+**Correction of the note above (C8O-17).** The fifth correction said "no assertion is removed or loosened". That was wrong for `f0-hot-v2-strict`: its old list `[0, 1, 3]` refused a version above the then-current 2, and the new list `[0, 1, 2]` refused none above 3, so a decoder accepting version 4 passed.
+
+- `f0-hot-v2-strict` (changed, `f0/codec.rs`): refuses codec versions 0, 1, 2, 4 and 0xFF, each S-02 (C8O-17: restores a version above the current one, 3).
+- Fixture `f0/state.rs::hot` (changed): `caps` is now a fresh full session's capability state, taken from the stored record of a session `establish_full` made (`fresh_counters`), instead of `Default::default()` (C8O-20, ruled fail closed: a stored own generation 0 is impossible and does not decode, so the fixture may not need it). The oracle still does not pin the field's members; unit `c8-impossible-capability-state-does-not-decode` pins the 28 bytes and the strictness.
+
+No other F0 unit changes; the checklist (47 units) is unchanged. Checked by compiling only: against today's code `--test f0` still fails to compile only on the `caps` field (`SessionCounters` has none yet); the round-2 prototype no longer exists, so nothing was run against one.
+
+**Hash note.** Regenerating `oracle.sha256` also re-hashes `conformance/Cargo.toml`, which was already stale on the base (`origin/pqp/u5-base`): the U6 build (`56e5b1c`, "build(c9): the persistent outbox, crate cairn-delivery (U6, R7-C9)") added the `cairn-delivery` dependency after the F0 freeze without re-hashing, so `shasum -c` failed on that one entry before this round. This round does not change the file; the controller records the re-hash with the R7-C9 change as its reason.
