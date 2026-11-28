@@ -32,17 +32,102 @@ const MAX_CELLS: u8 = wire::MAX_PAGE;
 /// Mixed into the scenario seed for the harness's own stream.
 const STREAM: u64 = 0x4D41_494C_424F_5853;
 
+/// The shortest receipt commit that returns, in medium mutations (measured:
+/// 3 or 4 on every accepted frame of the held-out run). A power cut at
+/// mutation index `COMMIT_MIN_MUTATIONS - 1` or later in a receipt call
+/// strikes the last step of the commit; earlier cuts leave the frame
+/// acceptable. `driver.rs` stops the run as a harness failure if a commit
+/// of 1 or 2 mutations is ever seen, so the figure cannot drift unnoticed.
+pub const COMMIT_MIN_MUTATIONS: u64 = 3;
+
+/// What the end audit found a still-held cell to be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeldClass {
+    /// Its frame was accepted and the cell was never deleted although the
+    /// client had every chance: a violation (`CellNeverDeleted`).
+    NeverDeleted,
+    /// Its frame was accepted and deleted; the sender re-put a byte-identical
+    /// copy after the recipient's deleted-digest set (RAM) was lost. Allowed,
+    /// counted apart (draft 4.6, first kind of residue).
+    RePutResidue,
+    /// A message lost for good: power was cut in the last step of its
+    /// receipt's commit, so the state is saved, the body was never released
+    /// and the cell can no longer be opened. Offered once more at the end the
+    /// core says `NoTag`, and the cut is on record. Allowed, counted apart
+    /// (spec v0.3 7.4).
+    LostAtCommit,
+    /// Never accepted, yet the core accepts it when offered at the end: the
+    /// client skipped it. A violation (`CellNotReoffered`).
+    NotReoffered,
+    /// Never accepted and not explained: a violation (`CellNeverAccepted`).
+    NeverAccepted,
+}
+
 /// A cell still held at the relay at the end of a conversation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HeldCell {
     /// The queue: written by side `queue`, read by side `1 - queue`.
     pub queue: u8,
     pub seq: u64,
-    /// The cell opens, and its frame was among those the core accepted.
+    /// The frame was accepted by the core (earlier, or at the end audit).
     pub accepted: bool,
-    /// Not accepted, but its frame met a power loss during its receipt commit
-    /// and is NoTag since: a torn commit may have landed (draft 4.6 "Residue").
+    /// The cell is a message lost at a power cut in the last step of its
+    /// receipt's commit (`HeldClass::LostAtCommit`). The field keeps its first
+    /// name, "in doubt", because committed tests read it.
     pub in_doubt: bool,
+    pub class: HeldClass,
+}
+
+/// A held cell as the relay has it, with what the harness knows of its frame.
+#[derive(Clone, Debug)]
+pub struct HeldFrame {
+    pub queue: u8,
+    pub seq: u64,
+    pub cell_digest: [u8; 32],
+    /// The opened frame; `None` when the cell does not open.
+    pub frame: Option<Vec<u8>>,
+    /// The core accepted this frame at an earlier offer.
+    pub accepted: bool,
+    /// The cut index (medium mutation, 0-based, within the call) of the power
+    /// loss that met this frame's offer, when one did.
+    pub cut_index: Option<u64>,
+    /// The cell was stored, deleted, and stored again.
+    pub reput: bool,
+    /// The reader's client no longer remembers deleting this cell.
+    pub forgotten: bool,
+}
+
+/// What the core said when the end audit offered a held frame once more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FinalOffer {
+    Accepted,
+    NoTag,
+    /// `Kept`, `NotCommitted`, or no call could run.
+    Other,
+}
+
+/// The rule of the end audit for one held cell (plan S1-U1 pass rule, with
+/// review findings S1B-1 and S1B-4).
+#[must_use]
+pub fn classify(held: &HeldFrame, final_offer: Option<FinalOffer>) -> HeldClass {
+    if held.accepted {
+        return if held.reput && held.forgotten {
+            HeldClass::RePutResidue
+        } else {
+            HeldClass::NeverDeleted
+        };
+    }
+    match final_offer {
+        Some(FinalOffer::Accepted) => HeldClass::NotReoffered,
+        Some(FinalOffer::NoTag)
+            if held
+                .cut_index
+                .is_some_and(|k| k >= COMMIT_MIN_MUTATIONS - 1) =>
+        {
+            HeldClass::LostAtCommit
+        }
+        _ => HeldClass::NeverAccepted,
+    }
 }
 
 /// The relay's `recv_id` and `send_id` come from a counter, so a run is
@@ -90,8 +175,11 @@ pub struct Mailbox {
     clients: [QueueClient; 2],
     /// Per queue: SHA-256 of every frame the core accepted from it.
     accepted: [HashSet<[u8; 32]>; 2],
-    /// Per queue: SHA-256 of every frame whose receipt commit a power loss cut.
-    in_doubt: [HashSet<[u8; 32]>; 2],
+    /// Per queue: SHA-256 of every frame whose offer a power loss cut, with
+    /// the cut's index within the call (medium mutations, 0-based).
+    cut: [HashMap<[u8; 32], u64>; 2],
+    /// Per queue: cells stored, deleted and stored again.
+    reput: [HashSet<[u8; 32]>; 2],
     /// Per queue: cell digest to frame digest of every cell the relay stored.
     puts: [HashMap<[u8; 32], [u8; 32]>; 2],
     /// Frames refused as too long or too short for the cell (zero required).
@@ -205,7 +293,8 @@ impl Mailbox {
             setups,
             put_keys,
             accepted: [HashSet::new(), HashSet::new()],
-            in_doubt: [HashSet::new(), HashSet::new()],
+            cut: [HashMap::new(), HashMap::new()],
+            reput: [HashSet::new(), HashSet::new()],
             puts: [HashMap::new(), HashMap::new()],
             oversize: 0,
             failures: Vec::new(),
@@ -232,10 +321,14 @@ impl Mailbox {
             &self.put_keys[side],
             frame,
         ) {
-            Ok(PutOutcome::Stored { .. }) => {
+            Ok(PutOutcome::Stored { dup }) => {
                 match seal_cell(&self.put_keys[side], &shape, frame) {
                     Ok(cell) => {
-                        self.puts[side].insert(cell_digest(&cell), hash::sha256(&[frame]));
+                        let digest = cell_digest(&cell);
+                        if !dup && self.puts[side].contains_key(&digest) {
+                            self.reput[side].insert(digest);
+                        }
+                        self.puts[side].insert(digest, hash::sha256(&[frame]));
                     }
                     Err(e) => self.failures.push(format!("reseal: {e:?}")),
                 }
@@ -265,16 +358,18 @@ impl Mailbox {
             client: &mut self.clients[side],
             link: &mut self.poll_links[side],
             accepted: &mut self.accepted[queue],
-            in_doubt: &mut self.in_doubt[queue],
+            cut: &mut self.cut[queue],
+            failures: &mut self.failures,
             recv_id: setup.recv_id,
             recv_cap: setup.recv_cap,
             cell_len: setup.shape.cell_len,
         }
     }
 
-    /// The end audit: every cell still held, and whether its frame was accepted.
+    /// The end audit's input: every cell still held, with what the harness
+    /// knows of its frame.
     #[must_use]
-    pub fn held(&self) -> Vec<HeldCell> {
+    pub fn held_frames(&self) -> Vec<HeldFrame> {
         let Ok(relay) = self.relay.lock() else {
             return Vec::new();
         };
@@ -285,17 +380,17 @@ impl Mailbox {
             };
             let Ok(keys) = setup.keys() else { continue };
             for stored in &record.cells {
-                let digest = open_cell(&keys, &setup.shape, &stored.cell)
-                    .ok()
-                    .map(|frame| hash::sha256(&[&frame]));
-                let accepted = digest.is_some_and(|d| self.accepted[queue].contains(&d));
-                let in_doubt =
-                    !accepted && digest.is_some_and(|d| self.in_doubt[queue].contains(&d));
-                out.push(HeldCell {
+                let frame = open_cell(&keys, &setup.shape, &stored.cell).ok();
+                let frame_digest = frame.as_ref().map(|f| hash::sha256(&[f]));
+                out.push(HeldFrame {
                     queue: queue as u8,
                     seq: stored.seq,
-                    accepted,
-                    in_doubt,
+                    cell_digest: stored.digest,
+                    accepted: frame_digest.is_some_and(|d| self.accepted[queue].contains(&d)),
+                    cut_index: frame_digest.and_then(|d| self.cut[queue].get(&d).copied()),
+                    reput: self.reput[queue].contains(&stored.digest),
+                    forgotten: !self.clients[1 - queue].deleted_set_contains(&stored.digest),
+                    frame,
                 });
             }
         }
@@ -336,7 +431,8 @@ pub struct PollParts<'a> {
     pub client: &'a mut QueueClient,
     pub link: &'a mut InProcessLink,
     pub accepted: &'a mut HashSet<[u8; 32]>,
-    pub in_doubt: &'a mut HashSet<[u8; 32]>,
+    pub cut: &'a mut HashMap<[u8; 32], u64>,
+    pub failures: &'a mut Vec<String>,
     pub recv_id: [u8; 16],
     pub recv_cap: [u8; 32],
     pub cell_len: u16,

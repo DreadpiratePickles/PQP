@@ -7,6 +7,7 @@
 
 use std::time::Instant;
 
+use cairn_accept::mailbox::HeldClass;
 use cairn_accept::{generate, run, run_carrier, Carrier, Cell};
 
 /// The cell `internet-basic`: no loss, the mailbox carrier (plan unit S1-U1).
@@ -81,7 +82,7 @@ fn main() {
     let (mut on_link, mut parted, mut k09) = (0u64, 0u64, 0u64);
     let (mut steps, mut stepped, mut long, mut frames) = (0u64, 0u64, 0u64, 0u64);
     // Mailbox carrier: cells held at the end, and in how many conversations.
-    let (mut held_accepted, mut held_in_doubt, mut held_in) = (0u64, 0u64, 0u64);
+    let (mut held_reput, mut held_lost, mut held_other, mut held_in) = (0u64, 0u64, 0u64, 0u64);
     let start = Instant::now();
     for i in 0..n {
         let seed = base.wrapping_add(i);
@@ -97,9 +98,28 @@ fn main() {
                 .held
                 .iter()
                 .map(|h| {
-                    let how = if h.accepted { "accepted" } else { "in doubt" };
-                    held_accepted += u64::from(h.accepted);
-                    held_in_doubt += u64::from(!h.accepted && h.in_doubt);
+                    let how = match h.class {
+                        HeldClass::LostAtCommit => {
+                            held_lost += 1;
+                            "message lost at a power cut in its receipt commit"
+                        }
+                        HeldClass::RePutResidue => {
+                            held_reput += 1;
+                            "accepted frame, copy re-put after a delete"
+                        }
+                        HeldClass::NeverDeleted => {
+                            held_other += 1;
+                            "accepted frame, never deleted: VIOLATION"
+                        }
+                        HeldClass::NotReoffered => {
+                            held_other += 1;
+                            "never offered again: VIOLATION"
+                        }
+                        HeldClass::NeverAccepted => {
+                            held_other += 1;
+                            "never accepted: VIOLATION"
+                        }
+                    };
                     format!("queue {} seq {} ({how})", h.queue, h.seq)
                 })
                 .collect();
@@ -137,8 +157,8 @@ fn main() {
     };
     let held_note = if mailbox {
         format!(
-            ", {} cells still held at the end in {held_in} conversations ({held_accepted} of an accepted frame, {held_in_doubt} in doubt after a power loss in their receipt)",
-            held_accepted + held_in_doubt
+            ", {} cells still held at the end in {held_in} conversations: {held_lost} frames lost at a power cut in the last step of their receipt's commit, each a message or a RESYNC (state saved, body never released; allowed by spec v0.3 7.4 today), {held_reput} copies of accepted frames re-put after a delete, {held_other} unexplained (violations)",
+            held_lost + held_reput + held_other
         )
     } else {
         String::new()

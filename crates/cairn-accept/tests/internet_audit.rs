@@ -5,22 +5,26 @@
 //! them.
 #![forbid(unsafe_code)]
 
-use cairn_accept::{generate, run_carrier, run_mailbox_faulted, Carrier, Cell, MailboxFault};
+use cairn_accept::mailbox::{classify, FinalOffer, HeldClass, HeldFrame};
+use cairn_accept::{
+    generate, run_carrier, run_mailbox_faulted, Carrier, Cell, MailboxFault, Violation,
+};
 
 const CELL: Cell = Cell {
     loss_pct: 0,
     bursty: false,
 };
 
-fn assert_fails(fault: MailboxFault, seeds: &[u64]) {
+fn assert_fails(fault: MailboxFault, seeds: &[u64], wanted: fn(&Violation) -> bool) {
     for &seed in seeds {
         let scenario = generate(seed, CELL);
         let honest = run_carrier(&scenario, false, Carrier::Mailbox);
         assert_eq!(honest.violations, vec![], "seed {seed} honest");
         let faulted = run_mailbox_faulted(&scenario, false, fault);
         assert!(
-            !faulted.violations.is_empty(),
-            "seed {seed} {fault:?}: the audit saw nothing"
+            faulted.violations.iter().any(wanted),
+            "seed {seed} {fault:?}: {:?}",
+            faulted.violations
         );
     }
 }
@@ -32,6 +36,7 @@ fn f1_a_cut_frame_never_offered_again_fails_the_cell() {
     assert_fails(
         MailboxFault::NeverReofferCut,
         &[900001, 900002, 900006, 900010, 900011, 900012],
+        |v| matches!(v, Violation::CellNotReoffered { .. }),
     );
 }
 
@@ -42,15 +47,25 @@ fn f2_a_client_that_never_deletes_an_accepted_cell_fails_the_cell() {
     assert_fails(
         MailboxFault::KeepFirstAcceptedAfterReboot,
         &[900000, 900001, 900002, 900003, 900004, 900005],
+        |v| matches!(v, Violation::CellNeverDeleted { .. }),
     );
 }
 
-/// F3: the core drops the first frame offered after a reboot for good.
+/// F3: the core drops the first frame offered after a reboot for good. Caught on
+/// 181 of the 200 seeds 900000 to 900199 (136 before the audit changed); the
+/// other 19 hold no cell the honest run does not hold (the dropped frame was
+/// one a cut had already lost). Seeds pinned here are caught ones.
 #[test]
 fn f3_the_core_dropping_a_frame_after_a_reboot_fails_the_cell() {
     assert_fails(
         MailboxFault::CoreDropsFirstAfterReboot,
-        &[900000, 900003, 900004],
+        &[900000, 900001, 900002, 900003, 900004, 900006, 900008],
+        |v| {
+            matches!(
+                v,
+                Violation::CellNotReoffered { .. } | Violation::CellNeverAccepted { .. }
+            )
+        },
     );
 }
 
@@ -60,13 +75,23 @@ fn f4_the_core_dropping_an_uncut_frame_fails_the_cell() {
     assert_fails(
         MailboxFault::CoreDropsFirstNonCutAfterReboot,
         &[900000, 900001, 900002],
+        |v| {
+            matches!(
+                v,
+                Violation::CellNotReoffered { .. } | Violation::CellNeverAccepted { .. }
+            )
+        },
     );
 }
 
 /// F5: a cut reported as `Accepted` deletes a cell that was never accepted.
 #[test]
 fn f5_a_cut_reported_accepted_fails_the_cell() {
-    assert_fails(MailboxFault::CutReportedAccepted, &[900001, 900002, 900005]);
+    assert_fails(
+        MailboxFault::CutReportedAccepted,
+        &[900001, 900002, 900005],
+        |v| matches!(v, Violation::CellDeletedUnaccepted { .. }),
+    );
 }
 
 /// The honest run, on seeds of the held-out range and the first seeds, has no
@@ -82,4 +107,72 @@ fn the_honest_run_has_no_violation_and_reports_its_lost_at_commit_count() {
         lost += outcome.held.iter().filter(|h| h.in_doubt).count();
     }
     assert!(lost > 0, "no message lost at a commit on these seeds");
+}
+
+fn held(accepted: bool, cut_index: Option<u64>, reput: bool, forgotten: bool) -> HeldFrame {
+    HeldFrame {
+        queue: 0,
+        seq: 1,
+        cell_digest: [0; 32],
+        frame: Some(vec![0; 40]),
+        accepted,
+        cut_index,
+        reput,
+        forgotten,
+    }
+}
+
+#[test]
+fn the_audit_rule_sorts_each_held_cell() {
+    use FinalOffer::{Accepted, NoTag, Other};
+    // An accepted frame's cell must have been deleted, unless it is a re-put
+    // copy the client had forgotten.
+    let c = |h, f| classify(&h, f);
+    assert_eq!(
+        c(held(true, None, false, true), None),
+        HeldClass::NeverDeleted
+    );
+    assert_eq!(
+        c(held(true, None, true, false), None),
+        HeldClass::NeverDeleted
+    );
+    assert_eq!(
+        c(held(true, None, true, true), None),
+        HeldClass::RePutResidue
+    );
+    // A never-accepted cell is excused only by NoTag at the end plus a cut at
+    // the last step of the commit (index 2 or later).
+    assert_eq!(
+        c(held(false, Some(2), false, true), Some(NoTag)),
+        HeldClass::LostAtCommit
+    );
+    assert_eq!(
+        c(held(false, Some(3), false, true), Some(NoTag)),
+        HeldClass::LostAtCommit
+    );
+    assert_eq!(
+        c(held(false, Some(1), false, true), Some(NoTag)),
+        HeldClass::NeverAccepted
+    );
+    assert_eq!(
+        c(held(false, None, false, true), Some(NoTag)),
+        HeldClass::NeverAccepted
+    );
+    assert_eq!(
+        c(held(false, Some(2), false, true), Some(Other)),
+        HeldClass::NeverAccepted
+    );
+    assert_eq!(
+        c(held(false, Some(2), false, true), None),
+        HeldClass::NeverAccepted
+    );
+    // A frame the core takes at the end was skipped by the client.
+    assert_eq!(
+        c(held(false, Some(2), false, true), Some(Accepted)),
+        HeldClass::NotReoffered
+    );
+    assert_eq!(
+        c(held(false, None, false, true), Some(Accepted)),
+        HeldClass::NotReoffered
+    );
 }

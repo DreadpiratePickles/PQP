@@ -23,7 +23,10 @@ use rand_chacha::ChaCha8Rng;
 pub use cairn_core::controller::Mode;
 
 use crate::checker::{check, Event, Violation, CADENCE_FRAMES};
-use crate::mailbox::{DeleteBeforeCommitLink, HeldCell, Mailbox, PutStep};
+use crate::mailbox::{
+    classify, DeleteBeforeCommitLink, FinalOffer, HeldCell, HeldClass, Mailbox, PutStep,
+    COMMIT_MIN_MUTATIONS,
+};
 use crate::scenario::{Scenario, Step};
 
 const GAP_MS: u64 = 1_000;
@@ -260,6 +263,8 @@ struct Driver {
     last_disposition: Option<Disposition>,
     /// A node rebooted since its queue client last ran: the client is rebuilt.
     client_reset: [bool; 2],
+    /// Per node: the medium mutation index the armed power loss strikes at.
+    cut_at: [Option<u64>; 2],
     held: Vec<HeldCell>,
 }
 
@@ -277,6 +282,14 @@ fn channels(seed: u64, loss: LossModel, dup_ppm: u32, max_reorder: usize) -> [Ch
 }
 
 impl Driver {
+    /// Medium mutations node `side` has made since it booted (0 when it is
+    /// not running).
+    fn mutations(&self, side: usize) -> u64 {
+        self.nodes[side]
+            .as_ref()
+            .map_or(0, |node| node.medium().mutations())
+    }
+
     fn say(&mut self, line: impl FnOnce() -> String) {
         if let Some(log) = self.log.as_mut() {
             log.push(line());
@@ -629,8 +642,9 @@ impl Driver {
             driver: self,
             side,
             accepted: parts.accepted,
-            in_doubt: parts.in_doubt,
+            cut: parts.cut,
             fault,
+            failures: parts.failures,
         };
         let result = match fault {
             Some(MailboxFault::DeleteBeforeCommit) => {
@@ -779,6 +793,7 @@ impl Driver {
                     let side = usize::from(side & 1);
                     if let Some(node) = self.nodes[side].as_mut() {
                         let at = node.medium().mutations() + after;
+                        self.cut_at[side] = Some(at);
                         node.medium_mut().fail_at(at, torn);
                         self.armed[side] = true;
                     }
@@ -879,15 +894,9 @@ impl Driver {
             }
         }
         let mut oversize = self.oversize_old + self.chans[0].oversize() + self.chans[1].oversize();
+        self.audit_held_cells();
         if let Some(mb) = self.mb.as_ref() {
             oversize += mb.oversize;
-            for held in mb.held() {
-                self.events.push(Event::MailboxHeld {
-                    queue: held.queue,
-                    accepted: held.accepted || held.in_doubt,
-                });
-                self.held.push(held);
-            }
             for queue in mb.gone_unaccepted() {
                 self.events.push(Event::MailboxGoneUnaccepted { queue });
             }
@@ -910,6 +919,76 @@ impl Driver {
     }
 }
 
+impl Driver {
+    /// The end audit of the mailbox carrier (review findings S1B-1, S1B-4).
+    /// After the lossless drain every cell still held has its frame offered
+    /// to its node once more, straight to the core and not through the queue
+    /// client, in sequence order and in passes while one is accepted. The rule
+    /// that sorts each cell is [`classify`].
+    fn audit_held_cells(&mut self) {
+        let Some(mb) = self.mb.as_ref() else {
+            return;
+        };
+        let held = mb.held_frames();
+        let mut last: std::collections::HashMap<(u8, u64), FinalOffer> =
+            std::collections::HashMap::new();
+        let mut taken: std::collections::HashSet<(u8, u64)> = std::collections::HashSet::new();
+        for _ in 0..=held.len() {
+            let mut progress = false;
+            for cell in held.iter().filter(|h| !h.accepted) {
+                let key = (cell.queue, cell.seq);
+                let Some(frame) = cell.frame.as_ref() else {
+                    continue;
+                };
+                if taken.contains(&key) {
+                    continue;
+                }
+                let side = usize::from(1 - (cell.queue & 1));
+                self.last_disposition = None;
+                let _ = self.call(side, Op::Carrier(frame.clone()));
+                let offer = match self.last_disposition.take() {
+                    Some(Disposition::Accepted) => FinalOffer::Accepted,
+                    Some(Disposition::NoTag) => FinalOffer::NoTag,
+                    _ => FinalOffer::Other,
+                };
+                if offer == FinalOffer::Accepted {
+                    taken.insert(key);
+                    progress = true;
+                }
+                last.insert(key, offer);
+            }
+            if !progress {
+                break;
+            }
+        }
+        for cell in &held {
+            let key = (cell.queue, cell.seq);
+            let class = classify(cell, last.get(&key).copied());
+            let event = match class {
+                HeldClass::NeverDeleted => Event::MailboxNeverDeleted { queue: cell.queue },
+                HeldClass::NotReoffered => Event::MailboxNotReoffered { queue: cell.queue },
+                HeldClass::LostAtCommit => Event::MailboxLostAtCommit { queue: cell.queue },
+                HeldClass::RePutResidue => Event::MailboxHeld {
+                    queue: cell.queue,
+                    accepted: true,
+                },
+                HeldClass::NeverAccepted => Event::MailboxHeld {
+                    queue: cell.queue,
+                    accepted: false,
+                },
+            };
+            self.events.push(event);
+            self.held.push(HeldCell {
+                queue: cell.queue,
+                seq: cell.seq,
+                accepted: cell.accepted || taken.contains(&key),
+                in_doubt: class == HeldClass::LostAtCommit,
+                class,
+            });
+        }
+    }
+}
+
 /// The node as its queue client sees it: whether it serves the session, and the
 /// receive path of one frame with the disposition the core returns.
 struct Sink<'a> {
@@ -917,9 +996,12 @@ struct Sink<'a> {
     side: usize,
     /// SHA-256 of every frame the core accepted from this queue.
     accepted: &'a mut std::collections::HashSet<[u8; 32]>,
-    /// SHA-256 of every frame whose receipt commit was cut by a power loss.
-    in_doubt: &'a mut std::collections::HashSet<[u8; 32]>,
+    /// SHA-256 of every frame whose offer a power loss cut, with the cut's
+    /// index within the call (medium mutations, 0-based).
+    cut: &'a mut std::collections::HashMap<[u8; 32], u64>,
     fault: Option<MailboxFault>,
+    /// Harness failures noted during the cycle (see `Mailbox::failures`).
+    failures: &'a mut Vec<String>,
 }
 
 impl CoreSink for Sink<'_> {
@@ -935,14 +1017,14 @@ impl CoreSink for Sink<'_> {
         }
         let before_digest = cairn_primitives::hash::sha256(&[frame]);
         if self.fault == Some(MailboxFault::NeverReofferCut)
-            && self.in_doubt.contains(&before_digest)
+            && self.cut.contains_key(&before_digest)
         {
             return Disposition::NoTag;
         }
         let drops = match self.fault {
             Some(MailboxFault::CoreDropsFirstAfterReboot) => true,
             Some(MailboxFault::CoreDropsFirstNonCutAfterReboot) => {
-                !self.in_doubt.contains(&before_digest)
+                !self.cut.contains_key(&before_digest)
             }
             _ => false,
         };
@@ -954,6 +1036,7 @@ impl CoreSink for Sink<'_> {
         }
         self.driver.last_disposition = None;
         self.driver.arrived += 1;
+        let mutations_before = self.driver.mutations(self.side);
         let _ = self.driver.call(self.side, Op::Carrier(frame.to_vec()));
         // A call that did not run (a node that failed to boot) committed nothing.
         let disposition = self
@@ -964,13 +1047,27 @@ impl CoreSink for Sink<'_> {
         let digest = cairn_primitives::hash::sha256(&[frame]);
         if disposition == Disposition::Accepted {
             self.accepted.insert(digest);
+            // The end audit assumes a receipt commit makes at least
+            // COMMIT_MIN_MUTATIONS mutations; a shorter one breaks its rule.
+            let made = self
+                .driver
+                .mutations(self.side)
+                .saturating_sub(mutations_before);
+            // (A call that rebooted the node restarts its counter: not measured.)
+            // A call with no mutation at all (4 of 22,941 on seeds 1 to 299)
+            // has no commit a cut could strike.
+            if made != 0 && made < COMMIT_MIN_MUTATIONS && !self.driver.client_reset[self.side] {
+                self.failures.push(format!(
+                    "a receipt commit made {made} mutations, fewer than the audit's {COMMIT_MIN_MUTATIONS}"
+                ));
+            }
         } else if disposition == Disposition::NotCommitted && self.driver.client_reset[self.side] {
-            // The power went during this frame's receipt commit. A torn write
-            // may have landed although the call reported failure, and the
-            // frame is then NoTag for ever: its cell stays, which the draft
-            // names as residue (4.6). The core cannot tell; neither can the
-            // harness, so the cell is in doubt, not a violation.
-            self.in_doubt.insert(digest);
+            // The power went during this frame's offer. Where, within the call,
+            // is the evidence the end audit needs to excuse its cell as a
+            // message lost at the last step of the commit; a cut whose place
+            // is not known counts as index 0 (no excuse).
+            let at = self.driver.cut_at[self.side].unwrap_or(mutations_before);
+            self.cut.insert(digest, at.saturating_sub(mutations_before));
         }
         if self.fault == Some(MailboxFault::KeepFirstAcceptedAfterReboot)
             && disposition == Disposition::Accepted
@@ -1242,6 +1339,7 @@ fn run_on(
         fault_dropped: std::collections::HashSet::new(),
         last_disposition: None,
         client_reset: [false; 2],
+        cut_at: [None; 2],
         held: Vec::new(),
     };
     if carrier == Carrier::Mailbox {
