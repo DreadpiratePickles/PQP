@@ -26,6 +26,11 @@ section 5.
 
 ## What it does not give
 
+- **A message can be lost at a power cut during its receipt.** With today's
+  core, if the power is cut in the last step of the commit of a received frame,
+  the new state is saved but the body was never released, and the relay's copy
+  can no longer be opened. The specification allows this (v0.3 §7.4). A
+  persistent inbox is being designed to close it; it is not built.
 - No link handshake and no authentication of requests on the wire.
 - CLOSE and DESTROY (operations 0x05 and 0x06) are not built: they are answered
   SIZE, like any unknown operation. No retention, lifetime, `expired_total` or

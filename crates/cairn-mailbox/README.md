@@ -35,6 +35,11 @@ R7-C10. `no_std` with `alloc`, `forbid(unsafe_code)`, builds for
 
 ## What it does not give
 
+- **A message can be lost at a power cut during its receipt.** With today's
+  core, if the power is cut in the last step of the commit of a received frame,
+  the new state is saved but the body was never released, and the relay's copy
+  can no longer be opened. The specification allows this (v0.3 §7.4). A
+  persistent inbox is being designed to close it; it is not built.
 - **No link handshake** (draft section 5), so no confidentiality or
   authentication of requests on the way to the relay: the transport is whatever
   the caller gives.
