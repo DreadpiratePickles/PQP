@@ -8,7 +8,7 @@ mod hot_bytes;
 mod node_support;
 
 use cairn_core::node::{InstallStatus, Node, NodeConfig, Output, Status};
-use cairn_core::{CoreError, FailureId, Role, MESHTASTIC};
+use cairn_core::{CoreError, FailureId, Fingerprint, Role, MESHTASTIC};
 use cairn_primitives::CheckedEntropy;
 use cairn_store::keyring::decode_slot;
 use cairn_store::mem::MemMedium;
@@ -92,14 +92,14 @@ fn reboot_resumes_every_session_and_paces_one_boot_resync_each() {
     }
     let (mut i, out) = reboot(i, 9);
     assert_eq!(rows(&i).len(), 3);
-    let mut released = carriers(&out);
+    let mut released = boot_resyncs(&out);
     assert_eq!(released.len(), 1, "boot releases one RESYNC");
-    released.extend(carriers(&i.tick(10_000)));
+    released.extend(boot_resyncs(&i.tick(10_000)));
     assert_eq!(released.len(), 2, "the first tick releases the next");
-    assert!(carriers(&i.tick(10_000 + GAP_MS - 1)).is_empty());
-    released.extend(carriers(&i.tick(10_000 + GAP_MS)));
+    assert!(boot_resyncs(&i.tick(10_000 + GAP_MS - 1)).is_empty());
+    released.extend(boot_resyncs(&i.tick(10_000 + GAP_MS)));
     assert_eq!(released.len(), 3);
-    assert!(carriers(&i.tick(10_000 + 10 * GAP_MS)).is_empty());
+    assert!(boot_resyncs(&i.tick(10_000 + 10 * GAP_MS)).is_empty());
 
     let mut seen: Vec<_> = released.iter().map(|(peer, _)| *peer).collect();
     seen.sort();
@@ -110,6 +110,14 @@ fn reboot_resumes_every_session_and_paces_one_boot_resync_each() {
         let got = node.on_carrier(frame);
         assert!(statuses(&got).contains(&(Some(fp(1)), Status::Paired)));
     }
+    // R7-C8: the capability exchange of each session, its statements resent
+    // after the interval, before the first user message.
+    complete_exchanges(
+        &mut i,
+        &mut peers,
+        |k| fp(u8::try_from(k).unwrap() + 2),
+        200_000,
+    );
     // Each session still works after the boot.
     for (index, peer) in peers.iter_mut().enumerate() {
         let r = u8::try_from(index).unwrap() + 2;
@@ -129,6 +137,8 @@ fn a_held_boot_resync_precedes_the_first_message() {
     for r in 2..4u8 {
         i.install_session(seed(Role::I, 1, r), InstallStatus::Paired)
             .unwrap();
+        // R7-C8: the peer's statement, played by hand, opens the gate.
+        feed(&mut i, &[forged_statement(Role::R, 1, r)]);
     }
     let (mut i, out) = reboot(i, 2);
     let first = carriers(&out);
@@ -142,6 +152,20 @@ fn a_held_boot_resync_precedes_the_first_message() {
         carriers(&i.tick(5_000)).is_empty(),
         "nothing is released twice"
     );
+}
+
+/// R7-C8: the RESYNCs among a call's carrier frames. The others are
+/// capability statements (DATA frames), which a tick releases once the
+/// session's boot RESYNC is out (draft §7.8.5 "Sending").
+fn boot_resyncs(outputs: &[Output]) -> Vec<(Fingerprint, Vec<u8>)> {
+    let (resyncs, others): (Vec<_>, Vec<_>) = carriers(outputs)
+        .into_iter()
+        .partition(|(_, frame)| frame[0] == RESYNC);
+    assert!(
+        others.iter().all(|(_, frame)| frame[0] == 0x01),
+        "the other frames are statements: {others:?}"
+    );
+    resyncs
 }
 
 // ------------------------------------------------------ talking, Pending
@@ -194,6 +218,8 @@ fn pending_sends_nothing_is_promoted_by_the_hello_and_stays_paired() {
     let out = feed(&mut r, &hello);
     assert!(statuses(&out).contains(&(Some(fp(1)), Status::Paired)));
     assert_eq!(rows(&r), vec![(fp(1), SessionStatus::Paired)]);
+    // R7-C8: the capability exchange before the first user message.
+    complete_exchange(&mut i, &mut r, 0);
     let sent = r.send(&fp(1), b"hi").unwrap();
     assert_eq!(
         delivered(&feed(&mut i, &frames(&sent))),
@@ -214,10 +240,12 @@ fn pending_sends_nothing_is_promoted_by_the_hello_and_stays_paired() {
 /// and the next accepted frame promotes it again; nothing is delivered twice.
 #[test]
 fn promotion_is_idempotent_when_the_table_commit_is_lost() {
-    // The hello is lost on air: I's first message is the first frame R accepts.
+    // The hello is lost on air: I's first message is the first frame R
+    // accepts. R7-C8: that is I's capability statement (no user message goes
+    // before the exchange); a statement is never delivered.
     let probe = {
         let (mut i, mut r, _hello) = pair_pending();
-        let frame = frames(&i.send(&fp(2), b"first").unwrap());
+        let frame = frames(&i.tick(0));
         let before = r.medium().mutations();
         feed(&mut r, &frame);
         r.medium().mutations() - before
@@ -225,17 +253,30 @@ fn promotion_is_idempotent_when_the_table_commit_is_lost() {
     let mut table_lost = 0;
     for k in 0..probe {
         let (mut i, mut r, _hello) = pair_pending();
-        let first = frames(&i.send(&fp(2), b"first").unwrap());
+        let first = frames(&i.tick(0));
+        assert_eq!(first.len(), 1, "I's statement");
         let at = r.medium().mutations() + k;
         r.medium_mut().fail_at(at, false);
         let out = feed(&mut r, &first);
-        let mut count = delivered(&out).len();
+        assert!(
+            delivered(&out).is_empty(),
+            "k {k}: a statement is never delivered"
+        );
         let (mut r, _) = reboot(r, 50);
-        count += delivered(&feed(&mut r, &first)).len();
-        assert!(count <= 1, "k {k}: delivered twice");
-        if delivered(&out).len() == 1 && rows(&r) == vec![(fp(1), SessionStatus::Pending)] {
+        assert!(delivered(&feed(&mut r, &first)).is_empty(), "k {k}");
+        // The receipt was committed (R holds I's statement) while the table
+        // still says Pending: the commit lost was the table's.
+        let taken = r.capabilities(&fp(1)).is_some_and(|c| c.peer.is_some());
+        if taken && rows(&r) == vec![(fp(1), SessionStatus::Pending)] {
             table_lost += 1;
         }
+        // The next accepted frame promotes R: I's statement again, one resend
+        // interval later; then the rest of the exchange and a user message.
+        let again = frames(&i.tick(100_000));
+        assert_eq!(again.len(), 1, "k {k}: I's statement, resent");
+        feed(&mut r, &again);
+        assert_eq!(rows(&r), vec![(fp(1), SessionStatus::Paired)], "k {k}");
+        complete_exchange(&mut i, &mut r, 100_000);
         let second = frames(&i.send(&fp(2), b"second").unwrap());
         let out = feed(&mut r, &second);
         assert_eq!(delivered(&out), vec![(fp(1), b"second".to_vec())], "k {k}");
@@ -349,8 +390,25 @@ fn a_capped_send_is_refused_and_the_node_holds_nothing() {
     let (i, _r) = pair();
     let mut store = store_of(i.into_medium().reboot());
     // Block 239 = A + 239 spent and lease 240: the next user block is the cap.
-    let hot = hot_bytes::hot_with_spent_block(&hot_bytes::hot(&store), 239, 240);
-    hot_bytes::put_hot(&mut store, &hot);
+    // R7-C8: the exchange used two of I's entries, so the chain is no longer
+    // the fresh one whose bytes `hot_bytes::hot_with_spent_block` rewrites;
+    // the same chain (block 239 spent, entered, no entry held, lease 240) is
+    // written through the codec.
+    let (hot, cold) = store.load_session(0).unwrap();
+    let mut state = cairn_core::codec::decode_state(&hot, &cold).unwrap();
+    state.hot.send = cairn_core::SendChain::restored(
+        0,
+        239,
+        32,
+        Vec::new(),
+        cairn_primitives::SecretBytes::new([9; 32]),
+        true,
+        240,
+    );
+    let (hot, cold) = cairn_core::codec::encode_state(&state).unwrap();
+    store
+        .commit_session::<SeqEntropy>(0, &hot, Some(&cold), None)
+        .unwrap();
     let (mut i, out) = boot(store.into_medium(), 8);
     let mut announced = frames(&out);
     announced.extend(frames(&i.tick(1)));

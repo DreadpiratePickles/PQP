@@ -324,6 +324,8 @@ fn round(i: &mut node_support::N, r: &mut node_support::N, n: usize, log: &mut L
 }
 
 /// 32 rounds: R has used every entry of its block 0 and I holds b = 0 for R.
+/// R7-C8: R's statement of the exchange (`node_support::pair`) took the first
+/// entry of its block 0, so 31 rounds use the rest.
 /// With `frozen` I boots with a failed RNG test first, so it never proposes
 /// (R-04: §9.2 sends DATA) and the epoch stays 0 for the whole run.
 fn at_end_of_r_block_0(frozen: bool) -> (node_support::N, node_support::N, Log) {
@@ -339,7 +341,7 @@ fn at_end_of_r_block_0(frozen: bool) -> (node_support::N, node_support::N, Log) 
         log.sealed_by_i.extend(frames(&out));
         assert!(node_support::delivered(&node_support::feed(&mut r, &frames(&out))).is_empty());
     }
-    for n in 0..BLOCK {
+    for n in 0..BLOCK - 1 {
         assert!(round(&mut i, &mut r, n, &mut log), "round {n}");
     }
     (i, r, log)
@@ -435,7 +437,11 @@ fn heal_after_a_lost_boot_resync(frozen: bool) -> usize {
             );
         }
         assert!(!log.got_at_i.contains(&b"lost".to_vec()), "k {k}");
-        assert_eq!(log.got_at_r.len(), BLOCK + total, "k {k}: every I message");
+        assert_eq!(
+            log.got_at_r.len(),
+            BLOCK - 1 + total,
+            "k {k}: every I message"
+        );
     }
     cut
 }

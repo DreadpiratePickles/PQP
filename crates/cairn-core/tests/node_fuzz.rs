@@ -21,6 +21,8 @@ fn busy_node() -> (N, Vec<N>) {
         peer.install_session(seed(Role::R, 1, r), InstallStatus::Pending)
             .unwrap();
         feed(&mut peer, &frames(&hello));
+        // R7-C8: the capability exchange before the first user message.
+        complete_exchange(&mut node, &mut peer, 0);
         peers.push(peer);
     }
     let (mut peer, _) = boot(medium(), 900);

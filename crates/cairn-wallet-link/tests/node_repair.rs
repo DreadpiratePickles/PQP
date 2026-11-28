@@ -45,7 +45,7 @@ fn second_seed(role: Role) -> FullSeed {
 }
 
 /// Re-pair in person: both sides delete the session and install a new one
-/// with the same peer; I's hello reaches R.
+/// with the same peer; I's hello reaches R, and the statements are exchanged.
 fn re_pair(wn: &mut N, sn: &mut N) {
     wn.delete_session(&fp(2)).unwrap();
     sn.delete_session(&fp(1)).unwrap();
@@ -57,6 +57,8 @@ fn re_pair(wn: &mut N, sn: &mut N) {
     for frame in carriers(&hello) {
         sn.on_carrier(&frame);
     }
+    // R7-C8: the capability exchange of the new session.
+    support::complete_exchange(wn, sn);
 }
 
 /// One lossless round each way, both sides fed directly by `delivered` and

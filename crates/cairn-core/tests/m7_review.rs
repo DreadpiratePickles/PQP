@@ -132,7 +132,9 @@ fn a_promotion_committed_by_a_refused_send_is_still_shown() {
         .unwrap();
     r.install_session(seed(Role::R, 1, 2), InstallStatus::Pending)
         .unwrap();
-    let first = frames(&i.send(&fp(2), b"first").unwrap());
+    // R7-C8: the first frame I sends R is a statement (no user message
+    // before the exchange), played by hand so that R may send.
+    let first = vec![forged_statement(Role::I, 1, 2)];
     skip.set(Some(1));
     let mut shown = Vec::new();
     for frame in &first {
@@ -165,6 +167,8 @@ fn held_and_halting() -> (N, Vec<u8>, Vec<Output>) {
         node.install_session(seed(Role::R, 1, n), InstallStatus::Pending)
             .unwrap();
         feed(node, &frames(&hello));
+        // R7-C8: the capability exchange before the first user message.
+        complete_exchange(&mut i, node, 0);
     }
     feed(&mut third, &frames(&i.send(&fp(3), b"x").unwrap()));
     for n in 0..33u8 {
@@ -182,7 +186,7 @@ fn held_and_halting() -> (N, Vec<u8>, Vec<Output>) {
             let plain = Plain::DataRk {
                 ratchet_pk: x25519::public_key(&SecretBytes::new([0x21; 32])),
                 absorb: true,
-                body: b"never".to_vec(),
+                body: b"\x00never".to_vec(), // R7-C8: a user message (0x00)
             };
             frame = Some(seal_frame(entry, &plain).unwrap());
         }
@@ -245,10 +249,11 @@ fn promoted_in_ram_only(skip: &Rc<Cell<Option<u32>>>) -> FN {
     r.install_session(seed(Role::R, 1, 2), InstallStatus::Pending)
         .unwrap();
     skip.set(Some(1));
-    for frame in frames(&i.send(&fp(2), b"first").unwrap()) {
-        let shown = statuses(&r.on_carrier(&frame));
-        assert!(!shown.contains(&(Some(fp(1)), Status::Paired)));
-    }
+    // R7-C8: the first frame I sends R is a statement (no user message
+    // before the exchange), played by hand so that R may send.
+    let frame = forged_statement(Role::I, 1, 2);
+    let shown = statuses(&r.on_carrier(&frame));
+    assert!(!shown.contains(&(Some(fp(1)), Status::Paired)));
     r
 }
 
@@ -312,7 +317,15 @@ fn a_repeated_refusal_in_tick_is_shown_once() {
     assert_eq!(i.tick(2_000), vec![]);
     skip.set(None);
     let out = i.tick(3_000);
-    assert_eq!(frames(&out).len(), 1, "the hello, once its commit succeeds");
+    // R7-C8: the same poll then releases I's first statement (a DATA frame).
+    let sent = frames(&out);
+    assert_eq!(
+        sent.len(),
+        2,
+        "the hello, once its commit succeeds: {out:?}"
+    );
+    assert_eq!(sent[0][0], 0x05, "the hello (RESYNC) first");
+    assert_eq!(sent[1][0], 0x01, "then I's statement");
     assert!(statuses(&out).is_empty());
 }
 
@@ -351,13 +364,17 @@ fn the_four_trials_are_shared_between_sessions() {
             node.install_session(seed(Role::R, 1, n), InstallStatus::Pending)
                 .unwrap();
             feed(node, &frames(&hello));
+            // R7-C8: the capability exchange before the first user message.
+            complete_exchange(&mut i, node, 0);
         }
         // b's frames 0..31 are delivered; frame 32 lies in I's next block.
+        // R7-C8: b's statement (its answer) is frame 0, so b's message n is
+        // frame n + 1 and message 31 is frame 32.
         let mut frame = Vec::new();
-        for n in 0..33u8 {
+        for n in 0..32u8 {
             let out = b.send(&fp(1), &[n]).unwrap();
             frame = frames(&out).last().unwrap().clone();
-            if n < 32 {
+            if n < 31 {
                 feed(&mut i, &frames(&out));
             }
         }
@@ -379,7 +396,7 @@ fn the_four_trials_are_shared_between_sessions() {
         let context = format!("{first} and {second}");
         assert_eq!(lookups, 1, "{context}");
         if first + second <= 3 {
-            assert_eq!(got, vec![(fp(3), vec![32])], "{context}");
+            assert_eq!(got, vec![(fp(3), vec![31])], "{context}");
             assert_eq!(trials, u64::from(first + second) + 1, "{context}");
         } else {
             assert!(got.is_empty(), "{context}: a fifth trial ran");
@@ -433,7 +450,9 @@ fn a_record_that_names_another_peer_is_not_served() {
     }
     a.install_session(seed(Role::R, 1, 2), InstallStatus::Pending)
         .unwrap();
-    feed(&mut a, &frames(&i.send(&fp(2), b"x").unwrap()));
+    // R7-C8: the capability exchange (I's statement promotes a) before
+    // a's first user message.
+    complete_exchange(&mut i, &mut a, 0);
     let genuine = frames(&a.send(&fp(1), b"y").unwrap());
     let mut store = store_of(i.into_medium().reboot());
     // The records of the two sessions change places; each still decodes.
@@ -467,6 +486,8 @@ fn a_frame_one_session_opened_is_not_tried_in_another() {
         node.install_session(seed(Role::R, 1, n), InstallStatus::Pending)
             .unwrap();
         feed(node, &frames(&hello));
+        // R7-C8: the capability exchange before the first user message.
+        complete_exchange(&mut i, node, 0);
     }
     // a's frames 0..31 are delivered; frame 32 starts with no RESYNC due
     // before it was sent by a that heard i, and carries the colliding tag.
@@ -499,6 +520,8 @@ fn a_timer_that_went_back_does_not_block_a_held_boot_resync() {
             .install_session(seed(Role::I, 1, n), InstallStatus::Paired)
             .unwrap();
         assert_eq!(frames(&hello).len(), 1);
+        // R7-C8: the peer's statement, played by hand, opens the gate.
+        feed(&mut i, &[forged_statement(Role::R, 1, n)]);
         i.send(&fp(n), b"x").unwrap();
     }
     let (mut i, out) = reboot(i, 70);
@@ -579,6 +602,11 @@ fn a_held_session_is_not_polled() {
             r.install_session(seed(Role::R, 1, 2), InstallStatus::Pending)
                 .unwrap();
             feed(&mut r, &frames(&hello));
+            // R7-C8: the capability exchange before the first user message.
+            complete_exchange(&mut i, &mut r, 0);
+        } else {
+            // R7-C8: the peer's statement, played by hand, opens the gate.
+            feed(&mut i, &[forged_statement(Role::R, 1, n)]);
         }
         i.send(&fp(n), b"x").unwrap();
     }
@@ -636,8 +664,11 @@ fn a_refused_hello_is_sealed_anew_and_opens() {
         .unwrap();
     assert!(frames(&out).is_empty());
     skip.set(None);
-    let hello = frames(&i.tick(1_000));
-    assert_eq!(hello.len(), 1);
+    // R7-C8: the same poll then releases I's first statement (a DATA frame).
+    let mut hello = frames(&i.tick(1_000));
+    assert_eq!(hello.len(), 2, "the hello and I's statement");
+    assert_eq!(hello[1][0], 0x01, "I's statement");
+    hello.truncate(1);
     let out = feed(&mut r, &hello);
     assert!(statuses(&out).contains(&(Some(fp(1)), Status::Paired)));
     let medium = i.into_medium().inner.reboot();
@@ -687,7 +718,11 @@ fn a_seed_of_r_without_its_ratchet_secret_is_refused() {
 #[test]
 fn the_body_limit_of_the_node_is_the_proposal_limit() {
     let (mut i, mut r) = pair();
-    let limit = config().profile.max_frame - cairn_core::frame::FRAME_OVERHEAD - 33;
+    // R7-C8 (draft §7.8.4): after the exchange the largest user body is
+    // `min(max_frame - 54, peer max_body) - 1`: the DATA_RK limit less the
+    // application type byte; both sides state the same profile.
+    let limit = config().profile.max_frame - cairn_core::frame::FRAME_OVERHEAD - 33 - 1;
+    assert_eq!(i.max_user_body(&fp(2)), Some(limit));
     let writes = i.medium().mutations();
     assert_eq!(
         i.send(&fp(2), &vec![7; limit + 1]),

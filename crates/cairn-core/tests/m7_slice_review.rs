@@ -105,18 +105,19 @@ fn a_send_whose_promotion_commit_is_refused_sends_nothing() {
     // The receipt commit of I's first frame succeeds; the table commit of
     // the promotion that follows it is refused.
     let mut refused_shown = false;
-    for frame in frames(&i.send(&fp(2), b"first").unwrap()) {
-        let before = r.sessions();
-        let listed_pending = before
-            .iter()
-            .any(|row| row.peer == fp(1) && row.status == SessionStatus::Pending);
-        if listed_pending {
-            skip.set(Some(1));
-        }
-        let out = r.on_carrier(&frame);
-        skip.set(None);
-        refused_shown |= statuses(&out).contains(&(Some(fp(1)), Status::StoreError));
+    // R7-C8: the first frame I sends R is a statement (no user message
+    // before the exchange), played by hand so that R may send.
+    let frame = forged_statement(Role::I, 1, 2);
+    let before = r.sessions();
+    let listed_pending = before
+        .iter()
+        .any(|row| row.peer == fp(1) && row.status == SessionStatus::Pending);
+    if listed_pending {
+        skip.set(Some(1));
     }
+    let out = r.on_carrier(&frame);
+    skip.set(None);
+    refused_shown |= statuses(&out).contains(&(Some(fp(1)), Status::StoreError));
     assert!(
         refused_shown,
         "premise: the promotion's table commit was refused"
@@ -154,6 +155,8 @@ fn a_held_boot_resync_of_a_deleted_session_is_never_sent() {
         r.install_session(seed(Role::R, 1, n), InstallStatus::Pending)
             .unwrap();
         feed(&mut r, &frames(&hello));
+        // R7-C8: the capability exchange before the first user message.
+        complete_exchange(&mut i, &mut r, 0);
         feed(&mut r, &frames(&i.send(&fp(n), b"x").unwrap()));
         peers.push(r);
     }
@@ -171,6 +174,8 @@ fn a_held_boot_resync_of_a_deleted_session_is_never_sent() {
     let mut out = i
         .install_session(seed(Role::I, 1, 4), InstallStatus::Paired)
         .unwrap();
+    // R7-C8: the peer's statement, played by hand, opens the gate.
+    out.extend(i.on_carrier(&forged_statement(Role::R, 1, 4)));
     out.extend(i.send(&fp(4), b"new").unwrap());
     for t in 1..6u64 {
         out.extend(i.tick(t * 100_000));
@@ -223,12 +228,20 @@ fn a_refusal_in_tick_is_shown_again_after_a_poll_of_the_row_succeeds() {
     assert!(frames(&out).is_empty());
     assert_eq!(shown(&out), 0, "shown once until a poll succeeds");
     let out = i.tick(3_000);
-    let hello = frames(&out);
-    assert_eq!(hello.len(), 1, "the poll succeeds and sends the hello");
+    let mut hello = frames(&out);
+    // R7-C8: the same poll then releases I's first statement (a DATA frame).
+    assert_eq!(hello.len(), 2, "the poll succeeds and sends the hello");
+    assert_eq!(hello[0][0], 0x05, "the hello (RESYNC) first");
+    assert_eq!(hello[1][0], 0x01, "then I's statement");
+    hello.truncate(1);
     r.install_session(seed(Role::R, 1, 2), InstallStatus::Pending)
         .unwrap();
     let out = feed(&mut r, &hello);
     assert!(statuses(&out).contains(&(Some(fp(1)), Status::Paired)));
+    // R7-C8: I's statement, played by hand under the entry of the one I's
+    // poll released (not delivered), opens R's gate; R sends no frame for it.
+    let out = feed(&mut r, &[forged_statement(Role::I, 1, 2)]);
+    assert!(frames(&out).is_empty());
     // R sends 66 blocks unheard; only its last RESYNC reaches I.
     let mut last_resync = None;
     for n in 0..66 * 32u32 {

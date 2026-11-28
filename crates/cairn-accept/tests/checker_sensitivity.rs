@@ -240,11 +240,16 @@ fn drained_with(seed: u64, fault: DrainFault) -> Vec<Violation> {
     run_with(&generate(seed, cell), false, drain).violations
 }
 
-/// A direction that is silently dead in the drain is a violation, on the seed
-/// of M7-F1 (4008) and on another (4007), in both directions.
+/// A direction that is silently dead in the drain is a violation, on two
+/// seeds (4009 and 4007), in both directions. R7-C8: the statements changed
+/// the traffic. On the seed of M7-F1 (4008) I's exchange is not complete when
+/// the drain starts, so with I's frames dropped I never opens its gate and
+/// the checker reports `ProbeUnsent` instead; the fault is re-planted on
+/// 4009, where both gates are open at the drain (design note section 13,
+/// planted-fault tests).
 #[test]
 fn a_dead_direction_is_a_violation() {
-    for seed in [4008, 4007] {
+    for seed in [4009, 4007] {
         for from in [0, 1] {
             let got = drained_with(seed, DrainFault::DropFrom(from));
             assert!(
@@ -255,11 +260,14 @@ fn a_dead_direction_is_a_violation() {
     }
 }
 
-/// R's RESYNCs are dropped in the drain of seed 4008: I's direction cannot
-/// heal, and its lost probe is a violation.
+/// R's RESYNCs are dropped in the drain of seed 4025: I's direction cannot
+/// heal, and its lost probe is a violation. R7-C8: the statements changed the
+/// traffic, and on seed 4008 I's direction no longer needs R's RESYNCs to
+/// heal; the fault is re-planted on 4025, the first seed from 4000 where it
+/// does (design note section 13, planted-fault tests).
 #[test]
 fn a_lost_probe_when_the_healing_resyncs_are_dropped_is_a_violation() {
-    let got = drained_with(4008, DrainFault::DropResyncsFrom(1));
+    let got = drained_with(4025, DrainFault::DropResyncsFrom(1));
     assert!(
         got.contains(&Violation::ProbeNotDelivered { from: 0 }),
         "{got:?}"

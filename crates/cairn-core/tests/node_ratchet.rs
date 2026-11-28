@@ -117,10 +117,12 @@ fn two_nodes_step_three_times_each_way_under_loss_duplication_and_reordering() {
 }
 
 /// Both sides at the end of I's 32nd message of epoch 0, everything delivered.
+/// R7-C8: I's two statements of the exchange are frames of the epoch too, so
+/// the 32nd frame is I's 30th user message.
 fn before_proposal() -> [N; 2] {
     let (i, r) = pair();
     let mut nodes = [i, r];
-    for n in 0..32u8 {
+    for n in 0..30u8 {
         let out = nodes[0].send(&fp(2), &[b'w', n]).unwrap();
         assert!(!is_proposal(&frames(&out)));
         let back = feed(&mut nodes[1], &frames(&out));

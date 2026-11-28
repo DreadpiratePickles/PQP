@@ -304,6 +304,11 @@ fn pairing_refused_by_r(b: &mut Side, r: &mut FN, r_phone: &mut Phone) -> Vec<Ou
 /// once.
 fn usable(a: &mut Side, r: &mut FN) {
     let r_fp = r.fingerprint().expect("provisioned");
+    // R7-C8: the capability exchange before the first user message.
+    if r.max_user_body(&a.fp()).is_none() {
+        let (seen_a, _) = complete_exchange_nodes(&mut a.node, r);
+        a.log.extend(seen_a);
+    }
     let out = r.send(&a.fp(), b"to A").expect("R sends to A");
     let mut got = Vec::new();
     for frame in carrier_frames(&out) {
