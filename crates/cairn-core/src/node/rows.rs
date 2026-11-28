@@ -228,7 +228,7 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         let mut outputs = alloc::vec![shown(peer, show)];
         let mut last_frame_ms = None;
         if role == Role::I && stored == SessionStatus::Paired {
-            let hello = session.poll::<M, E>(&mut self.store, self.now_ms, &mut *self.audit, None);
+            let hello = session.poll_resync::<M, E>(&mut self.store, self.now_ms, &mut *self.audit);
             match hello {
                 Ok(released) => {
                     last_frame_ms = Some(self.now_ms);

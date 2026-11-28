@@ -43,6 +43,8 @@ pub(super) struct CapsRam {
     oversize_shown: bool,
     /// K-08 was shown at this boot.
     k08_shown: bool,
+    /// When a K-09-refused send last made the statement due (C8O-23).
+    gated_due_ms: Option<u64>,
     /// A row for the node to show for this peer, taken by `take_caps_shown`.
     shown: Option<CapsFailure>,
 }
@@ -58,6 +60,7 @@ impl Default for CapsRam {
             oversize: 0,
             oversize_shown: false,
             k08_shown: false,
+            gated_due_ms: None,
             shown: None,
         }
     }
@@ -130,17 +133,21 @@ impl Session {
         Ok(())
     }
 
-    /// C8O-23 (controller's ruling): a send refused by K-09 makes the owed
-    /// statement due at the next tick, at most once per base resend interval
-    /// since the last statement frame. RAM only.
+    /// C8O-23 (controller's ruling; draft §7.8.5 "Sending"): a send refused
+    /// by K-09 makes the owed statement due at the next tick, at most once
+    /// per base resend interval since the last statement this rule made due.
+    /// RAM only.
     pub(super) fn note_gated_send(&mut self, now_ms: u64) {
-        let owed = self.state.hot.counters.caps.owed();
+        if !self.state.hot.counters.caps.owed() {
+            return;
+        }
         let base = self.caps.base_gap_ms;
         let passed = self
             .caps
-            .last_sent_ms
+            .gated_due_ms
             .is_none_or(|last| now_ms < last || now_ms.saturating_sub(last) >= base);
-        if owed && passed {
+        if passed {
+            self.caps.gated_due_ms = Some(now_ms);
             self.caps.due_now = true;
         }
     }
@@ -294,8 +301,8 @@ impl Session {
     /// owed statement or an answer, sent as an application message through
     /// the §9.2 SEND row like a user body, with the block-start RESYNC it
     /// needs, all released after the one commit. Held while capped or spent.
-    /// Called by `Node::tick` only, after `poll`: at the session level no
-    /// call releases a statement.
+    /// Called by `poll` only, after its RESYNCs (`Node::tick` polls; `load`
+    /// and the install's hello release no statement).
     ///
     /// # Errors
     /// As `send_message` from the ratchet on, with nothing released and the

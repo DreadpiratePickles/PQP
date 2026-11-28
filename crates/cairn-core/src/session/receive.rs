@@ -56,6 +56,8 @@ pub(crate) struct Received {
     pub(super) owed: u8,
     /// The receipt commit ended a capped period (1.5 item 2, `CapReleased`).
     pub(super) cap_released: bool,
+    /// R7-C8: an accepted statement showed K-06 (draft §7.8.6).
+    pub(crate) k06: bool,
 }
 
 /// How one receipt commits: M2's commit, or the staged commit of 1.5. A
@@ -294,6 +296,7 @@ impl Session {
         self.commit_receipt::<M, E>(store, receipt, false, audit)?;
         if let App::Statement { judged, wants_ack } = &app {
             self.after_statement(judged, *wants_ack);
+            outcome.k06 = judged.shown == Some(crate::caps::CapsFailure::K06);
         }
         // After the receipt commit: "heard" (G1), the limiter reset by any
         // other authenticated frame (line 606), then what the frame owes.

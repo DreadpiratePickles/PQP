@@ -91,12 +91,41 @@ impl Session {
     /// `Halted`, `Pending`, before anything; `Reject(M08)` or `Store(e)` when
     /// the commit of a fresh RESYNC fails, with nothing released and
     /// `encode_state()` unchanged.
+    ///
+    /// R7-C8 (draft §7.8.5 "Sending"): a full session's owed statement or
+    /// answer leaves here, after any RESYNC, as an application message
+    /// through the §9.2 SEND row. When the statement's commit fails after
+    /// RESYNCs were committed, those RESYNCs are released and the statement
+    /// stays due; with no RESYNC the statement's error is returned.
     pub fn poll<M: Medium, E: Entropy>(
         &mut self,
         store: &mut Store<M>,
         monotonic_ms: u64,
         audit: &mut dyn Audit,
-        _rng: Option<&mut CheckedEntropy<E>>,
+        rng: Option<&mut CheckedEntropy<E>>,
+    ) -> Result<Released, CoreError> {
+        let mut released = self.poll_resync::<M, E>(store, monotonic_ms, audit)?;
+        match self.poll_statement::<M, E>(store, monotonic_ms, audit, rng) {
+            Ok(statement) => {
+                released.frames.extend(statement.frames);
+                released.notices.extend(statement.notices);
+                Ok(released)
+            }
+            Err(error) if released.frames.is_empty() => Err(error),
+            Err(_) => Ok(released),
+        }
+    }
+
+    /// `poll` without statements: the RESYNC rules alone (the install's
+    /// hello, rebuild plan; a statement leaves at a later tick).
+    ///
+    /// # Errors
+    /// As `poll`.
+    pub(crate) fn poll_resync<M: Medium, E: Entropy>(
+        &mut self,
+        store: &mut Store<M>,
+        monotonic_ms: u64,
+        audit: &mut dyn Audit,
     ) -> Result<Released, CoreError> {
         if self.refuses_all() {
             return Err(CoreError::Halted);

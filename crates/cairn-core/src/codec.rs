@@ -93,6 +93,17 @@ fn cross_check(state: &SessionState) -> Result<(), CoreError> {
     if hot.send.position().0 != cs || hot.proposed.is_some() != proposing {
         return s02;
     }
+    // R7-C8 (draft §7.8.7, C8O-20 as ruled): a full session always holds a
+    // stated own generation; a legacy session holds no capability state.
+    let caps = &hot.counters.caps;
+    let caps_ok = if state.cold.braid.is_some() {
+        caps.own_generation != 0
+    } else {
+        *caps == crate::caps::CapsState::default()
+    };
+    if !caps_ok {
+        return s02;
+    }
     // M4a ruling 11 (Stage C note): the turn of epoch `cs` is fixed (line
     // 701), so a stored ratchet on the wrong parity can only be damage or
     // forgery: S-02 (fail closed). Wait means the peer holds the turn; Turn

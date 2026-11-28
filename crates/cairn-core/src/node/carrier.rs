@@ -390,19 +390,11 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         else {
             return;
         };
-        let result = session.poll::<M, E>(&mut self.store, self.now_ms, &mut *self.audit, None);
-        // R7-C8: an owed statement or an answer, after any RESYNC (draft
-        // §7.8.5 "Sending"). Statements leave only here. The RESYNCs `poll`
-        // committed are released whatever the statement's commit does.
-        let statement = if result.is_ok() {
-            let rng = Self::proposal_rng(self.rng_ok, &mut self.rng);
-            session.poll_statement::<M, E>(&mut self.store, self.now_ms, &mut *self.audit, rng)
-        } else {
-            Ok(Released::default())
-        };
-        for result in [result, statement] {
-            self.polled(index, peer, result, outputs);
-        }
+        // R7-C8: `poll` releases an owed statement or an answer after any
+        // RESYNC (draft §7.8.5 "Sending").
+        let rng = Self::proposal_rng(self.rng_ok, &mut self.rng);
+        let result = session.poll::<M, E>(&mut self.store, self.now_ms, &mut *self.audit, rng);
+        self.polled(index, peer, result, outputs);
     }
 
     /// What one poll of row `index` released or refused.

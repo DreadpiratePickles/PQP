@@ -141,6 +141,9 @@ pub(crate) struct Shared {
     pub(crate) trials: usize,
     /// `None` when no held entry opened the frame (M-03, M-04).
     pub(crate) released: Option<Released>,
+    /// R7-C8: the frame was an accepted K-06 statement (draft §7.8.6), which
+    /// `on_frame` reports as `Capability(K06)` after its commit.
+    pub(crate) k06: bool,
 }
 
 /// The counters of a new session (N13: only constructors and the decoder
@@ -413,6 +416,11 @@ impl Session {
         audit.event(AuditEvent::TagLookup);
         let shared = self.on_frame_shared::<M, E>(store, frame, audit, MAX_CANDIDATES)?;
         match shared.released {
+            // R7-C8: a K-06 statement is reported after its commit; frames
+            // the emission commit released are returned instead.
+            Some(released) if shared.k06 && released.frames.is_empty() => {
+                Err(CoreError::Capability(crate::caps::CapsFailure::K06))
+            }
             Some(released) => Ok(released),
             None if shared.trials > 0 => Err(CoreError::Reject(FailureId::M04)),
             None => Err(CoreError::Reject(FailureId::M03)),
@@ -440,6 +448,7 @@ impl Session {
             return Ok(Shared {
                 trials: received.trials,
                 released: None,
+                k06: false,
             });
         }
         if received.accepted {
@@ -461,6 +470,7 @@ impl Session {
         Ok(Shared {
             trials: received.trials,
             released: Some(released),
+            k06: received.k06,
         })
     }
 
