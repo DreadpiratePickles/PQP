@@ -886,3 +886,13 @@ The owner pasted an outside AI review (Devin) and the instruction below in chat,
 4. **This build machine.** It had no git identity set, so a commit made on it carried the machine's account name and hostname, which the rewrite of 2026-11-21 removed from the history. The repository-local identity is now the owner's GitHub identity. Its clone also still held the eight branches of the history from before the rewrite; `make push-check` scans every local ref and failed on the four recorded false positives under their old commit ids. Those eight local branches were saved to a bundle file outside the repository and deleted from the clone. No remote ref changed and nothing was force-pushed.
 
 **Reversal.** (1) Hold the build until round 3 is re-reviewed. (3) Return to the plan's order. (4) Restore the branches from the bundle.
+
+## 2026-11-27: R7-C8 against the outbox, and the C9 oracle (maintainer, owner-delegated, reversible)
+
+**Context.** The U5 build (`pqp/c8-build`, 25 of 25 c8 units) showed that the U6 outbox, merged on 2026-11-26, was not in the U5 design's count of affected suites. Against the build, 20 of 21 C9 units and 8 `cairn-delivery` tests fail: the C9 test world ticks one node only, so the exchange gate (K-09) never opens, and one unit and `OutboxConfig::new` use the body bound from before the envelope's type byte (179 on Meshtastic, where R7-C8 gives 178). The builder stopped as "Blocked: needs a human" and changed neither the C9 oracle nor the crate.
+
+**Ruling.** R7-C8 stands. The C9 oracle is adjusted for it by a session that does not implement (branch `pqp/c9-refreeze`), as F0 and M4b were in U5 round 2 and M3 was for R7-C7, under the owner's grant of 2026-11-22: each changed unit is listed with a one-line reason, and send-once, commit before release, the power-loss units, the sizing rule, the holder RNG gates and the heap-scan expectations are not weakened. The same session pins what the outbox does with a body queued before the exchange (held, sent once after it) and with a body above the peer's limit (refused loudly, the queue not wedged). The builder then changes `cairn-delivery`.
+
+**Also accepted from the build,** as choices the draft did not settle: when a poll has committed RESYNCs and the statement then fails, the RESYNCs are released and the statement stays due; K-06 is returned as an error only when the receipt released no frame; a legacy epoch-0 session stores default capability bytes and anything else is S-02; the pairing-link rule is kept per peer. The wallet link sizes bodies for a peer of the same profile; that is a stated limitation of a parked crate.
+
+**Reversal.** Amend R7-C8 (drop the type byte or the gate) and restore `ORACLE_c9` = `de0e8cd`.

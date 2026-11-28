@@ -32,6 +32,12 @@ Owner instruction (chat, 2026-11-27): see where the last merge left `P=QP`, say 
 - The f0 hash of `conformance/Cargo.toml` had been stale since the U6 build (`56e5b1c`) changed that file; round 3 re-hashed it. Reason: R7-C9.
 - Passed to the builder, which merges round 3 once its round-2 units pass.
 
+## U5 build: 25 of 25, then blocked on the C9 oracle
+
+- `pqp/c8-build` at `393d90a` (pushed): round 3 merged; reported by the builder: c8 25 of 25, `c8_api` 5 of 5, f0 47, m4b 54 with 1 ignored; existing tests adjusted and listed in `stages/02_build/loop/c8/build_adjustments.md`.
+- The builder stopped on the outbox: 20 of 21 C9 units and 8 `cairn-delivery` tests fail against R7-C8, so `make verify` and `make conformance-done` are red on that branch. Ruling recorded in `decisions.md` ("R7-C8 against the outbox"): R7-C8 stands, the C9 oracle is adjusted by a third session on `pqp/c9-refreeze`, and the builder then changes `cairn-delivery`. Meanwhile the builder does the pairing-link wiring.
+- Lesson: the U5 design measured its blast radius on 2026-11-26 before the outbox merged the same day. A blast-radius count is taken again on the merged base before a build starts.
+
 ## Parked for the owner
 
 - Reminder (once per session): the review packet for the human cryptographer (gate G3) has not been sent; it has a long lead time and gates the post-quantum re-key (M5).
