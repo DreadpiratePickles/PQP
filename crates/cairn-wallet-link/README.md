@@ -122,6 +122,13 @@ Inputs other than P2WPKH, other sighash types, Taproot and Bech32m outputs,
 P2PKH and P2SH outputs, PSBT version 2, BIP-32 derivation (the signer holds
 one key), and a regtest address prefix ("bcrt" is not in a BIP; v1 shows "tb").
 
+**Limitation (R7-C8).** The node adapter sizes ferry pieces with
+`max_body(profile)`, the core's largest user body for a peer that states the
+same profile (`limits(own, Some(own))`). It does not read the limit of the
+peer's accepted statement (`Node::max_user_body`). With a peer on a smaller
+profile, a piece above that peer's limit is refused by the core
+(`BodyTooLong`). Accepted by the controller while the wallet link is parked.
+
 ## Dependencies
 
 - `cairn-core`, `cairn-primitives`, `cairn-store` (workspace): the node the
