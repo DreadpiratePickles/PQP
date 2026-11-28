@@ -153,7 +153,7 @@ Each can be reversed by changing the draft before it is frozen; none touches fro
 1. Descriptors are application type 0x02 with a kind byte, generation-numbered and acknowledged by the R7-C8 rules; reversal: a type per message kind.
 2. Feature bit 0 of the statement announces support; reversal: a statement version 0x02.
 3. A NONE state at generation 1 exists from session creation and is owed; reversal: send only on demand, at the cost of an acknowledgement kind.
-4. One size for all of a session's carriers (smaller-of-carriers rule); reversal: per-carrier statements (C6, O7).
+4. One size for all of a session's carriers (smaller-of-carriers rule; in round 2 the cells are sized to the node's profile and the statement never changes at run time, draft §6.2); reversal: per-carrier statements (C6, O7).
 5. Deterministic cells and deduplication at the relay by cell digest; reversal: random nonces and client-chosen put identifiers.
 6. Recipient-chosen relay, per contact and per direction; relay-assigned 16-byte identifiers; separate send and receive identifiers.
 7. At most two receive queues per session; CLOSE, drain, DESTROY rotation; rotation margin 7 days; overlap bound 72 hours.
@@ -235,6 +235,52 @@ Each walk takes the review's exact event sequence, then the same events under th
 - *The review's sequence.* B is at own generation 5 with queue Q5; A has accepted 5. B's region goes back to an image at 4 with Q4. B rotates (or Q-05 forces it) and states 5 with a new queue Q5'. A refuses it (D-03, equal with other fields) and keeps putting into Q5. A's next state carries ack 5, equal to B's own generation, so D-05 does not fire; B raises `acked` to 5 and stops resending. B has no `recv_cap` for Q5 and never fetches it. Every message A sends is lost after retention, with no `expired` report.
 - *Round 2.* (1) B states 5 with Q5'. (2) A: equal generation with other fields: D-03; because an honest party never reuses a generation with other fields, A marks Q5 unusable at once (no more PUT into it) and answers at its next poll with ack (5, `state_digest` of (5, Q5)) (draft §2.3 step 2). (3) B: the ack equals its own generation, but the digest is not that of (5, Q5'): D-05 (step 1); own generation 6 with Q5', owed, shown once with the loss text; `acked` is not raised to a mismatched 5 as matching. (4) A accepts 6 and puts into Q5'. The frames A sealed after step 2 waited (Q5 unusable) and now go into Q5'; B fetches and accepts them. (5) If B's first message after the boot was its image's (4, Q4) instead, A answers the D-03 the same way, B sees 5 above 4 (D-05), and the same steps follow.
 - *What is still lost, and shown.* Cells A put into Q5 between B's rollback and step 2. B states at its first poll after the boot (`confirmed` is cleared at boot), so this is at most one round trip after the boot, plus whatever was in Q5 unfetched before the rollback. They cannot be recovered (Q5's `recv_cap` is gone); D-05 tells B's user. Silent loss for "up to Q5's life" becomes a bounded loss that is shown.
+
+### Round 2 table
+
+"D" is the draft (`docs/spec-drafts/v0.4/internet-slice.md`), "N" this note, "P" the build plan (`docs/superpowers/plans/2026-11-28-stage1-internet-slice.md`). "Done" means the review's change, or the controller's ruling, is applied; "Done, other fix" means the finding is fixed another way, with the reason; no finding is refused.
+
+| ID | Sev. | Result | What changed, where |
+|---|---|---|---|
+| S1D-1 | H | Done (controller's ruling) | D §3.2: AAD `cell-aad \|\| send_id \|\| u16(cell_len)`, with why it gives what the old AAD gave; D §7.4: queue entry loses `generation`; N walk above; R7-C10 item 5 |
+| S1D-2 | H | Done | D §4.6: fetch only served sessions; never delete on `NoTag`; storage bound; P S1-U1 rule; N walk above; P S1-U8 `internet-reboot` plants a read failure |
+| S1D-3 | H | Done, other fix in part | D §2.1: `ack_digest` and the state digest; D §2.3: digest mismatch is D-05, D-03 answered, equal-generation conflict marks the descriptor unusable, restatement at every boot, residue stated and shown; D §8.1 D-03, D-05; N walk above. The digest is 8 bytes, not the review's example of 16, so that an IPv6 descriptor still fits the 128-byte floor; it detects this side's own rollback, not an attacker's forgery (the session authenticates the message) |
+| S1D-4 | M | Done (controller's ruling) | D §1.3: the disposition is a new return value; P new unit S1-U1a (oracle-first, deep-tier non-implementer, nothing else of S1-U2); P S1-U1 delete and pass rule; S1-U2 no longer holds the disposition |
+| S1D-5 | M | Done (the review's second option) | D §6.2: a node creates queues with `cell_len >= own max_frame + 30`, its statement never changes at run time, no fourth core change and no C8 "Change" amendment; the sender checks the fit (D-10, D §8.1); D §1.4 |
+| S1D-6 | M | Done | D §1.1: `send_control` not gated by K-09 (K-10 suffices); D §2.3: the first descriptors need LoRa or the pairing link; P S1-U2 tests |
+| S1D-7 | M | Done (controller's ruling) | P S1-U1: `Carriers::MESH` as the stand-in, no record or C9 unit change; P S1-U6: P11 needs a C9 re-freeze by a non-implementer and a record-format decision, else "Blocked: needs a human"; D §7.1, P11 |
+| S1D-8 | M | Done (forbid MAILBOX-only) | D §7.1: eligibility `MESH` or `MESH \|MAILBOX`, never `MAILBOX` alone, so a sealed entry can always leave by the carrier R7-C9 has; with S1D-5 frames always fit a usable cell; P S1-U6 tests |
+| S1D-9 | M | Done | D §4.3 Retention, §4.4 CELLS: cumulative `expired_total` committed with the erasure; D §7.4 `expired_seen`; D Q-07 and commit point "Q-07" in §7.5 |
+| S1D-10 | M | Done | D §4.3 CREATE step 3: compared as requested with the token, CREATED whatever the policy now; D §4.1: `create_attempts`, abandon at 16 (Q-09), loss-free because no descriptor was sent; D §7.4 token stored |
+| S1D-11 | M | Done | D §6.3: planned rotation only when the only queue is `Live`; forced rotation replaces the gone `Live` in one commit; never three, checked at every commit |
+| S1D-12 | M | Done, other fix | D §7.4: the own state is stored as sent (`own_state`), so a resend after reboot carries the same fields; `not_after` fixed at M2; `not_before` removed from the DESCRIPTOR (D §2.1) |
+| S1D-13 | M | Done | D §6.3 Withdrawal, §7.5 M4: NONE and `Live` to `Overlap` in one commit; the own state is stored, so one generation is one state |
+| S1D-14 | M | Done | D §7.6 (new): cleanup of a deleted or replaced session, M9 and M10 in §7.5, fail closed on an unreadable session list |
+| S1D-15 | M | Done | D §4.3: an ordered check list per request (NOQUEUE before SIZE on PUT, with the reason); DONE's `n` for CLOSE and DESTROY; SIZE covers fields out of range (D §4.4) |
+| S1D-16 | M | Done (controller's ruling) | N "Proposed ruling R7-C10" (six labels, cell envelope, corrected prefix argument); D P1 corrected: separate verifier domains, `cell-aad`, combiner label renamed `link-root` because a combiner label is also an HKDF info |
+| S1D-17 | M | Done | D §5.1: the recipient's pin from its own configuration, out of band; trust on first use not allowed (Q-11); N §2.2 |
+| S1D-18 | M | Done | N §2.5 "captures a device": (i) remote fetch and read, (ii) silent delete, (iii) CLOSE and DESTROY; D §7.4 Exposure rewritten; forced rotations bounded (D §6.3, Q-10) and added to the relay-operator row |
+| S1D-19 | M | Done | N §1, §2.1 to §2.3: "by design, not reviewed (C1/C2)" or "intended"; the network, DNS and TLS excluded explicitly; D §1.4 "safe" replaced by "not delivered twice"; D §5.2 `confirm_r` sentence |
+| S1D-20 | M | Done | P S1-U8 `cross-carrier`: deliver or violate; LoRa's own seeded loss treated as the existing cells treat it (no classification; the drain's probes are the check); planted mailbox drops must fail it; `internet-*` cells lossless |
+| S1D-21 | L | Done | D §7.4: round 1's fixed part was 79; round 2's record is 81 (adds `own_state` and `pending_delete` count bytes), arithmetic shown |
+| S1D-22 | L | Done | P S1-U1: `internet-basic` uses `cell_len >= profile max_frame + 30`; D §6.2; R7-C10 item 8 |
+| S1D-23 | L | Done | D §1.3: M-04 kept like `NoTag`, reason corrected (4-byte tags collide); N C8 marked answered |
+| S1D-24 | L | Done | N C6 and the section 3 table: O9 corrected to O7 |
+| S1D-25 | L | Done | D §2.1 Fit: address lengths and DNS limits marked Decision, to be checked against their RFCs with SHA-256 before freeze; D §5.3: 2^32 marked Decision with its reason; N §2.3: "128-bit work" removed. No RFC was cited from memory |
+| S1D-26 | L | Done (controller's ruling) | D §10: OpenSSL through `ctypes` from a committed `python3.11` script as a vector-generation tool only, version string and library SHA-256 recorded, tests never call it; X-Wing has no second implementation, an open gap; P S1-U1, S1-U4; N O13 asks the owner to confirm |
+| S1D-27 | L | Done | D §1.1 "§9 rows": a valid 0x02 reaches them like a statement; K-11 keeps the body from them like K-07; P4 amended |
+| S1D-28 | L | Done | D §2.2: "content empty" first, version second; `n >= 1` in the name check |
+| S1D-29 | L | Done | D §1.3: the narrow draw also covers `epk_c`'s seed and `ct_s`'s randomness; P S1-U4 heap scan widened |
+| S1D-30 | L | Done | D §4.2 DELETE by (seq, SHA-256 digest), 40 bytes per entry; D §4.3 DELETE step 3 |
+| S1D-31 | L | Done | N "Inputs read" and P "When it may start": R7-C8 and the 2026-11-27 instruction are now on `P=QP` |
+| S1D-32 | L | Done | D §9 MB3 and N §6 MB3: HC1a, HC1b of `healing_classical.pv`, claim P4 (model "Holds by design", bounded; code "Failed review"); not H1a, H1b (P5 "Does not work today") |
+| S1D-33 | L | Done | N C4 restated: across links the fresh `ct_e`, within a link the counters; what remains is who can capture a capability |
+| S1D-34 | L | Done | D P8, P9: amended C8 text lives in a new v0.4 file beside `capabilities.md`, or the C8 oracle is re-frozen by a human |
+| S1D-35 | L | Done | D §7.2: RAM queue bounded (8 outbox frames per peer, the latest of each other kind per session); a dropped outbox frame is re-released, not lost |
+| S1D-36 | L | Done | N O12: owner lines for the deferral of remote invitations and of internet fragmentation |
+| S1D-37 | L | Done | D §5.3: "4 plus the body", "1 plus the ciphertext" |
+
+**New in round 2, not asked by the review (for the round-2 reviewer):** FETCH gains `after_seq` (8 bytes; Total 58) so that kept cells cannot block newer ones; the deleted-digest set and commit point M8 (`pending_delete`); a closed queue reports `remaining_s` 0, so that a recipient whose region went back to a closed queue rotates; a byte-identical RESYNC that reopens the kept entry is `Accepted`; rows D-10, Q-09, Q-10, Q-11; the over-reporting residue of §4.6 (a finished frame may be reported "may have been lost" after retention).
 
 ## Proposed ruling R7-C10
 
