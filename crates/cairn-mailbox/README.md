@@ -5,6 +5,14 @@
 > AES-256-GCM-SIV (open question C2) and three values from one `queue_secret`
 > (C3) are open. Nothing here is deployed.
 
+Status (2026-11-28): merged into `P=QP` by pull request 64 (plan unit S1-U1);
+not on `main`. Reviewed once by a separate AI session
+(`stages/03_verify/output/s1_build_review.md`): PASS WITH FIXES, no critical or
+high finding open. Fixes for its findings S1B-5 to S1B-13 are on branch
+`pqp/s1-u1-fixes` (pull request 67), open and not itself reviewed. The path
+exists only in one process over an in-process transport: there is no network
+code and nothing is deployed.
+
 The client side of the experimental internet slice, plan unit S1-U1
 (`docs/superpowers/plans/2026-11-28-stage1-internet-slice.md`), under ruling
 R7-C10. `no_std` with `alloc`, `forbid(unsafe_code)`, builds for

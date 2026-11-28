@@ -3,6 +3,14 @@
 > **Experimental: do not rely on this for safety.** AI-built and AI-checked
 > only; no human cryptographer has reviewed it. Nothing is deployed.
 
+Status (2026-11-28): merged into `P=QP` by pull request 64 (plan unit S1-U1);
+not on `main`. Reviewed once by a separate AI session
+(`stages/03_verify/output/s1_build_review.md`): PASS WITH FIXES, no critical or
+high finding open. Fixes for its findings S1B-5 to S1B-13 are on branch
+`pqp/s1-u1-fixes` (pull request 67), open and not itself reviewed. The path
+exists only in one process over an in-process transport: there is no network
+code and nothing is deployed.
+
 **Host only (`std`).** Excluded from the bare-metal build, like `cairn-sim` and
 `cairn-accept`. Nothing here listens on a socket.
 
