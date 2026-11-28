@@ -186,6 +186,8 @@ Cut from `origin/pqp/inbox-oracle` with `origin/P=QP` merged (clean). The oracle
 
 **After the second `origin/P=QP` merge (pull requests 67 and 68, clean, no conflict).** The inbox's status outputs now go through PR 68's `rows::push_shown`, so there is one helper for every status output; `Received` keeps its own builder over wiped stack. Re-run on the merged tree: `--test inb` 39 passed and the same 2 failed (B1); `--test m2_heap_scan` 22 of 22 in the default build, with `CARGO_INCREMENTAL=0` and with `--release`; `--test f0` 47 of 47; `cargo test -p cairn-core --features pairing,test-hooks --locked` exit 0; `shasum -a 256 -c` clean for inb, s1, s1a, c7, c8, c9, f0, m3, m4a, m4b; `make conformance-done` exit 0 (inb: 39 done tests pass); `make accept-smoke` exit 0, 0 conversations with violations in all five cells.
 
+**Not done: `make verify`.** Pull request 69 (docs only) reached `P=QP` during the first verify run; that run was stopped, 69 was merged (clean), and `make verify` was run once on the merged tree. It exited 1 because the disk filled during compilation (`No space left on device` while compiling the cairn-store and cairn-core integration tests); no test ran or failed. After deleting the two incremental directories the volume had 1.4 GB free, below the brief's 1.5 GB floor, so the run was not repeated. Re-run `make verify` once with more free disk.
+
 ### Where the code is
 
 - `crates/cairn-core/src/session/inbox.rs` (new): the held body (`HeldBody`, content in a `Zeroizing` buffer of exact size), the 0x83 wrapper's strict split and its encoding, the id, the mark, the H-05 and H-01 flags.
