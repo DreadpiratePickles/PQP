@@ -20,9 +20,9 @@
 //! its queued messages are reported Failed (ruling 14 of 2026-11-23).
 
 use alloc::vec::Vec;
-use cairn_core::frame::FRAME_OVERHEAD;
+use cairn_core::caps::limits;
 use cairn_core::node::{Node, Output};
-use cairn_core::{CoreError, Fingerprint, Profile};
+use cairn_core::{Capabilities, CoreError, Fingerprint, Profile};
 use cairn_primitives::Entropy;
 use cairn_store::Medium;
 
@@ -34,13 +34,16 @@ use crate::ferry::{Ferry, FerryConfig, FerryError, Outgoing, Tag};
 /// that bound so a body is never refused for length.
 pub const PROPOSAL_ROOM: usize = 33;
 
-/// The largest body the ferry should use on `profile`.
+/// The largest body the ferry should use on `profile`, with a peer on the
+/// same profile. R7-C8 (draft `docs/spec-drafts/v0.4/capabilities.md`
+/// §7.8.4): a full session's user body is at most `min(max_frame - 54, peer
+/// max_body) - 1` after the capability exchange, the 54 bytes already
+/// holding the proposal room and the 1 the application type byte. For a
+/// peer whose statement is known, `Node::max_user_body` gives the limit now.
 #[must_use]
 pub fn max_body(profile: &Profile) -> usize {
-    profile
-        .max_frame
-        .saturating_sub(FRAME_OVERHEAD)
-        .saturating_sub(PROPOSAL_ROOM)
+    let own = Capabilities::of(profile);
+    limits(&own, Some(&own)).max_user_body
 }
 
 /// Bits of a message id below the epoch: a send position is `block * 32 +
