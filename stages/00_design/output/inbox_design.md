@@ -2,7 +2,7 @@
 
 **Unit.** None yet; proposed here as plan units I-U1 to I-U4 (section 11). Written 2026-11-28 by the inbox design session, which writes no code and edits no existing specification, test or source file. The owner approved designing it on 2026-11-28 ("Yes, design it"). Branch `pqp/inbox-design`, cut from `origin/pqp/s1-u1-build` with `origin/P=QP` merged.
 
-**State.** Round 1. Not reviewed by anyone. Nothing here is built. Draft specification text: `docs/spec-drafts/v0.4/inbox.md`. Proposed ruling R7-C11: the last section. Every property below is **by design, not reviewed**: it is argued by walking the store mutations, not shown by a test or a model.
+**State.** Round 2 (2026-11-28), applying the review `stages/03_verify/output/inbox_design_review.md` (PASS WITH FIXES, INB-1 to INB-18) and the controller's direction for round 2. **Round 2 in progress: section 3.F (A0) is written; sections 0, 4 onward still describe round 1 and are replaced in the next commit.** Round 1 was not reviewed by anyone else before the review named above. Nothing here is built. Draft specification text: `docs/spec-drafts/v0.4/inbox.md`. Proposed ruling R7-C11: the last section. Every property below is **by design, not reviewed**: it is argued by walking the store mutations, not shown by a test or a model.
 
 "Line N" is line N of the frozen `docs/spec/cairn-wire-v0.3.md` (SHA-256 `24c5da1cfc63bf0143a427385de54cbe8d01ad7e75f95f7a19009cc9de11a894`), as in `revision7_rulings.md`. "C8 §7.8.x" is `docs/spec-drafts/v0.4/capabilities.md`. Code is cited as `file:line` on this branch's tip before this note.
 
@@ -169,7 +169,88 @@ The values 178 and 127 agree with `crates/cairn-delivery/README.md` ("178 on Mes
 - **Write the body to the inbox after the receipt commit, before the destroy** (split the store commit into seal and retire): a cut between seal and inbox write is the m2 row again.
 - **The application keeps the body before the core commits** (a two-phase `prepare` / `commit` API): the body is then the application's before the frame is accepted, which is B with the reconciliation moved into the application, and it holds a session mid-receipt across a call boundary.
 
-### 3.F Comparison
+### 3.F Round 2: A0, the same commit with no acknowledgement
+
+Recorded by the review (`stages/03_verify/output/inbox_design_review.md`, task 9, "A simpler design the note did not list") and set by the controller for round 2: the owner asked for a fix to messages lost at a power cut during receipt, not for a message-holding feature.
+
+**Mechanism.** As A1 up to the release: the content is added to the session's hot state after every decision row and committed in the receipt's own commit (3.A); it is released with its id after that commit returned, and again by every boot that loads a record holding it. It is then **removed without any acknowledgement**: no `ack` call, no capacity above one body per session, no row I-01, no receive-side stall. Two erase rules are compared. In both, a body counts as *released* once the call that output it has returned (in-call release) or once boot returned (boot release); the commits made inside that call or that boot (the DATA_RK emission commit, `session.rs:488`; the boot commit, line 679 to 680) still carry it, because they come before the handover.
+
+- **(i) Next commit.** The body leaves the record at the first commit of that session made by a later call, of any kind: the next receipt, a send, a RESYNC emission, a statement, a halt commit.
+- **(ii) Next commit or next tick.** As (i), and in addition `Node::tick` makes a hot commit of its own for every session still holding a released body, before that session's other tick work (`node/carrier.rs:387`, `poll_row`). So the body leaves the record at the first later commit or the first tick after the release, whichever comes first.
+
+At most one body is in a record at one time under both rules: a second body arrives only in a receipt commit, a receipt commit is made by a later call than the release of the previous one (one frame per `on_carrier` call), and that commit is itself the removing commit of the previous body. So the section holds zero or one entry, and no capacity or full-inbox row is needed.
+
+**Notation.** m0, m1, m2: the receipt commit's key slot, hot record, destroy (3.A; DATA_RK adds the cold record before the hot record, with the same results, review table 1a). R: the release. E: the removing commit, e0 key slot, e1 hot record without the body, e2 destroy; under (i) E is the next later commit, under (ii) it is that or the tick's own commit. The platform is the firmware that calls `Node`; the application is whatever it hands `Received` to.
+
+**Walk 1, the receipt (both rules).**
+
+| Cut, plain or torn | Boot loads | Entry | After boot | Lost | Twice |
+|---|---|---|---|---|---|
+| m0, m1 (or the cold record) | g | held | no body; frame acceptable again (mailbox: the cell is kept and offered again; LoRa: as a frame that did not arrive) | nothing durable | no |
+| m2, or `Io` at m2 with power on (S1A-1) | g+1 | consumed | body released by boot, id | nothing | no |
+| m2 complete, call not yet returned (DATA_RK emission commit m4 to m7, or its failure) | g+1 or g+2, both holding the body (it is not yet released, so the emission commit carries it) | consumed | body released by boot, same id | nothing | no: same id |
+| after the call returned, before E | g+1 (or later, all holding it) | consumed | body released again by boot, same id | nothing | same id again |
+
+**Walk 2, the removing commit E (both rules; under (i) E is also some other commit of the session, which carries its own content as well).**
+
+| Cut in E | Boot loads | After boot | What still opens the body |
+|---|---|---|---|
+| e0, e1 (plain or torn) | the generation before E, holding the body | released again, same id; removed again by the next E (under (ii): the first tick after that boot) | the loaded record, until that E |
+| e2 (plain, torn, or `Io` with power on) | E's generation | not released | the superseded slot (intact or partly zeroed, then invalid) and its record, until boot step 2 (line 679) completes |
+| after E returned | — | — | nothing on the medium, within the store's destroy rule: a superseded slot that failed its check twice at e2 is not destroyed (`destroy_generation` matches valid slots only, `crates/cairn-store/src/commit.rs:1042` to `:1044`) and stays until the next boot (review task 1b); the destroy itself is unverified on the ESP32-S3 (line 684, §15) |
+
+**Walk 3, a boot that releases and is itself cut (both rules).** The boot commits carry the body (they come before the release); the release comes after every boot commit returned (review table 1c). A cut during the scan, in the boot commit (H+1 programmed, record not or torn), or in the destroy of lower slots: the next boot loads the same content and releases the same body under the same id. A cut after the release and before E: the same. A session out of service at a boot (S-04, a read error) releases nothing at that boot and releases at the first boot that loads it. A session lost at a boot (S-01, S-02 for a reason of its own) releases nothing; its one body stays on the flash until the session is deleted (R7-20).
+
+**Walk 4, two receipts in a row.** X was released in call k (or by boot); Y's frame arrives in a later call; Y's receipt commit is X's E (it removes X and adds Y).
+
+| Cut in Y's receipt | Boot loads | Released after boot | Verdict |
+|---|---|---|---|
+| m0, m1, cold | X's generation | X again (same id); Y's entry held, frame acceptable again | no loss; X twice under one id |
+| m2, `Io` at m2 | Y's generation | Y | X is not released again: it was handed over in an earlier call and the platform made a further call (Y's) only after keeping it (the platform rule below) |
+| after return | Y's generation | Y again until Y's E | correct |
+
+Neither rule needs an ordering obligation between sessions: each session's body is removed by that session's own commits.
+
+**Exposure, precisely.**
+
+| | Rule (i) | Rule (ii) |
+|---|---|---|
+| Plaintext in the loaded record | from the receipt commit until the session's next commit by a later call. **No time bound**: an idle session (a contact who sent one message and then nothing, with no reply sent) keeps it for as long as nothing commits that session, and every boot commits it again (the boot commit carries it) and releases it again, so the last message of an idle session is redelivered at every boot | from the receipt commit until the first later commit or the first `tick` after the release: bounded by the platform's tick interval (a stated event in time, not traffic), plus the cases below |
+| Superseded record still openable | after E, until E's e2 returned; after a cut at e2, until the next boot completes; after a check-failing slot at e2, until the next boot | the same |
+| E refused without poisoning (`NoErasedLocation`) | until the next commit that succeeds | retried at every tick; until one succeeds, shown (decided here, D-12) |
+| E poisoned (`Io`) | until the reboot; then released again, and the cycle restarts | the same; removed at the first tick after that boot |
+| Session lost at a boot | its one body, until the session is deleted: no bound | the same |
+| Core RAM | the body in the session's hot state until E returned; `Body` zeroizes on drop (`session/notice.rs`) | the same |
+| Application RAM and storage | the copies in `Output::Received` are plain `Vec<u8>` owned by the platform, as `Deliver` is today (`node/carrier.rs:207` to `:210`); outside Cairn | the same |
+| At one time, per seized device | at most one body per session (at most 64, `MAX_SESSIONS`), each from any time in the past under (i) | at most one body per session, each released less than one tick interval ago (or waiting since the last boot after a failed E), plus one per lost session |
+
+**Flash writes per message.**
+
+| | Rule (i) | Rule (ii) |
+|---|---|---|
+| Receipt commit | unchanged count; the record grows by 11 + n bytes (layout in section 7.4) | the same |
+| Removing commit | none extra: the session's next commit carries the removal | at most one extra hot commit per received user message (one slot program of 50 bytes, line 652; one hot record; one destroy), none when a later call commits the session before the next tick |
+| Boot | every boot commit of a session holding a body rewrites it (until E) | the same, until the first tick after that boot |
+| Wear in §8's terms (line 692, one hot commit per frame sent or accepted) | unchanged | up to two hot commits per accepted user message instead of one; one per frame for every other frame |
+
+**Hot record growth per profile.** The base is the code's fullest version-3 hot record, 10,317 bytes: computed by the review (finding INB-18) from `crates/cairn-core/src/codec/hot.rs:26` to `:73`, `caps.rs:299`, `resync.rs:120` and `skipped.rs:13`, and checked again here with `python3.11` from the same constants (`ENTRY_LEN` 48, `frame.rs:22`; `ENTRIES_PER_BLOCK` 32, `chain.rs:25`; `FRAME_OVERHEAD` 21, `frame.rs:18`; `CAPS_WIRE` 28; `SKIPPED_CAP` 64). One entry adds 11 + n bytes (the wrapper tag and the 10-byte entry header, section 7.4). Largest content per section 2:
+
+| Profile | Largest content | Fullest hot record with a body | Within line 687's 11,932? |
+|---|---|---|---|
+| Meshtastic | 178 | 10,506 | yes |
+| MeshCore | 127 | 10,455 | yes |
+| Reticulum | 410 | 10,738 | yes |
+| Fast link | 65,480 | 75,808 | **no**: held only up to the byte budget (section 5.5); above it, today's behaviour |
+
+**What the application must do.** (1) Keep a `Received` body, by its own means, before the platform makes its next call into the node: under both rules the next call can commit the session and so remove the body. (2) Treat a repeated id as the same message (it is released again after a cut between the release and E, and under (i) at every boot of an idle session). Rule (1) is an ordering rule the platform controls, not a timing rule: a platform that hands outputs to the application synchronously meets it.
+
+**What A0 does not give that A1 did.** A0 does not hold messages for an application that is absent or slow. A body is removed at the first later commit or tick, whether or not the application has stored it; if the platform cannot hand it over (a radio node whose phone is away), it must either keep the body itself before calling the node again, or stop calling the node. A0 is the fix for loss at a power cut during receipt; holding messages for an absent application is a separate feature with its own owner decisions (plaintext at rest without a time bound, capacity, what a full store stops). A1's acknowledgement, capacity and I-01 are kept, with their open problems, in section 13 ("Later: holding messages for an absent application (not in R7-C11)").
+
+**Does A0 cover every measured loss case?** Yes, by the walks above: the 228 losses were all at the m2 row (1.6), which walk 1 releases at boot; S1A-1 is the `Io` at m2 row; a cut after the handover and before the application kept the body is the last row of walk 1 (released again, because no later call has committed the session). No sequence was found in which A0 loses a body whose entry was durably consumed while the platform keeps rule (1), apart from a session that does not load (walk 3, shared with A1) and a body above the byte budget (section 5.5, today's behaviour, stated).
+
+**Choice between the rules: (ii).** (i) has no time bound on the plaintext of an idle session and redelivers that session's last message at every boot; (ii) bounds both by the first tick after the release, at the cost of at most one extra hot commit per message.
+
+### 3.G Comparison
 
 | | A (hot record) | B (region, reconcile) | C (keep the key) | D (report durable) |
 |---|---|---|---|---|
