@@ -14,7 +14,8 @@
 # runs whole, and has its own licence and advisory line.
 # conformance/tests/m2_heap_scan.rs (the session heap scan, with the M7R-4
 # and M7FR-2 units) runs in the test and the release profile, as the reviews
-# ran it (M7 slice review, M7S-2). The store's conformance suites (m1,
+# ran it (M7 slice review, M7S-2), and once more without incremental
+# compilation, a third stack layout (finding HSR-1). The store's conformance suites (m1,
 # m1_rulings, m1_rulings_reads) are in the gate too (M1-F15, ruling 7 of
 # 2026-11-26); the other conformance milestone tests stay with
 # `conformance-done`.
@@ -32,6 +33,7 @@ verify:
 	cargo test --manifest-path conformance/Cargo.toml --locked --test spec_reader
 	cargo test --manifest-path conformance/Cargo.toml --locked --test m2_heap_scan
 	cargo test --manifest-path conformance/Cargo.toml --locked --release --test m2_heap_scan
+	CARGO_INCREMENTAL=0 cargo test --manifest-path conformance/Cargo.toml --locked --test m2_heap_scan
 	cargo test --manifest-path conformance/Cargo.toml --locked --test m1 --test m1_rulings --test m1_rulings_reads
 	cargo build --workspace --exclude cairn-sim --exclude cairn-accept --target riscv32imac-unknown-none-elf --locked
 	cargo build -p cairn-primitives --features pairing-frodo --target riscv32imac-unknown-none-elf --locked
