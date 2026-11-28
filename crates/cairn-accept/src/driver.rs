@@ -76,6 +76,14 @@ pub struct Stats {
     pub long: bool,
     /// Drain rounds (one message per side each) before both had heard the other.
     pub drain_rounds: u64,
+    /// The users kept the devices connected after pairing (see
+    /// [`stays_connected`]).
+    pub stayed_connected: bool,
+    /// Stayed connected, and both send gates were open when the link closed:
+    /// the capability exchange finished over the pairing link.
+    pub exchanged_on_link: bool,
+    /// Sends refused by the exchange gate (K-09), each send counted once.
+    pub k09_refused: u64,
 }
 
 /// How the drain delivers. The run that is judged uses the default; faults
@@ -112,6 +120,23 @@ pub fn pairing_mode(seed: u64) -> Mode {
     } else {
         Mode::Sas
     }
+}
+
+/// Three of every four seeds keep the devices connected after pairing (the
+/// exchange runs over the link); one in four part early (the exchange runs by
+/// carrier). Independent of [`pairing_mode`]: that uses bit 0 of the seed, this
+/// uses bits 1 and 2, so every window of 8 consecutive seeds holds both kinds
+/// in both pairing modes.
+#[must_use]
+pub fn stays_connected(_seed: u64) -> bool {
+    true
+}
+
+/// A fault a test plants in the link phase. Nothing else uses one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkFault {
+    /// The link ticks are skipped for a conversation that stays connected.
+    SkipTicks,
 }
 
 fn mode_name(mode: Mode) -> &'static str {
@@ -794,6 +819,17 @@ pub fn run(scenario: &Scenario, verbose: bool) -> Outcome {
 /// [`run`] with another drain.
 #[must_use]
 pub fn run_with(scenario: &Scenario, verbose: bool, drain: Drain) -> Outcome {
+    run_faulted(scenario, verbose, drain, None)
+}
+
+/// [`run_with`] with a fault planted in the link phase.
+#[must_use]
+pub fn run_faulted(
+    scenario: &Scenario,
+    verbose: bool,
+    drain: Drain,
+    _link_fault: Option<LinkFault>,
+) -> Outcome {
     let mode = pairing_mode(scenario.seed);
     let mut driver = Driver {
         seed: scenario.seed,

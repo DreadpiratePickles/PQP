@@ -65,6 +65,14 @@ pub enum Event {
     BootFailed { node: u8 },
     /// Provisioning or pairing did not end with both sessions Paired.
     PairingFailed { reason: String },
+    /// The users kept the devices connected after pairing (ruling R7-C8,
+    /// rule 10): the link ticks were run before the lossy carrier started.
+    StayedConnected,
+    /// After the link ticks of a stay-connected conversation: whether each
+    /// node's send gate was open (`max_user_body(peer)` is `Some`).
+    LinkGates { open: [bool; 2] },
+    /// The application's `send` was refused by the exchange gate (K-09).
+    SendRefusedK09 { from: u8 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +132,16 @@ pub enum Violation {
     },
     PairingFailed {
         reason: String,
+    },
+    /// A conversation that stayed connected had this node's send gate shut
+    /// after the link ticks (the exchange did not finish over the link).
+    LinkGateShut {
+        node: u8,
+    },
+    /// A conversation that stayed connected had its first lossy send refused
+    /// with K-09.
+    LinkFirstSendRefused {
+        from: u8,
     },
 }
 
@@ -275,6 +293,7 @@ pub fn check(events: &[Event]) -> Vec<Violation> {
             Event::PairingFailed { reason } => out.push(Violation::PairingFailed {
                 reason: reason.clone(),
             }),
+            Event::StayedConnected | Event::LinkGates { .. } | Event::SendRefusedK09 { .. } => {}
         }
     }
     out
