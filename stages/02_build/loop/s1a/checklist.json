@@ -1,0 +1,334 @@
+{
+  "baseline": "affb47c8a43be56a007df9b77985a5608583ebe6",
+  "milestone": "s1a",
+  "units": [
+    {
+      "deps": [],
+      "id": "s1a-four-dispositions",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft internet-slice \u00a71.3 table",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "s1a_four_dispositions"
+    },
+    {
+      "deps": [
+        "s1a-four-dispositions"
+      ],
+      "id": "s1a-accepted-data",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a71.3 Accepted; v0.3 \u00a77.4 step 7",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "s1a_accepted_data"
+    },
+    {
+      "deps": [
+        "s1a-accepted-data"
+      ],
+      "id": "s1a-accepted-data-rk",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a71.3 Accepted; v0.3 \u00a79.2 RX_P in Wait",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "s1a_accepted_data_rk"
+    },
+    {
+      "deps": [
+        "s1a-accepted-data"
+      ],
+      "id": "s1a-accepted-resync-and-reopen",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a71.3 Accepted; v0.3 \u00a77.4 step 7 Exception",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "s1a_accepted_resync_and_reopen"
+    },
+    {
+      "deps": [
+        "s1a-accepted-data"
+      ],
+      "id": "s1a-pending-promoted",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a71.3 Accepted; v0.3 \u00a76.4, \u00a77.4 step 7; Q-5",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "s1a_pending_promoted"
+    },
+    {
+      "deps": [
+        "s1a-four-dispositions"
+      ],
+      "id": "s1a-no-tag-rows",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a71.3 NoTag; v0.3 \u00a713 M-01, M-02, M-03",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "s1a_no_tag_rows"
+    },
+    {
+      "deps": [
+        "s1a-no-tag-rows"
+      ],
+      "id": "s1a-m04-kept",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a71.3 Kept; v0.3 \u00a713 M-04",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "s1a_m04_kept"
+    },
+    {
+      "deps": [
+        "s1a-m04-kept"
+      ],
+      "id": "s1a-k04-kept",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a71.3 Kept; capabilities draft \u00a77.8.6 K-04",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "s1a_k04_kept"
+    },
+    {
+      "deps": [
+        "s1a-no-tag-rows"
+      ],
+      "id": "s1a-chunk-and-ack",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "v0.3 \u00a77.4, \u00a711; on_carrier today; s1a decision 1 (NoTag)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "s1a_chunk_and_ack"
+    },
+    {
+      "deps": [
+        "s1a-accepted-data"
+      ],
+      "id": "s1a-erasing-m-rows-accepted",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a71.3 Accepted; v0.3 \u00a713 M-05, M-06, M-07",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "s1a_erasing_m_rows_accepted"
+    },
+    {
+      "deps": [
+        "s1a-erasing-m-rows-accepted"
+      ],
+      "id": "s1a-k-rows-on-receive",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a71.3 Accepted; capabilities draft \u00a77.8.6 K-01 to K-03, K-05 to K-09",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "s1a_k_rows_on_receive"
+    },
+    {
+      "deps": [
+        "s1a-accepted-data"
+      ],
+      "id": "s1a-halting-frame-accepted",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a71.3 Accepted; v0.3 \u00a79.2 R-01; R7-26 (i)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "s1a_halting_frame_accepted"
+    },
+    {
+      "deps": [
+        "s1a-accepted-resync-and-reopen"
+      ],
+      "id": "s1a-emission-failure-is-accepted",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a71.3 Accepted; S1D-4 check (a) case 1 (emit, node/rows.rs)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "s1a_emission_failure_is_accepted"
+    },
+    {
+      "deps": [
+        "s1a-pending-promoted"
+      ],
+      "id": "s1a-promotion-commit-failure-is-accepted",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a71.3 Accepted; S1D-4 check (a) case 2 (node/carrier.rs accepted)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "s1a_promotion_commit_failure_is_accepted"
+    },
+    {
+      "deps": [
+        "s1a-halting-frame-accepted"
+      ],
+      "id": "s1a-halt-mirror-failure-is-accepted",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a71.3 Accepted; S1D-4 check (a) case 3 (node/carrier.rs report_halt)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "s1a_halt_mirror_failure_is_accepted"
+    },
+    {
+      "deps": [
+        "s1a-accepted-data"
+      ],
+      "id": "s1a-refused-receipt-commit",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a71.3 NotCommitted (a refused commit); 1.4a",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "s1a_refused_receipt_commit"
+    },
+    {
+      "deps": [
+        "s1a-refused-receipt-commit"
+      ],
+      "id": "s1a-failed-receipt-commit",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a71.3 NotCommitted; v0.3 \u00a713 M-09",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "s1a_failed_receipt_commit"
+    },
+    {
+      "deps": [
+        "s1a-failed-receipt-commit"
+      ],
+      "id": "s1a-stopped-store",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a71.3 NotCommitted (a stopped store)",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "s1a_stopped_store"
+    },
+    {
+      "deps": [
+        "s1a-failed-receipt-commit"
+      ],
+      "id": "s1a-power-loss-data",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a71.3; plan S1-U1a power loss at every mutation; v0.3 \u00a78; s1a decision 2",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "s1a_power_loss_data"
+    },
+    {
+      "deps": [
+        "s1a-power-loss-data",
+        "s1a-promotion-commit-failure-is-accepted"
+      ],
+      "id": "s1a-power-loss-promotion",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a71.3; plan S1-U1a power loss; s1a decision 2",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "s1a_power_loss_promotion"
+    },
+    {
+      "deps": [
+        "s1a-power-loss-data",
+        "s1a-accepted-data-rk"
+      ],
+      "id": "s1a-power-loss-data-rk",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a71.3; plan S1-U1a power loss; s1a decision 2",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "s1a_power_loss_data_rk"
+    },
+    {
+      "deps": [
+        "s1a-power-loss-data",
+        "s1a-accepted-resync-and-reopen"
+      ],
+      "id": "s1a-power-loss-resync",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a71.3; plan S1-U1a power loss; s1a decision 2",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "s1a_power_loss_resync"
+    },
+    {
+      "deps": [
+        "s1a-power-loss-data",
+        "s1a-halt-mirror-failure-is-accepted"
+      ],
+      "id": "s1a-power-loss-halt",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a71.3; plan S1-U1a power loss; s1a decision 2",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "s1a_power_loss_halt"
+    },
+    {
+      "deps": [
+        "s1a-power-loss-data",
+        "s1a-k-rows-on-receive"
+      ],
+      "id": "s1a-power-loss-erasing",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a71.3; plan S1-U1a power loss; M-05, M-06, K-07; s1a decision 2",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "s1a_power_loss_erasing"
+    },
+    {
+      "deps": [
+        "s1a-k04-kept",
+        "s1a-chunk-and-ack"
+      ],
+      "id": "s1a-no-tag-and-kept-change-nothing",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a71.3 NoTag and Kept: nothing committed",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "s1a_no_tag_and_kept_change_nothing"
+    },
+    {
+      "deps": [
+        "s1a-no-tag-and-kept-change-nothing"
+      ],
+      "id": "s1a-one-disposition-per-frame",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a71.3 Exactly one disposition per frame",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "s1a_one_disposition_per_frame"
+    },
+    {
+      "deps": [
+        "s1a-one-disposition-per-frame"
+      ],
+      "id": "s1a-fuzz-no-panic",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R9; draft \u00a71.3",
+      "spec_line": 0,
+      "status": "pending",
+      "test": "s1a_fuzz_no_panic"
+    }
+  ]
+}
