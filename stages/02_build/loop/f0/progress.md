@@ -354,3 +354,7 @@ No other F0 unit changes; the checklist (47 units) is unchanged. Checked by comp
 ## Build: R7-C8 (2026-11-27, branch `pqp/c8-build`, by the U5 build session)
 
 The U5 build changes three F0 oracle files that are also build sources: `crates/cairn-core/src/lib.rs` (the `caps` module and its exports), `crates/cairn-core/src/error.rs` (`CoreError::Capability` and `CapsFailure`) and `crates/cairn-core/src/session/state.rs` (the capability state in `SessionCounters`). As the brief allows, only these three entries of `oracle.sha256` were re-hashed; no F0 test file and no other entry changed. `shasum -a 256 -c stages/02_build/loop/f0/oracle.sha256` checks clean, and `--test f0` passes 47 of 47.
+
+## Hash note: S1-U1 (2026-11-28, recorded by the controller)
+
+The S1-U1 oracle session added two path dependencies to `conformance/Cargo.toml` (`cairn-mailbox`, `cairn-relay`; commit `b22e5ba`) so that the `s1` target can name the new crates. That file is in F0's oracle list, and the session did not re-hash it, so `shasum -c` failed on this one entry on the `pqp/s1-u1-oracle` and `pqp/s1-u1-build` branches. The entry is re-hashed here (`90f2b998...d707f`). No F0 test file changed and no other entry moved; the manifest change adds dependencies and removes nothing. This is the second time a new crate's manifest line has staled this entry (the first was the U6 build, noted above): a manifest shared by every milestone does not belong in one milestone's frozen list, and it should move to a list of its own at the next F0 re-freeze.

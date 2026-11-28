@@ -73,6 +73,27 @@ pub enum Event {
     LinkGates { open: [bool; 2] },
     /// The application's `send` was refused by the exchange gate (K-09).
     SendRefusedK09 { from: u8 },
+    /// Mailbox carrier, end audit: a cell the relay still holds in `queue`
+    /// (queue `d` is written by side `d`); `accepted` says whether the cell
+    /// opens and its frame was one the core accepted.
+    MailboxHeld { queue: u8, accepted: bool },
+    /// Mailbox carrier, end audit: a cell held in `queue` whose frame was
+    /// accepted and never deleted although the client had every chance.
+    MailboxNeverDeleted { queue: u8 },
+    /// Mailbox carrier, end audit: a cell held in `queue` whose frame was
+    /// never accepted, yet the core accepted it when offered at the end.
+    MailboxNotReoffered { queue: u8 },
+    /// Mailbox carrier, end audit: a message lost for good because power was
+    /// cut in the last step of its receipt's commit (spec v0.3 7.4); allowed,
+    /// counted by the caller, never a violation.
+    MailboxLostAtCommit { queue: u8 },
+    /// Mailbox carrier, end audit: a cell the relay stored in `queue` is gone
+    /// although its frame was never accepted by the core (the delete rule of
+    /// draft 4.6 forbids it).
+    MailboxGoneUnaccepted { queue: u8 },
+    /// Mailbox carrier: the harness's own relay or client failed where an
+    /// in-process link cannot fail.
+    MailboxFailed { reason: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -142,6 +163,31 @@ pub enum Violation {
     /// with K-09.
     LinkFirstSendRefused {
         from: u8,
+    },
+    /// Mailbox carrier: a cell held at the end of the conversation whose frame
+    /// the core never accepted (draft 4.6: only accepted frames' cells may
+    /// be gone, and only they may stay as residue).
+    CellNeverAccepted {
+        queue: u8,
+    },
+    /// Mailbox carrier: a cell the relay stored is gone and its frame was never
+    /// accepted: a deletion the delete rule forbids.
+    CellDeletedUnaccepted {
+        queue: u8,
+    },
+    /// Mailbox carrier: a cell held at the end whose frame was accepted and
+    /// whose DELETE the client had every chance to send.
+    CellNeverDeleted {
+        queue: u8,
+    },
+    /// Mailbox carrier: a cell held at the end whose frame was never offered
+    /// again after it could have been accepted: the core takes it at the end
+    /// audit.
+    CellNotReoffered {
+        queue: u8,
+    },
+    MailboxFailed {
+        reason: String,
     },
 }
 
@@ -309,6 +355,24 @@ pub fn check(events: &[Event]) -> Vec<Violation> {
                     out.push(Violation::LinkFirstSendRefused { from: *from });
                 }
             }
+            Event::MailboxHeld { queue, accepted } => {
+                if !accepted {
+                    out.push(Violation::CellNeverAccepted { queue: *queue });
+                }
+            }
+            Event::MailboxNeverDeleted { queue } => {
+                out.push(Violation::CellNeverDeleted { queue: *queue });
+            }
+            Event::MailboxNotReoffered { queue } => {
+                out.push(Violation::CellNotReoffered { queue: *queue });
+            }
+            Event::MailboxLostAtCommit { .. } => {}
+            Event::MailboxGoneUnaccepted { queue } => {
+                out.push(Violation::CellDeletedUnaccepted { queue: *queue });
+            }
+            Event::MailboxFailed { reason } => out.push(Violation::MailboxFailed {
+                reason: reason.clone(),
+            }),
         }
     }
     out

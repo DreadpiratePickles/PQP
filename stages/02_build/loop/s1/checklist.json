@@ -1,0 +1,975 @@
+{
+  "baseline": "ecc2742d4d64c4f70db90c1c9c40db3e632c2df9",
+  "milestone": "s1",
+  "units": [
+    {
+      "deps": [],
+      "id": "s1-cell-derivations-known-answers",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft internet-slice \u00a73.1; R7-C10 items 1 and 3",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_cell_derivations_known_answers"
+    },
+    {
+      "deps": [
+        "s1-cell-derivations-known-answers"
+      ],
+      "id": "s1-cell-derivations-use-the-ruling-labels",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft internet-slice \u00a73.1; R7-C10 items 1 and 3",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_cell_derivations_use_the_ruling_labels"
+    },
+    {
+      "deps": [
+        "s1-cell-derivations-known-answers"
+      ],
+      "id": "s1-cell-known-answers-at-212-and-a-larger-length",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a73.2; R7-C10 item 4",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_cell_known_answers_at_212_and_a_larger_length"
+    },
+    {
+      "deps": [
+        "s1-cell-derivations-known-answers"
+      ],
+      "id": "s1-cell-matches-the-independent-construction",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a73.2; R7-C10 item 4",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_cell_matches_the_independent_construction"
+    },
+    {
+      "deps": [
+        "s1-cell-derivations-known-answers"
+      ],
+      "id": "s1-cell-round-trip-at-every-frame-length",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a73.2; R7-C10 item 4",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_cell_round_trip_at_every_frame_length"
+    },
+    {
+      "deps": [
+        "s1-cell-derivations-known-answers"
+      ],
+      "id": "s1-cell-e01-wrong-length",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a73.3, \u00a78.2 E-01; R7-C10 item 7",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_cell_e01_wrong_length"
+    },
+    {
+      "deps": [
+        "s1-cell-derivations-known-answers"
+      ],
+      "id": "s1-cell-e02-every-byte-position-flipped",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a73.3, \u00a78.2 E-02; R7-C10 item 7",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_cell_e02_every_byte_position_flipped"
+    },
+    {
+      "deps": [
+        "s1-cell-derivations-known-answers"
+      ],
+      "id": "s1-cell-e02-other-send-id-cell-len-or-secret",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a73.3, \u00a78.2 E-02; R7-C10 item 7",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_cell_e02_other_send_id_cell_len_or_secret"
+    },
+    {
+      "deps": [
+        "s1-cell-derivations-known-answers"
+      ],
+      "id": "s1-cell-e03-frame-len-below-the-minimum",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a73.3, \u00a78.2 E-03; R7-C10 item 7",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_cell_e03_frame_len_below_the_minimum"
+    },
+    {
+      "deps": [
+        "s1-cell-derivations-known-answers"
+      ],
+      "id": "s1-cell-e03-frame-len-above-the-maximum",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a73.3, \u00a78.2 E-03; R7-C10 item 7",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_cell_e03_frame_len_above_the_maximum"
+    },
+    {
+      "deps": [
+        "s1-cell-derivations-known-answers"
+      ],
+      "id": "s1-cell-e03-a-nonzero-padding-byte",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a73.3, \u00a78.2 E-03; R7-C10 item 7",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_cell_e03_a_nonzero_padding_byte"
+    },
+    {
+      "deps": [
+        "s1-cell-derivations-known-answers"
+      ],
+      "id": "s1-cell-open-checks-in-order",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a73.3; R7-C10 item 7",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_cell_open_checks_in_order"
+    },
+    {
+      "deps": [
+        "s1-cell-derivations-known-answers"
+      ],
+      "id": "s1-cell-open-does-not-recheck-the-nonce",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a73.3; R7-C10 item 7; s1 decision (nonce not rechecked)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_cell_open_does_not_recheck_the_nonce"
+    },
+    {
+      "deps": [
+        "s1-cell-derivations-known-answers"
+      ],
+      "id": "s1-cell-is-deterministic",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a73.2 Deterministic; R7-C10 item 6",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_cell_is_deterministic"
+    },
+    {
+      "deps": [
+        "s1-cell-derivations-known-answers"
+      ],
+      "id": "s1-cell-of-one-queue-opens-whatever-announced-it",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a73.2 AAD; R7-C10 item 5 (S1D-1)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_cell_of_one_queue_opens_whatever_announced_it"
+    },
+    {
+      "deps": [
+        "s1-cell-derivations-known-answers"
+      ],
+      "id": "s1-cell-verifiers-are-separate-domains",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a73.1; R7-C10 items 1 and 3 (S1D-16)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_cell_verifiers_are_separate_domains"
+    },
+    {
+      "deps": [
+        "s1-cell-derivations-known-answers"
+      ],
+      "id": "s1-cell-seal-refuses-what-it-must-not-put",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a73.3 Seal, \u00a72.4; R7-C10 item 8; s1 decision (seal refuses cell_len below 212)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_cell_seal_refuses_what_it_must_not_put"
+    },
+    {
+      "deps": [
+        "s1-cell-derivations-known-answers"
+      ],
+      "id": "s1-cell-digest-is-sha256-of-the-cell",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a73.2; R7-C10 item 4",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_cell_digest_is_sha256_of_the_cell"
+    },
+    {
+      "deps": [
+        "s1-relay-create-makes-a-queue-and-answers-created"
+      ],
+      "id": "s1-relay-any-request-unknown-operation-is-size",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 Any request",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_any_request_unknown_operation_is_size"
+    },
+    {
+      "deps": [
+        "s1-relay-create-makes-a-queue-and-answers-created"
+      ],
+      "id": "s1-relay-any-request-shorter-than-its-fixed-part-is-size",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 Any request",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_any_request_shorter_than_its_fixed_part_is_size"
+    },
+    {
+      "deps": [],
+      "id": "s1-relay-create-makes-a-queue-and-answers-created",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 CREATE step 5, \u00a74.4",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_create_makes_a_queue_and_answers_created"
+    },
+    {
+      "deps": [
+        "s1-relay-create-makes-a-queue-and-answers-created"
+      ],
+      "id": "s1-relay-create-ids-are-independent-draws",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 CREATE step 5, \u00a74.4",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_create_ids_are_independent_draws"
+    },
+    {
+      "deps": [
+        "s1-relay-create-makes-a-queue-and-answers-created"
+      ],
+      "id": "s1-relay-create-c1-token-and-length",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 CREATE step r; S1D-10, S1D-15",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_create_c1_token_and_length"
+    },
+    {
+      "deps": [
+        "s1-relay-create-makes-a-queue-and-answers-created"
+      ],
+      "id": "s1-relay-create-c2-field-ranges",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 CREATE step r; S1D-10, S1D-15",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_create_c2_field_ranges"
+    },
+    {
+      "deps": [
+        "s1-relay-create-makes-a-queue-and-answers-created"
+      ],
+      "id": "s1-relay-create-c2-comes-before-c3",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 CREATE step r; S1D-10, S1D-15",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_create_c2_comes_before_c3"
+    },
+    {
+      "deps": [
+        "s1-relay-create-makes-a-queue-and-answers-created"
+      ],
+      "id": "s1-relay-create-c3-equal-repeat-is-created-again",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 CREATE step r; S1D-10, S1D-15",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_create_c3_equal_repeat_is_created_again"
+    },
+    {
+      "deps": [
+        "s1-relay-create-makes-a-queue-and-answers-created"
+      ],
+      "id": "s1-relay-create-c3-repeat-after-a-policy-change-is-created",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 CREATE step r; S1D-10, S1D-15",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_create_c3_repeat_after_a_policy_change_is_created"
+    },
+    {
+      "deps": [
+        "s1-relay-create-makes-a-queue-and-answers-created"
+      ],
+      "id": "s1-relay-create-c3-a-different-request-for-the-same-queue-is-conflict",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 CREATE step r; S1D-10, S1D-15",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_create_c3_a_different_request_for_the_same_queue_is_conflict"
+    },
+    {
+      "deps": [
+        "s1-relay-create-makes-a-queue-and-answers-created"
+      ],
+      "id": "s1-relay-create-c3-comes-before-c4",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 CREATE step r; S1D-10, S1D-15",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_create_c3_comes_before_c4"
+    },
+    {
+      "deps": [
+        "s1-relay-create-makes-a-queue-and-answers-created"
+      ],
+      "id": "s1-relay-create-c4-policy-refusal",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 CREATE step r; S1D-10, S1D-15",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_create_c4_policy_refusal"
+    },
+    {
+      "deps": [
+        "s1-relay-create-makes-a-queue-and-answers-created"
+      ],
+      "id": "s1-relay-create-c5-policy-may-lower-the-quota-never-raise-it",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 CREATE step r; S1D-10, S1D-15",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_create_c5_policy_may_lower_the_quota_never_raise_it"
+    },
+    {
+      "deps": [
+        "s1-relay-create-makes-a-queue-and-answers-created"
+      ],
+      "id": "s1-relay-create-store-failure-is-busy-and-creates-nothing",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 CREATE step 5, \u00a74.4",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_create_store_failure_is_busy_and_creates_nothing"
+    },
+    {
+      "deps": [
+        "s1-relay-create-makes-a-queue-and-answers-created"
+      ],
+      "id": "s1-relay-put-then-fetch-returns-it",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 PUT step 5, commit before acknowledge",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_put_then_fetch_returns_it"
+    },
+    {
+      "deps": [
+        "s1-relay-create-makes-a-queue-and-answers-created"
+      ],
+      "id": "s1-relay-put-p1-unknown-or-wrong-capability-is-noqueue",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 PUT steps 1 to 5, S1D-15",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_put_p1_unknown_or_wrong_capability_is_noqueue"
+    },
+    {
+      "deps": [
+        "s1-relay-create-makes-a-queue-and-answers-created"
+      ],
+      "id": "s1-relay-put-noqueue-comes-before-size",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 PUT steps 1 to 5, S1D-15",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_put_noqueue_comes_before_size"
+    },
+    {
+      "deps": [
+        "s1-relay-create-makes-a-queue-and-answers-created"
+      ],
+      "id": "s1-relay-put-p2-wrong-cell-length-is-size",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 PUT steps 1 to 5, S1D-15",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_put_p2_wrong_cell_length_is_size"
+    },
+    {
+      "deps": [
+        "s1-relay-create-makes-a-queue-and-answers-created"
+      ],
+      "id": "s1-relay-put-p3-the-same-cell-twice-is-stored-once",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 PUT steps 1 to 5, S1D-15",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_put_p3_the_same_cell_twice_is_stored_once"
+    },
+    {
+      "deps": [
+        "s1-relay-create-makes-a-queue-and-answers-created"
+      ],
+      "id": "s1-relay-put-p3-comes-before-p4",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 PUT steps 1 to 5, S1D-15",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_put_p3_comes_before_p4"
+    },
+    {
+      "deps": [
+        "s1-relay-create-makes-a-queue-and-answers-created"
+      ],
+      "id": "s1-relay-put-p4-quota-and-nothing-is-evicted",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 PUT steps 1 to 5, S1D-15",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_put_p4_quota_and_nothing_is_evicted"
+    },
+    {
+      "deps": [
+        "s1-relay-create-makes-a-queue-and-answers-created"
+      ],
+      "id": "s1-relay-put-p5-sequence-numbers-strictly-increase-from-the-first",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 PUT steps 1 to 5, S1D-15",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_put_p5_sequence_numbers_strictly_increase_from_the_first"
+    },
+    {
+      "deps": [
+        "s1-relay-create-makes-a-queue-and-answers-created"
+      ],
+      "id": "s1-relay-put-sequence-numbers-are-never-reused-after-a-delete",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 PUT step 5, commit before acknowledge",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_put_sequence_numbers_are_never_reused_after_a_delete"
+    },
+    {
+      "deps": [
+        "s1-relay-create-makes-a-queue-and-answers-created"
+      ],
+      "id": "s1-relay-put-store-failure-is-busy-and-stores-nothing",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 PUT step 5, commit before acknowledge",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_put_store_failure_is_busy_and_stores_nothing"
+    },
+    {
+      "deps": [
+        "s1-relay-put-then-fetch-returns-it"
+      ],
+      "id": "s1-relay-fetch-f1-size-checks",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 FETCH steps 1 to 3, \u00a74.6 step 2",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_fetch_f1_size_checks"
+    },
+    {
+      "deps": [
+        "s1-relay-put-then-fetch-returns-it"
+      ],
+      "id": "s1-relay-fetch-f2-unknown-or-wrong-capability-is-noqueue",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 FETCH steps 1 to 3, \u00a74.6 step 2",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_fetch_f2_unknown_or_wrong_capability_is_noqueue"
+    },
+    {
+      "deps": [
+        "s1-relay-put-then-fetch-returns-it"
+      ],
+      "id": "s1-relay-fetch-does-not-delete",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 FETCH steps 1 to 3, \u00a74.6 step 2",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_fetch_does_not_delete"
+    },
+    {
+      "deps": [
+        "s1-relay-put-then-fetch-returns-it"
+      ],
+      "id": "s1-relay-fetch-after-seq-skips-lower-cells",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 FETCH steps 1 to 3, \u00a74.6 step 2",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_fetch_after_seq_skips_lower_cells"
+    },
+    {
+      "deps": [
+        "s1-relay-put-then-fetch-returns-it"
+      ],
+      "id": "s1-relay-fetch-pages-and-terminates",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 FETCH steps 1 to 3, \u00a74.6 step 2",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_fetch_pages_and_terminates"
+    },
+    {
+      "deps": [
+        "s1-relay-put-then-fetch-returns-it"
+      ],
+      "id": "s1-relay-fetch-returns-the-lowest-first",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 FETCH steps 1 to 3, \u00a74.6 step 2",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_fetch_returns_the_lowest_first"
+    },
+    {
+      "deps": [
+        "s1-relay-put-then-fetch-returns-it"
+      ],
+      "id": "s1-relay-delete-d1-size-checks",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 DELETE steps 1 to 3, \u00a74.2 (S1D-30)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_delete_d1_size_checks"
+    },
+    {
+      "deps": [
+        "s1-relay-put-then-fetch-returns-it"
+      ],
+      "id": "s1-relay-delete-d2-unknown-or-wrong-capability-is-noqueue",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 DELETE steps 1 to 3, \u00a74.2 (S1D-30)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_delete_d2_unknown_or_wrong_capability_is_noqueue"
+    },
+    {
+      "deps": [
+        "s1-relay-put-then-fetch-returns-it"
+      ],
+      "id": "s1-relay-delete-needs-the-matching-seq-and-digest",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 DELETE steps 1 to 3, \u00a74.2 (S1D-30)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_delete_needs_the_matching_seq_and_digest"
+    },
+    {
+      "deps": [
+        "s1-relay-put-then-fetch-returns-it"
+      ],
+      "id": "s1-relay-delete-ignores-unknown-entries-and-counts-the-erased",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 DELETE steps 1 to 3, \u00a74.2 (S1D-30)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_delete_ignores_unknown_entries_and_counts_the_erased"
+    },
+    {
+      "deps": [
+        "s1-relay-put-then-fetch-returns-it"
+      ],
+      "id": "s1-relay-delete-commits-before-it-answers-and-failure-is-busy",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 DELETE steps 1 to 3, \u00a74.2 (S1D-30)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_delete_commits_before_it_answers_and_failure_is_busy"
+    },
+    {
+      "deps": [
+        "s1-relay-put-then-fetch-returns-it"
+      ],
+      "id": "s1-relay-crash-between-create-and-its-answer",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 commit before acknowledge; plan S1-U1 crash between store and answer",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_crash_between_create_and_its_answer"
+    },
+    {
+      "deps": [
+        "s1-relay-put-then-fetch-returns-it"
+      ],
+      "id": "s1-relay-crash-between-put-and-its-answer",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 commit before acknowledge; plan S1-U1 crash between store and answer",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_crash_between_put_and_its_answer"
+    },
+    {
+      "deps": [
+        "s1-relay-put-then-fetch-returns-it"
+      ],
+      "id": "s1-relay-crash-between-delete-and-its-answer",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 commit before acknowledge; plan S1-U1 crash between store and answer",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_crash_between_delete_and_its_answer"
+    },
+    {
+      "deps": [
+        "s1-relay-put-then-fetch-returns-it"
+      ],
+      "id": "s1-relay-a-crash-never-acknowledges-what-it-did-not-commit",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 commit before acknowledge; plan S1-U1 crash between store and answer",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_a_crash_never_acknowledges_what_it_did_not_commit"
+    },
+    {
+      "deps": [
+        "s1-relay-create-makes-a-queue-and-answers-created"
+      ],
+      "id": "s1-relay-create-c3-compares-as-requested-not-as-granted",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.3 CREATE step r; S1D-10, S1D-15",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_create_c3_compares_as_requested_not_as_granted"
+    },
+    {
+      "deps": [
+        "s1-relay-create-makes-a-queue-and-answers-created"
+      ],
+      "id": "s1-relay-verifier-domains-are-separate",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a73.1, \u00a74.3 look up (S1D-16)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_relay_verifier_domains_are_separate"
+    },
+    {
+      "deps": [
+        "s1-cell-derivations-known-answers",
+        "s1-transport-carries-one-request-and-one-response"
+      ],
+      "id": "s1-client-deletes-a-cell-only-after-its-frame-was-accepted",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.6 steps 3, 4 and 6 (S1D-2, S1D-4); plan S1-U1 pass rule",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_client_deletes_a_cell_only_after_its_frame_was_accepted"
+    },
+    {
+      "deps": [
+        "s1-client-deletes-a-cell-only-after-its-frame-was-accepted"
+      ],
+      "id": "s1-client-never-deletes-on-notag-and-accepts-at-a-later-cycle",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.6 steps 3, 4 and 6 (S1D-2, S1D-4); plan S1-U1 pass rule",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_client_never_deletes_on_notag_and_accepts_at_a_later_cycle"
+    },
+    {
+      "deps": [
+        "s1-client-deletes-a-cell-only-after-its-frame-was-accepted"
+      ],
+      "id": "s1-client-never-deletes-on-kept",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.6 steps 3, 4 and 6 (S1D-2, S1D-4); plan S1-U1 pass rule",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_client_never_deletes_on_kept"
+    },
+    {
+      "deps": [
+        "s1-client-deletes-a-cell-only-after-its-frame-was-accepted"
+      ],
+      "id": "s1-client-not-committed-ends-the-cycle-after-deleting-only-what-was-eligible",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.6 steps 3, 4 and 6 (S1D-2, S1D-4); plan S1-U1 pass rule",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_client_not_committed_ends_the_cycle_after_deleting_only_what_was_eligible"
+    },
+    {
+      "deps": [
+        "s1-client-deletes-a-cell-only-after-its-frame-was-accepted"
+      ],
+      "id": "s1-client-not-committed-first-deletes-nothing-and-sends-no-empty-delete",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.6 steps 3, 4 and 6 (S1D-2, S1D-4); plan S1-U1 pass rule",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_client_not_committed_first_deletes_nothing_and_sends_no_empty_delete"
+    },
+    {
+      "deps": [
+        "s1-client-deletes-a-cell-only-after-its-frame-was-accepted"
+      ],
+      "id": "s1-client-deletes-envelope-refused-cells-and-never-offers-them",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.6 steps 3, 4 and 6 (S1D-2, S1D-4); plan S1-U1 pass rule",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_client_deletes_envelope_refused_cells_and_never_offers_them"
+    },
+    {
+      "deps": [
+        "s1-client-deletes-a-cell-only-after-its-frame-was-accepted"
+      ],
+      "id": "s1-client-a-wrong-length-cell-in-an-answer-is-not-acted-on",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.2 E-01 against \u00a78.3 Q-06; s1 decision",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_client_a_wrong_length_cell_in_an_answer_is_not_acted_on"
+    },
+    {
+      "deps": [
+        "s1-client-deletes-a-cell-only-after-its-frame-was-accepted"
+      ],
+      "id": "s1-client-deleted-digest-set-deletes-a-reput-cell-without-offering-it",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.6 step 3, S1D-2",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_client_deleted_digest_set_deletes_a_reput_cell_without_offering_it"
+    },
+    {
+      "deps": [
+        "s1-client-deletes-a-cell-only-after-its-frame-was-accepted"
+      ],
+      "id": "s1-client-deleted-digest-set-holds-the-last-n-digests",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.6 step 3, S1D-2",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_client_deleted_digest_set_holds_the_last_n_digests"
+    },
+    {
+      "deps": [
+        "s1-client-deletes-a-cell-only-after-its-frame-was-accepted"
+      ],
+      "id": "s1-client-deleted-digest-set-is-ram-only",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.6 step 3, S1D-2",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_client_deleted_digest_set_is_ram_only"
+    },
+    {
+      "deps": [
+        "s1-client-deletes-a-cell-only-after-its-frame-was-accepted"
+      ],
+      "id": "s1-client-passes-reoffer-kept-frames-while-a-pass-makes-progress",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.6 step 5",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_client_passes_reoffer_kept_frames_while_a_pass_makes_progress"
+    },
+    {
+      "deps": [
+        "s1-client-deletes-a-cell-only-after-its-frame-was-accepted"
+      ],
+      "id": "s1-client-passes-stop-when-a-pass-makes-no-progress",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.6 step 5",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_client_passes_stop_when_a_pass_makes_no_progress"
+    },
+    {
+      "deps": [
+        "s1-client-deletes-a-cell-only-after-its-frame-was-accepted"
+      ],
+      "id": "s1-client-passes-never-exceed-max-cells",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.6 step 5",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_client_passes_never_exceed_max_cells"
+    },
+    {
+      "deps": [
+        "s1-client-deletes-a-cell-only-after-its-frame-was-accepted"
+      ],
+      "id": "s1-client-pages-with-after-seq-and-keeps-cells-across-cycles",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.6 steps 2 and 5",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_client_pages_with_after_seq_and_keeps_cells_across_cycles"
+    },
+    {
+      "deps": [
+        "s1-client-deletes-a-cell-only-after-its-frame-was-accepted"
+      ],
+      "id": "s1-client-does-not-fetch-a-session-the-node-does-not-serve",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.6 step 1 (S1D-2); plan S1-U1 delete rule 1",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_client_does_not_fetch_a_session_the_node_does_not_serve"
+    },
+    {
+      "deps": [
+        "s1-client-deletes-a-cell-only-after-its-frame-was-accepted"
+      ],
+      "id": "s1-client-never-puts-a-frame-longer-than-the-cell-allows",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a73.3 Seal; \u00a74.3 PUT; \u00a78.3 Q-02, Q-03",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_client_never_puts_a_frame_longer_than_the_cell_allows"
+    },
+    {
+      "deps": [
+        "s1-client-deletes-a-cell-only-after-its-frame-was-accepted"
+      ],
+      "id": "s1-client-put-reports-duplicate-quota-and-noqueue",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a73.3 Seal; \u00a74.3 PUT; \u00a78.3 Q-02, Q-03",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_client_put_reports_duplicate_quota_and_noqueue"
+    },
+    {
+      "deps": [
+        "s1-client-deletes-a-cell-only-after-its-frame-was-accepted"
+      ],
+      "id": "s1-client-a-link-failure-on-fetch-acts-on-nothing",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.6 step 6; \u00a78.3 Q-01",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_client_a_link_failure_on_fetch_acts_on_nothing"
+    },
+    {
+      "deps": [
+        "s1-client-deletes-a-cell-only-after-its-frame-was-accepted"
+      ],
+      "id": "s1-client-a-lost-delete-never-loses-or-over-deletes",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a74.6 step 6; \u00a78.3 Q-01",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_client_a_lost_delete_never_loses_or_over_deletes"
+    },
+    {
+      "deps": [
+        "s1-client-deletes-a-cell-only-after-its-frame-was-accepted"
+      ],
+      "id": "s1-client-put-retry-after-a-relay-crash-stores-the-cell-once",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a73.3 Seal; \u00a74.3 PUT; \u00a78.3 Q-02, Q-03",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_client_put_retry_after_a_relay_crash_stores_the_cell_once"
+    },
+    {
+      "deps": [
+        "s1-relay-put-then-fetch-returns-it"
+      ],
+      "id": "s1-transport-carries-one-request-and-one-response",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan S1-U1 in-process transport",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_transport_carries_one_request_and_one_response"
+    },
+    {
+      "deps": [
+        "s1-transport-carries-one-request-and-one-response"
+      ],
+      "id": "s1-transport-loses-requests-and-responses-on-demand",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "plan S1-U1 in-process transport",
+      "spec_line": 0,
+      "status": "done",
+      "test": "s1_transport_loses_requests_and_responses_on_demand"
+    }
+  ]
+}

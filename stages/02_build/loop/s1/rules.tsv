@@ -1,0 +1,86 @@
+# S1-U1 units: the thinnest end-to-end internet path of plan unit S1-U1
+# (docs/superpowers/plans/2026-11-28-stage1-internet-slice.md), ruling R7-C10
+# (stages/00_design/output/revision7_rulings.md), draft docs/spec-drafts/v0.4/internet-slice.md
+# sections 3, 4.2 to 4.4 and 4.6. Decisions: stages/02_build/loop/s1/progress.md.
+# id<TAB>spec reference<TAB>deps (comma separated). Tests: conformance/tests/s1.rs.
+s1-cell-derivations-known-answers	draft internet-slice §3.1; R7-C10 items 1 and 3
+s1-cell-derivations-use-the-ruling-labels	draft internet-slice §3.1; R7-C10 items 1 and 3	s1-cell-derivations-known-answers
+s1-cell-known-answers-at-212-and-a-larger-length	draft §3.2; R7-C10 item 4	s1-cell-derivations-known-answers
+s1-cell-matches-the-independent-construction	draft §3.2; R7-C10 item 4	s1-cell-derivations-known-answers
+s1-cell-round-trip-at-every-frame-length	draft §3.2; R7-C10 item 4	s1-cell-derivations-known-answers
+s1-cell-e01-wrong-length	draft §3.3, §8.2 E-01; R7-C10 item 7	s1-cell-derivations-known-answers
+s1-cell-e02-every-byte-position-flipped	draft §3.3, §8.2 E-02; R7-C10 item 7	s1-cell-derivations-known-answers
+s1-cell-e02-other-send-id-cell-len-or-secret	draft §3.3, §8.2 E-02; R7-C10 item 7	s1-cell-derivations-known-answers
+s1-cell-e03-frame-len-below-the-minimum	draft §3.3, §8.2 E-03; R7-C10 item 7	s1-cell-derivations-known-answers
+s1-cell-e03-frame-len-above-the-maximum	draft §3.3, §8.2 E-03; R7-C10 item 7	s1-cell-derivations-known-answers
+s1-cell-e03-a-nonzero-padding-byte	draft §3.3, §8.2 E-03; R7-C10 item 7	s1-cell-derivations-known-answers
+s1-cell-open-checks-in-order	draft §3.3; R7-C10 item 7	s1-cell-derivations-known-answers
+s1-cell-open-does-not-recheck-the-nonce	draft §3.3; R7-C10 item 7; s1 decision (nonce not rechecked)	s1-cell-derivations-known-answers
+s1-cell-is-deterministic	draft §3.2 Deterministic; R7-C10 item 6	s1-cell-derivations-known-answers
+s1-cell-of-one-queue-opens-whatever-announced-it	draft §3.2 AAD; R7-C10 item 5 (S1D-1)	s1-cell-derivations-known-answers
+s1-cell-verifiers-are-separate-domains	draft §3.1; R7-C10 items 1 and 3 (S1D-16)	s1-cell-derivations-known-answers
+s1-cell-seal-refuses-what-it-must-not-put	draft §3.3 Seal, §2.4; R7-C10 item 8; s1 decision (seal refuses cell_len below 212)	s1-cell-derivations-known-answers
+s1-cell-digest-is-sha256-of-the-cell	draft §3.2; R7-C10 item 4	s1-cell-derivations-known-answers
+s1-relay-any-request-unknown-operation-is-size	draft §4.3 Any request	s1-relay-create-makes-a-queue-and-answers-created
+s1-relay-any-request-shorter-than-its-fixed-part-is-size	draft §4.3 Any request	s1-relay-create-makes-a-queue-and-answers-created
+s1-relay-create-makes-a-queue-and-answers-created	draft §4.3 CREATE step 5, §4.4
+s1-relay-create-ids-are-independent-draws	draft §4.3 CREATE step 5, §4.4	s1-relay-create-makes-a-queue-and-answers-created
+s1-relay-create-c1-token-and-length	draft §4.3 CREATE step r; S1D-10, S1D-15	s1-relay-create-makes-a-queue-and-answers-created
+s1-relay-create-c2-field-ranges	draft §4.3 CREATE step r; S1D-10, S1D-15	s1-relay-create-makes-a-queue-and-answers-created
+s1-relay-create-c2-comes-before-c3	draft §4.3 CREATE step r; S1D-10, S1D-15	s1-relay-create-makes-a-queue-and-answers-created
+s1-relay-create-c3-equal-repeat-is-created-again	draft §4.3 CREATE step r; S1D-10, S1D-15	s1-relay-create-makes-a-queue-and-answers-created
+s1-relay-create-c3-repeat-after-a-policy-change-is-created	draft §4.3 CREATE step r; S1D-10, S1D-15	s1-relay-create-makes-a-queue-and-answers-created
+s1-relay-create-c3-a-different-request-for-the-same-queue-is-conflict	draft §4.3 CREATE step r; S1D-10, S1D-15	s1-relay-create-makes-a-queue-and-answers-created
+s1-relay-create-c3-comes-before-c4	draft §4.3 CREATE step r; S1D-10, S1D-15	s1-relay-create-makes-a-queue-and-answers-created
+s1-relay-create-c4-policy-refusal	draft §4.3 CREATE step r; S1D-10, S1D-15	s1-relay-create-makes-a-queue-and-answers-created
+s1-relay-create-c5-policy-may-lower-the-quota-never-raise-it	draft §4.3 CREATE step r; S1D-10, S1D-15	s1-relay-create-makes-a-queue-and-answers-created
+s1-relay-create-store-failure-is-busy-and-creates-nothing	draft §4.3 CREATE step 5, §4.4	s1-relay-create-makes-a-queue-and-answers-created
+s1-relay-put-then-fetch-returns-it	draft §4.3 PUT step 5, commit before acknowledge	s1-relay-create-makes-a-queue-and-answers-created
+s1-relay-put-p1-unknown-or-wrong-capability-is-noqueue	draft §4.3 PUT steps 1 to 5, S1D-15	s1-relay-create-makes-a-queue-and-answers-created
+s1-relay-put-noqueue-comes-before-size	draft §4.3 PUT steps 1 to 5, S1D-15	s1-relay-create-makes-a-queue-and-answers-created
+s1-relay-put-p2-wrong-cell-length-is-size	draft §4.3 PUT steps 1 to 5, S1D-15	s1-relay-create-makes-a-queue-and-answers-created
+s1-relay-put-p3-the-same-cell-twice-is-stored-once	draft §4.3 PUT steps 1 to 5, S1D-15	s1-relay-create-makes-a-queue-and-answers-created
+s1-relay-put-p3-comes-before-p4	draft §4.3 PUT steps 1 to 5, S1D-15	s1-relay-create-makes-a-queue-and-answers-created
+s1-relay-put-p4-quota-and-nothing-is-evicted	draft §4.3 PUT steps 1 to 5, S1D-15	s1-relay-create-makes-a-queue-and-answers-created
+s1-relay-put-p5-sequence-numbers-strictly-increase-from-the-first	draft §4.3 PUT steps 1 to 5, S1D-15	s1-relay-create-makes-a-queue-and-answers-created
+s1-relay-put-sequence-numbers-are-never-reused-after-a-delete	draft §4.3 PUT step 5, commit before acknowledge	s1-relay-create-makes-a-queue-and-answers-created
+s1-relay-put-store-failure-is-busy-and-stores-nothing	draft §4.3 PUT step 5, commit before acknowledge	s1-relay-create-makes-a-queue-and-answers-created
+s1-relay-fetch-f1-size-checks	draft §4.3 FETCH steps 1 to 3, §4.6 step 2	s1-relay-put-then-fetch-returns-it
+s1-relay-fetch-f2-unknown-or-wrong-capability-is-noqueue	draft §4.3 FETCH steps 1 to 3, §4.6 step 2	s1-relay-put-then-fetch-returns-it
+s1-relay-fetch-does-not-delete	draft §4.3 FETCH steps 1 to 3, §4.6 step 2	s1-relay-put-then-fetch-returns-it
+s1-relay-fetch-after-seq-skips-lower-cells	draft §4.3 FETCH steps 1 to 3, §4.6 step 2	s1-relay-put-then-fetch-returns-it
+s1-relay-fetch-pages-and-terminates	draft §4.3 FETCH steps 1 to 3, §4.6 step 2	s1-relay-put-then-fetch-returns-it
+s1-relay-fetch-returns-the-lowest-first	draft §4.3 FETCH steps 1 to 3, §4.6 step 2	s1-relay-put-then-fetch-returns-it
+s1-relay-delete-d1-size-checks	draft §4.3 DELETE steps 1 to 3, §4.2 (S1D-30)	s1-relay-put-then-fetch-returns-it
+s1-relay-delete-d2-unknown-or-wrong-capability-is-noqueue	draft §4.3 DELETE steps 1 to 3, §4.2 (S1D-30)	s1-relay-put-then-fetch-returns-it
+s1-relay-delete-needs-the-matching-seq-and-digest	draft §4.3 DELETE steps 1 to 3, §4.2 (S1D-30)	s1-relay-put-then-fetch-returns-it
+s1-relay-delete-ignores-unknown-entries-and-counts-the-erased	draft §4.3 DELETE steps 1 to 3, §4.2 (S1D-30)	s1-relay-put-then-fetch-returns-it
+s1-relay-delete-commits-before-it-answers-and-failure-is-busy	draft §4.3 DELETE steps 1 to 3, §4.2 (S1D-30)	s1-relay-put-then-fetch-returns-it
+s1-relay-crash-between-create-and-its-answer	draft §4.3 commit before acknowledge; plan S1-U1 crash between store and answer	s1-relay-put-then-fetch-returns-it
+s1-relay-crash-between-put-and-its-answer	draft §4.3 commit before acknowledge; plan S1-U1 crash between store and answer	s1-relay-put-then-fetch-returns-it
+s1-relay-crash-between-delete-and-its-answer	draft §4.3 commit before acknowledge; plan S1-U1 crash between store and answer	s1-relay-put-then-fetch-returns-it
+s1-relay-a-crash-never-acknowledges-what-it-did-not-commit	draft §4.3 commit before acknowledge; plan S1-U1 crash between store and answer	s1-relay-put-then-fetch-returns-it
+s1-relay-create-c3-compares-as-requested-not-as-granted	draft §4.3 CREATE step r; S1D-10, S1D-15	s1-relay-create-makes-a-queue-and-answers-created
+s1-relay-verifier-domains-are-separate	draft §3.1, §4.3 look up (S1D-16)	s1-relay-create-makes-a-queue-and-answers-created
+s1-client-deletes-a-cell-only-after-its-frame-was-accepted	draft §4.6 steps 3, 4 and 6 (S1D-2, S1D-4); plan S1-U1 pass rule	s1-cell-derivations-known-answers,s1-transport-carries-one-request-and-one-response
+s1-client-never-deletes-on-notag-and-accepts-at-a-later-cycle	draft §4.6 steps 3, 4 and 6 (S1D-2, S1D-4); plan S1-U1 pass rule	s1-client-deletes-a-cell-only-after-its-frame-was-accepted
+s1-client-never-deletes-on-kept	draft §4.6 steps 3, 4 and 6 (S1D-2, S1D-4); plan S1-U1 pass rule	s1-client-deletes-a-cell-only-after-its-frame-was-accepted
+s1-client-not-committed-ends-the-cycle-after-deleting-only-what-was-eligible	draft §4.6 steps 3, 4 and 6 (S1D-2, S1D-4); plan S1-U1 pass rule	s1-client-deletes-a-cell-only-after-its-frame-was-accepted
+s1-client-not-committed-first-deletes-nothing-and-sends-no-empty-delete	draft §4.6 steps 3, 4 and 6 (S1D-2, S1D-4); plan S1-U1 pass rule	s1-client-deletes-a-cell-only-after-its-frame-was-accepted
+s1-client-deletes-envelope-refused-cells-and-never-offers-them	draft §4.6 steps 3, 4 and 6 (S1D-2, S1D-4); plan S1-U1 pass rule	s1-client-deletes-a-cell-only-after-its-frame-was-accepted
+s1-client-a-wrong-length-cell-in-an-answer-is-not-acted-on	draft §8.2 E-01 against §8.3 Q-06; s1 decision	s1-client-deletes-a-cell-only-after-its-frame-was-accepted
+s1-client-deleted-digest-set-deletes-a-reput-cell-without-offering-it	draft §4.6 step 3, S1D-2	s1-client-deletes-a-cell-only-after-its-frame-was-accepted
+s1-client-deleted-digest-set-holds-the-last-n-digests	draft §4.6 step 3, S1D-2	s1-client-deletes-a-cell-only-after-its-frame-was-accepted
+s1-client-deleted-digest-set-is-ram-only	draft §4.6 step 3, S1D-2	s1-client-deletes-a-cell-only-after-its-frame-was-accepted
+s1-client-passes-reoffer-kept-frames-while-a-pass-makes-progress	draft §4.6 step 5	s1-client-deletes-a-cell-only-after-its-frame-was-accepted
+s1-client-passes-stop-when-a-pass-makes-no-progress	draft §4.6 step 5	s1-client-deletes-a-cell-only-after-its-frame-was-accepted
+s1-client-passes-never-exceed-max-cells	draft §4.6 step 5	s1-client-deletes-a-cell-only-after-its-frame-was-accepted
+s1-client-pages-with-after-seq-and-keeps-cells-across-cycles	draft §4.6 steps 2 and 5	s1-client-deletes-a-cell-only-after-its-frame-was-accepted
+s1-client-does-not-fetch-a-session-the-node-does-not-serve	draft §4.6 step 1 (S1D-2); plan S1-U1 delete rule 1	s1-client-deletes-a-cell-only-after-its-frame-was-accepted
+s1-client-never-puts-a-frame-longer-than-the-cell-allows	draft §3.3 Seal; §4.3 PUT; §8.3 Q-02, Q-03	s1-client-deletes-a-cell-only-after-its-frame-was-accepted
+s1-client-put-reports-duplicate-quota-and-noqueue	draft §3.3 Seal; §4.3 PUT; §8.3 Q-02, Q-03	s1-client-deletes-a-cell-only-after-its-frame-was-accepted
+s1-client-a-link-failure-on-fetch-acts-on-nothing	draft §4.6 step 6; §8.3 Q-01	s1-client-deletes-a-cell-only-after-its-frame-was-accepted
+s1-client-a-lost-delete-never-loses-or-over-deletes	draft §4.6 step 6; §8.3 Q-01	s1-client-deletes-a-cell-only-after-its-frame-was-accepted
+s1-client-put-retry-after-a-relay-crash-stores-the-cell-once	draft §3.3 Seal; §4.3 PUT; §8.3 Q-02, Q-03	s1-client-deletes-a-cell-only-after-its-frame-was-accepted
+s1-transport-carries-one-request-and-one-response	plan S1-U1 in-process transport	s1-relay-put-then-fetch-returns-it
+s1-transport-loses-requests-and-responses-on-demand	plan S1-U1 in-process transport	s1-transport-carries-one-request-and-one-response

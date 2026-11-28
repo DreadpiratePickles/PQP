@@ -7,27 +7,51 @@
 
 use std::time::Instant;
 
-use cairn_accept::{generate, run, Cell};
+use cairn_accept::mailbox::HeldClass;
+use cairn_accept::{generate, run, run_carrier, Carrier, Cell};
+
+/// The cell `internet-basic`: no loss, the mailbox carrier (plan unit S1-U1).
+const INTERNET_BASIC: Cell = Cell {
+    loss_pct: 0,
+    bursty: false,
+};
 
 struct Args {
     conversations: u64,
     base_seed: u64,
     cell: Cell,
+    /// `--cell internet-basic`: the conversations run over a relay.
+    mailbox: bool,
 }
 
-/// `None` on anything unknown, repeated or without its value.
+/// `None` on anything unknown, repeated or without its value. `--cell
+/// internet-basic` replaces `--loss` and `--model`, which it does not take.
 fn parse(args: &[String]) -> Option<Args> {
-    let mut values: [Option<&str>; 4] = [None; 4];
+    let mut values: [Option<&str>; 5] = [None; 5];
     let mut rest = args.iter();
     while let Some(key) = rest.next() {
-        let at = ["--conversations", "--base-seed", "--loss", "--model"]
-            .iter()
-            .position(|known| known == key)?;
+        let at = [
+            "--conversations",
+            "--base-seed",
+            "--loss",
+            "--model",
+            "--cell",
+        ]
+        .iter()
+        .position(|known| known == key)?;
         if values[at].replace(rest.next()?).is_some() {
             return None;
         }
     }
-    let [conversations, base_seed, loss, model] = values;
+    let [conversations, base_seed, loss, model, cell] = values;
+    if let Some(cell) = cell {
+        return (cell == "internet-basic" && loss.is_none() && model.is_none()).then_some(Args {
+            conversations: conversations?.parse().ok()?,
+            base_seed: base_seed?.parse().ok()?,
+            cell: INTERNET_BASIC,
+            mailbox: true,
+        });
+    }
     let loss_pct: u32 = loss?.parse().ok()?;
     let bursty = match model? {
         "independent" => false,
@@ -38,6 +62,7 @@ fn parse(args: &[String]) -> Option<Args> {
         conversations: conversations?.parse().ok()?,
         base_seed: base_seed?.parse().ok()?,
         cell: Cell { loss_pct, bursty },
+        mailbox: false,
     })
 }
 
@@ -45,20 +70,61 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(args) = parse(&args) else {
         eprintln!("usage: accept --conversations N --base-seed S --loss {{0,20,40}} --model {{independent,bursty}}");
+        eprintln!("   or: accept --conversations N --base-seed S --cell internet-basic");
         std::process::exit(2);
     };
     let (n, base, cell) = (args.conversations, args.base_seed, args.cell);
+    let mailbox = args.mailbox;
     let Cell { loss_pct, bursty } = cell;
     let (mut sent, mut delivered, mut reboots, mut power, mut refused) =
         (0u64, 0u64, 0u64, 0u64, 0u64);
     let mut failing = 0u64;
     let (mut on_link, mut parted, mut k09) = (0u64, 0u64, 0u64);
     let (mut steps, mut stepped, mut long, mut frames) = (0u64, 0u64, 0u64, 0u64);
+    // Mailbox carrier: cells held at the end, and in how many conversations.
+    let (mut held_reput, mut held_lost, mut held_other, mut held_in) = (0u64, 0u64, 0u64, 0u64);
     let start = Instant::now();
     for i in 0..n {
         let seed = base.wrapping_add(i);
         let scenario = generate(seed, cell);
-        let outcome = run(&scenario, false);
+        let outcome = if mailbox {
+            run_carrier(&scenario, false, Carrier::Mailbox)
+        } else {
+            run(&scenario, false)
+        };
+        if !outcome.held.is_empty() {
+            held_in += 1;
+            let list: Vec<String> = outcome
+                .held
+                .iter()
+                .map(|h| {
+                    let how = match h.class {
+                        HeldClass::LostAtCommit => {
+                            held_lost += 1;
+                            "message lost at a power cut in its receipt commit"
+                        }
+                        HeldClass::RePutResidue => {
+                            held_reput += 1;
+                            "accepted frame, copy re-put after a delete"
+                        }
+                        HeldClass::NeverDeleted => {
+                            held_other += 1;
+                            "accepted frame, never deleted: VIOLATION"
+                        }
+                        HeldClass::NotReoffered => {
+                            held_other += 1;
+                            "never offered again: VIOLATION"
+                        }
+                        HeldClass::NeverAccepted => {
+                            held_other += 1;
+                            "never accepted: VIOLATION"
+                        }
+                    };
+                    format!("queue {} seq {} ({how})", h.queue, h.seq)
+                })
+                .collect();
+            println!("HELD seed {seed}: {}", list.join(", "));
+        }
         steps += outcome.stats.steps;
         stepped += u64::from(outcome.stats.steps > 0);
         long += u64::from(outcome.stats.long);
@@ -81,9 +147,24 @@ fn main() {
             }
         }
     }
+    let name = if mailbox {
+        "internet-basic".to_string()
+    } else {
+        format!(
+            "loss={loss_pct}% model={}",
+            if bursty { "bursty" } else { "independent" }
+        )
+    };
+    let held_note = if mailbox {
+        format!(
+            ", {} cells still held at the end in {held_in} conversations: {held_lost} frames lost at a power cut in the last step of their receipt's commit, each a message or a RESYNC (state saved, body never released; allowed by spec v0.3 7.4 today), {held_reput} copies of accepted frames re-put after a delete, {held_other} unexplained (violations)",
+            held_lost + held_reput + held_other
+        )
+    } else {
+        String::new()
+    };
     println!(
-        "cell loss={loss_pct}% model={}: {n} conversations (seeds {base}..{}), {sent} messages sent, {delivered} delivered, {reboots} reboots ({power} injected power losses), {refused} sends refused ({k09} of them K-09), {on_link} conversations completed the exchange over the pairing link, {parted} parted early (exchange by carrier), {failing} conversations with violations",
-        if bursty { "bursty" } else { "independent" },
+        "cell {name}: {n} conversations (seeds {base}..{}), {sent} messages sent, {delivered} delivered, {reboots} reboots ({power} injected power losses), {refused} sends refused ({k09} of them K-09), {on_link} conversations completed the exchange over the pairing link, {parted} parted early (exchange by carrier), {failing} conversations with violations{held_note}",
         base.wrapping_add(n),
     );
     let seconds = start.elapsed().as_secs_f64().max(0.001);

@@ -132,7 +132,9 @@ dependencies = [
  "cairn-chunk",
  "cairn-core",
  "cairn-delivery",
+ "cairn-mailbox",
  "cairn-primitives",
+ "cairn-relay",
  "cairn-sim",
  "cairn-store",
 ]
@@ -158,6 +160,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cairn-mailbox"
+version = "0.0.0"
+dependencies = [
+ "cairn-core",
+ "cairn-primitives",
+ "zeroize",
+]
+
+[[package]]
 name = "cairn-primitives"
 version = "0.0.0"
 dependencies = [
@@ -176,6 +187,14 @@ dependencies = [
  "x-wing",
  "x25519-dalek",
  "zeroize",
+]
+
+[[package]]
+name = "cairn-relay"
+version = "0.0.0"
+dependencies = [
+ "cairn-mailbox",
+ "cairn-primitives",
 ]
 
 [[package]]

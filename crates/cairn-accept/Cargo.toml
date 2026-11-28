@@ -11,7 +11,9 @@ workspace = true
 [dependencies]
 cairn-airtime = { path = "../cairn-airtime", version = "=0.0.0" }
 cairn-core = { path = "../cairn-core", version = "=0.0.0", features = ["pairing"] }
+cairn-mailbox = { path = "../cairn-mailbox", version = "=0.0.0" }
 cairn-primitives = { path = "../cairn-primitives", version = "=0.0.0" }
+cairn-relay = { path = "../cairn-relay", version = "=0.0.0" }
 cairn-sim = { path = "../cairn-sim", version = "=0.0.0" }
 cairn-store = { path = "../cairn-store", version = "=0.0.0", features = ["test-util"] }
 rand_chacha = "=0.10.0"

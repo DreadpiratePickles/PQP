@@ -1,0 +1,360 @@
+//! The minimal queue client of plan unit S1-U1 (draft sections 4.2 and 4.6).
+//!
+//! Experimental: do not rely on this for safety. No link, no control messages,
+//! no rotation: the queue identifiers and secrets are installed by the caller.
+
+use crate::cell::{cell_digest, open_cell, seal_cell, CellKeys, QueueShape, SealError};
+use crate::transport::Transport;
+use crate::wire::{self, Response};
+use alloc::collections::VecDeque;
+use alloc::vec::Vec;
+use cairn_core::node::Disposition;
+use cairn_primitives::SecretBytes;
+use zeroize::Zeroize;
+
+/// The deleted-digest set holds "the digests of the last 256 cells this client
+/// deleted after `Accepted`" (draft 4.6 step 3).
+const DELETED_SET_LEN: usize = 256;
+
+/// The most pages one cycle will read. A queue holds at most `quota_cells`
+/// cells, a u16 (draft 4.2 CREATE), so at most 65535 cells, and a page holds at
+/// least one: a relay that answers more non-empty pages than that is not
+/// honest, and the cycle stops as a bad response.
+const MAX_PAGES_PER_CYCLE: u32 = 65_536;
+
+/// The bounds of `max_cells` (draft 4.2 FETCH: "1 to 16").
+const MIN_MAX_CELLS: u8 = 1;
+
+/// The shortest frame a cell may hold (R7-C10 item 4: 21 bytes), to tell a short
+/// frame from a long one when the codec refuses.
+const MIN_FRAME_LEN: usize = 21;
+
+/// What the node offers the client: whether it serves a session, and the
+/// receive path of one frame.
+pub trait CoreSink {
+    /// True while the node serves the session: Paired or Pending in the core;
+    /// not halted; not unavailable after a read error (draft section 4.6 step 1).
+    fn serves(&self, session: u32) -> bool;
+    /// Offers one frame to the core's carrier entry point and returns the
+    /// frame's disposition (plan unit S1-U1a).
+    fn offer(&mut self, session: u32, frame: &[u8]) -> Disposition;
+}
+
+/// A queue this node fetches from, with what the harness installed for it
+/// (control messages and descriptors come in S1-U3).
+#[derive(Debug)]
+pub struct RecvQueue {
+    /// Opaque to the client: handed back to `CoreSink`.
+    pub session: u32,
+    pub recv_id: [u8; 16],
+    pub recv_cap: SecretBytes<32>,
+    pub keys: CellKeys,
+    pub shape: QueueShape,
+}
+
+/// How a fetch cycle ended.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CycleEnd {
+    /// A FETCH returned 0 cells.
+    Drained,
+    /// A frame came back `NotCommitted`: the eligible cells were deleted and
+    /// the cycle ended (draft section 4.6 step 4).
+    NotCommitted,
+    /// The node does not serve the session: nothing was sent.
+    NotServed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CycleReport {
+    pub end: CycleEnd,
+    /// Cells the relay confirmed erased (DONE) in this cycle.
+    pub deleted: usize,
+    /// Cells refused by an E-row in this cycle.
+    pub envelope_refused: usize,
+}
+
+/// Why a poll or put stopped without a complete result.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ClientError {
+    /// The transport lost a request or its response.
+    Link,
+    /// A response that is malformed or does not answer the request (Q-01, Q-06).
+    BadResponse,
+}
+
+impl From<crate::transport::TransportError> for ClientError {
+    fn from(_: crate::transport::TransportError) -> Self {
+        ClientError::Link
+    }
+}
+
+/// One receive queue's client state: its queue, the fetch bound `max_cells`
+/// (1 to 16) and the RAM deleted-digest set (draft section 4.6 step 3).
+#[derive(Debug)]
+pub struct QueueClient {
+    queue: RecvQueue,
+    max_cells: u8,
+    deleted: VecDeque<[u8; 32]>,
+}
+
+/// One cell of a page that opened and waits for the core.
+struct Candidate {
+    seq: u64,
+    digest: [u8; 32],
+    frame: Vec<u8>,
+}
+
+impl QueueClient {
+    /// `max_cells` is clamped to the draft's 1 to 16.
+    #[must_use]
+    pub fn new(queue: RecvQueue, max_cells: u8) -> Self {
+        QueueClient {
+            queue,
+            max_cells: max_cells.clamp(MIN_MAX_CELLS, wire::MAX_PAGE),
+            deleted: VecDeque::new(),
+        }
+    }
+
+    /// One fetch cycle (draft section 4.6, steps 1 to 7).
+    ///
+    /// # Errors
+    /// `Link` when a request or its response was lost; `BadResponse` for a
+    /// response that is malformed or does not answer (Q-01, Q-06). Nothing in a
+    /// refused response is offered or deleted.
+    pub fn poll(
+        &mut self,
+        link: &mut dyn Transport,
+        core: &mut dyn CoreSink,
+    ) -> Result<CycleReport, ClientError> {
+        let mut report = CycleReport {
+            end: CycleEnd::NotServed,
+            deleted: 0,
+            envelope_refused: 0,
+        };
+        // Step 1: a queue of a session the node does not serve is not fetched.
+        if !core.serves(self.queue.session) {
+            return Ok(report);
+        }
+        report.end = CycleEnd::Drained;
+        let mut after_seq = 0u64;
+        // Step 2: pages, until one returns no cell.
+        for _ in 0..MAX_PAGES_PER_CYCLE {
+            let page = self.fetch_page(link, after_seq)?;
+            let Some((last_seq, _)) = page.last() else {
+                return Ok(report);
+            };
+            after_seq = *last_seq;
+            if self.process_page(link, core, page, &mut report)? {
+                report.end = CycleEnd::NotCommitted;
+                return Ok(report);
+            }
+        }
+        Err(ClientError::BadResponse)
+    }
+
+    /// One FETCH, with the response checks of draft 8.3 Q-01 and Q-06.
+    fn fetch_page(
+        &self,
+        link: &mut dyn Transport,
+        after_seq: u64,
+    ) -> Result<Vec<(u64, Vec<u8>)>, ClientError> {
+        let mut request = wire::fetch_request(
+            &self.queue.recv_id,
+            self.queue.recv_cap.expose(),
+            after_seq,
+            self.max_cells,
+        );
+        let answer = link.exchange(&request);
+        request.zeroize();
+        let answer = answer?;
+        let Ok(Response::Cells { cells, .. }) =
+            wire::parse_response(&answer, self.queue.shape.cell_len)
+        else {
+            return Err(ClientError::BadResponse);
+        };
+        // Q-06: count above max_cells; a sequence number not above after_seq or
+        // not strictly increasing. (A cell of the wrong length cannot be parsed.)
+        if cells.len() > usize::from(self.max_cells) {
+            return Err(ClientError::BadResponse);
+        }
+        let mut floor = after_seq;
+        for (seq, _) in &cells {
+            if *seq <= floor {
+                return Err(ClientError::BadResponse);
+            }
+            floor = *seq;
+        }
+        Ok(cells)
+    }
+
+    /// Steps 3 to 6 for one page. Returns true when a frame came back
+    /// `NotCommitted` (the cycle ends after the delete).
+    fn process_page(
+        &mut self,
+        link: &mut dyn Transport,
+        core: &mut dyn CoreSink,
+        page: Vec<(u64, Vec<u8>)>,
+        report: &mut CycleReport,
+    ) -> Result<bool, ClientError> {
+        let mut delete_list: Vec<(u64, [u8; 32])> = Vec::new();
+        let mut accepted: Vec<[u8; 32]> = Vec::new();
+        let mut candidates: Vec<Candidate> = Vec::new();
+        // Step 3: open every cell. An E-refused cell, and a cell whose digest is
+        // in the deleted-digest set, go on the delete list without an offer.
+        for (seq, cell) in page {
+            let digest = cell_digest(&cell);
+            if self.deleted.contains(&digest) {
+                delete_list.push((seq, digest));
+                continue;
+            }
+            match open_cell(&self.queue.keys, &self.queue.shape, &cell) {
+                Err(_) => {
+                    delete_list.push((seq, digest));
+                    report.envelope_refused += 1;
+                }
+                Ok(frame) => candidates.push(Candidate { seq, digest, frame }),
+            }
+        }
+        // Steps 4 and 5: offer in sequence order; then passes over the kept
+        // frames while the last pass made progress, at most `max_cells` passes
+        // (the first offer is pass 1: oracle decision 4d).
+        let mut pending: Vec<usize> = (0..candidates.len()).collect();
+        let mut passes: u8 = 0;
+        let mut not_committed = false;
+        'passes: while !pending.is_empty() {
+            passes = passes.saturating_add(1);
+            let mut kept: Vec<usize> = Vec::new();
+            let mut progress = false;
+            for &index in &pending {
+                let Some(candidate) = candidates.get(index) else {
+                    continue;
+                };
+                match core.offer(self.queue.session, &candidate.frame) {
+                    Disposition::Accepted => {
+                        delete_list.push((candidate.seq, candidate.digest));
+                        accepted.push(candidate.digest);
+                        progress = true;
+                    }
+                    Disposition::NoTag | Disposition::Kept => kept.push(index),
+                    Disposition::NotCommitted => {
+                        not_committed = true;
+                        break 'passes;
+                    }
+                }
+            }
+            pending = kept;
+            if !progress || passes >= self.max_cells {
+                break;
+            }
+        }
+        // Step 6: DELETE the list, after every listed frame's disposition was
+        // returned. An empty list sends nothing (draft `count` is 1 to 16).
+        self.delete_listed(link, &delete_list, &accepted, report)?;
+        Ok(not_committed)
+    }
+
+    fn delete_listed(
+        &mut self,
+        link: &mut dyn Transport,
+        delete_list: &[(u64, [u8; 32])],
+        accepted: &[[u8; 32]],
+        report: &mut CycleReport,
+    ) -> Result<(), ClientError> {
+        let Some(mut request) = wire::delete_request(
+            &self.queue.recv_id,
+            self.queue.recv_cap.expose(),
+            delete_list,
+        ) else {
+            return Ok(());
+        };
+        let answer = link.exchange(&request);
+        request.zeroize();
+        let answer = answer?;
+        let Ok(Response::Done { n }) = wire::parse_response(&answer, self.queue.shape.cell_len)
+        else {
+            return Err(ClientError::BadResponse);
+        };
+        // A relay cannot have erased more cells than were named.
+        if usize::from(n) > delete_list.len() {
+            return Err(ClientError::BadResponse);
+        }
+        report.deleted += usize::from(n);
+        for digest in accepted {
+            if self.deleted.len() >= DELETED_SET_LEN {
+                self.deleted.pop_front();
+            }
+            self.deleted.push_back(*digest);
+        }
+        Ok(())
+    }
+
+    /// Whether the digest is in the deleted-digest set.
+    #[must_use]
+    pub fn deleted_set_contains(&self, digest: &[u8; 32]) -> bool {
+        self.deleted.contains(digest)
+    }
+
+    /// Size of the deleted-digest set.
+    #[must_use]
+    pub fn deleted_set_len(&self) -> usize {
+        self.deleted.len()
+    }
+}
+
+/// What a PUT came to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PutOutcome {
+    /// STORED; `dup` is true when the relay already held the cell.
+    Stored { dup: bool },
+    /// NOQUEUE (Q-02).
+    NoQueue,
+    /// QUOTA (Q-03): the frame stays with the sender.
+    Quota,
+    /// RATE or BUSY (Q-04): back off.
+    Backoff,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PutError {
+    /// Longer than `cell_len - 30`: never put (draft section 3.3). No request sent.
+    FrameTooLong,
+    /// Shorter than 21 bytes. No request sent.
+    FrameTooShort,
+    /// The queue's `cell_len` is below the draft's smallest. No request sent.
+    CellLen,
+    /// A primitive refused while sealing. No request sent.
+    Primitive,
+    Link,
+    BadResponse,
+}
+
+/// Seals `frame` into the queue named by `send_id`/`keys`/`cell_len` and puts it.
+///
+/// # Errors
+/// `FrameTooShort`, `FrameTooLong`, `CellLen` or `Primitive` before anything is
+/// sent; `Link` when the request or its answer was lost; `BadResponse` for an
+/// answer that does not answer a PUT.
+pub fn put_frame(
+    link: &mut dyn Transport,
+    shape: &QueueShape,
+    keys: &CellKeys,
+    frame: &[u8],
+) -> Result<PutOutcome, PutError> {
+    let cell = seal_cell(keys, shape, frame).map_err(|e| match e {
+        SealError::FrameLen if frame.len() < MIN_FRAME_LEN => PutError::FrameTooShort,
+        SealError::FrameLen => PutError::FrameTooLong,
+        SealError::CellLen => PutError::CellLen,
+        SealError::Primitive => PutError::Primitive,
+    })?;
+    let mut request = wire::put_request(&shape.send_id, keys.send_cap().expose(), &cell);
+    let answer = link.exchange(&request);
+    request.zeroize();
+    let answer = answer.map_err(|_| PutError::Link)?;
+    match wire::parse_response(&answer, shape.cell_len) {
+        Ok(Response::Stored { dup }) => Ok(PutOutcome::Stored { dup }),
+        Ok(Response::NoQueue) => Ok(PutOutcome::NoQueue),
+        Ok(Response::Quota) => Ok(PutOutcome::Quota),
+        Ok(Response::Rate { .. } | Response::Busy) => Ok(PutOutcome::Backoff),
+        _ => Err(PutError::BadResponse),
+    }
+}
