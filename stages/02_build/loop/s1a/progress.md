@@ -103,3 +103,22 @@ Existing suites: `cargo test --manifest-path conformance/Cargo.toml --locked --n
 ## Oracle freeze
 
 **`ORACLE_s1a` = `4e9335a`** (`4e9335a09168bb76a15d1b53cb98613f23ebc0fd`, "oracle(s1a): units for the receive disposition (plan S1-U1a, draft §1.3)", 2026-11-28, on `pqp/s1-u1a-oracle`). Checklist 27 units, all `pending`. `oracle.sha256` holds the 9 paths of `oracle_files.txt`; `shasum -a 256 -c stages/02_build/loop/s1a/oracle.sha256` must pass at every later tip. This file is not in the list, so the freeze line could be added after it. Not yet reviewed: the oracle review comes before the build.
+
+## Build
+
+2026-11-28, branch `pqp/s1-u1a-build`, cut from `pqp/s1-u1a-oracle`. All 27 units pass on the first run (`cargo test --manifest-path conformance/Cargo.toml --locked --test s1a`); checklist set to `done` for all 27. The oracle was not touched, and no oracle hash entry changed (no `lib.rs`, `error.rs` or `session/state.rs` edit).
+
+How the value is computed. `commit_receipt` records on the frame's `Receipt` how far it got (`Reached`: `Untried`, `Tried`, `Done`), set as the commit runs. `Session::on_frame_traced` returns that with the result (`on_frame_shared` is now a wrapper over it, same behaviour). The node maps: `Ok` with a released frame (a commit that returned, or a reopened kept RESYNC) is `Accepted`; `Ok` with no release is `Kept` when an entry was tried (M-04) and `NoTag` otherwise; an error is `Accepted` if the receipt commit returned (the erasing rows and the commit that stores a halt), `NotCommitted` if it was tried and did not return, `Kept` if it was never tried (a refusal rolled back). CHUNK, ACK, M-01 to M-03 and an oversize frame with no held tag are `NoTag`; an oversize frame under a held tag is `Kept`.
+
+Per-cut dispositions the sweeps produced (n is the cut, t torn; consumed means a second offer after reboot writes nothing):
+
+```
+a user message: 3 mutations; 0..1t NotCommitted; 2 and 2t NotCommitted+consumed; 3 Accepted+consumed
+a DATA_RK proposal: 7 mutations; 0..2t NotCommitted; 3 and 3t NotCommitted+consumed; 4..7 Accepted+consumed
+M-05, M-06, K-07: 3 mutations each; 0..1t NotCommitted; 2 and 2t NotCommitted+consumed; 3 Accepted+consumed
+a halting DATA_RK: 6 mutations; 0..1t NotCommitted; 2 and 2t NotCommitted+consumed; 3..6 Accepted+consumed
+a promoting statement: 6 mutations; 0..1t NotCommitted; 2 and 2t NotCommitted+consumed; 3..6 Accepted+consumed
+a fresh RESYNC: 3 mutations; 0..1t NotCommitted; 2 and 2t NotCommitted+consumed; 3 Accepted+consumed
+```
+
+This is decision 2 as the controller confirmed it: a cut at the destruction of the old key slot reports `NotCommitted` with the entry consumed; the store was not changed. Nothing in the oracle looked wrong to the implementer.
