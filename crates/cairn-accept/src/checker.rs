@@ -171,6 +171,8 @@ pub fn check(events: &[Event]) -> Vec<Violation> {
     let mut opened = [0u64; 2];
     let mut epochs = [0u32; 2];
     let mut per_epoch: HashMap<(u8, u32), u64> = HashMap::new();
+    // A conversation that stayed connected: its first send is still to come.
+    let mut first_send_pending = false;
     for event in events {
         match event {
             Event::ResyncSealed {
@@ -221,6 +223,7 @@ pub fn check(events: &[Event]) -> Vec<Violation> {
                 }
             }
             Event::Sent { from, body } => {
+                first_send_pending = false;
                 sent[usize::from(*from & 1)].insert(body.clone());
             }
             Event::Delivered { to, body } => {
@@ -293,7 +296,19 @@ pub fn check(events: &[Event]) -> Vec<Violation> {
             Event::PairingFailed { reason } => out.push(Violation::PairingFailed {
                 reason: reason.clone(),
             }),
-            Event::StayedConnected | Event::LinkGates { .. } | Event::SendRefusedK09 { .. } => {}
+            Event::StayedConnected => first_send_pending = true,
+            Event::LinkGates { open } => {
+                for (node, is_open) in open.iter().enumerate() {
+                    if !is_open {
+                        out.push(Violation::LinkGateShut { node: node as u8 });
+                    }
+                }
+            }
+            Event::SendRefusedK09 { from } => {
+                if std::mem::take(&mut first_send_pending) {
+                    out.push(Violation::LinkFirstSendRefused { from: *from });
+                }
+            }
         }
     }
     out
