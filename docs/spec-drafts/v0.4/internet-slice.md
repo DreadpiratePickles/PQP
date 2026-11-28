@@ -98,11 +98,11 @@ Total: 2
 |---|---|---|
 | version | 1 | 0x01 |
 | kind | 1 | 0x01 |
-| flags | 1 | Bit 0 `wants_ack`: the sender has not seen its own generation acknowledged. Bits 1 to 7 zero |
+| flags | 1 | Bit 0 `wants_ack`: the sender has not seen its own generation acknowledged in this boot. Bits 1 to 7 zero |
 | generation | 4 | u32, this side's mailbox state generation, 1 to 2^32 - 1, per session; never reused with other fields |
 | ack_generation | 4 | u32, the highest generation of the peer's mailbox state this side has accepted; 0 for none |
-| not_before | 4 | u32 seconds since 1970-01-01T00:00:00Z; 0 means no lower bound is known |
-| not_after | 4 | u32 seconds since 1970-01-01T00:00:00Z, larger than not_before; 0xFFFFFFFF means no upper bound is known |
+| ack_digest | 8 | The state digest (below) of the peer state this side accepted at `ack_generation`; all zero when `ack_generation` is 0 |
+| not_after | 4 | u32 seconds since 1970-01-01T00:00:00Z; 0xFFFFFFFF means no upper bound is known |
 | suite | 1 | Envelope and link suite, 0x01 (§2.4) |
 | cell_len | 2 | u16, the length of every cell of this queue (§3) |
 | relay_key_hash | 32 | `SHA-256("cairn/v1/mbx/relay-key" \|\| LP(relay_ek))`, the pin of the relay's static key (§5.1) |
@@ -111,11 +111,15 @@ Total: 2
 | addr_kind | 1 | 0x01 IPv4, 0x02 IPv6, 0x03 DNS name |
 | addr | variable | addr_kind 0x01: 4-byte address then u16 port (6 bytes). 0x02: 16-byte address then u16 port (18 bytes). 0x03: u8 n (1 to 253), n bytes of name, u16 port (n + 3 bytes) |
 
-Total: 103 plus addr (109 for IPv4, 121 for IPv6, 106 + n for a name)
+Total: 107 plus addr (113 for IPv4, 125 for IPv6, 110 + n for a name)
 
-Arithmetic: 1 + 1 + 1 + 4 + 4 + 4 + 4 + 1 + 2 + 32 + 16 + 32 + 1 = 103.
+Arithmetic: 1 + 1 + 1 + 4 + 4 + 8 + 4 + 1 + 2 + 32 + 16 + 32 + 1 = 107.
 
-**Fit.** With its application type byte a DESCRIPTOR is 110 (IPv4), 122 (IPv6) or 107 + n (name) bytes of body. The C8 floor of `max_body` is 128 (C8 §7.8.3), so an IPv4 or IPv6 descriptor, and a name of at most 21 bytes, fits every session that can carry a valid statement. A longer name fits only a session whose B allows it (C8 §7.8.4); otherwise `send_control` refuses `BodyTooLong` and the mailbox layer shows D-09 (§8.1). Time fields are u32 seconds and run until the year 2106.
+Changed in round 2 (S1D-3): `ack_digest` (8 bytes) is added so that an acknowledgement names the state it acknowledges, not only its number; `not_before` (4 bytes) is removed, because a descriptor is sent only after its queue exists (M2), so it is usable from the moment it is accepted and the field had no use; removing it keeps an IPv6 descriptor within the 128-byte floor below.
+
+**State digest.** `state_digest(g, message) = SHA-256("cairn/v1/mbx/state" || u32(g) || u8(kind) || fields)`, first 8 bytes, where `fields` is empty for NONE and, for DESCRIPTOR, the bytes from `not_after` through `addr`. It covers the state, not `flags`, `ack_generation` or `ack_digest`, so a resend that carries a newer acknowledgement has the same digest. Decision (v0.4 draft): 8 bytes, as a check against this side's own region having gone back, not against an attacker (who cannot inject into the session); the length is a policy value, not a cryptographic parameter, and is for the cryptographer to confirm.
+
+**Fit.** With its application type byte a DESCRIPTOR is 114 (IPv4), 126 (IPv6) or 111 + n (name) bytes of body. The C8 floor of `max_body` is 128 (C8 §7.8.3), so an IPv4 or IPv6 descriptor, and a name of at most 17 bytes, fits every session that can carry a valid statement. A longer name fits only a session whose B allows it (C8 §7.8.4); otherwise `send_control` refuses `BodyTooLong` and the mailbox layer shows D-09 (§8.1). Time fields are u32 seconds and run until the year 2106. Address lengths (4 and 16 bytes) and the DNS name limits of §2.2 are Decision (v0.4 draft), to be checked against the RFCs that define them, with each document's SHA-256 recorded, before the draft is frozen (S1D-25).
 
 #### Frame: NONE
 
@@ -128,20 +132,24 @@ Arithmetic: 1 + 1 + 1 + 4 + 4 + 4 + 4 + 1 + 2 + 32 + 16 + 32 + 1 = 103.
 | flags | 1 | Bit 0 `wants_ack`. Bits 1 to 7 zero |
 | generation | 4 | u32, as in DESCRIPTOR |
 | ack_generation | 4 | u32, as in DESCRIPTOR |
+| ack_digest | 8 | As in DESCRIPTOR |
 
-Total: 11
+Total: 19
+
+Arithmetic: 1 + 1 + 1 + 4 + 4 + 8 = 19.
 
 ### 2.2 Checks, in this order
 
-The first that fails decides the row (§8.1).
+The first that fails decides the row (§8.1). Round 2 puts "empty" first and the version second, as C8 does, so a 1-byte content with an unknown version is D-02 (S1D-28).
 
-1. Content shorter than 2 bytes: D-01.
+1. Content empty: D-01 (the core already refuses this as K-11; the check stays so that the mailbox layer never reads past its input).
 2. `version` not one this side implements: D-02, whatever the length.
-3. `kind` not 0x01 or 0x02: D-01.
-4. Length not the kind's Total (for DESCRIPTOR, the Total for its `addr_kind`; an unknown `addr_kind` is D-01): D-01.
-5. A flag bit 1 to 7 set: D-01.
-6. `generation` is 0: D-01.
-7. DESCRIPTOR only: `suite` not one this side implements: D-02. `not_after <= not_before`: D-01. `cell_len < 30 + 182` (30: §3.2 overhead; 182: the floor `max_frame`, C8 §7.8.3): D-01. A port of 0: D-01. A name (kind 0x03) with a byte outside `a-z`, `0-9`, `-` and `.`, a label longer than 63 bytes, an empty label or a leading or trailing `-` in a label: D-01.
+3. Content shorter than 2 bytes: D-01.
+4. `kind` not 0x01 or 0x02: D-01.
+5. Length not the kind's Total (for DESCRIPTOR, the Total for its `addr_kind`; an unknown `addr_kind` is D-01): D-01.
+6. A flag bit 1 to 7 set: D-01.
+7. `generation` is 0, or `ack_generation` is 0 with an `ack_digest` that is not all zero: D-01.
+8. DESCRIPTOR only: `suite` not one this side implements: D-02. `not_after` is 0: D-01. `cell_len < 30 + 182` (30: §3.2 overhead; 182: the floor `max_frame`, C8 §7.8.3): D-01. A port of 0: D-01. A name (kind 0x03) with n = 0, a byte outside `a-z`, `0-9`, `-` and `.`, a label longer than 63 bytes, an empty label or a leading or trailing `-` in a label: D-01.
 
 A message that passes is **valid**.
 
@@ -149,16 +157,18 @@ A message that passes is **valid**.
 
 The rules are those of the capability statement (C8 §7.8.5), applied to a second, independent generation counter per session. Where this section is silent, C8 §7.8.5 applies with "statement" read as "mailbox state message" and K-01, K-02, K-03, K-06, K-08 read as D-01, D-02, D-03, D-05, D-06.
 
-- **State, per session** (stored in the mailbox region, §7.4, not in the core's hot record): own mailbox generation and own state (NONE, or DESCRIPTOR with its fields); the peer's accepted generation (0 for none) and state; `acked`, the highest own generation the peer has acknowledged. The own state is **owed** while `acked` is below the own generation.
+- **State, per session** (stored in the mailbox region, §7.4, not in the core's hot record): own mailbox generation and own state (NONE, or DESCRIPTOR with its fields), stored as such (round 2, S1D-12 and S1D-13); the peer's accepted generation (0 for none) and state; `acked`, the highest own generation the peer has acknowledged. In RAM only: `confirmed`, cleared at every boot, set when the peer acknowledges the own generation with a matching digest (step 1 below). The own state is **owed** while `acked` is below the own generation, or while `confirmed` is clear.
 - **Creation.** When the mailbox layer first sees a session (a new pairing, or the first boot of a build with the mailbox layer), its own state is NONE at generation 1, owed. The peer's accepted generation is 0, which the sender reads as NONE.
 - **Change.** A new own state (a new DESCRIPTOR after a queue is created or rotated, or NONE to withdraw) takes generation + 1, is committed in the mailbox region before any frame carrying it is released (§7.5), and is owed. At 2^32 - 1 nothing new is stated (D-06).
-- **Sending.** The mailbox layer sends an owed own state with `send_control` at its periodic poll, as soon as `send_control` does not refuse; again, as a new frame with the same generation and fields, while owed, no more often than the resend interval (§2.4) since the previous one, held in RAM and restarted at boot; and at the next poll, whatever the interval, after accepting a peer state with `wants_ack` set. The frame goes on every carrier the platform has for the peer, and on the open pairing link while §12 framing is in force there (v0.3 line 258), as C8 §7.8.5 says for statements: two devices left connected after the ceremony exchange mailbox state over the lossless link in the first polls after the statements.
-- **Accepting.** On a valid message (generation g, state, acknowledgement a), in this order:
-  1. **Own rollback.** If a is above the own generation, this side's mailbox region went back: if a is 2^32 - 1, D-06 and nothing changes; otherwise the own generation becomes a + 1 with the current own state, owed, sent at the next poll whatever the interval; show D-05 once; set `acked` to a.
-  2. **Order.** If g is below the accepted generation, or equal with different fields: D-03, nothing taken.
+- **Sending.** The mailbox layer sends an owed own state with `send_control` at its periodic poll, as soon as `send_control` does not refuse; again, as a new frame with the same generation and fields, while owed, no more often than the resend interval (§2.4) since the previous one, held in RAM and restarted at boot; and at the next poll, whatever the interval, after accepting a peer state with `wants_ack` set or after a D-03 (step 2). `wants_ack` is set while the own state is owed. Because `confirmed` is cleared at boot, **every boot sends the own state once with `wants_ack`**, even if `acked` already equals the own generation (round 2, S1D-3): the peer's answer is what shows this side whether its region went back. The frame goes on every carrier the platform has for the peer, and on the open pairing link while §12 framing is in force there (v0.3 line 258), as C8 §7.8.5 says for statements: two devices left connected after the ceremony exchange mailbox state over the lossless link in the first polls after the statements.
+- **The first descriptors need a working carrier (S1D-6).** A mailbox state travels inside the session, so the first one can reach the peer only on a carrier that already works for that session: LoRa, or the open pairing link. A session that has neither never learns a descriptor and never uses the mailbox. `send_control` is not held behind the exchange gate (K-09): K-10 already requires that the peer accepted this side's statement with feature bit 0 set (§1.1).
+- **Accepting.** On a valid message (generation g, state, acknowledgement a with digest d), in this order:
+  1. **Own rollback.** This side's mailbox region went back if a is above the own generation, **or a equals the own generation and d is not `state_digest` of the own generation and own state** (round 2, S1D-3). Then: if a is 2^32 - 1, D-06 and nothing changes; otherwise the own generation becomes a + 1 with the current own state, owed, sent at the next poll whatever the interval; show D-05 once; set `acked` to a. If a equals the own generation and d matches, set `confirmed`.
+  2. **Order.** If g is below the accepted generation, or equal with different fields: D-03, nothing taken, and send the own state at the next poll whatever the interval, so that the peer sees this side's acknowledgement and digest (its step 1). If g is **equal with different fields**, the peer's region went back (an honest party never reuses a generation with other fields, §2.1): also mark the peer's accepted descriptor unusable for PUT (RAM) until a higher generation is accepted; frames wait or go by another carrier. A lower g alone may be a late frame (from a skipped key or a second carrier), so it marks nothing.
   3. Otherwise, if g is above the accepted generation, store g and the state; raise `acked` to a if a is larger and not above the own generation. An equal generation with identical fields is a resend and changes nothing.
   4. Commit the mailbox region (§7.5) before anything is acted on or acknowledged.
-- **The sender never goes back.** A party puts cells only into the queue of the peer's highest accepted generation, and only if that state is DESCRIPTOR. It never uses a queue of a lower generation, even if a frame carrying an older descriptor is accepted late (from a skipped key or a second carrier): that frame is D-03. If the peer's accepted state is NONE, it puts nothing.
+- **The sender never goes back.** A party puts cells only into the queue of the peer's highest accepted generation, only if that state is DESCRIPTOR, and only while that descriptor is not marked unusable (step 2, Q-02, D-10). It never uses a queue of a lower generation, even if a frame carrying an older descriptor is accepted late: that frame is D-03. If the peer's accepted state is NONE, it puts nothing.
+- **What a rollback of the mailbox region still costs.** A queue created after the image this side went back to is forgotten: its `recv_cap` is gone, so cells in it can never be fetched. Step 1 detects the rollback at the first answer after the boot and moves the peer to a new generation; step 2 stops the peer putting into a forgotten queue as soon as it sees a conflicting state. Cells the peer put into the forgotten queue before that are lost, and the loss is shown: D-05's text tells this side's user that messages sent to it by the mailbox before now may have been lost. Rollback of a store region is not detected in general (`docs/pq-claims.md` P7); this bounds its effect on the mailbox and makes it visible.
 
 ### 2.4 Constants
 
@@ -553,36 +563,42 @@ In a flash region of its own, through an unchanged `cairn_store::Store`, beside 
 | th | 32 | The session's transcript hash, so a record is never applied to another session of the same peer |
 | own_gen | 4 | u32 |
 | acked | 4 | u32 |
+| own_state | 1 + n | 0x02 NONE (n = 0); 0x01 DESCRIPTOR, followed by the DESCRIPTOR's fields from `not_after` through `addr` (n = 88 plus the addr bytes). New in round 2: the own state is stored as sent, so a resend after a reboot carries the same fields (S1D-12) and a withdrawal is one state, not "no Live queue" (S1D-13) |
 | peer_gen | 4 | u32; 0 for none |
-| peer_state | 1 + n | 0x00 none yet (n = 0); 0x02 NONE (n = 0); 0x01 DESCRIPTOR, followed by the DESCRIPTOR's fields from `not_before` through `addr` (n = 92 plus the addr bytes) |
+| peer_state | 1 + n | 0x00 none yet (n = 0); otherwise as `own_state` |
 | queue_count | 1 | 0, 1 or 2 |
 | queues | variable | queue_count times "Frame: mailbox queue entry" |
+| pending_delete | 1 + 56 x m | u8 m (0 to 16), then m entries of point M8's list (below) |
 
-Total: 78 plus peer_state and queues
+Total: 81 plus own_state and peer_state beyond their first byte, the queues, and 56 x m
 
-Arithmetic: 1 + 32 + 32 + 4 + 4 + 4 + 1 = 78 with `peer_state` counted as its first byte only; a DESCRIPTOR peer state adds the DESCRIPTOR's fields from `not_before` through `addr` (4 + 4 + 1 + 2 + 32 + 16 + 32 + 1 = 92 bytes, plus the addr bytes).
+Arithmetic: 1 + 32 + 32 + 4 + 4 + 1 (own_state's first byte) + 4 + 1 (peer_state's first byte) + 1 (queue_count) + 1 (pending_delete's count) = 81. Round 1 said 78 for its fields and left out `queue_count`; its correct fixed part was 79 (S1D-21). Round 2 adds `own_state`'s first byte and `pending_delete`'s count byte, so 81. A DESCRIPTOR state adds the DESCRIPTOR's fields from `not_after` through `addr`: 4 + 1 + 2 + 32 + 16 + 32 + 1 = 88 bytes, plus the addr bytes.
+
+`pending_delete` is point M8's list (§4.6 step 6): each entry is the own queue's `recv_id` (16 bytes, naming which queue), the cell's sequence number (u64, 8 bytes) and the cell's SHA-256 digest (32 bytes, v0.3 line 49): 16 + 8 + 32 = 56 bytes.
 
 #### Frame: mailbox queue entry
 
 | Field | Bytes | Description |
 |---|---|---|
-| generation | 4 | u32, the own mailbox generation that announced it (0 while `Creating`) |
 | state | 1 | 0x01 Creating, 0x02 Live, 0x03 Overlap, 0x04 Closing, 0x05 Destroying |
+| create_attempts | 1 | u8, CREATE requests sent for this queue, committed before each is sent (M1); 0 once CREATED |
 | recv_cap | 32 | Secret |
 | queue_secret | 32 | Secret |
 | recv_id | 16 | Zero while Creating |
-| send_id | 16 | Zero while Creating |
+| send_id | 16 | Zero while Creating; fixed for the queue's life, and part of the cell AAD (§3.2) |
 | requested | 12 | cell_len u16, quota_cells u16, retention_s u32, lifetime_s u32, as sent in CREATE |
+| expired_seen | 4 | u32, the last `expired_total` this client showed for the queue (Q-07) |
 | relay_key_hash | 32 | |
+| token_len, token | 1 + variable | The creation token as sent in CREATE (0 to 64 bytes), so that a retry is the same request (S1D-10) |
 | addr_kind, addr | 1 + variable | As in DESCRIPTOR |
 
-Total: 146 plus addr
+Total: 148 plus the token and addr
 
-Arithmetic: 4 + 1 + 32 + 32 + 16 + 16 + 12 + 32 + 1 (addr_kind) = 146. A unit test asserts the encoded length from the field list.
+Arithmetic: 1 + 1 + 32 + 32 + 16 + 16 + 12 + 4 + 32 + 1 (token_len) + 1 (addr_kind) = 148. A unit test asserts the encoded length from the field list. Round 1's `generation` field (the own generation that announced the queue) is removed: it fed the round-1 AAD (S1D-1) and nothing else, and a queue announced again keeps its `send_id`.
 
-The own DESCRIPTOR is not stored separately: it is the `Live` queue's fields with `own_gen`. NONE is "no Live queue". RAM only: resend intervals, the "answer owed" mark, Q-row "shown" marks, a descriptor marked unusable by Q-02 (cleared at boot: the next PUT finds out again), the RAM send queue of §7.2, backoff timers.
+RAM only: resend intervals, `confirmed`, the "answer owed" mark, Q-row and D-row "shown" marks, a descriptor marked unusable by Q-02, D-03 or D-10 (cleared at boot or when a higher generation is accepted: the next PUT finds out again), the deleted-digest set of §4.6, the bounded RAM send queue of §7.2, the forced-rotation counter of §6.3, backoff timers.
 
-**Exposure.** The region holds `recv_cap` and `queue_secret` of up to two queues per session and the peer's `queue_secret`. A holder of the device can read them (as P10 says for outbox bodies): with them it can fetch, delete and read the envelope of the device's queued cells and put cells into the peer's queue; it cannot open the §7 frames inside without the session's keys, which the same device holds. Rotation is the remedy after a suspected seizure.
+**Exposure (round 2, S1D-18).** The region holds `recv_cap` and `queue_secret` of up to two queues per session and the peer's `queue_secret`. A holder of a copy of the device's state can read them (as P10 says for outbox bodies). With them, **from anywhere on the internet and not only within radio range**, it can: fetch the device's queued cells and, since the same copy holds the session's keys, read the frames inside them until the session heals; delete those cells, which the device never learns of (no `expired`, no status); put cells into the peer's queue; and CLOSE or DESTROY the device's own queues. Rotation, after the session has healed, is the remedy after a suspected seizure; it is not automatic in this slice (note question C5).
 
 ### 7.5 Commit points
 
@@ -612,10 +628,10 @@ Every row rejects and delivers nothing (R9). None sends anything to the peer: "s
 
 | ID | Where | Condition | Action | State change |
 |---|---|---|---|---|
-| D-01 | §2.2 | Mailbox control message malformed: too short, unknown kind, wrong length, unknown addr_kind, flag bit 1 to 7, generation 0, not_after <= not_before, cell_len below 212, port 0, a bad name | Drop, count, show | None (the core already erased the entry) |
+| D-01 | §2.2 | Mailbox control message malformed: empty, too short, unknown kind, wrong length, unknown addr_kind, flag bit 1 to 7, generation 0, a non-zero ack_digest with ack_generation 0, not_after 0, cell_len below 212, port 0, a bad or empty name | Drop, count, show | None (the core already erased the entry) |
 | D-02 | §2.2 | Version or suite not implemented | Drop, show | None; the peer's state stays as it was |
-| D-03 | §2.3 | Generation below the accepted one, or equal with different fields | Drop, show | None |
-| D-05 | §2.3 | ack_generation above the own generation, below 2^32 - 1 | Own generation set to a + 1 and restated; show once | Own generation a + 1, `acked` a; the message's state taken as for any valid message |
+| D-03 | §2.3 | Generation below the accepted one, or equal with different fields | Drop, show; send the own state at the next poll; if equal with different fields, mark the peer's descriptor unusable (RAM) until a higher generation is accepted | None in the region |
+| D-05 | §2.3 | ack_generation above the own generation, or equal to it with an ack_digest that does not match the own state; below 2^32 - 1 | Own generation set to a + 1 and restated; show once: "this device's mailbox state went back; messages sent to it through the mailbox before now may have been lost" | Own generation a + 1, `acked` a; the message's state taken as for any valid message |
 | D-06 | §2.3 | The own generation cannot move (2^32 - 1) | State nothing new; show once per session per boot | None |
 | D-09 | §1.1 | Own state owed but `send_control` refuses `BodyTooLong` (a name too long for this session) | Show once per session per boot | None |
 | D-10 | §6.2 | The peer's accepted DESCRIPTOR has `cell_len` below the peer's accepted statement's `max_frame` + 30 | Do not put into that queue; frames go by another carrier or wait; show once per session per boot | None |

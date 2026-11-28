@@ -205,6 +205,33 @@ The remote invitation queries (R1 to R3 of `internet_carrier.md` 9.5) belong to 
 - The assumptions marked "to verify" in the draft (§1.3 the visibility of a failed receive commit; §7.2 re-release without a boot; §10 a second implementation for AES-256-GCM-SIV and X-Wing vectors without a new install; P8 and P9 whether any C8 unit asserts 0x02 is K-07 under feature bit 0) are listed again in the build plan's first unit as checks.
 - Liveness of a capped sender through the mailbox, the reply limiter on a node that reboots often, and a backlog drain of thousands of frames are reasoned, not simulated.
 
+## Round 2: the draft review and what changed
+
+Review: `stages/03_verify/output/s1_draft_review.md` (PASS WITH FIXES; 3 High, 17 Medium, 17 Low; merged from `pqp/review-s1-draft`). The review file is not edited. Controller's rulings applied as instructed: S1D-1 (the cell AAD binds the queue, not the generation), S1D-4 (a new unit S1-U1a; S1-U1's delete rule; S1D-2's keep rule), S1D-7 (`Carriers::MESH` as the stand-in in S1-U1; P11 and the C9 re-freeze in S1-U6), S1D-16 (ruling R7-C10 below), S1D-26 (OpenSSL as a vector-generation tool only; X-Wing gap kept open). Every other finding is fixed as the review suggests unless the table below says otherwise.
+
+### The three High findings, walked
+
+Each walk takes the review's exact event sequence, then the same events under the round-2 rules.
+
+**S1D-1: the cell AAD and a re-announced queue.**
+
+- *The review's sequence.* B's `Live` queue Q was announced at generation 4. B's mailbox region goes back from 6 to the image at 4. A acknowledges 6. B sets its own generation to 7 with Q and restates. A accepts 7 and seals every new cell with `u32(7)` in the AAD; B opens with `u32(4)`: every cell is E-02 and deleted, while A was told STORED. Every later message is lost.
+- *Round 2.* The AAD is `cell-aad || send_id || u16(cell_len)` (draft §3.2). (1) B boots on the image at 4; `confirmed` is clear, so B sends (4, Q) with `wants_ack` at its first poll (§2.3). (2) A: 4 is below its accepted 6: D-03; A answers at its next poll with ack (6, digest of the state it accepted at 6). (3) B: 6 is above its own 4: D-05; own generation 7 with Q, owed, shown once with the loss text. (4) A accepts 7. Q's `send_id` and `cell_len` are those of the descriptor A accepted at 4 or 7 alike, so every cell A puts into Q, before or after step 4, has the AAD B uses. (5) B opens every cell of Q: no E-02, nothing deleted that was not accepted.
+- *If Q was closed or destroyed during the lost span:* CELLS reports `remaining_s` 0 for a closed queue (draft §4.3), so B rotates; a destroyed one answers NOQUEUE, so B starts a forced rotation (Q-05); A's PUT into it gets NOQUEUE (Q-02) and its frames stay with A until the next descriptor. Nothing is lost.
+- *What is still lost, and shown.* Cells A put, before step 4, into the queue of B's forgotten generation 6: that queue's `recv_cap` is not in the image. D-05 tells B's user that messages sent by the mailbox before now may have been lost (draft §2.3, "What a rollback of the mailbox region still costs"). No message is lost by the AAD; none is lost silently.
+
+**S1D-2: cells of a session the core does not serve.**
+
+- *The review's sequence.* B boots; session S fails to load (S-01, transient). The mailbox layer fetches S's queue; every frame is M-03, `NoTag`; §4.6 step 5 deletes them. At the next boot S loads and the messages are gone; A saw STORED.
+- *Round 2.* (1) B boots; S is unavailable. (2) §4.6 step 1: S is not served, so its queue is not fetched and nothing of it is deleted. Independently, no cell is ever deleted on `NoTag` (the delete rule), so even a fetch would have kept them. (3) A keeps putting until the queue's quota; then QUOTA (Q-03, shown) and A's frames stay in its outbox, bounded by its capacity and its 72-hour not-sent retention (shown when it ends). (4) At the first boot that serves S, B fetches; the frames are `Accepted` and only then deleted.
+- *If S stays unavailable beyond `retention_s`:* the relay erases the cells, `expired_total` rises in the same store commit, and B shows the difference (Q-07) at its next fetch of the queue. Shown, never silent.
+
+**S1D-3: an equal-generation acknowledgement after a rollback.**
+
+- *The review's sequence.* B is at own generation 5 with queue Q5; A has accepted 5. B's region goes back to an image at 4 with Q4. B rotates (or Q-05 forces it) and states 5 with a new queue Q5'. A refuses it (D-03, equal with other fields) and keeps putting into Q5. A's next state carries ack 5, equal to B's own generation, so D-05 does not fire; B raises `acked` to 5 and stops resending. B has no `recv_cap` for Q5 and never fetches it. Every message A sends is lost after retention, with no `expired` report.
+- *Round 2.* (1) B states 5 with Q5'. (2) A: equal generation with other fields: D-03; because an honest party never reuses a generation with other fields, A marks Q5 unusable at once (no more PUT into it) and answers at its next poll with ack (5, `state_digest` of (5, Q5)) (draft §2.3 step 2). (3) B: the ack equals its own generation, but the digest is not that of (5, Q5'): D-05 (step 1); own generation 6 with Q5', owed, shown once with the loss text; `acked` is not raised to a mismatched 5 as matching. (4) A accepts 6 and puts into Q5'. The frames A sealed after step 2 waited (Q5 unusable) and now go into Q5'; B fetches and accepts them. (5) If B's first message after the boot was its image's (4, Q4) instead, A answers the D-03 the same way, B sees 5 above 4 (D-05), and the same steps follow.
+- *What is still lost, and shown.* Cells A put into Q5 between B's rollback and step 2. B states at its first poll after the boot (`confirmed` is cleared at boot), so this is at most one round trip after the boot, plus whatever was in Q5 unfetched before the rollback. They cannot be recovered (Q5's `recv_cap` is gone); D-05 tells B's user. Silent loss for "up to Q5's life" becomes a bounded loss that is shown.
+
 ## Proposed ruling R7-C10
 
 ### R7-C10 The mailbox layer's labels and cell envelope (Stage 1, findings S1D-1 and S1D-16; proposed 2026-11-28 by the Stage 1 design session, round 2 after the draft review; for the controller to record)
