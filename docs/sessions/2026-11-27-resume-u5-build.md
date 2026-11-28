@@ -12,7 +12,9 @@ Owner instruction (chat, 2026-11-27): see where the last merge left `P=QP`, say 
 
 - `make demo`: exit 0 (41 s).
 - `make accept-smoke`: exit 0, no violation in any of the four cells (39 s).
-- `make conformance-done` and `make verify`: results below when the run ends.
+- `make conformance-done`: exit 0 (c7 12, c9 21, f0 47, m1 23, m3 76, m4a 37, m4b 54 done units pass).
+- `make verify`: exit 0.
+- These two took about 22 minutes each, because two other sessions were compiling at the same time. The build output of this run was removed afterwards with `cargo clean`: the disk had 2.0 GB free while the builder was compiling.
 
 ## Log
 
