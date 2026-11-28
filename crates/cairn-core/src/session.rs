@@ -51,6 +51,8 @@ mod epochs;
 #[cfg(feature = "test-hooks")]
 mod hooks;
 #[cfg(feature = "test-hooks")]
+pub use hooks::TEST_REFUSE_AFTER_OPEN;
+#[cfg(feature = "test-hooks")]
 mod legacy;
 mod load;
 mod notice;
