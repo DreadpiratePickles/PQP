@@ -915,3 +915,14 @@ The owner pasted an outside AI review (Devin) and the instruction below in chat,
 **Known limit stated by the author and accepted for the experimental slice:** after a rollback of a node's mailbox region, cells in a queue created after the restored image cannot be fetched; the peer stops writing to it within one round trip and the loss is shown (D-05). That is lost-but-shown, not loss-free.
 
 **Reversal.** Drop R7-C10 and the three documents; nothing in the core depends on them yet.
+
+## 2026-11-28: The U5 slice review and what follows from it (maintainer, owner-delegated, reversible)
+
+**Context.** U5 was merged ahead of its review under the owner's instruction of 2026-11-27. The review ran the next day (`stages/03_verify/output/c8_build_review.md`, a separate AI session): PASS WITH FIXES, no defect found in the code, 1 medium and 11 low findings, 79 hand mutants of which 9 still survive as test gaps.
+
+**Rulings.**
+
+1. **The low findings (C8B-2 to C8B-12) are closed by tests,** in one fix round by a session that did not write the code: C8B-2 restores the force of `promotion_is_idempotent_when_the_table_commit_is_lost` (a frame accepted twice after a power loss must fail it again), and each surviving mutant gets a unit or a recorded reason why it is equivalent. No behaviour changes in that round.
+2. **C8B-1 is not ruled yet.** It is a cost of R7-C8's exchange gate over a lossy carrier with no pairing link, not a defect: nothing is lost by a sender that uses the outbox, and no acceptance conversation fails. A shorter resend schedule while the gate is shut would cut the delay and spend airtime, which on a duty-limited LoRa channel is the scarcer of the two. U11 measures the time to open the gate against the airtime budget per carrier profile, with and without a changed schedule, and the schedule is ruled from those numbers. Until then the README and the ruling state the measured cost, and applications are told to send through the outbox.
+
+**Reversal.** (2) Rule a schedule now without the measurement.
