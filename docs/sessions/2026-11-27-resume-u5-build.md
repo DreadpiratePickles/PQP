@@ -38,6 +38,24 @@ Owner instruction (chat, 2026-11-27): see where the last merge left `P=QP`, say 
 - The builder stopped on the outbox: 20 of 21 C9 units and 8 `cairn-delivery` tests fail against R7-C8, so `make verify` and `make conformance-done` are red on that branch. Ruling recorded in `decisions.md` ("R7-C8 against the outbox"): R7-C8 stands, the C9 oracle is adjusted by a third session on `pqp/c9-refreeze`, and the builder then changes `cairn-delivery`. Meanwhile the builder does the pairing-link wiring.
 - Lesson: the U5 design measured its blast radius on 2026-11-26 before the outbox merged the same day. A blast-radius count is taken again on the merged base before a build starts.
 
+## U5 merged into `P=QP` (pull request 56, 2026-11-28)
+
+- The C9 oracle was re-frozen for R7-C8 on `pqp/c9-refreeze` (`ORACLE_c9` = `ebcbf8f`, 23 units, was 21; not reviewed): the world completes the exchange; the body limit is R7-C8's; two new units pin that a body queued before the exchange is held and sent once, and that a body above the peer's limit is refused and blocks nothing. The builder then changed `cairn-delivery` (three changes) and its tests; `sizing_power.rs` gained a premise that its sweep really seals and delivers.
+- Build tip `4ee481b`. Reported by the build session: `make verify` 0, `make conformance-done` 0 (c7 12, c8 25, c9 23, f0 47, m1 23, m3 76, m4a 37, m4b 54), `make accept-smoke` 0.
+- Acceptance by the controller, on the tip:
+  - the c8, c9, f0 and m4b oracle files are byte-identical to `pqp/u5-round3` and `pqp/c9-refreeze`; the other suites' oracle files equal `P=QP`'s; `shasum -a 256 -c` is clean for c7, c8, c9, f0, m3, m4a, m4b; no file under `docs/spec/`, `model/`, any `tests/vectors/`, `protected.sha256`, any `Cargo.toml`, lock file, `deny.toml` or `.gitleaksignore` differs from `P=QP`;
+  - second run of `make conformance-done` (exit 0), `make demo` (exit 0), `make accept-smoke` (exit 0, no violation);
+  - held-out check, seeds the build session never used, 600 conversations per cell: 20% independent (base seed 510000), 20% bursty (520000), 40% independent (530000), 40% bursty (540000); 0 conversations with violations in each. Sends refused per cell: 7,529, 9,824, 27,586 and 22,119;
+  - CI on pull request 56: three checks passed.
+- This is a re-run of gates and a scope check, not a code review. The U5 slice review (round 3 of the oracle, the C9 re-freeze, the build, each adjusted test against `build_adjustments.md`) is owed.
+- Status pages and the record of ruling R7-C8 in `revision7_rulings.md` were written by a standard-tier documentation session on `pqp/u5-status` and read by the controller.
+
+## Follow-ups found
+
+1. `cairn-accept` drops the pairing-link outputs after pairing, so the exchange always runs over the lossy channel in the acceptance cells and most early sends are refused with K-09 (the refused-send counts above). The harness should run three ticks over the open link in setup (I, R, I). Until then the acceptance run does not exercise the pairing-link rule, and it understates how soon a fresh pair can talk.
+2. `docs/review-packet.md` section 7.1 and question 7 still describe "smallest profile until a statement arrives"; R7-C8 sends no user message before the exchange. The packet text and the hashes in `docs/g3/ARTIFACTS.md` are refreshed together before the owner sends it.
+3. `docs/status.md`'s C9 row still carries the sentence "the build has no independent review yet" beside the later build review; a dated sentence, left as written.
+
 ## Parked for the owner
 
 - Reminder (once per session): the review packet for the human cryptographer (gate G3) has not been sent; it has a long lead time and gates the post-quantum re-key (M5).
@@ -46,4 +64,4 @@ Owner instruction (chat, 2026-11-27): see where the last merge left `P=QP`, say 
 
 ## State
 
-In progress. Nothing merged by this session yet.
+U5 is merged into `P=QP` (pull request 56), built with its review owed. `main` is unchanged. Next: the acceptance harness change, the U5 slice review, U11, and the v0.4 specification work of Stage 1.

@@ -1101,7 +1101,7 @@ Design: `stages/00_design/output/u5_capabilities_design.md` (round 3); draft tex
 
 **Owner items.** The design note marks one item "Needs owner": binding the envelope revision into the pairing root (v0.4 §6.3 with `ctx = u8(mode) || u8(revision)`). It would close the K5 residue and fail a mixed pairing before either device saves a session, but it changes `K_conf`, `S_0` and `B_init` for every pairing, the pinned test `pairing_derive::components_in_the_spec_order_and_keys_from_rk0`, and possibly the section 16 vectors, the models and `conformance-pairing`. It is not part of this ruling. The design note also names, as an option for the owner in v0.4, changing line 428's phone guidance so that the phones wait for the exchange as well as for "paired"; that would amend frozen text. The departure from U7-S1 (a) for the core codec version is the controller's acceptance, recorded in item 8.
 
-**Status.** Adopted 2026-11-27 by the maintainer under the owner's delegation, ahead of the human cryptographer's answer; reversible. The question stays in `docs/review-packet.md`. The frozen v0.3 text is not edited; specification v0.4 carries the text. Built on branch `pqp/c8-build`; the pull request into `P=QP` follows. Built, review owed: the build has no independent review.
+**Status.** Adopted 2026-11-27 by the maintainer under the owner's delegation, ahead of the human cryptographer's answer; reversible. The question stays in `docs/review-packet.md`. The frozen v0.3 text is not edited; specification v0.4 carries the text. Built on branch `pqp/c8-build`, merged into `P=QP` by pull request 56 on 2026-11-28. Built, review owed: the build has no independent review.
 
 ### R7-C9 The persistent outbox (U6)
 
