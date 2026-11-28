@@ -243,3 +243,5 @@ Why this is at least as strong. The event, had it existed, would have said that 
 **Checklist.** The two units were `blocked`; they pass, so both are `done` (41 of 41 `done`; `load_checklist` validates). `oracle.sha256` re-hashed over the same 14 paths of `oracle_files.txt`; three changed (`inb/support.rs`, `inb/receipt.rs`, `inb/signal.rs`).
 
 **Anything else the build showed about the oracle.** Nothing that fails or passes for the wrong reason. The build's decisions 3 to 6 match what the units pin (boot release first for its session, H-05 and H-01 shown once per boot, H-02 with its own flag and `StoreError`). B2 (the size of `Output`) is a review question for the build, not an oracle change. `make verify` was not run here.
+
+**`ORACLE_inb` (round 2) = `febae31`** (`febae31afaa739b3d9eedd382252121b67388cb3`, "oracle(inb): correction B1, check the commit on the medium, not RecordSealed", 2026-11-28, on `pqp/inbox-oracle-r2`). Supersedes `5fb11d8`. `shasum -a 256 -c stages/02_build/loop/inb/oracle.sha256` passes at it.
