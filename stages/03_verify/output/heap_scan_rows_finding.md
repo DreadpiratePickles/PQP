@@ -6,7 +6,7 @@ nothing here is a security claim. Branch `pqp/heap-scan-rows`, from
 1.99.1, host aarch64-apple-darwin. Placeholders: `T` = `cargo test
 --manifest-path conformance/Cargo.toml --locked --test m2_heap_scan`.
 
-**Status: root cause established; fix below (section 6).**
+**Status: root cause established (class (b)); fixed on this branch (section 7); the wider class is open (section 9).**
 
 ## 1. Symptom
 
@@ -146,14 +146,55 @@ frame layout: incremental or not, inlining, which slots are reused.
 - CI (Linux): not measured here; its layout differs again.
 
 So the three passes are not evidence that the block is clean. The new unit of
-section 7 plants the copies at all 32 byte offsets: before the fix it fails in
+section 7 (the fix) plants the copies at all 32 byte offsets: before the fix it fails in
 the non-incremental profile (13 offsets) and in `--release` (13 other
 offsets), and passes in the default build only because there the plant does
 not survive to the slot.
 
 ## 7. Fix
 
-(appended below when made)
+**Test first** (`c01b49b`, `test(heap-scan)`): a new unit
+`boot_status_outputs_keep_no_stale_stack_at_any_offset` in
+`conformance/tests/m2_heap_scan.rs` (existing units unchanged). It installs the
+three Pending rows, plants `x_0` of run 0 in the dead stack starting at each
+of the 32 byte offsets (`leave_on_stack_at`), boots, and scans the boot and
+the drop of its outputs. Before the fix: FAIL with `CARGO_INCREMENTAL=0`
+(offsets 0 to 8 and 28 to 31) and FAIL in `--release` (offsets 12 to 24);
+PASS in the default build (section 6). The rows unit is the failing test
+under `CARGO_INCREMENTAL=0`. The scan's positive controls
+(`m7_scan_finds_a_stale_copy_beside_a_wiped_secret`,
+`outbox_scan_finds_a_dropped_body_copy`) pass unchanged, and the new unit's
+red runs are the planted-leak check: the same scan finds this block.
+
+**Fix** (`fa15b9b`, `fix(core)`): `crates/cairn-core/src/node/rows.rs` gains
+`push_shown(outputs, peer, status)`, which calls `scrub_stack()` (the existing
+16 KiB wipe of `session/place.rs`) and then an `#[inline(never)]`
+`push_built` that builds the `Output::Status` and pushes it. Both are called
+from one frame, so the value is built in a frame that lies in the bytes just
+wiped, whatever earlier calls or the previous row's load left there. This is
+the argument `Node::install` and `place::fresh` already rest on; it holds for
+any layout as long as `push_built`'s frame is under 16 KiB. It is used for
+every status output of `load_rows` (7 sites), `refuse_row`, `show`, and the
+`RngError` of `Node::boot_with_audit` (`crates/cairn-core/src/node.rs`).
+Diff: `rows.rs` +25 −8, `node.rs` +1 −4. No output, record or behaviour
+changes: the same values are pushed in the same order. No file of an oracle
+hash list is touched (`node.rs` and `node/rows.rs` are in none), so nothing is
+re-hashed. Cost: one 16 KiB wipe per status output, at boot about one per
+loaded row.
+
+After the fix, the temporary hook shows the tails of the boot's outputs as
+zeros (default build, no planting) or as pointer-sized values written by
+`push_built`'s own frame (`CARGO_INCREMENTAL=0` and `--release`, planting on);
+no byte of a planted or a row's secret in any of the 9 scans of each mode.
+Those pointer values are heap or stack addresses, not secrets.
+
+**Gate** (`verify` commit): `make verify` runs the heap scan a third time,
+with `CARGO_INCREMENTAL=0` (one Makefile line). Measured on this host: about
+13 s the first time (cairn crates and the test rebuilt without incremental
+compilation), about 1.5 s per run once both builds are cached; each layout is
+kept beside the other in `conformance/target`.
+
+**Gate results**: see section 10.
 
 ## 8. What a device seized in the field could have given up
 
@@ -163,7 +204,9 @@ were built. On this host, in the default build and with no planting, those
 bytes included 8 of the 32 bytes of the previous row's `x_0` (R's pairing
 secret, held until its first ratchet step) per loaded Pending row. A freed
 heap block is readable until reused, by anyone who reads RAM. Whether the same
-happens on the riscv32 target, with its own layout, was not measured; a real
+happens on the riscv32 target, with its own layout, was not measured (there
+pointers are 4 bytes, so an `Output` is smaller and a `Status` leaves fewer
+unused bytes, by reading of the type, not measured); a real
 device has no planted stack, but what boot's frames overlap on a warm reset
 (RAM keeps its contents) or what the preceding rows' decoding leaves is real.
 No full key was observed in that block in a run without planting.
@@ -171,7 +214,39 @@ No full key was observed in that block in a run without planting.
 ## 9. Open
 
 - The class is wider than this block: every `Output` the node pushes after
-  secret-handling work (`on_carrier`, `tick`, `send`, the wiring) is built the
-  same way, and `Status` leaves 28 unused bytes, `Carrier`/`Deliver` 7.
-- The 16 unidentified bytes of element 0 in the default build.
-- Pieces shorter than 16 bytes are below the scan's needle.
+  secret-handling work (`on_carrier`, `tick`, `send`, the wiring, and the one
+  `StoreError` after `poll_resync` in `Node::install_scrubbed`) is built the same
+  way outside `push_shown`, and `Status` leaves 28 unused bytes,
+  `Carrier`/`Deliver` about 7. Not measured; the fix covers the boot path and
+  `show`. Options: route every status push through `push_shown` (a wipe per
+  output on the receive path), or give the caller a wrapper that wipes the
+  vector's buffer on drop (an API change for every caller).
+- The 16 unidentified bytes of element 0 in the default build before the fix.
+- Pieces shorter than 16 bytes are below the scan's needle, so the default
+  build's 8-byte pieces of `x_0` are seen only by the temporary hook, not by a
+  committed unit.
+- The riscv32 target's layout is not measured; CI's Linux layout is not
+  instrumented.
+- The holding is still by measurement plus the wiped-frame argument, as for
+  `place.rs`: what a compiler does with absent bytes is its own choice.
+- `cargo clippy` on the conformance package (not part of `make verify`) fails
+  before and after this branch on two existing lints (`record_bounds.rs:260`,
+  `m2_heap_scan.rs` `leave_on_stack`); the new code adds none.
+
+## 10. Gates
+
+At `51f782a` (fix and Makefile line), this host:
+
+| Command | Exit | Result |
+|---|---:|---|
+| `CARGO_INCREMENTAL=0 T` | 0 | 22 passed (the rows unit and the new unit included) |
+| `T` (default) | 0 | 22 passed |
+| `T --release` | 0 | 22 passed |
+| `cargo test -p cairn-core --features pairing,test-hooks --locked` | 0 | 318 passed, 0 failed |
+| `make conformance-done` | 0 | reader tests; c7 12, c8 25, c9 23, f0 47, m1 23, m3 76, m4a 37, m4b 54, s1a 27 done units pass |
+| `shasum -a 256 -c stages/02_build/loop/<m>/oracle.sha256` for c7, c8, c9, f0, m3, m4a, m4b, s1a | 0 each | OK |
+| `make accept-smoke` | 0 | 4 cells of 200 conversations, 0 with violations |
+| `cargo fmt --check`; `cargo fmt --manifest-path conformance/Cargo.toml --check` | 0; 0 | |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings`, and the `cairn-core` lines with `pairing` and `pairing,test-hooks` | 0 each | |
+| `make verify` (default build) | 0 | includes the new `CARGO_INCREMENTAL=0` line |
+| `CARGO_INCREMENTAL=0 make verify` | 0 | the whole gate in the non-incremental layout |
