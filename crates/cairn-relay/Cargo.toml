@@ -3,7 +3,7 @@ name = "cairn-relay"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Experimental self-hosted relay for the Cairn internet slice: in-memory queue service (plan unit S1-U1). Host only. Skeleton: not built yet"
+description = "Experimental self-hosted relay for the Cairn internet slice: in-memory queue service (plan unit S1-U1). Host only."
 
 [lints]
 workspace = true

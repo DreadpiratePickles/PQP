@@ -220,6 +220,7 @@ version = "0.0.0"
 dependencies = [
  "cairn-core",
  "cairn-primitives",
+ "zeroize",
 ]
 
 [[package]]
