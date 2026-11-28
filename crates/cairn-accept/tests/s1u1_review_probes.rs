@@ -66,8 +66,13 @@ fn review_plan_audit_no_never_accepted_cell_at_the_end() {
 /// 900199, count the seeds where planted fault F1 or F3 is not caught, and
 /// among them the seeds where the fault did harm anyway (fewer messages
 /// delivered, or a cell held that the honest run does not hold). Pins the
-/// counts measured on the fix at `24c9cc4`; a change in them means the audit
-/// changed and this review's numbers must be re-read.
+/// counts; a change in them means the audit changed and this review's numbers
+/// must be re-read. Measured on the fix at `24c9cc4`: F1 uncaught on 88 seeds
+/// (one of them, 900115, with a cell held that the honest run does not hold),
+/// F3 on 19. Re-pinned by the controller on 2026-11-28 after the S1B-5 and
+/// S1B-6 fixes (branch `pqp/s1-u1-fixes`, the class decided at the first
+/// re-offer after the reboot): F1 uncaught on 49 seeds and F3 on none, with no
+/// seed where an uncaught fault delivers fewer messages or holds another cell.
 #[test]
 fn review_uncaught_f1_and_f3_seeds() {
     use cairn_accept::{run_mailbox_faulted, MailboxFault};
@@ -103,5 +108,5 @@ fn review_uncaught_f1_and_f3_seeds() {
         }
     }
     eprintln!("uncaught (count, fewer delivered, extra held): F1 {:?}, F3 {:?}; extra-held seeds {extra_seeds:?}", tally[0], tally[1]);
-    assert_eq!(tally, [(88, 0, 1), (19, 0, 0)]);
+    assert_eq!(tally, [(49, 0, 0), (0, 0, 0)]);
 }

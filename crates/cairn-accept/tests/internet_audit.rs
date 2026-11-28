@@ -5,7 +5,7 @@
 //! them.
 #![forbid(unsafe_code)]
 
-use cairn_accept::mailbox::{classify, FinalOffer, HeldClass, HeldFrame};
+use cairn_accept::mailbox::{classify, CutRecord, FinalOffer, HeldClass, HeldFrame};
 use cairn_accept::{
     generate, run_carrier, run_mailbox_faulted, Carrier, Cell, MailboxFault, Violation,
 };
@@ -109,25 +109,86 @@ fn the_honest_run_has_no_violation_and_reports_its_lost_at_commit_count() {
     assert!(lost > 0, "no message lost at a commit on these seeds");
 }
 
-fn held(accepted: bool, cut_index: Option<u64>, reput: bool, forgotten: bool) -> HeldFrame {
+/// F1 on the held-out seed the delta review found the old audit missed (S1B-5):
+/// the frame was still acceptable after the reboot, the client never offered it
+/// again, and the end audit excused it as lost at a commit.
+#[test]
+fn f1_is_caught_on_seed_900115_where_the_old_audit_missed_it() {
+    assert_fails(MailboxFault::NeverReofferCut, &[900115], |v| {
+        matches!(v, Violation::CellNotReoffered { .. })
+    });
+}
+
+/// G1 (delta review, S1B-5): a frame whose offer met a cut at mutation index 2
+/// or later is never offered again. On a commit longer than three mutations
+/// that frame is still acceptable, so skipping it loses a message the core
+/// would take. Seeds: the ones the old audit did not catch (900115, 900349,
+/// 900401, 900486, 900563) and the two it did (900075, 900174).
+#[test]
+fn g1_skipping_a_frame_cut_at_index_two_or_later_fails_the_cell() {
+    assert_fails(
+        MailboxFault::NeverReofferCutLate,
+        &[900075, 900115, 900174, 900349, 900401, 900486, 900563],
+        |v| matches!(v, Violation::CellNotReoffered { .. }),
+    );
+}
+
+/// G2 (delta review, S1B-6): the sender puts every deleted cell once more and
+/// the reader's client never keeps its deleted-digest set. No reader reboot
+/// separates the delete from the re-put, so no copy is excused.
+#[test]
+fn g2_a_client_that_never_keeps_its_deleted_set_fails_the_cell() {
+    assert_fails(
+        MailboxFault::ReputEveryAndForgetSet,
+        &[900000, 900001, 900002, 900003, 900004],
+        |v| matches!(v, Violation::CellNeverDeleted { .. }),
+    );
+}
+
+/// The honest run on the seeds the planted faults above use.
+#[test]
+fn the_honest_run_is_clean_on_the_seeds_of_g1_g2_and_f1() {
+    for seed in [
+        900000u64, 900001, 900002, 900003, 900004, 900075, 900115, 900174, 900349, 900401, 900486,
+        900563,
+    ] {
+        let outcome = run_carrier(&generate(seed, CELL), false, Carrier::Mailbox);
+        assert_eq!(outcome.violations, vec![], "seed {seed}");
+    }
+}
+
+/// A held frame: `cut` is the first re-offer's answer after a cut, `None` for no cut
+/// on record; `Some(None)` is a cut whose frame was never offered again.
+fn held(
+    accepted: bool,
+    cut: Option<Option<FinalOffer>>,
+    reput: bool,
+    rebooted_before_reput: bool,
+) -> HeldFrame {
     HeldFrame {
         queue: 0,
         seq: 1,
         cell_digest: [0; 32],
         frame: Some(vec![0; 40]),
         accepted,
-        cut_index,
+        cut: cut.map(|first_reoffer| CutRecord {
+            index: 2,
+            first_reoffer,
+        }),
         reput,
-        forgotten,
+        rebooted_before_reput,
     }
 }
 
+/// S1B-5 and S1B-6 changed this rule: the class of a cut frame comes from the
+/// core's answer at its first re-offer, not from a mutation index, and a re-put
+/// copy is excused only after a reader reboot.
 #[test]
 fn the_audit_rule_sorts_each_held_cell() {
     use FinalOffer::{Accepted, NoTag, Other};
-    // An accepted frame's cell must have been deleted, unless it is a re-put
-    // copy the client had forgotten.
     let c = |h, f| classify(&h, f);
+    // An accepted frame's cell must have been deleted, unless it is a re-put
+    // copy that arrived after the reader rebooted.
     assert_eq!(
         c(held(true, None, false, true), None),
         HeldClass::NeverDeleted
@@ -140,39 +201,88 @@ fn the_audit_rule_sorts_each_held_cell() {
         c(held(true, None, true, true), None),
         HeldClass::RePutResidue
     );
-    // A never-accepted cell is excused only by NoTag at the end plus a cut at
-    // the last step of the commit (index 2 or later).
+    // A never-accepted cell is excused only when the core said NoTag at the
+    // first re-offer after the cut and says NoTag still.
     assert_eq!(
-        c(held(false, Some(2), false, true), Some(NoTag)),
+        c(held(false, Some(Some(NoTag)), false, false), Some(NoTag)),
         HeldClass::LostAtCommit
     );
+    // A cut frame never offered again is a violation whatever the answer now.
     assert_eq!(
-        c(held(false, Some(3), false, true), Some(NoTag)),
-        HeldClass::LostAtCommit
+        c(held(false, Some(None), false, false), Some(NoTag)),
+        HeldClass::NotReoffered
     );
+    // No cut on record: no excuse.
     assert_eq!(
-        c(held(false, Some(1), false, true), Some(NoTag)),
+        c(held(false, None, false, false), Some(NoTag)),
         HeldClass::NeverAccepted
     );
     assert_eq!(
-        c(held(false, None, false, true), Some(NoTag)),
+        c(held(false, Some(Some(NoTag)), false, false), Some(Other)),
         HeldClass::NeverAccepted
     );
     assert_eq!(
-        c(held(false, Some(2), false, true), Some(Other)),
-        HeldClass::NeverAccepted
-    );
-    assert_eq!(
-        c(held(false, Some(2), false, true), None),
+        c(held(false, Some(Some(NoTag)), false, false), None),
         HeldClass::NeverAccepted
     );
     // A frame the core takes at the end was skipped by the client.
     assert_eq!(
-        c(held(false, Some(2), false, true), Some(Accepted)),
+        c(held(false, Some(Some(NoTag)), false, false), Some(Accepted)),
         HeldClass::NotReoffered
     );
     assert_eq!(
-        c(held(false, None, false, true), Some(Accepted)),
+        c(held(false, None, false, false), Some(Accepted)),
         HeldClass::NotReoffered
+    );
+}
+
+/// S1B-6: honest conversations reach the re-put excuse (a sender that put a
+/// deleted cell again, the reader rebooted since the delete) with no violation,
+/// and none of them is a copy the reader had no reboot to forget.
+#[test]
+fn the_honest_run_reaches_the_reput_excuse_and_the_first_reoffer_rule() {
+    let (mut reput, mut lost_after_first_reoffer) = (0usize, 0usize);
+    for seed in 1..=50u64 {
+        let outcome = run_carrier(&generate(seed, CELL), false, Carrier::Mailbox);
+        assert_eq!(outcome.violations, vec![], "seed {seed}");
+        reput += outcome
+            .held
+            .iter()
+            .filter(|h| h.class == HeldClass::RePutResidue)
+            .count();
+        lost_after_first_reoffer += outcome
+            .held
+            .iter()
+            .filter(|h| h.class == HeldClass::LostAtCommit)
+            .count();
+    }
+    assert!(reput > 0, "no honest conversation re-put a cell");
+    assert!(lost_after_first_reoffer > 0, "no frame lost at a commit");
+}
+
+/// S1B-13: in a seeded minority of conversations the relay reverses the cells
+/// of a FETCH page (the client refuses it), serves a page without its lowest
+/// cell (the core sees that cell after higher ones) and handles a PUT twice.
+/// An honest client survives all three with every invariant and no violation.
+#[test]
+fn the_honest_run_survives_a_relay_that_reorders_pages_and_duplicates_puts() {
+    let mut total = cairn_accept::RelayChaos::default();
+    let mut conversations_with_chaos = 0u32;
+    for seed in 1..=50u64 {
+        let outcome = run_carrier(&generate(seed, CELL), false, Carrier::Mailbox);
+        assert_eq!(outcome.violations, vec![], "seed {seed}");
+        let c = outcome.relay_chaos;
+        total.pages_reversed += c.pages_reversed;
+        total.pages_held_back += c.pages_held_back;
+        total.puts_duplicated += c.puts_duplicated;
+        conversations_with_chaos += u32::from(c != cairn_accept::RelayChaos::default());
+    }
+    assert!(total.pages_reversed > 0, "{total:?}");
+    assert!(total.pages_held_back > 0, "{total:?}");
+    assert!(total.puts_duplicated > 0, "{total:?}");
+    // A minority: not every conversation.
+    assert!(
+        conversations_with_chaos < 50 && conversations_with_chaos > 0,
+        "{conversations_with_chaos} of 50"
     );
 }
