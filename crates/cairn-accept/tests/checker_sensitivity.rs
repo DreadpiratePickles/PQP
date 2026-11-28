@@ -260,16 +260,22 @@ fn a_dead_direction_is_a_violation() {
     }
 }
 
-/// R's RESYNCs are dropped in the drain of seed 4025: I's direction cannot
-/// heal, and its lost probe is a violation. R7-C8: the statements changed the
-/// traffic, and on seed 4008 I's direction no longer needs R's RESYNCs to
-/// heal; the fault is re-planted on 4025, the first seed from 4000 where it
-/// does (design note section 13, planted-fault tests).
+/// R's RESYNCs are dropped in the drain of seeds 4011 and 4086: I's direction
+/// cannot heal, and its lost probe is a violation. R7-C8: the statements
+/// changed the traffic, and on seed 4008 I's direction no longer needs R's
+/// RESYNCs to heal; the fault is re-planted on 4011 (a conversation that
+/// stays connected, whose exchange runs over the pairing link) and 4086 (one
+/// that parts early, whose exchange runs by carrier), the first seed of each
+/// kind from 4000 where it does. It had been planted on 4025 until the
+/// conversations were given the open pairing link (design note section 13,
+/// planted-fault tests).
 #[test]
 fn a_lost_probe_when_the_healing_resyncs_are_dropped_is_a_violation() {
-    let got = drained_with(4025, DrainFault::DropResyncsFrom(1));
-    assert!(
-        got.contains(&Violation::ProbeNotDelivered { from: 0 }),
-        "{got:?}"
-    );
+    for seed in [4011, 4086] {
+        let got = drained_with(seed, DrainFault::DropResyncsFrom(1));
+        assert!(
+            got.contains(&Violation::ProbeNotDelivered { from: 0 }),
+            "seed {seed}: {got:?}"
+        );
+    }
 }

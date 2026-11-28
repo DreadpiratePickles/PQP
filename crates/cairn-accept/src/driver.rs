@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use cairn_core::controller::{ControllerMsg, PairResult};
 use cairn_core::frame::FrameType;
 use cairn_core::node::{Node, NodeConfig, Output, Status};
-use cairn_core::{Audit, AuditEvent, CoreError, Fingerprint, Role, MESHTASTIC};
+use cairn_core::{Audit, AuditEvent, CapsFailure, CoreError, Fingerprint, Role, MESHTASTIC};
 use cairn_primitives::{Entropy, PrimError};
 use cairn_sim::phone::Phone;
 use cairn_sim::{Channel, ChannelConfig, LossModel};
@@ -76,6 +76,14 @@ pub struct Stats {
     pub long: bool,
     /// Drain rounds (one message per side each) before both had heard the other.
     pub drain_rounds: u64,
+    /// The users kept the devices connected after pairing (see
+    /// [`stays_connected`]).
+    pub stayed_connected: bool,
+    /// Stayed connected, and both send gates were open when the link closed:
+    /// the capability exchange finished over the pairing link.
+    pub exchanged_on_link: bool,
+    /// Sends refused by the exchange gate (K-09), each send counted once.
+    pub k09_refused: u64,
 }
 
 /// How the drain delivers. The run that is judged uses the default; faults
@@ -114,6 +122,23 @@ pub fn pairing_mode(seed: u64) -> Mode {
     }
 }
 
+/// Three of every four seeds keep the devices connected after pairing (the
+/// exchange runs over the link); one in four part early (the exchange runs by
+/// carrier). Independent of [`pairing_mode`]: that uses bit 0 of the seed, this
+/// uses bits 1 and 2, so every window of 8 consecutive seeds holds both kinds
+/// in both pairing modes.
+#[must_use]
+pub fn stays_connected(seed: u64) -> bool {
+    (seed >> 1) % 4 != 3
+}
+
+/// A fault a test plants in the link phase. Nothing else uses one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkFault {
+    /// The link ticks are skipped for a conversation that stays connected.
+    SkipTicks,
+}
+
 fn mode_name(mode: Mode) -> &'static str {
     match mode {
         Mode::Optical => "optical",
@@ -147,6 +172,8 @@ enum Op {
     Send(Vec<u8>),
     Carrier(Vec<u8>),
     Tick,
+    /// A record from the open pairing link.
+    Link(Vec<u8>),
 }
 
 struct Driver {
@@ -168,6 +195,11 @@ struct Driver {
     drain: Drain,
     draining: bool,
     drawn: Rc<Cell<u64>>,
+    /// The pairing link is still open: a tick's carrier frames are dropped
+    /// (the link record holds the same sealed frame) and its link records are
+    /// collected in `link_out`.
+    link_open: bool,
+    link_out: Vec<(usize, Vec<u8>)>,
 }
 
 fn channels(seed: u64, loss: LossModel, dup_ppm: u32, max_reorder: usize) -> [Channel; 2] {
@@ -289,6 +321,7 @@ impl Driver {
             Op::Send(body) => node.send(&peer, body),
             Op::Carrier(frame) => Ok(node.on_carrier(frame)),
             Op::Tick => Ok(node.tick(self.now_ms)),
+            Op::Link(record) => Ok(node.on_pairing_link(record)),
         };
         let audit: Vec<AuditEvent> = self.taps[side].borrow_mut().drain(..).collect();
         let mut store_failed = matches!(
@@ -317,6 +350,9 @@ impl Driver {
                     body: body.clone(),
                 });
             }
+        }
+        if let (Op::Send(_), Err(CoreError::Capability(CapsFailure::K09))) = (&op, &result) {
+            self.events.push(Event::SendRefusedK09 { from: side as u8 });
         }
         if let Ok(outputs) = &result {
             self.handle(side, outputs);
@@ -353,7 +389,12 @@ impl Driver {
     fn handle(&mut self, side: usize, outputs: &[Output]) {
         for output in outputs {
             match output {
+                // While the link is open the same sealed frame is on the link.
+                Output::Carrier { .. } if self.link_open => {}
                 Output::Carrier { frame, .. } => self.transmit(side, frame.clone()),
+                Output::PairingLink(record) if self.link_open => {
+                    self.link_out.push((side, record.clone()));
+                }
                 Output::Deliver { body, .. } => {
                     self.stats.delivered += 1;
                     self.events.push(Event::Delivered {
@@ -371,7 +412,8 @@ impl Driver {
                         self.events.push(Event::Halted { node: side as u8 });
                     }
                 }
-                // Pairing outputs only occur during setup, which `pair` routes.
+                // After the link closes its records are not carried anywhere;
+                // controller messages only occur during setup, which `pair` routes.
                 Output::PairingLink(_) | Output::Controller(_) => {}
             }
         }
@@ -446,6 +488,41 @@ impl Driver {
         }
     }
 
+    /// The users keep the devices connected (R7-C8 rule 10): ticks of I, R and
+    /// I at time 0, each tick's link records going to the other node, its
+    /// carrier frames dropped. Then the link closes.
+    fn link_exchange(&mut self, fault: Option<LinkFault>) {
+        self.events.push(Event::StayedConnected);
+        self.stats.stayed_connected = true;
+        self.say(|| "-- the devices stay connected: exchange over the pairing link".to_string());
+        if fault != Some(LinkFault::SkipTicks) {
+            self.link_open = true;
+            for side in [0, 1, 0] {
+                let _ = self.call(side, Op::Tick);
+                // A record is received before the next tick; a receipt that
+                // itself puts records on the link is answered in turn.
+                for _ in 0..16 {
+                    let records = std::mem::take(&mut self.link_out);
+                    if records.is_empty() {
+                        break;
+                    }
+                    for (from, record) in records {
+                        let _ = self.call(1 - from, Op::Link(record));
+                    }
+                }
+            }
+            self.link_open = false;
+        }
+        let open = [0, 1].map(|side| {
+            self.nodes[side]
+                .as_ref()
+                .is_some_and(|node| node.max_user_body(&self.fps[1 - side]).is_some())
+        });
+        self.stats.exchanged_on_link = open == [true, true] && fault.is_none();
+        self.events.push(Event::LinkGates { open });
+        self.say(|| format!("-- link closed: gates open I {} R {}", open[0], open[1]));
+    }
+
     fn body(&mut self, side: usize, len: usize) -> Vec<u8> {
         let idx = self.next_idx[side];
         self.next_idx[side] += 1;
@@ -470,6 +547,16 @@ impl Driver {
             match self.call(side, Op::Send(body.clone())) {
                 Ok(()) => {
                     self.say(|| format!("{} sends      {text}", name(side)));
+                    break;
+                }
+                Err(CoreError::Capability(CapsFailure::K09)) => {
+                    self.stats.k09_refused += 1;
+                    self.say(|| {
+                        format!(
+                            "{} cannot send {text}: the capability exchange is not complete (K-09)",
+                            name(side)
+                        )
+                    });
                     break;
                 }
                 Err(CoreError::Capped) => {
@@ -794,6 +881,17 @@ pub fn run(scenario: &Scenario, verbose: bool) -> Outcome {
 /// [`run`] with another drain.
 #[must_use]
 pub fn run_with(scenario: &Scenario, verbose: bool, drain: Drain) -> Outcome {
+    run_faulted(scenario, verbose, drain, None)
+}
+
+/// [`run_with`] with a fault planted in the link phase.
+#[must_use]
+pub fn run_faulted(
+    scenario: &Scenario,
+    verbose: bool,
+    drain: Drain,
+    link_fault: Option<LinkFault>,
+) -> Outcome {
     let mode = pairing_mode(scenario.seed);
     let mut driver = Driver {
         seed: scenario.seed,
@@ -822,11 +920,16 @@ pub fn run_with(scenario: &Scenario, verbose: bool, drain: Drain) -> Outcome {
         drain,
         draining: false,
         drawn: Rc::new(Cell::new(0)),
+        link_open: false,
+        link_out: Vec::new(),
     };
     if let Err(reason) = setup(&mut driver, mode) {
         driver.say(|| format!("-- PAIRING FAILED: {reason}"));
         driver.events.push(Event::PairingFailed { reason });
     } else {
+        if stays_connected(scenario.seed) {
+            driver.link_exchange(link_fault);
+        }
         driver.run_steps(&scenario.steps);
         driver.drain(scenario.seed ^ 0xD4A1_4E00);
     }

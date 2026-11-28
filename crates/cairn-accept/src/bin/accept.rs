@@ -52,6 +52,7 @@ fn main() {
     let (mut sent, mut delivered, mut reboots, mut power, mut refused) =
         (0u64, 0u64, 0u64, 0u64, 0u64);
     let mut failing = 0u64;
+    let (mut on_link, mut parted, mut k09) = (0u64, 0u64, 0u64);
     let (mut steps, mut stepped, mut long, mut frames) = (0u64, 0u64, 0u64, 0u64);
     let start = Instant::now();
     for i in 0..n {
@@ -66,7 +67,10 @@ fn main() {
         delivered += outcome.stats.delivered;
         reboots += outcome.stats.reboots;
         power += outcome.stats.power_losses;
-        refused += outcome.stats.capped + outcome.stats.send_errors;
+        refused += outcome.stats.capped + outcome.stats.send_errors + outcome.stats.k09_refused;
+        on_link += u64::from(outcome.stats.exchanged_on_link);
+        parted += u64::from(!outcome.stats.stayed_connected);
+        k09 += outcome.stats.k09_refused;
         if !outcome.violations.is_empty() {
             failing += 1;
             if failing <= 10 {
@@ -78,7 +82,7 @@ fn main() {
         }
     }
     println!(
-        "cell loss={loss_pct}% model={}: {n} conversations (seeds {base}..{}), {sent} messages sent, {delivered} delivered, {reboots} reboots ({power} injected power losses), {refused} sends refused, {failing} conversations with violations",
+        "cell loss={loss_pct}% model={}: {n} conversations (seeds {base}..{}), {sent} messages sent, {delivered} delivered, {reboots} reboots ({power} injected power losses), {refused} sends refused ({k09} of them K-09), {on_link} conversations completed the exchange over the pairing link, {parted} parted early (exchange by carrier), {failing} conversations with violations",
         if bursty { "bursty" } else { "independent" },
         base.wrapping_add(n),
     );
