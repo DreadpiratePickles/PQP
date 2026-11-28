@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 use cairn_core::frame::FrameType;
 use cairn_core::node::{Node, Output, SessionRow};
-use cairn_core::{CoreError, Fingerprint};
+use cairn_core::{CapsFailure, CoreError, Fingerprint};
 use cairn_primitives::Entropy;
 use cairn_store::{Medium, SessionStatus, Store, StoreError, MAX_SESSIONS};
 use zeroize::Zeroizing;
@@ -417,6 +417,14 @@ impl<M: Medium> Outbox<M> {
         if body.len() > self.config.max_body {
             return Err(DeliveryError::BodyTooLong);
         }
+        // R7-C8 (draft §7.8.4): once the exchange is complete, the peer's
+        // stated limit, which may be lower than the configured one.
+        if node
+            .max_user_body(peer)
+            .is_some_and(|limit| body.len() > limit)
+        {
+            return Err(DeliveryError::BodyTooLong);
+        }
         let th = node.session_th(peer).ok_or(DeliveryError::NoSession)?;
         if self.rows.len() >= self.config.capacity {
             return Err(DeliveryError::Full);
@@ -645,6 +653,12 @@ impl<M: Medium> Outbox<M> {
         let body = self.load_body(self.rows[at].s)?;
         let sent = node.send(&meta.peer, &body);
         drop(body);
+        // R7-C8: the exchange gate (K-09) is a wait (T3) that keeps its
+        // episode: no attempt, nothing written, `Waiting` shown once.
+        if matches!(sent, Err(CoreError::Capability(CapsFailure::K09))) {
+            self.wait(&meta.peer, events);
+            return Ok(());
+        }
         self.rows[at].waiting = false;
         match sent {
             Ok(outputs) => self.seal::<E>(at, outputs, now, events),
