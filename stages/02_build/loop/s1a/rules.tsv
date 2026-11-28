@@ -1,0 +1,32 @@
+# S1-U1a units: the receive disposition of plan unit S1-U1a
+# (docs/superpowers/plans/2026-11-28-stage1-internet-slice.md), draft
+# docs/spec-drafts/v0.4/internet-slice.md §1.3, review finding S1D-4 and check (a)
+# of stages/03_verify/output/s1_draft_review.md. Decisions: stages/02_build/loop/s1a/progress.md.
+# id<TAB>spec reference<TAB>deps (comma separated). Tests: conformance/tests/s1a.rs.
+s1a-four-dispositions	draft internet-slice §1.3 table
+s1a-accepted-data	draft §1.3 Accepted; v0.3 §7.4 step 7	s1a-four-dispositions
+s1a-accepted-data-rk	draft §1.3 Accepted; v0.3 §9.2 RX_P in Wait	s1a-accepted-data
+s1a-accepted-resync-and-reopen	draft §1.3 Accepted; v0.3 §7.4 step 7 Exception	s1a-accepted-data
+s1a-pending-promoted	draft §1.3 Accepted; v0.3 §6.4, §7.4 step 7; Q-5	s1a-accepted-data
+s1a-no-tag-rows	draft §1.3 NoTag; v0.3 §13 M-01, M-02, M-03	s1a-four-dispositions
+s1a-m04-kept	draft §1.3 Kept; v0.3 §13 M-04	s1a-no-tag-rows
+s1a-k04-kept	draft §1.3 Kept; capabilities draft §7.8.6 K-04	s1a-m04-kept
+s1a-chunk-and-ack	v0.3 §7.4, §11; on_carrier today; s1a decision 1 (NoTag)	s1a-no-tag-rows
+s1a-erasing-m-rows-accepted	draft §1.3 Accepted; v0.3 §13 M-05, M-06, M-07	s1a-accepted-data
+s1a-k-rows-on-receive	draft §1.3 Accepted; capabilities draft §7.8.6 K-01 to K-03, K-05 to K-09	s1a-erasing-m-rows-accepted
+s1a-halting-frame-accepted	draft §1.3 Accepted; v0.3 §9.2 R-01; R7-26 (i)	s1a-accepted-data
+s1a-emission-failure-is-accepted	draft §1.3 Accepted; S1D-4 check (a) case 1 (emit, node/rows.rs)	s1a-accepted-resync-and-reopen
+s1a-promotion-commit-failure-is-accepted	draft §1.3 Accepted; S1D-4 check (a) case 2 (node/carrier.rs accepted)	s1a-pending-promoted
+s1a-halt-mirror-failure-is-accepted	draft §1.3 Accepted; S1D-4 check (a) case 3 (node/carrier.rs report_halt)	s1a-halting-frame-accepted
+s1a-refused-receipt-commit	draft §1.3 NotCommitted (a refused commit); 1.4a	s1a-accepted-data
+s1a-failed-receipt-commit	draft §1.3 NotCommitted; v0.3 §13 M-09	s1a-refused-receipt-commit
+s1a-stopped-store	draft §1.3 NotCommitted (a stopped store)	s1a-failed-receipt-commit
+s1a-power-loss-data	draft §1.3; plan S1-U1a power loss at every mutation; v0.3 §8; s1a decision 2	s1a-failed-receipt-commit
+s1a-power-loss-promotion	draft §1.3; plan S1-U1a power loss; s1a decision 2	s1a-power-loss-data,s1a-promotion-commit-failure-is-accepted
+s1a-power-loss-data-rk	draft §1.3; plan S1-U1a power loss; s1a decision 2	s1a-power-loss-data,s1a-accepted-data-rk
+s1a-power-loss-resync	draft §1.3; plan S1-U1a power loss; s1a decision 2	s1a-power-loss-data,s1a-accepted-resync-and-reopen
+s1a-power-loss-halt	draft §1.3; plan S1-U1a power loss; s1a decision 2	s1a-power-loss-data,s1a-halt-mirror-failure-is-accepted
+s1a-power-loss-erasing	draft §1.3; plan S1-U1a power loss; M-05, M-06, K-07; s1a decision 2	s1a-power-loss-data,s1a-k-rows-on-receive
+s1a-no-tag-and-kept-change-nothing	draft §1.3 NoTag and Kept: nothing committed	s1a-k04-kept,s1a-chunk-and-ack
+s1a-one-disposition-per-frame	draft §1.3 Exactly one disposition per frame	s1a-no-tag-and-kept-change-nothing
+s1a-fuzz-no-panic	R9; draft §1.3	s1a-one-disposition-per-frame

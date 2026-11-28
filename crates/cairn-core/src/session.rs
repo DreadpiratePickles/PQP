@@ -41,6 +41,7 @@ use crate::{Dir, Fingerprint, Role};
 use commit::{Staged, StateDelta};
 use ram::RamDelta;
 use ratchet::Seal;
+pub(crate) use receive::Reached;
 use receive::Receipt;
 
 mod commit;
@@ -442,8 +443,32 @@ impl Session {
         audit: &mut dyn Audit,
         budget: usize,
     ) -> Result<Shared, CoreError> {
+        self.on_frame_traced::<M, E>(store, frame, audit, budget).0
+    }
+
+    /// [`Session::on_frame_shared`] with how far the receipt commit got, which
+    /// the commit itself recorded: the node's disposition (draft §1.3).
+    pub(crate) fn on_frame_traced<M: Medium, E: Entropy>(
+        &mut self,
+        store: &mut Store<M>,
+        frame: &[u8],
+        audit: &mut dyn Audit,
+        budget: usize,
+    ) -> (Result<Shared, CoreError>, Reached) {
         let mut receipt = Receipt::staged();
-        let received = self.receive_mode::<M, E>(store, frame, audit, budget, &mut receipt)?;
+        let result = self.receive_traced::<M, E>(store, frame, audit, budget, &mut receipt);
+        (result, receipt.reached)
+    }
+
+    fn receive_traced<M: Medium, E: Entropy>(
+        &mut self,
+        store: &mut Store<M>,
+        frame: &[u8],
+        audit: &mut dyn Audit,
+        budget: usize,
+        receipt: &mut Receipt,
+    ) -> Result<Shared, CoreError> {
+        let received = self.receive_mode::<M, E>(store, frame, audit, budget, receipt)?;
         if !received.opened {
             return Ok(Shared {
                 trials: received.trials,

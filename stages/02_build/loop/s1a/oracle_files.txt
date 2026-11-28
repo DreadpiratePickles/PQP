@@ -1,0 +1,9 @@
+conformance/tests/s1a.rs
+conformance/tests/s1a/api.rs
+conformance/tests/s1a/support.rs
+conformance/tests/s1a/units.rs
+stages/02_build/loop/s1a/rules.tsv
+docs/spec-drafts/v0.4/capabilities.md
+conformance/tests/f0/support.rs
+conformance/tests/m3/support.rs
+conformance/tests/m4a/support.rs
