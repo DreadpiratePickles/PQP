@@ -1,4 +1,6 @@
-//! The relay's store: commit before acknowledge (draft section 4.3). Skeleton.
+//! The relay's store: commit before acknowledge (draft section 4.3).
+//!
+//! Experimental: do not rely on this for safety.
 
 /// A CREATE request as sent (not as granted), kept so an equal repeat is
 /// answered CREATED whatever the relay's policy is now (draft section 4.3).
@@ -57,14 +59,11 @@ pub enum Change {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StoreError {
-    NotImplemented,
     /// The store refused cleanly: nothing changed. The relay answers BUSY.
     Failed,
     /// The relay process died at this commit (crash injection). `committed`
     /// says whether the changes reached the store before it died.
-    Crashed {
-        committed: bool,
-    },
+    Crashed { committed: bool },
 }
 
 /// Where an armed crash strikes the next commit.
@@ -91,6 +90,9 @@ pub trait Store {
 #[derive(Debug, Default)]
 pub struct MemStore {
     queues: Vec<QueueRecord>,
+    fail_next: bool,
+    crash: Option<CrashPoint>,
+    commits: u64,
 }
 
 impl MemStore {
@@ -100,39 +102,135 @@ impl MemStore {
     }
 
     /// The next `commit` fails cleanly with `StoreError::Failed`, changing
-    /// nothing. Placeholder: does nothing until built.
-    pub fn fail_next_commit(&mut self) {}
-
-    /// Arms a crash for the next `commit`. Placeholder: does nothing until built.
-    pub fn arm_crash(&mut self, _point: CrashPoint) {}
-
-    /// Commits that reached the store. Placeholder: 0.
-    #[must_use]
-    pub fn commit_count(&self) -> u64 {
-        0
+    /// nothing.
+    pub fn fail_next_commit(&mut self) {
+        self.fail_next = true;
     }
 
-    /// Every queue, in creation order. Placeholder: empty until built.
+    /// Arms a crash for the next `commit`.
+    pub fn arm_crash(&mut self, point: CrashPoint) {
+        self.crash = Some(point);
+    }
+
+    /// Commits that reached the store (a commit that crashed after applying
+    /// counts; one that failed or crashed before applying does not).
+    #[must_use]
+    pub fn commit_count(&self) -> u64 {
+        self.commits
+    }
+
+    /// Every queue, in creation order.
     #[must_use]
     pub fn snapshot(&self) -> Vec<QueueRecord> {
         self.queues.clone()
     }
+
+    /// Applies every change, or none: on a refusal the queues touched are put
+    /// back as they were.
+    fn apply(&mut self, changes: Vec<Change>) -> Result<(), StoreError> {
+        let created_from = self.queues.len();
+        let mut backups: Vec<(usize, QueueRecord)> = Vec::new();
+        for change in changes {
+            if self.apply_one(change, created_from, &mut backups).is_err() {
+                self.queues.truncate(created_from);
+                for (index, record) in backups.into_iter().rev() {
+                    if let Some(slot) = self.queues.get_mut(index) {
+                        *slot = record;
+                    }
+                }
+                return Err(StoreError::Failed);
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_one(
+        &mut self,
+        change: Change,
+        created_from: usize,
+        backups: &mut Vec<(usize, QueueRecord)>,
+    ) -> Result<(), StoreError> {
+        match change {
+            Change::CreateQueue(record) => {
+                let clash = self.queues.iter().any(|q| {
+                    q.recv_id == record.recv_id
+                        || q.send_id == record.send_id
+                        || q.recv_verifier == record.recv_verifier
+                });
+                if clash {
+                    return Err(StoreError::Failed);
+                }
+                self.queues.push(record);
+            }
+            Change::AppendCell { recv_id, cell } => {
+                let index = self.index_of(&recv_id).ok_or(StoreError::Failed)?;
+                self.backup(index, created_from, backups);
+                let queue = self.queues.get_mut(index).ok_or(StoreError::Failed)?;
+                // A sequence number is never reused and always rises.
+                let rises = cell.seq >= queue.next_seq
+                    && queue.cells.last().is_none_or(|last| cell.seq > last.seq);
+                if !rises {
+                    return Err(StoreError::Failed);
+                }
+                queue.next_seq = cell.seq.checked_add(1).ok_or(StoreError::Failed)?;
+                queue.cells.push(cell);
+            }
+            Change::EraseCell { recv_id, seq } => {
+                let index = self.index_of(&recv_id).ok_or(StoreError::Failed)?;
+                self.backup(index, created_from, backups);
+                let queue = self.queues.get_mut(index).ok_or(StoreError::Failed)?;
+                let at = queue
+                    .cells
+                    .iter()
+                    .position(|c| c.seq == seq)
+                    .ok_or(StoreError::Failed)?;
+                queue.cells.remove(at);
+            }
+        }
+        Ok(())
+    }
+
+    fn index_of(&self, recv_id: &[u8; 16]) -> Option<usize> {
+        self.queues.iter().position(|q| &q.recv_id == recv_id)
+    }
+
+    /// Saves a queue that existed before this commit, before it is changed.
+    fn backup(&self, index: usize, created_from: usize, backups: &mut Vec<(usize, QueueRecord)>) {
+        if index < created_from {
+            if let Some(queue) = self.queues.get(index) {
+                backups.push((index, queue.clone()));
+            }
+        }
+    }
 }
 
 impl Store for MemStore {
-    fn find_by_recv_id(&self, _id: &[u8; 16]) -> Option<&QueueRecord> {
-        None
+    fn find_by_recv_id(&self, id: &[u8; 16]) -> Option<&QueueRecord> {
+        self.queues.iter().find(|q| &q.recv_id == id)
     }
 
-    fn find_by_send_id(&self, _id: &[u8; 16]) -> Option<&QueueRecord> {
-        None
+    fn find_by_send_id(&self, id: &[u8; 16]) -> Option<&QueueRecord> {
+        self.queues.iter().find(|q| &q.send_id == id)
     }
 
-    fn find_by_recv_verifier(&self, _verifier: &[u8; 32]) -> Option<&QueueRecord> {
-        None
+    fn find_by_recv_verifier(&self, verifier: &[u8; 32]) -> Option<&QueueRecord> {
+        self.queues.iter().find(|q| &q.recv_verifier == verifier)
     }
 
-    fn commit(&mut self, _changes: Vec<Change>) -> Result<(), StoreError> {
-        Err(StoreError::NotImplemented)
+    fn commit(&mut self, changes: Vec<Change>) -> Result<(), StoreError> {
+        if self.fail_next {
+            self.fail_next = false;
+            return Err(StoreError::Failed);
+        }
+        let crash = self.crash.take();
+        if crash == Some(CrashPoint::BeforeCommit) {
+            return Err(StoreError::Crashed { committed: false });
+        }
+        self.apply(changes)?;
+        self.commits = self.commits.saturating_add(1);
+        if crash == Some(CrashPoint::AfterCommit) {
+            return Err(StoreError::Crashed { committed: true });
+        }
+        Ok(())
     }
 }

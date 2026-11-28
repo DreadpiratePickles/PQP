@@ -6,7 +6,6 @@ use alloc::vec::Vec;
 /// response arrived. The client acts on nothing it did not receive.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TransportError {
-    NotImplemented,
     Lost,
 }
 

@@ -2,10 +2,9 @@
 //! Experimental self-hosted relay of the Cairn internet slice (plan unit
 //! S1-U1). Host only.
 //!
-//! **Skeleton: not built yet; no security claim.** Every function that needs
-//! behaviour returns a "not implemented" error; the few that return no
-//! `Result` are placeholders, each documented in place. The API target is in
-//! `stages/02_build/loop/s1/progress.md`.
+//! **Experimental: do not rely on this for safety.** In-memory store, no link,
+//! no CLOSE or DESTROY, no retention; never reviewed by a cryptographer. The API
+//! target is in `stages/02_build/loop/s1/progress.md`.
 
 pub mod link;
 pub mod relay;

@@ -2,16 +2,16 @@
 #![forbid(unsafe_code)]
 //! Experimental mailbox client of the Cairn internet slice (plan unit S1-U1).
 //!
-//! **Skeleton: not built yet; no security claim.** Every function that needs
-//! behaviour returns a "not implemented" error; the few that return no
-//! `Result` are placeholders, each documented in place. The API target is in
-//! `stages/02_build/loop/s1/progress.md`.
+//! **Experimental: do not rely on this for safety.** No link, no control
+//! messages, no rotation; never reviewed by a cryptographer. The API target is
+//! in `stages/02_build/loop/s1/progress.md`.
 
 extern crate alloc;
 
 pub mod cell;
 pub mod client;
 pub mod transport;
+pub mod wire;
 
 pub use cell::{
     cell_digest, open_cell, recv_verifier, seal_cell, send_verifier, CellKeys, DeriveError,

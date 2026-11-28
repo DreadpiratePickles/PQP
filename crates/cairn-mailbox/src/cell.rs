@@ -58,14 +58,12 @@ pub struct QueueShape {
 /// Why `CellKeys::derive` refused.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DeriveError {
-    NotImplemented,
     Primitive,
 }
 
 /// Why `seal_cell` refused. Nothing is returned with it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SealError {
-    NotImplemented,
     /// `cell_len` below the draft's smallest (212).
     CellLen,
     /// The frame is shorter than 21 or longer than `cell_len - 30` bytes.
@@ -77,7 +75,6 @@ pub enum SealError {
 /// at the relay and delivers nothing.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OpenError {
-    NotImplemented,
     /// E-01: the cell's length is not the queue's `cell_len`.
     E01,
     /// E-02: AEAD-Open failed.
