@@ -352,6 +352,8 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         for index in 0..MAX_SESSIONS {
             self.poll_row(index, &mut outputs);
         }
+        #[cfg(feature = "pairing")]
+        let outputs = self.mirror_on_link(outputs);
         outputs
     }
 
