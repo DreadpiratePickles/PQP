@@ -176,4 +176,4 @@ Most serious first. Each gives the text on both sides and the reading pinned (fa
 
 `oracle_files.txt` lists the 14 hashed paths; `shasum -a 256 -c stages/02_build/loop/inb/oracle.sha256` must pass at every later tip. This file is not in the list, so the freeze line is added after the commit. `checklist.json` was generated with `python3.11 scripts/gen_checklist.py m7 --baseline 10dc804c9c0c83798eae22b172216221f35068fa --rules stages/02_build/loop/inb/rules.tsv`, `milestone` then set to `inb`: 41 units, all `pending`, every `test` naming a wrapper in `inb.rs`; it validates with `scripts/loop_state.py`'s `load_checklist`.
 
-**`ORACLE_inb`** = to be recorded after the commit.
+**`ORACLE_inb` = `5fb11d8`** (`5fb11d87881b3dd9b801c83d8dd0027f7684e967`, "oracle(inb): units for the inbox core (R7-C11, draft §8.6, note 11.1)", 2026-11-28, on `pqp/inbox-oracle`). Checklist 41 units, all `pending`. Not yet reviewed: the oracle review comes before the build.
