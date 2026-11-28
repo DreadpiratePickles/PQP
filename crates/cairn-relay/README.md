@@ -32,10 +32,13 @@ what it keeps when it is dropped.
 
 - **A message can be lost at a power cut during its receipt.** With today's
   core, if the power is cut in the last step of the commit of a received frame,
-  the new state is saved but the body was never released, and the relay's copy
-  can no longer be opened. The specification allows this (v0.3 §7.4). A
+  the new state is saved but the body was never released. The relay's copy can
+  still be opened by the cell layer, but the core answers `NoTag` (its tag is no
+  longer held), so the message cannot be recovered from it. The specification allows this (v0.3 §7.4). A
   persistent inbox is being designed to close it; it is not built.
-- No link handshake and no authentication of requests on the wire.
+- No link handshake and no authentication of requests on the wire. With none,
+  anyone on the path between client and relay can read and delete cells: every
+  FETCH and DELETE carries `recv_cap`, and every PUT `send_cap`, in the clear.
 - CLOSE and DESTROY (operations 0x05 and 0x06) are not built: they are answered
   SIZE, like any unknown operation. No retention, lifetime, `expired_total` or
   rate policy (`remaining_s` is the whole lifetime, `expired_total` is 0).
@@ -47,8 +50,10 @@ what it keeps when it is dropped.
   verifier, are constant time. A relay learns nothing new from its own timing;
   an outside observer of the relay's timing is not in this unit's threat
   statement.
-- The relay sees which queue each request names, when, and that a put repeats an
-  earlier one. A relay is not trusted with message content (cells are sealed),
+- The relay sees who writes to which queue and when: which queue each request
+  names, the source of each connection (there is no link, so nothing hides it),
+  the time, and that a put repeats an earlier one. It never holds a capability:
+  it hashes the presented one and compares verifiers, not capabilities. A relay is not trusted with message content (cells are sealed),
   but it can withhold, reorder or erase.
 - Queue identifiers come from an injected `IdSource`; the production source
   (an operating-system entropy source) is not part of this unit.

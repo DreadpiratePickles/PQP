@@ -103,11 +103,15 @@ impl CellKeys {
         &self.send_cap
     }
 
+    /// Public because the frozen oracle units read it (review S1B-9); nothing
+    /// else outside this module needs it.
     #[must_use]
     pub fn k_env(&self) -> &SecretBytes<32> {
         &self.k_env
     }
 
+    /// Public because the frozen oracle units read it (review S1B-9); nothing
+    /// else outside this module needs it.
     #[must_use]
     pub fn k_nonce(&self) -> &SecretBytes<32> {
         &self.k_nonce
