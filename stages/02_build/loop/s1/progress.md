@@ -280,4 +280,4 @@ That the real implementations meet the units: only a throwaway reference written
 
 ## Oracle freeze
 
-(Filled in after the oracle commit.)
+**`ORACLE_s1` = `19b8cef`** (`19b8cef6391ebce2f70805ba6f4c85c67f1be36d`, "oracle(s1): units for the thinnest end-to-end path (plan S1-U1, R7-C10)", 2026-11-28, on `pqp/s1-u1-oracle`; the skeletons are `b22e5ba` and the vectors `f241a35`, both before it). Checklist 81 units, all `pending`. `oracle.sha256` holds the 10 paths of `oracle_files.txt`; `shasum -a 256 -c stages/02_build/loop/s1/oracle.sha256` must pass at every later tip. This file and `checklist.json` are not in the list (the freeze line is added after, and the checklist is rewritten by the loop). Not yet reviewed: the oracle review comes before the build.
