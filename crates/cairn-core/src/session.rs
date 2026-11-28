@@ -41,8 +41,8 @@ use crate::{Dir, Fingerprint, Role};
 use commit::{Staged, StateDelta};
 use ram::RamDelta;
 use ratchet::Seal;
-use receive::Receipt;
 pub(crate) use receive::Reached;
+use receive::Receipt;
 
 mod commit;
 mod compose;
