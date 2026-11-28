@@ -259,3 +259,30 @@ fn the_honest_run_reaches_the_reput_excuse_and_the_first_reoffer_rule() {
     assert!(reput > 0, "no honest conversation re-put a cell");
     assert!(lost_after_first_reoffer > 0, "no frame lost at a commit");
 }
+
+/// S1B-13: in a seeded minority of conversations the relay reverses the cells
+/// of a FETCH page (the client refuses it), serves a page without its lowest
+/// cell (the core sees that cell after higher ones) and handles a PUT twice.
+/// An honest client survives all three with every invariant and no violation.
+#[test]
+fn the_honest_run_survives_a_relay_that_reorders_pages_and_duplicates_puts() {
+    let mut total = cairn_accept::RelayChaos::default();
+    let mut conversations_with_chaos = 0u32;
+    for seed in 1..=50u64 {
+        let outcome = run_carrier(&generate(seed, CELL), false, Carrier::Mailbox);
+        assert_eq!(outcome.violations, vec![], "seed {seed}");
+        let c = outcome.relay_chaos;
+        total.pages_reversed += c.pages_reversed;
+        total.pages_held_back += c.pages_held_back;
+        total.puts_duplicated += c.puts_duplicated;
+        conversations_with_chaos += u32::from(c != cairn_accept::RelayChaos::default());
+    }
+    assert!(total.pages_reversed > 0, "{total:?}");
+    assert!(total.pages_held_back > 0, "{total:?}");
+    assert!(total.puts_duplicated > 0, "{total:?}");
+    // A minority: not every conversation.
+    assert!(
+        conversations_with_chaos < 50 && conversations_with_chaos > 0,
+        "{conversations_with_chaos} of 50"
+    );
+}

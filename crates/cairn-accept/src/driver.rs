@@ -11,7 +11,7 @@ use cairn_core::controller::{ControllerMsg, PairResult};
 use cairn_core::frame::FrameType;
 use cairn_core::node::{Disposition, Node, NodeConfig, Output, Status};
 use cairn_core::{Audit, AuditEvent, CapsFailure, CoreError, Fingerprint, Role, MESHTASTIC};
-use cairn_mailbox::CoreSink;
+use cairn_mailbox::{ClientError, CoreSink};
 use cairn_primitives::{Entropy, PrimError};
 use cairn_sim::phone::Phone;
 use cairn_sim::{Channel, ChannelConfig, LossModel};
@@ -24,7 +24,8 @@ pub use cairn_core::controller::Mode;
 
 use crate::checker::{check, Event, Violation, CADENCE_FRAMES};
 use crate::mailbox::{
-    classify, CutRecord, DeleteBeforeCommitLink, FinalOffer, HeldCell, HeldClass, Mailbox, PutStep,
+    classify, ChaosLink, CutRecord, DeleteBeforeCommitLink, FinalOffer, HeldCell, HeldClass,
+    Mailbox, PutStep, RelayChaos,
 };
 use crate::scenario::{Scenario, Step};
 
@@ -118,6 +119,9 @@ pub struct Outcome {
     /// Mailbox carrier: the cells the relay still held at the end (empty on the
     /// sim carrier).
     pub held: Vec<HeldCell>,
+    /// Mailbox carrier: what the relay's seeded misbehaviour came to (zero on
+    /// the sim carrier).
+    pub relay_chaos: RelayChaos,
 }
 
 /// What carries the frames between the two nodes.
@@ -653,6 +657,7 @@ impl Driver {
         let before = self.outbox_len();
         let fault = self.mb_fault;
         let held_before = mb.held_digests(1 - side);
+        let permuted_before = mb.permuted_pages(side);
         let parts = mb.poll_parts(side);
         let mut sink = Sink {
             driver: self,
@@ -671,11 +676,24 @@ impl Driver {
                 };
                 parts.client.poll(&mut link, &mut sink)
             }
-            Some(_) | None => parts.client.poll(parts.link, &mut sink),
+            Some(_) | None => {
+                let mut link = ChaosLink {
+                    inner: parts.link,
+                    state: parts.chaos,
+                    cell_len: parts.cell_len,
+                };
+                parts.client.poll(&mut link, &mut sink)
+            }
         };
         let mut progress = false;
         match result {
             Ok(report) => progress |= report.deleted > 0,
+            // The relay returned a page with its cells out of order and the
+            // client refused it, as draft 8.3 Q-06 says: the next cycle asks
+            // again.
+            Err(ClientError::BadResponse) if mb.permuted_pages(side) > permuted_before => {
+                progress = true;
+            }
             Err(error) => mb.failures.push(format!("poll of side {side}: {error:?}")),
         }
         mb.note_cycle(side, &held_before);
@@ -1428,5 +1446,10 @@ fn run_on(
         log: driver.log.unwrap_or_default(),
         pairing_mode: mode,
         held: driver.held,
+        relay_chaos: driver
+            .mb
+            .as_ref()
+            .map(Mailbox::chaos_counts)
+            .unwrap_or_default(),
     }
 }

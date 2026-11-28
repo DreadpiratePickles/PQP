@@ -208,6 +208,119 @@ struct PendingReput {
     armed: bool,
 }
 
+/// What the relay side does to one client's requests and answers (review
+/// finding S1B-13): in a seeded minority of conversations it returns the cells
+/// of a FETCH page in a changed order, and it handles a PUT twice.
+pub struct ChaosState {
+    reorder_pages: bool,
+    duplicate_puts: bool,
+    rng: ChaCha8Rng,
+    /// FETCH pages returned with their cells in descending sequence order. A
+    /// client must refuse such a page (draft 8.3 Q-06) and act on nothing in it.
+    pub permuted: u64,
+    /// FETCH pages returned without their lowest cell, which a later FETCH
+    /// then returns: the core sees that cell after higher ones.
+    pub held_back: u64,
+    /// PUTs the relay handled twice.
+    pub duplicated: u64,
+}
+
+impl ChaosState {
+    fn new(seed: u64, reorder_pages: bool, duplicate_puts: bool) -> ChaosState {
+        ChaosState {
+            reorder_pages,
+            duplicate_puts,
+            rng: ChaCha8Rng::seed_from_u64(seed),
+            permuted: 0,
+            held_back: 0,
+            duplicated: 0,
+        }
+    }
+
+    fn coin(&mut self, one_in: u32) -> bool {
+        self.rng.next_u32().is_multiple_of(one_in)
+    }
+
+    /// A page answer (status, `remaining_s`, `expired_total`, count, then
+    /// `seq || cell` entries) with its entries reversed, or without the first
+    /// one; any other answer unchanged.
+    fn change_page(&mut self, answer: Vec<u8>, cell_len: u16) -> Vec<u8> {
+        let entry = wire::SEQ_LEN + usize::from(cell_len);
+        let count = answer
+            .get(wire::CELLS_FIXED_LEN - 1)
+            .copied()
+            .map(usize::from);
+        let well_formed = answer.first() == Some(&wire::ST_CELLS)
+            && count.is_some_and(|c| c >= 2 && answer.len() == wire::CELLS_FIXED_LEN + c * entry);
+        if !well_formed || !self.coin(REORDER_ONE_IN) {
+            return answer;
+        }
+        let (head, body) = answer.split_at(wire::CELLS_FIXED_LEN);
+        let mut entries: Vec<&[u8]> = body.chunks(entry).collect();
+        let mut out = head.to_vec();
+        if self.coin(2) {
+            entries.reverse();
+            self.permuted += 1;
+        } else {
+            entries.remove(0);
+            self.held_back += 1;
+            if let Some(count_byte) = out.get_mut(wire::CELLS_FIXED_LEN - 1) {
+                *count_byte = count_byte.saturating_sub(1);
+            }
+        }
+        for e in entries {
+            out.extend_from_slice(e);
+        }
+        out
+    }
+}
+
+/// What the relay's misbehaviour came to in one conversation (review S1B-13).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RelayChaos {
+    /// FETCH pages returned with their cells in descending order; the client
+    /// refused each.
+    pub pages_reversed: u64,
+    /// FETCH pages returned without their lowest cell, served by a later FETCH.
+    pub pages_held_back: u64,
+    /// PUTs the relay handled twice.
+    pub puts_duplicated: u64,
+}
+
+/// One client's link with the relay's misbehaviour of [`ChaosState`] applied.
+pub struct ChaosLink<'a> {
+    pub inner: &'a mut InProcessLink,
+    pub state: &'a mut ChaosState,
+    pub cell_len: u16,
+}
+
+impl Transport for ChaosLink<'_> {
+    fn exchange(&mut self, request: &[u8]) -> Result<Vec<u8>, TransportError> {
+        let op = request.first().copied();
+        if op == Some(wire::OP_PUT) && self.state.duplicate_puts && self.state.coin(DUP_PUT_ONE_IN)
+        {
+            let first = self.inner.exchange(request)?;
+            let _ = self.inner.exchange(request);
+            self.state.duplicated += 1;
+            return Ok(first);
+        }
+        let answer = self.inner.exchange(request)?;
+        if op == Some(wire::OP_FETCH) && self.state.reorder_pages {
+            return Ok(self.state.change_page(answer, self.cell_len));
+        }
+        Ok(answer)
+    }
+}
+
+/// Of the multi-cell FETCH pages of a reordering relay, one in this many is changed.
+const REORDER_ONE_IN: u32 = 3;
+/// Of the PUTs of a duplicating relay, one in this many is handled twice.
+const DUP_PUT_ONE_IN: u32 = 3;
+/// One conversation in this many has a relay that changes FETCH pages.
+const REORDER_CONVERSATION_ONE_IN: u32 = 5;
+/// One conversation in this many has a relay that handles PUTs twice.
+const DUP_CONVERSATION_ONE_IN: u32 = 5;
+
 /// Mixed into the scenario seed for the choices of the re-putting sender.
 const CHAOS_STREAM: u64 = 0x5245_5055_5453_4E44;
 /// One conversation in this many has a re-putting sender.
@@ -243,6 +356,8 @@ pub struct Mailbox {
     reput_policy: ReputPolicy,
     /// The harness's own stream for the choices above.
     chaos_rng: ChaCha8Rng,
+    /// Per side: the relay's misbehaviour on that side's reads and writes.
+    chaos: [ChaosState; 2],
     /// Frame by cell digest of every cell put while a re-put is possible.
     released: [HashMap<[u8; 32], Vec<u8>>; 2],
     /// Per queue: frames waiting to be put again.
@@ -349,6 +464,17 @@ impl Mailbox {
         } else {
             ReputPolicy::Never
         };
+        let reorder_pages = chaos_rng
+            .next_u32()
+            .is_multiple_of(REORDER_CONVERSATION_ONE_IN);
+        let duplicate_puts = chaos_rng.next_u32().is_multiple_of(DUP_CONVERSATION_ONE_IN);
+        let chaos = [0u64, 1].map(|side| {
+            ChaosState::new(
+                seed ^ CHAOS_STREAM ^ (side + 1).wrapping_mul(0x9E37_79B9),
+                reorder_pages,
+                duplicate_puts,
+            )
+        });
         let put_keys = [setups[0].keys()?, setups[1].keys()?];
         Ok(Mailbox {
             clients: [client(&setups[1], 0)?, client(&setups[0], 1)?],
@@ -372,6 +498,7 @@ impl Mailbox {
             puts: [HashMap::new(), HashMap::new()],
             reput_policy,
             chaos_rng,
+            chaos,
             released: [HashMap::new(), HashMap::new()],
             pending_reput: [Vec::new(), Vec::new()],
             oversize: 0,
@@ -405,6 +532,24 @@ impl Mailbox {
     #[must_use]
     pub fn reputs(&self) -> bool {
         self.reput_policy != ReputPolicy::Never
+    }
+
+    /// FETCH pages the relay returned to reader `side` with their cells in
+    /// descending order (the client must refuse each).
+    #[must_use]
+    pub fn permuted_pages(&self, side: usize) -> u64 {
+        self.chaos[side & 1].permuted
+    }
+
+    /// What the relay's misbehaviour came to in this conversation.
+    #[must_use]
+    pub fn chaos_counts(&self) -> RelayChaos {
+        let sum = |f: fn(&ChaosState) -> u64| self.chaos.iter().map(f).sum();
+        RelayChaos {
+            pages_reversed: sum(|c| c.permuted),
+            pages_held_back: sum(|c| c.held_back),
+            puts_duplicated: sum(|c| c.duplicated),
+        }
     }
 
     /// The cells the relay holds in `queue` now (digests).
@@ -496,12 +641,12 @@ impl Mailbox {
     pub fn put(&mut self, side: usize, frame: &[u8]) -> PutStep {
         let side = side & 1;
         let shape = self.setups[side].shape;
-        match put_frame(
-            &mut self.put_links[side],
-            &shape,
-            &self.put_keys[side],
-            frame,
-        ) {
+        let mut link = ChaosLink {
+            inner: &mut self.put_links[side],
+            state: &mut self.chaos[side],
+            cell_len: shape.cell_len,
+        };
+        match put_frame(&mut link, &shape, &self.put_keys[side], frame) {
             Ok(PutOutcome::Stored { dup }) => {
                 match seal_cell(&self.put_keys[side], &shape, frame) {
                     Ok(cell) => {
@@ -545,6 +690,7 @@ impl Mailbox {
         PollParts {
             client: &mut self.clients[side],
             link: &mut self.poll_links[side],
+            chaos: &mut self.chaos[side],
             accepted: &mut self.accepted[queue],
             cut: &mut self.cut[queue],
             recv_id: setup.recv_id,
@@ -617,6 +763,7 @@ impl Mailbox {
 pub struct PollParts<'a> {
     pub client: &'a mut QueueClient,
     pub link: &'a mut InProcessLink,
+    pub chaos: &'a mut ChaosState,
     pub accepted: &'a mut HashSet<[u8; 32]>,
     pub cut: &'a mut HashMap<[u8; 32], CutRecord>,
     pub recv_id: [u8; 16],

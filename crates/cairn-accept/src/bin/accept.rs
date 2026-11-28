@@ -84,6 +84,7 @@ fn main() {
     // Mailbox carrier: cells held at the end, and in how many conversations.
     let (mut held_reput, mut held_lost, mut held_other, mut held_in) = (0u64, 0u64, 0u64, 0u64);
     let mut held_lost_messages = 0u64;
+    let (mut reversed, mut held_back, mut duplicated) = (0u64, 0u64, 0u64);
     let start = Instant::now();
     for i in 0..n {
         let seed = base.wrapping_add(i);
@@ -131,6 +132,9 @@ fn main() {
                 .collect();
             println!("HELD seed {seed}: {}", list.join(", "));
         }
+        reversed += outcome.relay_chaos.pages_reversed;
+        held_back += outcome.relay_chaos.pages_held_back;
+        duplicated += outcome.relay_chaos.puts_duplicated;
         steps += outcome.stats.steps;
         stepped += u64::from(outcome.stats.steps > 0);
         long += u64::from(outcome.stats.long);
@@ -163,7 +167,7 @@ fn main() {
     };
     let held_note = if mailbox {
         format!(
-            ", {} cells still held at the end in {held_in} conversations: {held_lost_messages} data frames (DATA, DATA_RK or CHUNK: the messages; the sent and delivered counts above are the exact tally) and {} other frames (ACK or RESYNC) lost at a power cut in their receipt's commit (the core said NoTag at the frame's first re-offer after the reboot: state saved, body never released; allowed by spec v0.3 7.4 today), {held_reput} copies of accepted frames re-put after the reader rebooted, {held_other} unexplained (violations)",
+            ", {} cells still held at the end in {held_in} conversations: {held_lost_messages} data frames (DATA, DATA_RK or CHUNK: the messages; the sent and delivered counts above are the exact tally) and {} other frames (ACK or RESYNC) lost at a power cut in their receipt's commit (the core said NoTag at the frame's first re-offer after the reboot: state saved, body never released; allowed by spec v0.3 7.4 today), {held_reput} copies of accepted frames re-put after the reader rebooted, {held_other} unexplained (violations). Relay misbehaviour survived: {reversed} FETCH pages reversed (each refused by the client), {held_back} pages served without their lowest cell, {duplicated} PUTs handled twice",
             held_lost + held_reput + held_other,
             held_lost - held_lost_messages,
         )
