@@ -518,3 +518,118 @@ fn review_not_committed_deletes_only_what_came_before_it() {
         .count();
     assert_eq!(fetches, 1, "the cycle ends after NotCommitted");
 }
+
+// ---------------------------------------------------------------- 4. gaps the mutation pass found
+
+/// A relay that gives one fixed FETCH answer and one fixed DELETE answer.
+struct Canned {
+    fetch: Vec<u8>,
+    done: Vec<u8>,
+    deletes: usize,
+}
+
+impl Transport for Canned {
+    fn exchange(&mut self, request: &[u8]) -> Result<Vec<u8>, TransportError> {
+        match request.first() {
+            Some(&wire::OP_FETCH) => Ok(std::mem::replace(&mut self.fetch, cells_answer(&[]))),
+            Some(&wire::OP_DELETE) => {
+                self.deletes += 1;
+                Ok(self.done.clone())
+            }
+            _ => Ok(vec![wire::ST_SIZE]),
+        }
+    }
+}
+
+struct AcceptAll(u32);
+
+impl CoreSink for AcceptAll {
+    fn serves(&self, _session: u32) -> bool {
+        true
+    }
+    fn offer(&mut self, _session: u32, _frame: &[u8]) -> Disposition {
+        self.0 += 1;
+        Disposition::Accepted
+    }
+}
+
+fn client_with(max_cells: u8) -> QueueClient {
+    QueueClient::new(
+        RecvQueue {
+            session: 7,
+            recv_id: [0x22; 16],
+            recv_cap: SecretBytes::new(RECV_CAP),
+            keys: keys(),
+            shape: SHAPE,
+        },
+        max_cells,
+    )
+}
+
+/// Mutant m12: draft 8.3 Q-06, a sequence number not above `after_seq` or not
+/// strictly increasing. Nothing in such an answer is offered or deleted.
+#[test]
+fn review_q06_a_repeated_or_non_rising_seq_is_not_acted_on() {
+    let k = keys();
+    let a = seal_cell(&k, &SHAPE, &frame(1, 30)).expect("seal");
+    let b = seal_cell(&k, &SHAPE, &frame(2, 30)).expect("seal");
+    for page in [
+        vec![(0u64, a.clone())],
+        vec![(5, a.clone()), (5, b.clone())],
+        vec![(5, a.clone()), (4, b.clone())],
+    ] {
+        let mut relay = Canned {
+            fetch: cells_answer(&page),
+            done: vec![wire::ST_DONE, 1],
+            deletes: 0,
+        };
+        let mut core = AcceptAll(0);
+        assert_eq!(
+            client_with(16).poll(&mut relay, &mut core),
+            Err(ClientError::BadResponse)
+        );
+        assert_eq!((core.0, relay.deletes), (0, 0), "acted on a Q-06 answer");
+    }
+}
+
+/// Mutant m13: a page of more cells than this client's `max_cells` (here 2).
+#[test]
+fn review_q06_a_page_above_max_cells_is_not_acted_on() {
+    let k = keys();
+    let page: Vec<(u64, Vec<u8>)> = (1..=3u16)
+        .map(|n| {
+            (
+                u64::from(n),
+                seal_cell(&k, &SHAPE, &frame(n, 30)).expect("seal"),
+            )
+        })
+        .collect();
+    let mut relay = Canned {
+        fetch: cells_answer(&page),
+        done: vec![wire::ST_DONE, 3],
+        deletes: 0,
+    };
+    let mut core = AcceptAll(0);
+    assert_eq!(
+        client_with(2).poll(&mut relay, &mut core),
+        Err(ClientError::BadResponse)
+    );
+    assert_eq!((core.0, relay.deletes), (0, 0));
+}
+
+/// Mutant m14: a DONE that claims more erased cells than were named is a bad
+/// response, and the digests are not added to the deleted-digest set.
+#[test]
+fn review_a_done_above_the_count_is_a_bad_response() {
+    let k = keys();
+    let a = seal_cell(&k, &SHAPE, &frame(1, 30)).expect("seal");
+    let mut relay = Canned {
+        fetch: cells_answer(&[(1, a.clone())]),
+        done: vec![wire::ST_DONE, 2],
+        deletes: 0,
+    };
+    let mut core = AcceptAll(0);
+    let mut c = client_with(16);
+    assert_eq!(c.poll(&mut relay, &mut core), Err(ClientError::BadResponse));
+    assert!(!c.deleted_set_contains(&cell_digest(&a)));
+}
