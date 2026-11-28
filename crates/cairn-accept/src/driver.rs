@@ -1,4 +1,5 @@
-//! The conversation driver: two nodes, one lossy channel per direction.
+//! The conversation driver: two nodes, one lossy channel per direction, or
+//! (carrier `Mailbox`) a relay and a queue client per direction.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -8,8 +9,9 @@ use std::collections::VecDeque;
 
 use cairn_core::controller::{ControllerMsg, PairResult};
 use cairn_core::frame::FrameType;
-use cairn_core::node::{Node, NodeConfig, Output, Status};
+use cairn_core::node::{Disposition, Node, NodeConfig, Output, Status};
 use cairn_core::{Audit, AuditEvent, CapsFailure, CoreError, Fingerprint, Role, MESHTASTIC};
+use cairn_mailbox::CoreSink;
 use cairn_primitives::{Entropy, PrimError};
 use cairn_sim::phone::Phone;
 use cairn_sim::{Channel, ChannelConfig, LossModel};
@@ -21,6 +23,7 @@ use rand_chacha::ChaCha8Rng;
 pub use cairn_core::controller::Mode;
 
 use crate::checker::{check, Event, Violation, CADENCE_FRAMES};
+use crate::mailbox::{DeleteBeforeCommitLink, HeldCell, Mailbox, PutStep};
 use crate::scenario::{Scenario, Step};
 
 const GAP_MS: u64 = 1_000;
@@ -110,6 +113,29 @@ pub struct Outcome {
     pub log: Vec<String>,
     /// The pairing mode this conversation used (chosen by seed).
     pub pairing_mode: Mode,
+    /// Mailbox carrier: the cells the relay still held at the end (empty on the
+    /// sim carrier).
+    pub held: Vec<HeldCell>,
+}
+
+/// What carries the frames between the two nodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Carrier {
+    /// One lossy `cairn-sim` channel per direction (today's cells).
+    Sim,
+    /// One in-memory relay and its queue client per direction (cell
+    /// `internet-basic`); the scenario's loss model is not used.
+    Mailbox,
+}
+
+/// A fault a test plants in the mailbox carrier. Nothing else uses one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MailboxFault {
+    /// The client sends DELETE for a page before it offers it to the core.
+    DeleteBeforeCommit,
+    /// The client treats `NoTag` and `Kept` as `Accepted`: the cell is deleted
+    /// although the frame was never accepted.
+    DeleteOnNoTag,
 }
 
 /// Half the seeds pair optically, half by short authentication string.
@@ -200,6 +226,21 @@ struct Driver {
     /// collected in `link_out`.
     link_open: bool,
     link_out: Vec<(usize, Vec<u8>)>,
+    /// The mailbox carrier, when the conversation runs on it.
+    mb: Option<Mailbox>,
+    /// The conversation runs on the mailbox carrier. `mb` is taken out of the
+    /// driver while a queue client runs, so this flag, not `mb`, says which
+    /// carrier frames go to.
+    mailbox_mode: bool,
+    /// Frames each node released that are not yet in the relay (RAM; a node's
+    /// reboot does not clear it: it stands for the transport's own retry).
+    outbox: [VecDeque<Vec<u8>>; 2],
+    mb_fault: Option<MailboxFault>,
+    /// The disposition of the last carrier frame offered to a node.
+    last_disposition: Option<Disposition>,
+    /// A node rebooted since its queue client last ran: the client is rebuilt.
+    client_reset: [bool; 2],
+    held: Vec<HeldCell>,
 }
 
 fn channels(seed: u64, loss: LossModel, dup_ppm: u32, max_reorder: usize) -> [Channel; 2] {
@@ -305,6 +346,10 @@ impl Driver {
                 return;
             }
         }
+        if self.mailbox_mode {
+            self.outbox[side].push_back(frame);
+            return;
+        }
         let _ = self.chans[side].send_checked(frame);
     }
 
@@ -319,7 +364,11 @@ impl Driver {
         self.events.push(Event::Call { node: side as u8 });
         let result = match &op {
             Op::Send(body) => node.send(&peer, body),
-            Op::Carrier(frame) => Ok(node.on_carrier(frame)),
+            Op::Carrier(frame) => {
+                let (outputs, disposition) = node.on_carrier_with_disposition(frame);
+                self.last_disposition = Some(disposition);
+                Ok(outputs)
+            }
             Op::Tick => Ok(node.tick(self.now_ms)),
             Op::Link(record) => Ok(node.on_pairing_link(record)),
         };
@@ -425,6 +474,7 @@ impl Driver {
             self.stats.power_losses += 1;
         }
         self.armed[side] = false;
+        self.client_reset[side] = true;
         let Some(node) = self.nodes[side].take() else {
             return;
         };
@@ -461,6 +511,10 @@ impl Driver {
     }
 
     fn pump(&mut self) {
+        if self.mailbox_mode {
+            self.pump_mailbox();
+            return;
+        }
         let mut frames = 0u32;
         loop {
             let mut any = false;
@@ -480,6 +534,106 @@ impl Driver {
                 break;
             }
         }
+    }
+
+    /// Whether node `side` serves its session with the peer: Paired or Pending,
+    /// loaded (not halted, not unavailable).
+    fn serves(&self, side: usize) -> bool {
+        let peer = self.fps[1 - side];
+        self.nodes[side].as_ref().is_some_and(|node| {
+            node.sessions().iter().any(|row| {
+                row.peer == peer
+                    && matches!(row.status, SessionStatus::Paired | SessionStatus::Pending)
+                    && row.view.is_some()
+            })
+        })
+    }
+
+    fn outbox_len(&self) -> usize {
+        self.outbox[0].len() + self.outbox[1].len()
+    }
+
+    /// Puts what each node released into its queue, then lets each node's
+    /// queue client fetch and offer, until nothing moves. A cycle that only
+    /// re-offers kept frames is not progress; a deletion or a new frame is.
+    fn pump_mailbox(&mut self) {
+        for round in 0..20_000u32 {
+            let mut progress = false;
+            for side in 0..2 {
+                progress |= self.flush_outbox(side);
+            }
+            for side in 0..2 {
+                progress |= self.poll_side(side);
+            }
+            if !progress {
+                return;
+            }
+            if round == 19_999 {
+                self.events.push(Event::Livelock);
+            }
+        }
+    }
+
+    fn flush_outbox(&mut self, side: usize) -> bool {
+        let mut progress = false;
+        let Some(mb) = self.mb.as_mut() else {
+            return false;
+        };
+        while let Some(frame) = self.outbox[side].front() {
+            match mb.put(side, frame) {
+                PutStep::Stored => progress = true,
+                PutStep::Dropped => {}
+                PutStep::Retry => break,
+            }
+            self.outbox[side].pop_front();
+        }
+        progress
+    }
+
+    /// One fetch cycle of reader `side`'s queue client over its in-process
+    /// link; the node is the client's `CoreSink`. Returns whether anything
+    /// moved: a cell deleted or a frame the node released in answer.
+    fn poll_side(&mut self, side: usize) -> bool {
+        let Some(mut mb) = self.mb.take() else {
+            return false;
+        };
+        if std::mem::take(&mut self.client_reset[side]) {
+            mb.reset_client(side);
+        }
+        let before = self.outbox_len();
+        let fault = self.mb_fault;
+        let parts = mb.poll_parts(side);
+        let mut sink = Sink {
+            driver: self,
+            side,
+            accepted: parts.accepted,
+            in_doubt: parts.in_doubt,
+            fault,
+        };
+        let result = match fault {
+            Some(MailboxFault::DeleteBeforeCommit) => {
+                let mut link = DeleteBeforeCommitLink {
+                    inner: parts.link,
+                    recv_id: parts.recv_id,
+                    recv_cap: parts.recv_cap,
+                    cell_len: parts.cell_len,
+                };
+                parts.client.poll(&mut link, &mut sink)
+            }
+            Some(MailboxFault::DeleteOnNoTag) | None => parts.client.poll(parts.link, &mut sink),
+        };
+        let mut progress = false;
+        match result {
+            Ok(report) => progress |= report.deleted > 0,
+            Err(error) => mb.failures.push(format!("poll of side {side}: {error:?}")),
+        }
+        // A power loss during the cycle lost the client's RAM.
+        if std::mem::take(&mut self.client_reset[side]) {
+            mb.reset_client(side);
+        }
+        progress |= self.outbox_len() > before;
+        self.mb = Some(mb);
+        progress
     }
 
     fn tick_both(&mut self) {
@@ -624,7 +778,9 @@ impl Driver {
         self.oversize_old = self.chans[0].oversize() + self.chans[1].oversize();
         self.draining = true;
         let lossless = LossModel::Independent { loss_ppm: 0 };
-        self.chans = channels(loss_free_seed, lossless, 0, MAX_REORDER);
+        if !self.mailbox_mode {
+            self.chans = channels(loss_free_seed, lossless, 0, MAX_REORDER);
+        }
         // Controller's ruling: spec 7.6 recovers a dead direction only through
         // traffic, so with loss off both sides alternate messages until each
         // has delivered one the peer sent after the drain began, or 128 each.
@@ -700,7 +856,25 @@ impl Driver {
                 }
             }
         }
-        let oversize = self.oversize_old + self.chans[0].oversize() + self.chans[1].oversize();
+        let mut oversize = self.oversize_old + self.chans[0].oversize() + self.chans[1].oversize();
+        if let Some(mb) = self.mb.as_ref() {
+            oversize += mb.oversize;
+            for held in mb.held() {
+                self.events.push(Event::MailboxHeld {
+                    queue: held.queue,
+                    accepted: held.accepted || held.in_doubt,
+                });
+                self.held.push(held);
+            }
+            for queue in mb.gone_unaccepted() {
+                self.events.push(Event::MailboxGoneUnaccepted { queue });
+            }
+            for reason in &mb.failures {
+                self.events.push(Event::MailboxFailed {
+                    reason: reason.clone(),
+                });
+            }
+        }
         self.events.push(Event::Oversize(oversize));
         for side in 0..2 {
             if let Some(cs) = self.epoch(side) {
@@ -711,6 +885,60 @@ impl Driver {
             }
         }
         self.events.push(Event::DrainEnd);
+    }
+}
+
+/// The node as its queue client sees it: whether it serves the session, and the
+/// receive path of one frame with the disposition the core returns.
+struct Sink<'a> {
+    driver: &'a mut Driver,
+    side: usize,
+    /// SHA-256 of every frame the core accepted from this queue.
+    accepted: &'a mut std::collections::HashSet<[u8; 32]>,
+    /// SHA-256 of every frame whose receipt commit was cut by a power loss.
+    in_doubt: &'a mut std::collections::HashSet<[u8; 32]>,
+    fault: Option<MailboxFault>,
+}
+
+impl CoreSink for Sink<'_> {
+    fn serves(&self, _session: u32) -> bool {
+        self.driver.serves(self.side)
+    }
+
+    fn offer(&mut self, _session: u32, frame: &[u8]) -> Disposition {
+        // Power was lost earlier in this cycle: the client's RAM is gone, so
+        // nothing more is offered and nothing more is deleted on its word.
+        if self.driver.client_reset[self.side] {
+            return Disposition::NotCommitted;
+        }
+        self.driver.last_disposition = None;
+        self.driver.arrived += 1;
+        let _ = self.driver.call(self.side, Op::Carrier(frame.to_vec()));
+        // A call that did not run (a node that failed to boot) committed nothing.
+        let disposition = self
+            .driver
+            .last_disposition
+            .take()
+            .unwrap_or(Disposition::NotCommitted);
+        let digest = cairn_primitives::hash::sha256(&[frame]);
+        if disposition == Disposition::Accepted {
+            self.accepted.insert(digest);
+        } else if disposition == Disposition::NotCommitted && self.driver.client_reset[self.side] {
+            // The power went during this frame's receipt commit. A torn write
+            // may have landed although the call reported failure, and the
+            // frame is then NoTag for ever: its cell stays, which the draft
+            // names as residue (4.6). The core cannot tell; neither can the
+            // harness, so the cell is in doubt, not a violation.
+            self.in_doubt.insert(digest);
+        }
+        // Planted fault: the client is told Accepted for a frame that was not.
+        // The audit above still records what the core said.
+        if self.fault == Some(MailboxFault::DeleteOnNoTag)
+            && matches!(disposition, Disposition::NoTag | Disposition::Kept)
+        {
+            return Disposition::Accepted;
+        }
+        disposition
     }
 }
 
@@ -892,6 +1120,36 @@ pub fn run_faulted(
     drain: Drain,
     link_fault: Option<LinkFault>,
 ) -> Outcome {
+    run_on(scenario, verbose, drain, link_fault, Carrier::Sim, None)
+}
+
+/// [`run`] on another carrier: `Carrier::Sim` is exactly `run`.
+#[must_use]
+pub fn run_carrier(scenario: &Scenario, verbose: bool, carrier: Carrier) -> Outcome {
+    run_on(scenario, verbose, Drain::default(), None, carrier, None)
+}
+
+/// The mailbox carrier with a fault planted in its queue client.
+#[must_use]
+pub fn run_mailbox_faulted(scenario: &Scenario, verbose: bool, fault: MailboxFault) -> Outcome {
+    run_on(
+        scenario,
+        verbose,
+        Drain::default(),
+        None,
+        Carrier::Mailbox,
+        Some(fault),
+    )
+}
+
+fn run_on(
+    scenario: &Scenario,
+    verbose: bool,
+    drain: Drain,
+    link_fault: Option<LinkFault>,
+    carrier: Carrier,
+    mb_fault: Option<MailboxFault>,
+) -> Outcome {
     let mode = pairing_mode(scenario.seed);
     let mut driver = Driver {
         seed: scenario.seed,
@@ -922,8 +1180,27 @@ pub fn run_faulted(
         drawn: Rc::new(Cell::new(0)),
         link_open: false,
         link_out: Vec::new(),
+        mb: None,
+        mailbox_mode: carrier == Carrier::Mailbox,
+        outbox: [VecDeque::new(), VecDeque::new()],
+        mb_fault,
+        last_disposition: None,
+        client_reset: [false; 2],
+        held: Vec::new(),
     };
-    if let Err(reason) = setup(&mut driver, mode) {
+    if carrier == Carrier::Mailbox {
+        match Mailbox::new(scenario.seed, MESHTASTIC.max_frame) {
+            Ok(mb) => driver.mb = Some(mb),
+            Err(reason) => driver.events.push(Event::MailboxFailed { reason }),
+        }
+    }
+    if driver
+        .events
+        .iter()
+        .any(|e| matches!(e, Event::MailboxFailed { .. }))
+    {
+        // No relay, no conversation: the failure is the outcome.
+    } else if let Err(reason) = setup(&mut driver, mode) {
         driver.say(|| format!("-- PAIRING FAILED: {reason}"));
         driver.events.push(Event::PairingFailed { reason });
     } else {
@@ -952,5 +1229,6 @@ pub fn run_faulted(
         stats: driver.stats,
         log: driver.log.unwrap_or_default(),
         pairing_mode: mode,
+        held: driver.held,
     }
 }

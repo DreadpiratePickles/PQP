@@ -156,6 +156,8 @@ conformance-list:
 # Simulated two-device conversations (crates/cairn-accept). Not part of
 # `verify`. Each run exits 0 only with zero violations. `accept-smoke` is 200
 # conversations in each of four cells with fixed seeds; `accept` is 2,000.
+# The fifth cell, `internet-basic` (the mailbox carrier, plan unit S1-U1), is 50
+# conversations in `accept-smoke` and the plan's 200 (seeds 1 to 200) in `accept`.
 # Every conversation either delivers or is a violation (ruling R7-C7 removed
 # the class OvertakenResync of M7-F1).
 ACCEPT = cargo run --release -p cairn-accept --bin accept --locked --
@@ -168,9 +170,11 @@ accept-smoke:
 	$(ACCEPT) --conversations 200 --base-seed 2000 --loss 20 --model bursty
 	$(ACCEPT) --conversations 200 --base-seed 3000 --loss 40 --model independent
 	$(ACCEPT) --conversations 200 --base-seed 4000 --loss 40 --model bursty
+	$(ACCEPT) --conversations 50 --base-seed 1 --cell internet-basic
 
 accept:
 	$(ACCEPT) --conversations 2000 --base-seed 10000 --loss 20 --model independent
 	$(ACCEPT) --conversations 2000 --base-seed 20000 --loss 20 --model bursty
 	$(ACCEPT) --conversations 2000 --base-seed 30000 --loss 40 --model independent
 	$(ACCEPT) --conversations 2000 --base-seed 40000 --loss 40 --model bursty
+	$(ACCEPT) --conversations 200 --base-seed 1 --cell internet-basic

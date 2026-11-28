@@ -53,7 +53,10 @@ fn the_mailbox_cell_delivers_both_probes_and_steps_the_ratchet() {
         assert_eq!(probes, 2, "seed {seed}: one probe each way");
         stepped += u64::from(outcome.stats.steps > 0);
     }
-    assert!(stepped > 0, "no conversation of the cell stepped the ratchet");
+    assert!(
+        stepped > 0,
+        "no conversation of the cell stepped the ratchet"
+    );
 }
 
 #[test]
@@ -66,16 +69,18 @@ fn the_mailbox_cell_is_deterministic_for_its_seed() {
     assert_eq!(a.held, b.held);
 }
 
-/// The end audit: every cell the relay still holds has a frame the core accepted.
+/// The end audit: every cell the relay still holds has a frame the core accepted,
+/// or one whose receipt commit a power loss cut (draft 4.6 "Residue").
 #[test]
 fn every_held_cell_at_the_end_was_accepted() {
     for seed in 1..=SEEDS {
         let outcome = run_carrier(&generate(seed, CELL), false, Carrier::Mailbox);
         for held in &outcome.held {
             assert!(
-                held.accepted,
+                held.accepted || held.in_doubt,
                 "seed {seed}: queue {} seq {} held and never accepted",
-                held.queue, held.seq
+                held.queue,
+                held.seq
             );
         }
     }
@@ -110,23 +115,56 @@ fn a_deleted_cell_whose_frame_was_never_accepted_is_a_violation() {
     );
 }
 
-/// Planted fault: the client sends DELETE for a page before it offers it. It
-/// bites when a power loss falls inside a receive: the frame is lost, its cell
-/// is gone and it was never accepted.
-#[test]
-fn deleting_before_the_commit_fails_the_cell() {
-    let mut failing = Vec::new();
-    for seed in 1..=200u64 {
+fn fails_with_a_deleted_cell(seeds: &[u64], fault: MailboxFault) {
+    for &seed in seeds {
         let scenario = generate(seed, CELL);
         let honest = run_carrier(&scenario, false, Carrier::Mailbox);
         assert_eq!(honest.violations, vec![], "seed {seed} honest");
-        let faulted = run_mailbox_faulted(&scenario, false, MailboxFault::DeleteBeforeCommit);
-        if !faulted.violations.is_empty() {
-            failing.push(seed);
-        }
+        let faulted = run_mailbox_faulted(&scenario, false, fault);
+        assert!(
+            faulted
+                .violations
+                .iter()
+                .any(|v| matches!(v, Violation::CellDeletedUnaccepted { .. })),
+            "seed {seed} {fault:?}: {:?}",
+            faulted.violations
+        );
     }
-    assert!(
-        !failing.is_empty(),
-        "no seed of 1..=200 is hurt by DeleteBeforeCommit"
-    );
+}
+
+/// Planted fault: the client sends DELETE for a page before it offers it. It
+/// bites when a power loss falls inside a receive: the frame is lost, its cell
+/// is gone and it was never accepted. These are the first seeds of 1..=200 at
+/// which it does (found by running them; 147 of the 200 fail).
+#[test]
+fn deleting_before_the_commit_fails_the_cell() {
+    fails_with_a_deleted_cell(&[1, 3, 4, 5, 6, 8], MailboxFault::DeleteBeforeCommit);
+}
+
+/// Planted fault: the client deletes on `NoTag` and `Kept` as if on `Accepted`.
+/// The first seeds of 1..=200 at which a held cell was in doubt (68 of the 200
+/// fail).
+#[test]
+fn deleting_on_no_tag_fails_the_cell() {
+    fails_with_a_deleted_cell(&[1, 4, 6, 14, 17, 19], MailboxFault::DeleteOnNoTag);
+}
+
+/// The binary runs the cell and exits 0 with no violation.
+#[test]
+fn the_accept_binary_runs_the_cell() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_accept"))
+        .args([
+            "--cell",
+            "internet-basic",
+            "--conversations",
+            "3",
+            "--base-seed",
+            "1",
+        ])
+        .output()
+        .expect("run accept");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("cell internet-basic"), "{text}");
+    assert!(text.contains("0 conversations with violations"), "{text}");
 }
