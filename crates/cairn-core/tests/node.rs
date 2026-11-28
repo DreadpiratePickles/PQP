@@ -7,7 +7,7 @@
 mod hot_bytes;
 mod node_support;
 
-use cairn_core::node::{InstallStatus, Node, NodeConfig, Output, Status};
+use cairn_core::node::{Disposition, InstallStatus, Node, NodeConfig, Output, Status};
 use cairn_core::{CoreError, FailureId, Fingerprint, Role, MESHTASTIC};
 use cairn_primitives::CheckedEntropy;
 use cairn_store::keyring::decode_slot;
@@ -263,7 +263,36 @@ fn promotion_is_idempotent_when_the_table_commit_is_lost() {
             "k {k}: a statement is never delivered"
         );
         let (mut r, _) = reboot(r, 50);
-        assert!(delivered(&feed(&mut r, &first)).is_empty(), "k {k}");
+        // C8B-2: a frame accepted twice after a power loss must fail here. A
+        // statement is never delivered, so the old "delivered twice" count
+        // cannot see it; what can be seen is whether the re-fed copy finds
+        // its entry. When the receipt commit had taken the statement (R holds
+        // I's statement after the reboot), the entry is consumed: the copy
+        // finds no tag, writes nothing and outputs nothing. When the cut came
+        // before the receipt commit, the copy is the first acceptance.
+        let taken_before = r.capabilities(&fp(1)).is_some_and(|c| c.peer.is_some());
+        let writes_before = r.medium().mutations();
+        let (refed, disposition) = r.on_carrier_with_disposition(&first[0]);
+        assert!(delivered(&refed).is_empty(), "k {k}");
+        if taken_before {
+            assert_eq!(
+                disposition,
+                Disposition::NoTag,
+                "k {k}: the statement was taken, so its copy finds no tag"
+            );
+            assert_eq!(
+                r.medium().mutations(),
+                writes_before,
+                "k {k}: and writes nothing"
+            );
+            assert!(refed.is_empty(), "k {k}: and outputs nothing");
+        } else {
+            assert_eq!(
+                disposition,
+                Disposition::Accepted,
+                "k {k}: not taken before, so the copy is accepted once"
+            );
+        }
         // The receipt was committed (R holds I's statement) while the table
         // still says Pending: the commit lost was the table's.
         let taken = r.capabilities(&fp(1)).is_some_and(|c| c.peer.is_some());

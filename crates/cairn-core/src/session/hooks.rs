@@ -4,8 +4,16 @@
 use cairn_primitives::{CheckedEntropy, Entropy, SecretBytes};
 use cairn_store::{Medium, Store};
 
+use core::sync::atomic::AtomicBool;
+
 use super::Session;
 use crate::error::CoreError;
+
+/// Conformance only; never enabled by a product crate. While set, the next
+/// frame that opens (AEAD-Open succeeds) is refused with M-07 before any
+/// commit, and the flag clears. It forces the rolled-back refusal that no
+/// valid state reaches (review S1A-2).
+pub static TEST_REFUSE_AFTER_OPEN: AtomicBool = AtomicBool::new(false);
 
 impl Session {
     /// Conformance only; never enabled by a product crate.

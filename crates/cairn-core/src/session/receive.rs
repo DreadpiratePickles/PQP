@@ -233,6 +233,10 @@ impl Session {
         if !receipt.is_legacy() {
             receipt.undo = Some(self.undo_point()?);
         }
+        #[cfg(feature = "test-hooks")]
+        if super::hooks::TEST_REFUSE_AFTER_OPEN.swap(false, core::sync::atomic::Ordering::SeqCst) {
+            return Err(CoreError::Reject(FailureId::M07));
+        }
         let mut outcome = Received {
             opened: true,
             trials,
@@ -488,5 +492,21 @@ impl Session {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Review S1A-2 (mutant X19): a fresh staged receipt has reached no
+    /// commit. Starting at `Done` would make a refusal before any commit read
+    /// as a returned commit, so the node would report `Accepted` for a frame
+    /// that was rolled back.
+    #[test]
+    fn a_fresh_staged_receipt_has_tried_no_commit() {
+        let receipt = Receipt::staged();
+        assert!(receipt.reached == Reached::Untried);
+        assert!(receipt.undo.is_none());
     }
 }

@@ -491,3 +491,37 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use cairn_primitives::PrimError;
+    use cairn_store::mem::MemMedium;
+
+    use super::*;
+
+    /// Never asked for bytes: `after_error` does not draw.
+    struct NoEntropy;
+
+    impl Entropy for NoEntropy {
+        fn fill(&mut self, _out: &mut [u8]) -> Result<(), PrimError> {
+            Err(PrimError::Entropy)
+        }
+    }
+
+    type TestNode = Node<MemMedium, NoEntropy>;
+
+    /// Review S1A-2: the mapping from how far the receipt commit got to the
+    /// disposition, every arm. An error before any commit is `Kept`, never
+    /// `Accepted` (a rolled-back frame must not make the client delete its
+    /// cell) and never `NotCommitted` (nothing was tried); an error after the
+    /// commit returned is `Accepted`; one after it was tried is `NotCommitted`.
+    #[test]
+    fn after_error_maps_every_stage_of_the_receipt_commit() {
+        assert_eq!(TestNode::after_error(Reached::Untried), Disposition::Kept);
+        assert_eq!(
+            TestNode::after_error(Reached::Tried),
+            Disposition::NotCommitted
+        );
+        assert_eq!(TestNode::after_error(Reached::Done), Disposition::Accepted);
+    }
+}
