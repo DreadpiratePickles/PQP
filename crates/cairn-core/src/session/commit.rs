@@ -122,6 +122,9 @@ impl Session {
     /// (never expected: it was encoded from a valid state) halts the session
     /// in RAM rather than leave it changed.
     pub(super) fn roll_back(&mut self, undo: Undo) {
+        // R7-C11 (INB-19): a body staged for a receipt commit that did not
+        // return is dropped; the held body and its mark are untouched.
+        self.drop_incoming();
         self.restore(&undo.hot);
         if let Some(cold) = &undo.cold {
             self.restore_cold(cold);
@@ -166,8 +169,19 @@ impl Session {
             audit: events,
         } = staged;
         if let Some(stopped) = store.poisoned() {
+            self.drop_incoming();
             return Err(CoreError::Store(stopped));
         }
+        // R7-C11 (draft §8.6.3): the held body rides in every commit until
+        // its mark; the first commit after the mark writes the record
+        // without it.
+        let hot = match self.hot_with_body(hot) {
+            Ok(hot) => hot,
+            Err(error) => {
+                self.drop_incoming();
+                return Err(error);
+            }
+        };
         let rng = if reseed { rng } else { None };
         let wrote_cold = cold.is_some();
         let cold = cold.as_ref().map(|bytes| bytes.as_slice());
@@ -176,6 +190,7 @@ impl Session {
                 if wrote_cold {
                     self.cold_dirty = false;
                 }
+                self.body_committed();
                 self.apply_ram(ram);
                 for event in events {
                     audit.event(event);
@@ -183,6 +198,7 @@ impl Session {
                 Ok(release)
             }
             Err(error) => {
+                self.drop_incoming();
                 if store.poisoned().is_some() {
                     if halts {
                         self.ram_halt = true;
@@ -239,6 +255,26 @@ impl Session {
                 Err(error)
             }
         }
+    }
+
+    /// R7-C11 (draft §8.6.3 item 6): the node's own hot commit at `tick` for
+    /// a session holding a marked body, whatever its state. Commits the
+    /// state as it is, so it writes the record without the body and, on
+    /// success, wipes the body. Never for a session halted in RAM (the
+    /// caller checks). On failure nothing changed and the body stays.
+    pub(crate) fn commit_removal<M: Medium, E: Entropy>(
+        &mut self,
+        store: &mut Store<M>,
+    ) -> Result<(), CoreError> {
+        let staged = self.stage_hot(Vec::new(), Vec::new(), false)?;
+        self.commit_and_release::<M, E>(
+            store,
+            staged,
+            None,
+            FailureId::M08,
+            &mut crate::audit::NoAudit,
+        )
+        .map(drop)
     }
 
     /// R7-16 (conformance hook): `key` into the absorb queue by a commit of
@@ -305,7 +341,7 @@ impl Session {
         if let Some(lease) = lease {
             self.state.hot.send.raise_lease(lease);
         }
-        let hot = codec::encode_hot(&self.state.hot)?;
+        let hot = self.hot_with_body(codec::encode_hot(&self.state.hot)?)?;
         let cold = self.changed_cold()?;
         let cold = cold.as_ref().map(|bytes| bytes.as_slice());
         store
@@ -315,6 +351,7 @@ impl Session {
                 other => CoreError::Store(other),
             })?;
         self.cold_dirty = false;
+        self.body_committed();
         Ok(())
     }
 }

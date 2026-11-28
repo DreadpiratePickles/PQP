@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use cairn_primitives::{CheckedEntropy, Entropy};
 use cairn_store::{Medium, SessionStatus, StoreError, MAX_SESSIONS};
 
-use super::{InstallStatus, Node, Output, Status};
+use super::{inbox, InstallStatus, Node, Output, Status};
 use crate::error::{CoreError, FailureId};
 use crate::session::{scrub_stack, CreateAs, CreateHow, FullSeed, Notice, Session};
 use crate::{Fingerprint, Role};
@@ -33,6 +33,9 @@ pub(super) struct Row {
     /// A RESYNC commit refused with nothing written was shown (M-08), and no
     /// poll of this row has succeeded since.
     pub(super) refusal_shown: bool,
+    /// R7-C11 H-02: the tick's removal was refused with nothing written and
+    /// shown, and no removal of this row has succeeded since.
+    pub(super) removal_refusal_shown: bool,
 }
 
 /// A boot RESYNC, sealed and committed at boot, not yet released (Q-3).
@@ -54,6 +57,10 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// Load every listed session (§8 boot). A row that does not load stops
     /// alone (R7-22) and nothing of it is written or destroyed.
     pub(super) fn load_rows(&mut self, outputs: &mut Vec<Output>) {
+        // R7-C11 (draft §8.6.3 item 3): where each loaded session's outputs
+        // begin, so its held body is released before any other output for
+        // it, once every commit of this boot returned.
+        let mut releases: Vec<(usize, usize)> = Vec::new();
         for index in 0..MAX_SESSIONS {
             let Some((peer, status)) = self.entry(index) else {
                 continue;
@@ -75,6 +82,8 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             match loaded {
                 Ok((mut session, released)) => {
                     session.set_caps_resend_gap(self.config.caps_resend_gap_ms);
+                    session.set_inbox_budget(self.inbox_budget());
+                    releases.push((index, outputs.len()));
                     if let Some(row) = session.take_caps_shown() {
                         outputs.push(shown(peer, Status::Capability(row)));
                     }
@@ -114,6 +123,12 @@ impl<M: Medium, E: Entropy> Node<M, E> {
                     CoreError::Store(StoreError::Lost | StoreError::Parse) | CoreError::Reject(_),
                 ) => self.refuse_row(index, peer, outputs),
                 Err(_) => outputs.push(shown(peer, Status::StoreError)),
+            }
+        }
+        // In reverse, so that each insertion leaves the earlier positions.
+        for (index, at) in releases.into_iter().rev() {
+            if let Some(session) = self.session(index) {
+                inbox::push_held(outputs, at, session);
             }
         }
     }
@@ -208,6 +223,7 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         let mut session = match made {
             Ok(mut session) => {
                 session.set_caps_resend_gap(self.config.caps_resend_gap_ms);
+                session.set_inbox_budget(self.inbox_budget());
                 session
             }
             Err(error) => {

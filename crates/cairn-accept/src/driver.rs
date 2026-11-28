@@ -497,6 +497,15 @@ impl Driver {
                 // After the link closes its records are not carried anywhere;
                 // controller messages only occur during setup, which `pair` routes.
                 Output::PairingLink(_) | Output::Controller(_) => {}
+                // R7-C11: the harness runs every node with the inbox off, so
+                // no body is ever held and this is unreachable. Until the
+                // checker's own unit (I-U3) judges held bodies, one seen here
+                // is a harness error, reported as a failed run.
+                Output::Received { .. } => self.events.push(Event::MailboxFailed {
+                    reason: format!(
+                        "harness error: Output::Received on side {side} with the inbox off"
+                    ),
+                }),
             }
         }
     }

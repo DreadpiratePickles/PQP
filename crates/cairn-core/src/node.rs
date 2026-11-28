@@ -40,6 +40,7 @@ use crate::Fingerprint;
 use rows::{Held, Row};
 
 mod carrier;
+mod inbox;
 mod rows;
 #[cfg(feature = "pairing")]
 mod wiring;
@@ -72,6 +73,63 @@ pub struct NodeConfig {
     /// draws taken through the checked source. Its parameters are a Phase 3
     /// choice; the continuous test of `CheckedEntropy` runs on every draw.
     pub rng_startup_test: fn(&[u8]) -> bool,
+    /// R7-C11 (draft `docs/spec-drafts/v0.4/inbox.md` §8.6): receipt-durable
+    /// delivery. `None` (the default) keeps v0.3's delivery; a body already
+    /// held in a record is still released and removed (§8.6.5).
+    pub inbox: Option<InboxConfig>,
+}
+
+/// The inbox's one setting (draft §8.6.4).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct InboxConfig {
+    /// The largest core hot bytes a hot record slot of this platform holds,
+    /// excluding the 27-byte record frame and the 46-byte hot envelope: a
+    /// slot holds this plus 73 bytes. The platform's word; the node cannot
+    /// measure it.
+    pub record_plaintext_bytes: u32,
+}
+
+impl Default for InboxConfig {
+    /// v0.3 §8 line 687, "Record size bound": "at most 11,932 bytes of
+    /// plaintext (2 x 1,700 + 3 x 1,616 + 3,584 + 100)" (draft §8.6.4,
+    /// "default 11,932").
+    fn default() -> Self {
+        Self {
+            record_plaintext_bytes: 2 * 1_700 + 3 * 1_616 + 3_584 + 100,
+        }
+    }
+}
+
+impl InboxConfig {
+    /// The largest content a new body may have (draft §8.6.4: `11 + len <=
+    /// record_plaintext_bytes - hot_bound()`), or `None` when no body could
+    /// be held (H-04).
+    fn budget(self) -> Option<usize> {
+        let figure = usize::try_from(self.record_plaintext_bytes).ok()?;
+        let room = figure.checked_sub(crate::codec::hot_bound())?;
+        if room < crate::session::inbox::LEAST_HELD {
+            return None;
+        }
+        room.checked_sub(crate::session::inbox::WRAPPER_FIXED)
+    }
+}
+
+/// Draft §8.6.2 "Identifier", Total: `th || dir || epoch || counter`.
+pub const INBOX_ID_LEN: usize = crate::session::inbox::ID_LEN;
+
+/// The identifier of a held body (draft §8.6.2): `th` (32) `|| dir` (1)
+/// `|| epoch` (u32 big-endian) `|| counter` (u32 big-endian) of the entry
+/// that opened it. Computed by the receiver; never carried by any frame.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct InboxId(pub [u8; INBOX_ID_LEN]);
+
+/// What [`Node::kept`] did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum KeptReport {
+    /// A loaded session holds a body under exactly that id; it is marked.
+    Marked,
+    /// Nothing is held under that id; nothing changed.
+    NotHeld,
 }
 
 impl NodeConfig {
@@ -87,6 +145,7 @@ impl NodeConfig {
             capped_resync_gap_ms: 60_000,
             caps_resend_gap_ms: 60_000,
             rng_startup_test: no_extra_test,
+            inbox: None,
         }
     }
 }
@@ -118,6 +177,16 @@ pub enum Output {
     /// One controller message for this node's phone (§6.1), `msg_type ||
     /// body`; the controller link's own framing delimits it.
     Controller(Vec<u8>),
+    /// R7-C11 (draft §8.6.3): a user message the session holds, output after
+    /// the receipt commit that holds it returned and again at every boot
+    /// that loads it, always under the same `id`. The platform stores `body`
+    /// durably, then calls [`Node::kept`]; until then the session accepts
+    /// no frame (H-05). `body` is the content without its type byte.
+    Received {
+        peer: Fingerprint,
+        id: InboxId,
+        body: Vec<u8>,
+    },
 }
 
 /// What the node did with one carrier frame (draft §1.3), computed from the
@@ -175,6 +244,15 @@ pub enum Status {
     /// K-04 is not authenticated: its text must not blame the peer. K-09 says
     /// that the exchange with this contact is not complete.
     Capability(CapsFailure),
+    /// R7-C11 H-05 (draft §8.6.5): "waiting for the platform to store a
+    /// message". Not authenticated: its text must not blame the peer.
+    Unkept,
+    /// R7-C11 H-01: "message not held": a body above the budget, delivered
+    /// as in v0.3 (`Deliver`), lost at a cut as in v0.3.
+    NotHeld,
+    /// R7-C11 §8.6.6: a held body discarded with its session. Not output by
+    /// this build: [`Node::delete_session`] returns no outputs.
+    InboxDiscarded,
 }
 
 /// The status a new session is saved with (§6.4: R Pending, I Paired).
@@ -258,6 +336,11 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         config: NodeConfig,
         audit: Box<dyn Audit>,
     ) -> Result<(Self, Vec<Output>), CoreError> {
+        // R7-C11 H-04: a configuration that can hold no body, refused before
+        // any store access.
+        if config.inbox.is_some_and(|inbox| inbox.budget().is_none()) {
+            return Err(CoreError::InboxConfig);
+        }
         let mut rng = CheckedEntropy::new(entropy);
         let rng_ok = startup_test(&mut rng, config.rng_startup_test);
         let mut outputs = Vec::new();
@@ -368,6 +451,28 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// The audit hook of plan Task 17. Events carry digests, never keys.
     pub fn set_audit(&mut self, audit: Box<dyn Audit>) {
         self.audit = audit;
+    }
+
+    /// R7-C11 (draft §8.6.3 item 4): the platform has stored the body it was
+    /// given under `id` durably. Commits nothing. When a loaded session
+    /// holds a body under exactly that id, its RAM mark is set (again, if it
+    /// was set) and the body is removed by that session's next commit, at
+    /// the latest by the next [`Node::tick`]; otherwise nothing changes. The
+    /// mark is lost at a reboot, whose boot releases the body again.
+    pub fn kept(&mut self, id: InboxId) -> KeptReport {
+        for row in &mut self.rows {
+            if let Some(session) = row.session.as_mut() {
+                if session.mark_kept(&id.0) {
+                    return KeptReport::Marked;
+                }
+            }
+        }
+        KeptReport::NotHeld
+    }
+
+    /// The inbox budget of this configuration (`None` with the inbox off).
+    fn inbox_budget(&self) -> Option<usize> {
+        self.config.inbox.and_then(InboxConfig::budget)
     }
 
     /// The medium, for a test that counts mutations.

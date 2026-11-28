@@ -99,6 +99,17 @@ impl<M: Medium, E: Entropy> Node<M, E> {
                 continue;
             };
             let peer = session.peer();
+            // R7-C11 H-05 (draft §8.6.5), after the tag lookup and K-04: a
+            // session holding an unmarked body is not tried for the frame;
+            // nothing of it changes. Other sessions holding the tag are tried
+            // as usual; `Kept` if none takes it.
+            if session.holds_unmarked() {
+                if session.note_unkept() {
+                    super::inbox::push_status(&mut outputs, peer, Status::Unkept);
+                }
+                disposition = Disposition::Kept;
+                continue;
+            }
             session.tick(self.now_ms);
             let (result, reached) =
                 session.on_frame_traced::<M, E>(&mut self.store, frame, &mut *self.audit, budget);
@@ -114,7 +125,17 @@ impl<M: Medium, E: Entropy> Node<M, E> {
                         continue;
                     };
                     disposition = Disposition::Accepted;
+                    if shared.held {
+                        // Draft §8.6.3 item 2: after the receipt commit that
+                        // holds it, in the place of `Deliver`.
+                        if let Some(session) = self.session(index) {
+                            super::inbox::push_held(&mut outputs, usize::MAX, session);
+                        }
+                    }
                     self.accepted(index, peer, released, &mut outputs);
+                    if shared.not_held_shown {
+                        super::inbox::push_status(&mut outputs, peer, Status::NotHeld);
+                    }
                 }
                 // M-09, or a store already stopped: nothing was released.
                 Err(CoreError::Reject(FailureId::M09) | CoreError::Store(_)) => {
@@ -387,6 +408,9 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     pub fn tick(&mut self, monotonic_ms: u64) -> Vec<Output> {
         self.now_ms = monotonic_ms;
         let mut outputs = Vec::new();
+        // R7-C11 (draft §8.6.3 item 6): the removals come before the held
+        // boot RESYNCs and before every other tick work of each session.
+        self.remove_marked(&mut outputs);
         let gap = self.config.boot_resync_gap_ms;
         if !self.held.is_empty() && gap_passed(monotonic_ms, self.last_release_ms, gap) {
             self.release_next_held(&mut outputs);
