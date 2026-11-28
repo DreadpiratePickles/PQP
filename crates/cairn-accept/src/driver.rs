@@ -153,7 +153,16 @@ pub enum MailboxFault {
     /// F5: `NotCommitted` in a call that rebooted is reported to the client as
     /// `Accepted`, so the cell is deleted.
     CutReportedAccepted,
+    /// G1 (build review): a frame whose offer met a power cut at medium
+    /// mutation index 2 or later is never offered to the core again.
+    NeverReofferCutLate,
+    /// G2 (build review): the sender puts every cell the reader deleted once
+    /// more, and the reader's client never keeps its deleted-digest set.
+    ReputEveryAndForgetSet,
 }
+
+/// The first medium mutation index at which fault G1 stops offering a frame.
+const G1_MIN_CUT_INDEX: u64 = 2;
 
 /// Half the seeds pair optically, half by short authentication string.
 #[must_use]
@@ -622,6 +631,7 @@ impl Driver {
             }
             self.outbox[side].pop_front();
         }
+        progress |= mb.flush_reputs(side);
         progress
     }
 
@@ -637,6 +647,7 @@ impl Driver {
         }
         let before = self.outbox_len();
         let fault = self.mb_fault;
+        let held_before = mb.held_digests(1 - side);
         let parts = mb.poll_parts(side);
         let mut sink = Sink {
             driver: self,
@@ -662,6 +673,10 @@ impl Driver {
         match result {
             Ok(report) => progress |= report.deleted > 0,
             Err(error) => mb.failures.push(format!("poll of side {side}: {error:?}")),
+        }
+        mb.note_cycle(side, &held_before);
+        if fault == Some(MailboxFault::ReputEveryAndForgetSet) {
+            mb.forget_deleted_set(side);
         }
         // A power loss during the cycle lost the client's RAM.
         if std::mem::take(&mut self.client_reset[side]) {
@@ -1021,6 +1036,14 @@ impl CoreSink for Sink<'_> {
         {
             return Disposition::NoTag;
         }
+        if self.fault == Some(MailboxFault::NeverReofferCutLate)
+            && self
+                .cut
+                .get(&before_digest)
+                .is_some_and(|k| *k >= G1_MIN_CUT_INDEX)
+        {
+            return Disposition::NoTag;
+        }
         let drops = match self.fault {
             Some(MailboxFault::CoreDropsFirstAfterReboot) => true,
             Some(MailboxFault::CoreDropsFirstNonCutAfterReboot) => {
@@ -1344,7 +1367,12 @@ fn run_on(
     };
     if carrier == Carrier::Mailbox {
         match Mailbox::new(scenario.seed, MESHTASTIC.max_frame) {
-            Ok(mb) => driver.mb = Some(mb),
+            Ok(mut mb) => {
+                if mb_fault == Some(MailboxFault::ReputEveryAndForgetSet) {
+                    mb.plant_reput_every();
+                }
+                driver.mb = Some(mb);
+            }
             Err(reason) => driver.events.push(Event::MailboxFailed { reason }),
         }
     }

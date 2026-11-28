@@ -182,6 +182,13 @@ pub struct Mailbox {
     reput: [HashSet<[u8; 32]>; 2],
     /// Per queue: cell digest to frame digest of every cell the relay stored.
     puts: [HashMap<[u8; 32], [u8; 32]>; 2],
+    /// Planted fault G2: every cell the reader deleted is put once more, by a
+    /// sender that re-releases a frame the relay already stored.
+    reput_every: bool,
+    /// Frame by cell digest of every cell put while `reput_every` is set.
+    released: [HashMap<[u8; 32], Vec<u8>>; 2],
+    /// Per queue: frames waiting to be put again.
+    pending_reput: [Vec<Vec<u8>>; 2],
     /// Frames refused as too long or too short for the cell (zero required).
     pub oversize: u64,
     /// Harness failures that must never happen on an in-process link.
@@ -296,6 +303,9 @@ impl Mailbox {
             cut: [HashMap::new(), HashMap::new()],
             reput: [HashSet::new(), HashSet::new()],
             puts: [HashMap::new(), HashMap::new()],
+            reput_every: false,
+            released: [HashMap::new(), HashMap::new()],
+            pending_reput: [Vec::new(), Vec::new()],
             oversize: 0,
             failures: Vec::new(),
         })
@@ -309,6 +319,66 @@ impl Mailbox {
             Ok(fresh) => self.clients[side & 1] = fresh,
             Err(reason) => self.failures.push(reason),
         }
+    }
+
+    /// Planted fault G2 (build review): the sender puts every cell the reader
+    /// deleted once more.
+    pub fn plant_reput_every(&mut self) {
+        self.reput_every = true;
+    }
+
+    /// The cells the relay holds in `queue` now (digests).
+    #[must_use]
+    pub fn held_digests(&self, queue: usize) -> HashSet<[u8; 32]> {
+        let Ok(relay) = self.relay.lock() else {
+            return HashSet::new();
+        };
+        relay
+            .store()
+            .find_by_recv_id(&self.setups[queue & 1].recv_id)
+            .map(|r| r.cells.iter().map(|c| c.digest).collect())
+            .unwrap_or_default()
+    }
+
+    /// Reader `side` finished a fetch cycle that began with `before` held in
+    /// its queue: every cell gone since was deleted. A deleted cell whose frame
+    /// was accepted, and that was not re-put before, is queued for a re-put
+    /// when the sender re-releases frames.
+    pub fn note_cycle(&mut self, side: usize, before: &HashSet<[u8; 32]>) {
+        let queue = 1 - (side & 1);
+        let now = self.held_digests(queue);
+        let mut gone: Vec<[u8; 32]> = before.difference(&now).copied().collect();
+        gone.sort_unstable();
+        for cell in gone {
+            let accepted = self.puts[queue]
+                .get(&cell)
+                .is_some_and(|frame| self.accepted[queue].contains(frame));
+            if self.reput_every && accepted && !self.reput[queue].contains(&cell) {
+                if let Some(frame) = self.released[queue].get(&cell) {
+                    self.pending_reput[queue].push(frame.clone());
+                }
+            }
+        }
+    }
+
+    /// Puts the frames queued for a re-put; returns whether a cell was stored.
+    pub fn flush_reputs(&mut self, side: usize) -> bool {
+        let side = side & 1;
+        let mut progress = false;
+        for frame in std::mem::take(&mut self.pending_reput[side]) {
+            match self.put(side, &frame) {
+                PutStep::Stored => progress = true,
+                PutStep::Retry => self.pending_reput[side].push(frame),
+                PutStep::Dropped => {}
+            }
+        }
+        progress
+    }
+
+    /// Planted fault G2: reader `side`'s client loses its deleted-digest set
+    /// although the node did not reboot.
+    pub fn forget_deleted_set(&mut self, side: usize) {
+        self.reset_client(side);
     }
 
     /// Puts one frame the node of `side` released into its queue.
@@ -329,6 +399,9 @@ impl Mailbox {
                             self.reput[side].insert(digest);
                         }
                         self.puts[side].insert(digest, hash::sha256(&[frame]));
+                        if self.reput_every {
+                            self.released[side].insert(digest, frame.to_vec());
+                        }
                     }
                     Err(e) => self.failures.push(format!("reseal: {e:?}")),
                 }

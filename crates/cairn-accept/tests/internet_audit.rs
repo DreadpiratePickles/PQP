@@ -109,6 +109,54 @@ fn the_honest_run_has_no_violation_and_reports_its_lost_at_commit_count() {
     assert!(lost > 0, "no message lost at a commit on these seeds");
 }
 
+/// F1 on the held-out seed the delta review found the old audit missed (S1B-5):
+/// the frame was still acceptable after the reboot, the client never offered it
+/// again, and the end audit excused it as lost at a commit.
+#[test]
+fn f1_is_caught_on_seed_900115_where_the_old_audit_missed_it() {
+    assert_fails(MailboxFault::NeverReofferCut, &[900115], |v| {
+        matches!(v, Violation::CellNotReoffered { .. })
+    });
+}
+
+/// G1 (delta review, S1B-5): a frame whose offer met a cut at mutation index 2
+/// or later is never offered again. On a commit longer than three mutations
+/// that frame is still acceptable, so skipping it loses a message the core
+/// would take. Seeds: the ones the old audit did not catch (900115, 900349,
+/// 900401, 900486, 900563) and the two it did (900075, 900174).
+#[test]
+fn g1_skipping_a_frame_cut_at_index_two_or_later_fails_the_cell() {
+    assert_fails(
+        MailboxFault::NeverReofferCutLate,
+        &[900075, 900115, 900174, 900349, 900401, 900486, 900563],
+        |v| matches!(v, Violation::CellNotReoffered { .. }),
+    );
+}
+
+/// G2 (delta review, S1B-6): the sender puts every deleted cell once more and
+/// the reader's client never keeps its deleted-digest set. No reader reboot
+/// separates the delete from the re-put, so no copy is excused.
+#[test]
+fn g2_a_client_that_never_keeps_its_deleted_set_fails_the_cell() {
+    assert_fails(
+        MailboxFault::ReputEveryAndForgetSet,
+        &[900000, 900001, 900002, 900003, 900004],
+        |v| matches!(v, Violation::CellNeverDeleted { .. }),
+    );
+}
+
+/// The honest run on the seeds the planted faults above use.
+#[test]
+fn the_honest_run_is_clean_on_the_seeds_of_g1_g2_and_f1() {
+    for seed in [
+        900000u64, 900001, 900002, 900003, 900004, 900075, 900115, 900174, 900349, 900401, 900486,
+        900563,
+    ] {
+        let outcome = run_carrier(&generate(seed, CELL), false, Carrier::Mailbox);
+        assert_eq!(outcome.violations, vec![], "seed {seed}");
+    }
+}
+
 fn held(accepted: bool, cut_index: Option<u64>, reput: bool, forgotten: bool) -> HeldFrame {
     HeldFrame {
         queue: 0,
