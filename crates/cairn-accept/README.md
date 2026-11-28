@@ -9,7 +9,8 @@ Dependencies (one line each):
 - `cairn-core` (feature `pairing`): the `Node` under test, with provisioning and pairing.
 - `cairn-store` (feature `test-util`): the in-memory medium with power-loss injection.
 - `cairn-sim`: the seeded lossy channel and the test phone.
-- `cairn-primitives`: the `Entropy` trait the node boots with.
+- `cairn-primitives`: the `Entropy` trait the node boots with, and SHA-256 for the end audit's frame digests.
+- `cairn-mailbox`, `cairn-relay` (the mailbox carrier, below): the queue client, and the in-memory relay with its in-process transport.
 - `cairn-airtime`: LoRa parameters, so the channel enforces the 255-byte PHY limit (`send_checked`).
 - `rand_chacha` (already in the tree through `cairn-sim`): the scenario's own seeded random stream and the node's test entropy.
 
@@ -41,3 +42,15 @@ Existing tests changed (the traffic changed, the property is the same):
 
 - `tests/checker_sensitivity.rs`, `a_lost_probe_when_the_healing_resyncs_are_dropped_is_a_violation`: the fault (R's RESYNCs dropped in the drain) no longer loses I's probe on seed 4025, because the exchange over the link changed the traffic; it is re-planted on seeds 4011 (stays connected) and 4086 (parts early), the first seed of each kind from 4000 where it does. No assertion was weakened; one seed became two.
 - No other existing test needed a change: `a_dead_direction_is_a_violation` (4009, 4007), `c7_delivers.rs`, `smoke.rs` and `pairing.rs` pass unchanged.
+
+## The mailbox carrier and the cell `internet-basic` (plan unit S1-U1)
+
+`accept --cell internet-basic --conversations N --base-seed S` (no `--loss` or `--model`) runs the conversations of the existing cells over a relay instead of the `cairn-sim` channel: `run_carrier(&scenario, verbose, Carrier::Mailbox)`. `Carrier::Sim` is `run`, unchanged. Experimental: no security claim, and the relay and client are the S1-U1 build, never reviewed by a cryptographer.
+
+How. One `cairn_relay::Relay<MemStore>` per conversation (ids from a counter). Queue `d` is written by side `d` and read by side `1 - d`; both are created through the in-process transport with `cell_len` = the profile `max_frame` + 30 (plan S1-U1 "Cell length") and the quota, retention and lifetime of draft 4.5. The harness draws each queue's `queue_secret` and `recv_cap` from its own seeded stream (never from a node's entropy) and installs them directly, since control messages are a later unit (S1-U3). Frames a node releases wait in a RAM queue and go through `put_frame`; QUOTA or a backoff leaves them queued for the next pump. Each side's `QueueClient` fetches its queue; its `CoreSink` calls `Node::on_carrier_with_disposition`, and `serves` is the session state (Paired or Pending, loaded). A node's power loss rebuilds its client (the RAM deleted-digest set is lost) and keeps the relay; a power loss inside a cycle ends the client's cycle at once. `Carriers::MESH` stays the stand-in carrier bit. The scenario's loss model is not used: the relay does not lose frames, so the cell exercises the delete rule under power loss, not reordering.
+
+Judged by the existing invariants, unchanged, plus an end audit (`Event::MailboxHeld`, `Event::MailboxGoneUnaccepted`): every cell still held must have a frame the core accepted (`CellNeverAccepted`), and every cell the relay stored that is now gone must have had its frame accepted (`CellDeletedUnaccepted`, which is the delete rule seen from the relay). A cell whose frame met a power loss during its receipt commit (disposition `NotCommitted` with a reboot in that call) is **in doubt**, not a violation: a torn commit may have landed although the call reported failure, the frame is then `NoTag` for ever, and its cell stays until retention (draft 4.6 "Residue"; S1-U1a decision 2). `accept` lists each held cell with its seed (`HELD seed S: ...`) and counts them. On seeds 1 to 200 every held cell is in doubt and none is an accepted frame's residue (77 cells in 68 conversations).
+
+Planted client faults (`run_mailbox_faulted`), both failing the cell: `DeleteBeforeCommit` (DELETE for a page sent when it is read, before any offer; 147 of the 200 seeds fail) and `DeleteOnNoTag` (`NoTag` and `Kept` treated as `Accepted`; 68 of 200). Seeds are pinned in `tests/internet_basic.rs`. `FetchUnserved` has no cell-level plant (no conversation has an unserved session); the unit `s1-client-does-not-fetch-a-session-the-node-does-not-serve` covers it. The existing planted faults (`LinkFault`, `DrainFault`) are unchanged.
+
+Not shown: a lossy or reordering mailbox (frames reaching a client out of order), a relay crash during a conversation, a client whose link fails. `make accept-smoke` runs the cell at 50 conversations (seeds 1 to 50) and `make accept` at the plan's 200 (seeds 1 to 200).

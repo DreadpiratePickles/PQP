@@ -1,30 +1,46 @@
 # cairn-relay
 
-> **Experimental. Not built yet. No security claim.** This crate is a compile
-> skeleton written by the oracle session of plan unit S1-U1
-> (`docs/superpowers/plans/2026-11-28-stage1-internet-slice.md`): every
-> function that needs behaviour returns a "not implemented" error. Nothing in
-> it has been reviewed, by a human cryptographer or by anyone else.
+> **Experimental: do not rely on this for safety.** AI-built and AI-checked
+> only; no human cryptographer has reviewed it. Nothing is deployed.
 
 **Host only (`std`).** Excluded from the bare-metal build, like `cairn-sim` and
-`cairn-accept`. Nothing here is deployed and nothing here listens on a socket.
+`cairn-accept`. Nothing here listens on a socket.
 
-What it will be: the self-hosted mailbox service of the experimental internet
-slice. In S1-U1 an in-memory relay with CREATE, PUT (deduplication by cell
-digest, quota refusal, nothing evicted), FETCH and DELETE, each with the
-ordered checks of draft `docs/spec-drafts/v0.4/internet-slice.md` section 4.3,
-commit before acknowledge on its store, and a crash-injection hook on the
-in-memory store; plus an in-process transport (`InProcessLink`, a pair of byte
-queues in one process).
+The self-hosted mailbox service of the experimental internet slice, plan unit
+S1-U1. An in-memory relay with CREATE, PUT (deduplication by cell digest, quota
+refusal, nothing evicted), FETCH (`after_seq`, lowest first, never deletes) and
+DELETE (erases a cell only if its sequence number and digest both match), each
+checking in the order of draft
+`docs/spec-drafts/v0.4/internet-slice.md` section 4.3 and answering SIZE, NOQUEUE,
+CONFLICT, REFUSED, QUOTA or BUSY with nothing changed. A request that changes
+state commits once, and the answer is sent only after the commit. The store
+(`Store`, `MemStore`) can be told to fail the next commit (the relay then
+answers BUSY) or to crash before or after it (the relay answers nothing until
+`restart`). Capabilities are compared in constant time. `InProcessLink` is the
+in-process transport: one request, one response, with one-shot loss of either,
+for tests and the host harness.
 
-**The in-process transport is not a network transport.** It exists for tests
-and the host harness, it is never built into a node image (this crate is host
-only), and it does not carry the link of draft section 5.
+**The in-process transport is not a network transport.** It is never built into
+a node image (this crate is host only) and it does not carry the link of draft
+section 5.
+
+## What it does not give
+
+- No link handshake and no authentication of requests on the wire.
+- CLOSE and DESTROY (operations 0x05 and 0x06) are not built: they are answered
+  SIZE, like any unknown operation. No retention, lifetime, `expired_total` or
+  rate policy (`remaining_s` is the whole lifetime, `expired_total` is 0).
+- The store is memory: nothing survives the process.
+- The relay sees which queue each request names, when, and that a put repeats an
+  earlier one. A relay is not trusted with message content (cells are sealed),
+  but it can withhold, reorder or erase.
+- Queue identifiers come from an injected `IdSource`; the production source
+  (an operating-system entropy source) is not part of this unit.
+
+## Dependencies (one line each)
+
+- `cairn-mailbox`: the wire codes and sizes, the `Transport` trait the in-process link implements, the cell digest and the verifier functions.
+- `cairn-primitives`: `SecretBytes`, for the constant-time comparison of capabilities.
 
 The API target, the units and the vectors are in
 `stages/02_build/loop/s1/progress.md` and `conformance/tests/s1.rs`.
-
-Dependencies (one line each):
-
-- `cairn-mailbox`: the `Transport` trait the in-process link implements, and the cell digest.
-- `cairn-primitives`: SHA-256 for the cell digest the relay deduplicates by.
