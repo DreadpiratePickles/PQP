@@ -1,4 +1,4 @@
-//! The twenty-one units of the U6 outbox (`stages/00_design/output/u6_outbox_design.md`,
+//! The twenty-three units of the U6 outbox (`stages/00_design/output/u6_outbox_design.md`,
 //! section 10; proposed ruling R7-C9 at its end). "T1" to "T13" are the rows of
 //! the design note's state machine, "O1" and "O2" its two commit rules. Units 11
 //! to 21 are round 2 (oracle review `stages/03_verify/output/c9_oracle_review.md`,
@@ -22,11 +22,11 @@
 
 use std::collections::VecDeque;
 
-use cairn_conformance::spec;
+use cairn_conformance::spec::{self, Spec};
 use cairn_core::codec::{decode_state, encode_state};
 use cairn_core::node::{InstallStatus, Node, NodeConfig, Output, SessionRow};
 use cairn_core::resync::SendResync;
-use cairn_core::{FullSeed, Role, MESHTASTIC};
+use cairn_core::{FullSeed, Profile, Role, MESHCORE, MESHTASTIC};
 use cairn_delivery::{
     Body, Carriers, DeliveryError, EntryState, EntryView, Event, MessageId, NotSentReason, Outbox,
     OutboxConfig, Pumped, MAX_ENTRIES, NOT_SENT_RETENTION_MS,
@@ -47,6 +47,23 @@ const TH_B: [u8; 32] = [0x22; 32];
 /// I's session with R2 (`fp(3)`), in the units with two peers.
 const S0_2: [u8; 32] = [0x3d; 32];
 const TH_2: [u8; 32] = [0x33; 32];
+
+/// The v0.4 draft adopted by ruling R7-C8 (`docs/spec-drafts/v0.4/capabilities.md`,
+/// a C8 oracle file), read with the same reader as the C8 units.
+const DRAFT: &str = include_str!("../../../docs/spec-drafts/v0.4/capabilities.md");
+
+/// R7-C8 adjustment. The largest user body a session of profile `own` sends to
+/// a peer of profile `peer` once their statements are exchanged (draft §7.8.4:
+/// `F = min(own.max_frame, peer.max_frame)`, `B = min(F - 21 - 33, peer.max_body)`,
+/// content `B - 1`), with the peer's `max_body` what a side states for its
+/// profile (draft §7.8.2: `max_frame - 21 - 33`). The 21 and 33 are the frozen
+/// §7.1 totals, the 1 the draft's "Frame: application message" total.
+fn user_limit(own: &Profile, peer: &Profile) -> usize {
+    let fixed = overhead() + spec::frame_total("DATA_RK plaintext");
+    let app_type = Spec::parse(DRAFT).frame_total("application message");
+    let frame = own.max_frame.min(peer.max_frame);
+    (frame - fixed).min(peer.max_frame - fixed) - app_type
+}
 
 // ---------------------------------------------------------------------------
 // Compile-time checks (design note section 7, "Heap"): a body handed out by
@@ -347,8 +364,8 @@ struct World {
 }
 
 impl World {
-    /// I and R paired (I's hello delivered, R promoted), I's outbox open on a
-    /// blank region.
+    /// I and R paired (I's hello delivered, R promoted), their capability
+    /// statements exchanged (R7-C8), I's outbox open on a blank region.
     fn new(config: OutboxConfig) -> Self {
         Self::build(config, false, MemMedium::new(8, 16))
     }
@@ -359,8 +376,17 @@ impl World {
     }
 
     fn build(config: OutboxConfig, two: bool, region: MemMedium) -> Self {
+        let mut world = Self::paired(config, two, region, MESHTASTIC);
+        world.exchange_caps();
+        world
+    }
+
+    /// As `build`, with R on `r_profile`, and the capability statements not
+    /// yet exchanged: every user send of I is refused by the exchange gate
+    /// (K-09, draft §7.8.5) until `exchange_caps`.
+    fn paired(config: OutboxConfig, two: bool, region: MemMedium, r_profile: Profile) -> Self {
         let (mut i, _) = boot(MemMedium::new(8, 16), 1);
-        let (mut r, _) = boot(MemMedium::new(8, 16), 1_000);
+        let (mut r, _) = boot_cfg(MemMedium::new(8, 16), 1_000, NodeConfig::new(r_profile));
         let mut hellos = carrier_frames(&ok(
             i.install_session(seed(Role::I, S0, TH), InstallStatus::Paired),
             "I's install",
@@ -496,6 +522,55 @@ impl World {
     fn tick(&mut self) {
         let out = self.i.tick(self.now);
         self.exchange(carrier_frames(&out));
+    }
+
+    /// R7-C8 adjustment: complete the capability exchange (draft §7.8.5) as
+    /// unit `c8-no-user-body-before-the-exchange` does, and as design note
+    /// `u5_capabilities_design.md` section 13 category 1 does in the shared
+    /// pairing helpers. Statements leave only at a tick: I ticks (its
+    /// statement reaches every receiver), every receiver ticks (its answer,
+    /// acknowledging I's, reaches I, whose gate opens), and I ticks again (its
+    /// answer reaches them). Every frame is carried both ways. Each statement
+    /// takes a message entry of its session.
+    fn exchange_caps(&mut self) {
+        self.tick();
+        let mut answers = carrier_frames(&self.r.tick(self.now));
+        if let Some(r2) = self.r2.as_mut() {
+            answers.extend(carrier_frames(&r2.tick(self.now)));
+        }
+        let mut back = Vec::new();
+        for frame in answers {
+            for output in self.i.on_carrier(&frame) {
+                if let Output::Carrier { frame, .. } = output {
+                    back.push(frame);
+                }
+            }
+        }
+        self.exchange(back);
+        self.tick();
+        let mut peers = vec![fp(2)];
+        if self.r2.is_some() {
+            peers.push(fp(3));
+        }
+        for peer in peers {
+            assert!(
+                self.i.max_user_body(&peer).is_some(),
+                "premise: I's exchange gate is open for {:?}",
+                peer[0]
+            );
+        }
+        assert!(
+            self.r
+                .capabilities(&fp(1))
+                .is_some_and(|c| c.peer.is_some()),
+            "premise: R accepted I's statement"
+        );
+        if let Some(r2) = &self.r2 {
+            assert!(
+                r2.capabilities(&fp(1)).is_some_and(|c| c.peer.is_some()),
+                "premise: R2 accepted I's statement"
+            );
+        }
     }
 
     /// Hand every frame of `events` to the receivers (the outbox's own and
@@ -651,7 +726,9 @@ impl World {
 /// Unit `c9-accept-commits-before-the-core-is-asked` (O1, T1, T1r; design
 /// note sections 3 and 4). The body limit is the specification's: a body any
 /// send may have to carry with a proposal, `max_frame - 21 - 33` (lines 484,
-/// 516; R7-11). A refusal writes nothing. An accept changes nothing on the
+/// 516; R7-11), less the one-byte application type of ruling R7-C8 (draft
+/// §7.8.4, for a peer of the same profile; R7-C8 adjustment). A refusal
+/// writes nothing. An accept changes nothing on the
 /// node's medium, so the core has not been asked; it commits the whole entry,
 /// which a power loss right after it does not lose. A power loss at every
 /// mutation of an accept leaves no entry or the whole entry, returns
@@ -659,8 +736,13 @@ impl World {
 /// once.
 pub fn c9_accept_commits_before_the_core_is_asked() {
     let config = cfg();
-    let max_body = MESHTASTIC.max_frame - overhead() - spec::frame_total("DATA_RK plaintext");
-    assert_eq!(config.max_body, max_body, "max_frame - 21 - 33");
+    let max_body = user_limit(&MESHTASTIC, &MESHTASTIC);
+    assert_eq!(
+        max_body,
+        MESHTASTIC.max_frame - overhead() - spec::frame_total("DATA_RK plaintext") - 1,
+        "premise: max_frame - 21 - 33 - 1 for a peer of the same profile"
+    );
+    assert_eq!(config.max_body, max_body, "R7-C8: max_frame - 21 - 33 - 1");
     let contact_limit = usize::try_from(number_after("| Contact limit | ")).unwrap();
     assert_eq!(
         MAX_ENTRIES, contact_limit,
@@ -690,6 +772,11 @@ pub fn c9_accept_commits_before_the_core_is_asked() {
     assert_eq!(w.ob.medium().mutations(), before, "a refusal wrote");
     assert!(w.ob.entries().is_empty());
 
+    assert_eq!(
+        w.i.max_user_body(&fp(2)),
+        Some(max_body),
+        "premise: the node's limit after the exchange"
+    );
     let body = vec![0x5c; max_body];
     let node_before = w.i.medium().mutations();
     let id = ok(w.accept(&body), "accept of a body of max_body bytes");
@@ -1458,6 +1545,7 @@ pub fn c9_ended_session_shows_not_sent_and_keeps_the_body() {
         "R pairs again",
     );
     w.exchange(carrier_frames(&hello));
+    w.exchange_caps();
     let pumped = w.pump();
     assert_eq!(pumped.error, None);
     let shown = Event::NotSent {
@@ -1603,6 +1691,7 @@ pub fn c9_sealed_entry_of_an_ended_session_is_not_sent() {
         "R pairs again",
     );
     w.exchange(carrier_frames(&hello));
+    w.exchange_caps();
     let (mut w, boot_out, recovered) = w.reboot();
     assert!(
         recovered.is_empty(),
@@ -2299,4 +2388,158 @@ pub fn c9_boot_resync_first_order_delivers_at_most_once() {
         }
         assert!(w.ob.entries().is_empty(), "{what}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// R7-C8 adjustment (2026-11-27): the exchange gate and the per-peer limit of
+// ruling R7-C8 (draft `docs/spec-drafts/v0.4/capabilities.md` §7.8.4, §7.8.5)
+// met by the outbox (design note, "R7-C8 adjustment").
+// ---------------------------------------------------------------------------
+
+/// Unit `c9-a-body-queued-before-the-exchange-waits-and-is-sent-once` (design
+/// note "R7-C8 adjustment" rule 1; T3; K-09, draft §7.8.5). A body accepted
+/// before the capability statements are exchanged is held: the exchange gate
+/// refusing the send (K-09) is a wait, like the cap. It is shown `Waiting`
+/// once, counts no attempt, writes nothing on either of I's media, and keeps
+/// its body across a power loss. Once the exchange completes, the next pump
+/// sends it as exactly one message frame and R delivers it once; it is never
+/// offered again.
+pub fn c9_a_body_queued_before_the_exchange_waits_and_is_sent_once() {
+    let m = b"c9 queued before the exchange".to_vec();
+    let mut w = World::paired(cfg(), false, MemMedium::new(8, 16), MESHTASTIC);
+    assert_eq!(
+        w.i.max_user_body(&fp(2)),
+        None,
+        "premise: the exchange gate is shut"
+    );
+    let id = ok(w.accept(&m), "accept before the exchange");
+    let (node_before, ob_before) = (w.i.medium().mutations(), w.ob.medium().mutations());
+    let mut shown = Vec::new();
+    for _ in 0..4 {
+        let pumped = w.pump();
+        assert_eq!(pumped.error, None, "a gated send is no error");
+        assert!(event_frames(&pumped.events).is_empty(), "a frame went out");
+        shown.extend(pumped.events);
+    }
+    assert_eq!(shown, vec![Event::Waiting { id }], "Waiting, shown once");
+    assert_eq!(w.i.medium().mutations(), node_before, "a gated send wrote");
+    assert_eq!(w.ob.medium().mutations(), ob_before, "a wait wrote");
+    let e = entry(&w.ob, &id);
+    assert_eq!(e.state, EntryState::Queued);
+    assert!(e.waiting);
+    assert_eq!(
+        (e.attempts, e.next_retry_ms),
+        (0, None),
+        "the gate is a wait, not a retryable refusal"
+    );
+    assert_eq!(body_of(&w.ob, &id), Ok(m.clone()), "the body is held");
+
+    let mut w = w.resume();
+    assert_eq!(
+        entry(&w.ob, &id).state,
+        EntryState::Queued,
+        "held, not lost"
+    );
+    assert_eq!(body_of(&w.ob, &id), Ok(m.clone()));
+    let pumped = w.pump();
+    assert!(
+        event_frames(&pumped.events).is_empty(),
+        "sent through the gate"
+    );
+    assert!(w.got.is_empty(), "nothing delivered before the exchange");
+
+    w.exchange_caps();
+    let pumped = w.pump();
+    assert_eq!(pumped.error, None);
+    assert_eq!(
+        event_ids(&pumped.events),
+        vec![id],
+        "sent at the first pump after the exchange"
+    );
+    assert_eq!(message_frames(&frames_of(&pumped.events, id)), 1);
+    w.carry(&pumped.events);
+    assert_eq!(w.got, vec![m.clone()]);
+    assert!(w.ob.entries().is_empty());
+    for _ in 0..3 {
+        w.tick();
+        assert!(event_frames(&w.pump().events).is_empty(), "offered again");
+    }
+    assert_eq!(w.count(&m), 1, "never sent twice");
+}
+
+/// Unit `c9-a-body-over-the-peer-limit-is-refused-and-blocks-nothing` (design
+/// note "R7-C8 adjustment" rules 2 and 3; T1r, T5; draft §7.8.4). I on
+/// Meshtastic, R on MeshCore. Before the exchange I's outbox takes a body up
+/// to its configured limit (the same-profile limit; the peer's is not known
+/// yet). After the exchange the peer's limit is `user_limit(MESHTASTIC,
+/// MESHCORE)`: an accept above it is `BodyTooLong` and writes nothing, one at
+/// it is taken. The body taken before the exchange that is now too long is
+/// made `NotSent(TooLong)`, shown once, kept with its body, never offered
+/// again, and does not block the entries behind it: they are delivered once
+/// each, in order.
+pub fn c9_a_body_over_the_peer_limit_is_refused_and_blocks_nothing() {
+    let limit = user_limit(&MESHTASTIC, &MESHCORE);
+    let config = cfg();
+    assert!(
+        config.max_body > limit,
+        "premise: the configured limit is above the peer's"
+    );
+    let mut w = World::paired(config, false, MemMedium::new(8, 16), MESHCORE);
+    let long = vec![0x6c; config.max_body];
+    let small = b"c9 behind the long one".to_vec();
+    let too_long = ok(w.accept(&long), "accept at the configured limit");
+    let behind = ok(w.accept(&small), "accept behind it");
+
+    w.exchange_caps();
+    assert_eq!(
+        w.i.max_user_body(&fp(2)),
+        Some(limit),
+        "premise: the node's limit for R is the draft's"
+    );
+    let before = (w.ob.medium().mutations(), w.ob.entries());
+    assert_eq!(
+        w.accept(&vec![0x6d; limit + 1]),
+        Err(DeliveryError::BodyTooLong),
+        "over the peer's limit"
+    );
+    assert_eq!(
+        (w.ob.medium().mutations(), w.ob.entries()),
+        before,
+        "a refusal wrote or changed an entry"
+    );
+    let fits = vec![0x6e; limit];
+    let at_limit = ok(w.accept(&fits), "accept at the peer's limit");
+
+    let mut not_sent = Vec::new();
+    for _ in 0..6 {
+        w.tick();
+        let pumped = w.pump();
+        assert_eq!(pumped.error, None, "pump: {pumped:?}");
+        assert!(
+            frames_of(&pumped.events, too_long).is_empty(),
+            "the long body was sent"
+        );
+        for event in &pumped.events {
+            if let Event::NotSent { id, reason } = event {
+                not_sent.push((*id, *reason));
+            }
+        }
+        w.carry(&pumped.events);
+    }
+    assert_eq!(
+        not_sent,
+        vec![(too_long, NotSentReason::TooLong)],
+        "shown once, loudly"
+    );
+    assert_eq!(w.got, vec![small, fits], "the queue is not blocked");
+    let e = entry(&w.ob, &too_long);
+    assert_eq!(e.state, EntryState::NotSent(NotSentReason::TooLong));
+    assert!(e.body_kept);
+    assert_eq!(
+        body_of(&w.ob, &too_long),
+        Ok(long.clone()),
+        "the body is kept"
+    );
+    assert!(!listed(&w.ob, &behind) && !listed(&w.ob, &at_limit));
+    assert_eq!(w.count(&long), 0);
 }

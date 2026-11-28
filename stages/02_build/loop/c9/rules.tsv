@@ -3,8 +3,10 @@
 # holder of ruling R7-37). "Design" below is that note; T1 to T13, O1 and O2 are its
 # state machine rows and commit rules. Round 2 (2026-11-26) adds units 11 to 21 after the
 # oracle review stages/03_verify/output/c9_oracle_review.md (C9O-1 to C9O-9).
+# R7-C8 adjustment (2026-11-27): units 22 and 23, and unit 1's body limit, for ruling R7-C8
+# (exchange gate K-09 and per-peer limits, docs/spec-drafts/v0.4/capabilities.md section 7.8).
 # id<TAB>spec reference<TAB>deps (comma separated). Tests: conformance/tests/c9.rs.
-c9-accept-commits-before-the-core-is-asked	Design §3 O1, §4, T1; R7-37 (ii); R7-11 (max_frame - 21 - 33, lines 484, 516); §8 lines 667-680
+c9-accept-commits-before-the-core-is-asked	Design §3 O1, §4, T1; R7-37 (ii); R7-11 (max_frame - 21 - 33, lines 484, 516) less the R7-C8 type byte (draft §7.8.4); §8 lines 667-680
 c9-power-loss-at-every-write-boundary	Design §5 (every row); §8 lines 667-682; R5	c9-accept-commits-before-the-core-is-asked,c9-no-body-sent-twice-as-two-messages
 c9-no-body-sent-twice-as-two-messages	Design §3 O2, §5; §7.3 step 4 line 569; §7.4 line 581; M2 line 613; line 600; R7-C9 item 5	c9-accept-commits-before-the-core-is-asked
 c9-capped-session-keeps-the-body-and-sends-it-after-recovery	R7-37 (iii), (iv); §7.6 lines 603, 607; Design T3	c9-accept-commits-before-the-core-is-asked
@@ -25,3 +27,5 @@ c9-power-loss-inside-cancel-not-sent-and-first-open	Design §5 last row, T5, T7,
 c9-a-refused-seal-backs-off-and-keeps-the-resync	Design T2f, O2, §4; §7.6 rule (a) line 602; C9O-5; R7-C9 items 4, 6	c9-retry-timing-obeys-its-bound
 c9-a-not-sent-body-expires	Design §7 retention, T13; C9O-4; R7-C9 item 7	c9-ended-session-shows-not-sent-and-keeps-the-body
 c9-boot-resync-first-order-delivers-at-most-once	§7.6 rule (a) line 602; Design §5, O-3; C9O-7; R7-C9 item 9	c9-no-body-sent-twice-as-two-messages
+c9-a-body-queued-before-the-exchange-waits-and-is-sent-once	Design R7-C8 adjustment rule 1, T3; draft §7.8.5 exchange gate, K-09; R7-C8	c9-accept-commits-before-the-core-is-asked,c9-capped-session-keeps-the-body-and-sends-it-after-recovery
+c9-a-body-over-the-peer-limit-is-refused-and-blocks-nothing	Design R7-C8 adjustment rules 2 and 3, T1r, T5; draft §7.8.4; R7-C8	c9-accept-commits-before-the-core-is-asked
