@@ -3,7 +3,9 @@
 //! Experimental: do not rely on this for safety. No link, no control messages,
 //! no rotation: the queue identifiers and secrets are installed by the caller.
 
-use crate::cell::{cell_digest, open_cell, seal_cell, CellKeys, QueueShape, SealError};
+use crate::cell::{
+    cell_digest, open_cell, seal_cell, CellKeys, QueueShape, SealError, MIN_FRAME_LEN,
+};
 use crate::transport::Transport;
 use crate::wire::{self, Response};
 use alloc::collections::VecDeque;
@@ -24,10 +26,6 @@ const MAX_PAGES_PER_CYCLE: u32 = 65_536;
 
 /// The bounds of `max_cells` (draft 4.2 FETCH: "1 to 16").
 const MIN_MAX_CELLS: u8 = 1;
-
-/// The shortest frame a cell may hold (R7-C10 item 4: 21 bytes), to tell a short
-/// frame from a long one when the codec refuses.
-const MIN_FRAME_LEN: usize = 21;
 
 /// What the node offers the client: whether it serves a session, and the
 /// receive path of one frame.

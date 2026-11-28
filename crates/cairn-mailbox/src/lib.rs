@@ -15,7 +15,7 @@ pub mod wire;
 
 pub use cell::{
     cell_digest, open_cell, recv_verifier, seal_cell, send_verifier, CellKeys, DeriveError,
-    OpenError, QueueShape, SealError,
+    OpenError, QueueShape, SealError, CELL_OVERHEAD, MIN_FRAME_LEN,
 };
 pub use client::{
     put_frame, ClientError, CoreSink, CycleEnd, CycleReport, PutError, PutOutcome, QueueClient,

@@ -430,8 +430,9 @@ impl Mailbox {
             .lock()
             .map_err(|_| "relay lock".to_string())?
             .set_policy(Policy::default());
+        // `cell_len` is at least the frame plus the cell's overhead (R7-C10 item 8).
         let cell_len = max_frame
-            .checked_add(30)
+            .checked_add(cairn_mailbox::CELL_OVERHEAD)
             .and_then(|n| u16::try_from(n).ok())
             .map(|n| n.max(wire::MIN_CELL_LEN))
             .ok_or("cell_len does not fit a u16")?;
