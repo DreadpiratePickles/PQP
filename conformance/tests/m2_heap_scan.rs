@@ -1138,3 +1138,467 @@ fn m7fr2_applied_step_frees_no_new_resync_key() {
         assert_clean(name, &scan);
     }
 }
+
+// ---- Appended for C9 (plan unit U6, the persistent outbox; ruling R7-C9
+// item 8 and design note section 7 "Heap", C9O-8). No `unsafe` is added and
+// the ruling of 2026-11-21 is not widened: these tests use the allocator
+// above, as M4bR-1 and M7R-4 did.
+//
+// One scenario on I's node and its outbox region takes a message through
+// every path that ends an entry: sealed and carried (A), sealed and then not
+// sent and expired (D), not sent with its body and expired (B), cancelled
+// (C), with a reopen of the region after each kind of change. Every step of
+// the outbox runs under the scan, once per needle. The needles are each
+// body's 16-byte marker, 16 bytes of every wrapping key an entry's hot record
+// had on the region (from the medium's operation log), and 16 bytes of every
+// frame sealed for an entry. Only I runs; no receiver is needed.
+
+use cairn_delivery::{Carriers, Event as OutboxEvent, MessageId, Outbox, OutboxConfig};
+use cairn_store::keyring::decode_slot;
+use cairn_store::{Medium, MediumError, RecordSlot, SlotAddr, KEY_SLOT_LEN};
+
+/// The outbox region of these tests: the `Medium` contract with no operation
+/// log. `MemMedium` logs every programmed byte, wrapping keys included, in a
+/// `Vec` that grows, and each grown log gives back an old block holding the
+/// keys it logged: a finding of the instrument, not of the outbox. This one
+/// allocates its key ring once, programs a destroyed slot to zero, never
+/// reclaims (it is large enough for the scenario) and keeps no other copy.
+struct ScanFlash {
+    /// `None`: erased.
+    slots: Vec<Option<[u8; KEY_SLOT_LEN]>>,
+    per_sector: usize,
+    records: std::collections::BTreeMap<u16, [Option<Vec<u8>>; 2]>,
+}
+
+impl ScanFlash {
+    fn new(sectors: usize, per_sector: usize) -> Self {
+        Self {
+            slots: vec![None; sectors * per_sector],
+            per_sector,
+            records: std::collections::BTreeMap::new(),
+        }
+    }
+
+    fn addr(&self, at: usize) -> SlotAddr {
+        SlotAddr {
+            sector: u16::try_from(at / self.per_sector).unwrap(),
+            index: u16::try_from(at % self.per_sector).unwrap(),
+        }
+    }
+
+    fn at(&self, addr: SlotAddr) -> Result<usize, MediumError> {
+        let at = usize::from(addr.sector) * self.per_sector + usize::from(addr.index);
+        (usize::from(addr.index) < self.per_sector && at < self.slots.len())
+            .then_some(at)
+            .ok_or(MediumError::Io)
+    }
+
+    /// 16 bytes of every valid wrapping key of an entry (record id not 0) on
+    /// the ring now.
+    fn entry_keys(&self) -> Vec<[u8; NEEDLE_LEN]> {
+        self.slots
+            .iter()
+            .flatten()
+            .filter_map(|bytes| decode_slot(bytes))
+            .filter(|slot| slot.record_id != 0)
+            .map(|slot| slot.key.expose()[..NEEDLE_LEN].try_into().unwrap())
+            .collect()
+    }
+}
+
+fn slot_index(slot: RecordSlot) -> usize {
+    match slot {
+        RecordSlot::A => 0,
+        RecordSlot::B => 1,
+    }
+}
+
+impl Medium for ScanFlash {
+    fn key_slots(&self) -> Result<Vec<(SlotAddr, [u8; KEY_SLOT_LEN])>, MediumError> {
+        let count = self.slots.iter().flatten().count();
+        let mut out = Vec::with_capacity(count);
+        for (at, slot) in self.slots.iter().enumerate() {
+            if let Some(bytes) = slot {
+                out.push((self.addr(at), *bytes));
+            }
+        }
+        Ok(out)
+    }
+
+    fn write_key_slot(
+        &mut self,
+        bytes: &[u8; KEY_SLOT_LEN],
+        not_in_sector_of: Option<SlotAddr>,
+    ) -> Result<SlotAddr, MediumError> {
+        let forbidden = not_in_sector_of.map(|addr| usize::from(addr.sector));
+        let at = (0..self.slots.len())
+            .find(|at| self.slots[*at].is_none() && Some(at / self.per_sector) != forbidden)
+            .ok_or(MediumError::NoErasedLocation)?;
+        self.slots[at] = Some(*bytes);
+        Ok(self.addr(at))
+    }
+
+    fn destroy_key_slot(&mut self, at: SlotAddr) -> Result<(), MediumError> {
+        let at = self.at(at)?;
+        if let Some(bytes) = self.slots[at].as_mut() {
+            *bytes = [0; KEY_SLOT_LEN];
+        }
+        Ok(())
+    }
+
+    fn record_ids(&self) -> Result<Vec<u16>, MediumError> {
+        let ids = self
+            .records
+            .iter()
+            .filter(|(_, slots)| slots.iter().any(Option::is_some));
+        Ok(ids.map(|(id, _)| *id).collect())
+    }
+
+    fn read_record(
+        &self,
+        record_id: u16,
+        slot: RecordSlot,
+    ) -> Result<Option<Vec<u8>>, MediumError> {
+        Ok(self
+            .records
+            .get(&record_id)
+            .and_then(|slots| slots[slot_index(slot)].clone()))
+    }
+
+    fn write_record(
+        &mut self,
+        record_id: u16,
+        slot: RecordSlot,
+        bytes: &[u8],
+    ) -> Result<(), MediumError> {
+        self.records.entry(record_id).or_default()[slot_index(slot)] = Some(bytes.to_vec());
+        Ok(())
+    }
+
+    fn destroy_record(&mut self, record_id: u16, slot: RecordSlot) -> Result<(), MediumError> {
+        if let Some(slots) = self.records.get_mut(&record_id) {
+            slots[slot_index(slot)] = None;
+        }
+        Ok(())
+    }
+}
+
+type Region = Outbox<ScanFlash>;
+
+/// A body of 32 bytes holding `marker` in its middle.
+fn outbox_body(marker: &[u8; NEEDLE_LEN]) -> Vec<u8> {
+    let mut body = vec![0x3cu8; 32];
+    body[8..24].copy_from_slice(marker);
+    body
+}
+
+const OUTBOX_MARKERS: [(&str, [u8; NEEDLE_LEN]); 4] = [
+    ("body A (sealed, carried)", *b"c9-heap-body-A!!"),
+    ("body B (not sent, expired)", *b"c9-heap-body-B!!"),
+    ("body C (cancelled)", *b"c9-heap-body-C!!"),
+    ("body D (sealed, not sent)", *b"c9-heap-body-D!!"),
+];
+
+/// What one run of the scenario saw.
+struct OutboxRun {
+    /// (step, sizes of the freed blocks that held the needle), in order.
+    hits: Vec<(&'static str, Vec<usize>)>,
+    /// 16 bytes of every wrapping key an entry's hot record had.
+    keys: Vec<[u8; NEEDLE_LEN]>,
+    /// (the step that sealed it, 16 bytes) of every frame sealed for A and D.
+    frames: Vec<(&'static str, [u8; NEEDLE_LEN])>,
+    /// (the step that sealed it, the first 16 bytes after the count of its
+    /// cold record: the frame's `len u16`, then its first 14 bytes) of every
+    /// entry sealed. Only the outbox's encoding of the frame list holds them.
+    records: Vec<(&'static str, [u8; NEEDLE_LEN])>,
+}
+
+/// 16 bytes from the AEAD output of every frame among `events`.
+fn record_needle(events: &[OutboxEvent]) -> [u8; NEEDLE_LEN] {
+    let frame = events
+        .iter()
+        .find_map(|event| match event {
+            OutboxEvent::Carrier { frame, .. } => Some(frame),
+            _ => None,
+        })
+        .unwrap();
+    let mut needle = [0u8; NEEDLE_LEN];
+    needle[..2].copy_from_slice(&u16::try_from(frame.len()).unwrap().to_be_bytes());
+    needle[2..].copy_from_slice(&frame[..NEEDLE_LEN - 2]);
+    needle
+}
+
+fn frame_needles(events: &[OutboxEvent]) -> Vec<[u8; NEEDLE_LEN]> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            OutboxEvent::Carrier { frame, .. } if frame.len() >= 5 + NEEDLE_LEN => {
+                Some(frame[5..5 + NEEDLE_LEN].try_into().unwrap())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Power loss of the region: RAM is gone, the flash is kept.
+fn reopen(ob: Region, i: &mut ScanNode, config: OutboxConfig) -> (Region, Vec<OutboxEvent>) {
+    Outbox::open(ob.into_medium(), i, config).unwrap()
+}
+
+/// The scenario, every step of I's outbox under the scan for `needle`.
+fn outbox_scenario(needle: &[u8; NEEDLE_LEN]) -> OutboxRun {
+    let mut hits = Vec::new();
+    let mut step = |name: &'static str, work: &mut dyn FnMut()| {
+        let (_, sizes) = freed_blocks_holding(needle, work);
+        hits.push((name, sizes));
+    };
+    let mut keys: Vec<[u8; NEEDLE_LEN]> = Vec::new();
+    let mut harvest = |ob: &Region| {
+        for key in ob.medium().entry_keys() {
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+    };
+    let mut i = scan_node(MemMedium::new(8, 32), 1 << 20);
+    i.install_session(run_seed(Role::I, 0), InstallStatus::Paired)
+        .unwrap();
+    let mut config = OutboxConfig::new(MESHTASTIC);
+    config.not_sent_retention_ms = 10_000;
+    let [a, b, c, d] = OUTBOX_MARKERS.map(|(_, marker)| outbox_body(&marker));
+    let mut frames = Vec::new();
+    let mut records = Vec::new();
+    let accept = |ob: &mut Region, i: &mut ScanNode, body: &[u8]| -> MessageId {
+        ob.accept(i, &FP_R, body, Carriers::MESH).unwrap()
+    };
+    let read_body = |ob: &Region, id: &MessageId| {
+        let body = ob.body(id).unwrap();
+        assert_eq!(body.expose().len(), 32);
+        drop(body);
+    };
+
+    let mut held = None;
+    step("first open", &mut || {
+        held = Some(
+            Outbox::open(ScanFlash::new(8, 32), &mut i, config)
+                .unwrap()
+                .0,
+        );
+    });
+    let mut ob = held.take().unwrap();
+    harvest(&ob);
+    let mut id = None;
+    step("accept A", &mut || id = Some(accept(&mut ob, &mut i, &a)));
+    harvest(&ob);
+    let id_a = id.take().unwrap();
+    step("body A", &mut || read_body(&ob, &id_a));
+    harvest(&ob);
+    let mut held = Some(ob);
+    step("reopen with A queued", &mut || {
+        let (next, recovered) = reopen(held.take().unwrap(), &mut i, config);
+        assert!(recovered.is_empty());
+        held = Some(next);
+    });
+    let mut ob = held.take().unwrap();
+    harvest(&ob);
+    let mut pumped = None;
+    step("seal A", &mut || pumped = Some(ob.pump(&mut i, 1_000)));
+    harvest(&ob);
+    let sealed_a = pumped.take().unwrap();
+    assert_eq!(sealed_a.error, None);
+    let needles_a = frame_needles(&sealed_a.events);
+    assert!(!needles_a.is_empty(), "premise: A was sealed");
+    frames.extend(needles_a.iter().map(|frame| ("seal A", *frame)));
+    records.push(("seal A", record_needle(&sealed_a.events)));
+    let mut held = Some(ob);
+    let mut recovered = Vec::new();
+    step("reopen with A sealed", &mut || {
+        let (next, events) = reopen(held.take().unwrap(), &mut i, config);
+        recovered = events;
+        held = Some(next);
+    });
+    assert_eq!(frame_needles(&recovered), needles_a, "T6 re-released A");
+    drop((sealed_a, recovered));
+    let mut ob = held.take().unwrap();
+    harvest(&ob);
+    step("carried A", &mut || ob.carried(&mut i, &id_a).unwrap());
+    harvest(&ob);
+
+    step("accept D", &mut || id = Some(accept(&mut ob, &mut i, &d)));
+    harvest(&ob);
+    let id_d = id.take().unwrap();
+    step("seal D", &mut || pumped = Some(ob.pump(&mut i, 2_000)));
+    harvest(&ob);
+    let sealed_d = pumped.take().unwrap();
+    assert_eq!(sealed_d.error, None);
+    let needles_d = frame_needles(&sealed_d.events);
+    assert!(!needles_d.is_empty(), "premise: D was sealed");
+    frames.extend(needles_d.iter().map(|frame| ("seal D", *frame)));
+    records.push(("seal D", record_needle(&sealed_d.events)));
+    drop(sealed_d);
+
+    step("accept B", &mut || id = Some(accept(&mut ob, &mut i, &b)));
+    harvest(&ob);
+    let id_b = id.take().unwrap();
+    step("accept C", &mut || id = Some(accept(&mut ob, &mut i, &c)));
+    harvest(&ob);
+    let id_c = id.take().unwrap();
+    step("cancel C", &mut || ob.cancel(&mut i, &id_c).unwrap());
+    harvest(&ob);
+
+    i.delete_session(&FP_R).unwrap();
+    step("not sent D and B", &mut || {
+        pumped = Some(ob.pump(&mut i, 3_000))
+    });
+    harvest(&ob);
+    let not_sent = pumped.take().unwrap();
+    assert_eq!(not_sent.error, None);
+    assert_eq!(not_sent.events.len(), 2, "{:?}", not_sent.events);
+    drop(not_sent);
+    step("body B", &mut || read_body(&ob, &id_b));
+    harvest(&ob);
+    let mut held = Some(ob);
+    step("reopen with D and B not sent", &mut || {
+        let (next, recovered) = reopen(held.take().unwrap(), &mut i, config);
+        assert!(recovered.is_empty());
+        held = Some(next);
+    });
+    let mut ob = held.take().unwrap();
+    harvest(&ob);
+    step("expire D and B", &mut || {
+        pumped = Some(ob.pump(&mut i, 13_000))
+    });
+    harvest(&ob);
+    let expired = pumped.take().unwrap();
+    assert_eq!(expired.error, None);
+    assert_eq!(
+        expired.events,
+        vec![
+            OutboxEvent::Expired { id: id_d },
+            OutboxEvent::Expired { id: id_b }
+        ]
+    );
+    assert!(ob.entries().is_empty());
+
+    let mut held = Some(ob);
+    step("drop the outbox", &mut || drop(held.take()));
+    OutboxRun {
+        hits,
+        keys,
+        frames,
+        records,
+    }
+}
+
+/// Every step's hits for `needle` from step `from` on, as (what, step,
+/// sizes).
+fn outbox_hits(
+    what: &str,
+    needle: &[u8; NEEDLE_LEN],
+    from: &str,
+) -> Vec<(String, &'static str, Vec<usize>)> {
+    let run = outbox_scenario(needle);
+    let start = run.hits.iter().position(|(step, _)| *step == from).unwrap();
+    run.hits[start..]
+        .iter()
+        .filter(|(_, sizes)| !sizes.is_empty())
+        .map(|(step, sizes)| (what.to_string(), *step, sizes.clone()))
+        .collect()
+}
+
+/// R10 for bodies (design note section 7, "Heap"; C9O-8): no heap block the
+/// outbox gives back holds a body's marker, at any step: accept, `body()`,
+/// the seal, the not-sent commit, expiry, `cancel`, `carried`, a reopen of
+/// the region (which reads every entry), and the drop.
+#[test]
+fn outbox_body_not_left_in_freed_heap() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut found = Vec::new();
+    for (what, marker) in OUTBOX_MARKERS {
+        found.extend(outbox_hits(what, &marker, "first open"));
+    }
+    assert!(found.is_empty(), "freed blocks holding a body: {found:?}");
+}
+
+/// No heap block the outbox gives back at any step holds 16 bytes of a
+/// wrapping key an entry's hot record had on the region: the keys of entries
+/// sealed, carried, cancelled or expired, every generation (§8 lines 672 and
+/// 688; R10).
+#[test]
+fn outbox_erased_entry_keys_not_left_in_freed_heap() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let keys = outbox_scenario(&[0xa5; NEEDLE_LEN]).keys;
+    assert!(
+        keys.len() >= 8,
+        "premise: the entries' keys: {}",
+        keys.len()
+    );
+    let mut found = Vec::new();
+    for (n, key) in keys.iter().enumerate() {
+        found.extend(outbox_hits(&format!("key {n}"), key, "first open"));
+    }
+    assert!(found.is_empty(), "freed blocks holding a key: {found:?}");
+}
+
+/// From the step after its seal on, no heap block the outbox gives back
+/// holds 16 bytes of a frame it sealed for an entry: not at the reopen that
+/// re-releases it (T6), `carried`, the not-sent commit, a reopen, expiry or
+/// the drop. The frames are ciphertext already on air; the outbox wipes its
+/// own copies anyway, so RAM keeps nothing of an entry that is gone.
+#[test]
+fn outbox_frames_of_ended_entries_not_left_in_freed_heap() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let frames = outbox_scenario(&[0xa5; NEEDLE_LEN]).frames;
+    assert!(frames.len() >= 2, "premise: A's and D's frames");
+    let mut found = Vec::new();
+    for (n, (sealed_at, frame)) in frames.iter().enumerate() {
+        // From the step after the seal: inside the seal the core frees its
+        // own AEAD output (a 48-byte block, body and tag) once it is copied
+        // into the frame; that is ciphertext on air and not the outbox's.
+        // The outbox's own copy at the seal is the next test's.
+        let after = match *sealed_at {
+            "seal A" => "reopen with A sealed",
+            _ => "accept B",
+        };
+        found.extend(outbox_hits(&format!("frame {n}"), frame, after));
+    }
+    assert!(found.is_empty(), "freed blocks holding a frame: {found:?}");
+}
+
+/// From the seal on, no heap block the outbox gives back holds its encoding
+/// of an entry's frame list (the cold record of a sealed entry): not the one
+/// it builds at the seal, nor one it reads at a reopen, `carried`, the
+/// not-sent commit or expiry.
+#[test]
+fn outbox_frame_records_not_left_in_freed_heap() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let records = outbox_scenario(&[0xa5; NEEDLE_LEN]).records;
+    assert_eq!(records.len(), 2, "premise: A's and D's records");
+    let mut found = Vec::new();
+    for (n, (sealed_at, record)) in records.iter().enumerate() {
+        found.extend(outbox_hits(&format!("record {n}"), record, sealed_at));
+    }
+    assert!(found.is_empty(), "freed blocks holding a record: {found:?}");
+}
+
+/// The scan sees what the outbox tests ask of it: a copy of a body in a plain
+/// `Vec`, dropped, is found.
+#[test]
+fn outbox_scan_finds_a_dropped_body_copy() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let marker = OUTBOX_MARKERS[0].1;
+    let (_, sizes) = freed_blocks_holding(&marker, || {
+        drop(std::hint::black_box(outbox_body(&marker)));
+    });
+    assert_eq!(sizes, vec![32]);
+}

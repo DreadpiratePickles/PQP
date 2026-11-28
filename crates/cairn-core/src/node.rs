@@ -26,7 +26,9 @@ use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use cairn_primitives::{CheckedEntropy, Entropy};
-use cairn_store::{Medium, SessionStatus, Store, StoreError, MAX_SESSIONS};
+use cairn_store::{
+    BootReport, KeptMedium, Medium, SessionStatus, SessionTable, Store, StoreError, MAX_SESSIONS,
+};
 use zeroize::Zeroize;
 
 use crate::audit::{Audit, NoAudit};
@@ -334,6 +336,156 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// Power loss: RAM is gone, the medium is kept.
     pub fn into_medium(self) -> M {
         self.store.into_medium()
+    }
+}
+
+/// The holder's store calls (ruling R7-C9 item 8, U6 design note 9.2).
+///
+/// A holder of messages (`cairn-delivery`'s outbox, R7-37) keeps its own
+/// [`Store`] on a flash region of its own, and that store draws randomness to
+/// boot, format, commit its table, create and delete rows. These six methods
+/// make exactly one such call each, on the holder's store, with this node's
+/// checked source. No reference to the source leaves this file (threat T7):
+/// each method takes the holder's medium or store and returns only the
+/// store's own result. The node's own store is never reachable through them
+/// while the node runs: each takes the holder's medium by value or the
+/// holder's store.
+///
+/// Each refuses with [`StoreError::Entropy`], touching nothing, while
+/// [`Node::rng_ok`] is false (§6.5, §8 line 665: a record is created only
+/// after the RNG test passed); the two that take a medium return it inside
+/// [`KeptMedium`], so it is never dropped. A draw the continuous test refuses
+/// (`StoreError::Entropy` from the store) clears `rng_ok`, as in
+/// [`Node::install_session`].
+impl<M: Medium, E: Entropy> Node<M, E> {
+    /// [`Store::boot_keeping`] of a holder's region.
+    ///
+    /// # Errors
+    /// [`StoreError::Entropy`] while `rng_ok()` is false; otherwise the
+    /// store's, with the medium.
+    pub fn holder_boot<HM: Medium>(
+        &mut self,
+        medium: HM,
+    ) -> Result<(Store<HM>, BootReport), KeptMedium<HM>> {
+        if !self.rng_ok {
+            return Err(KeptMedium {
+                error: StoreError::Entropy,
+                medium,
+            });
+        }
+        let result = Store::boot_keeping(medium, &mut self.rng);
+        if let Err(kept) = &result {
+            self.note_store_error(kept.error);
+        }
+        result
+    }
+
+    /// [`Store::format_keeping`] of a holder's region: only a blank medium or
+    /// an interrupted first format (R7-21).
+    ///
+    /// # Errors
+    /// [`StoreError::Entropy`] while `rng_ok()` is false; otherwise the
+    /// store's, with the medium.
+    pub fn holder_format<HM: Medium>(&mut self, medium: HM) -> Result<Store<HM>, KeptMedium<HM>> {
+        if !self.rng_ok {
+            return Err(KeptMedium {
+                error: StoreError::Entropy,
+                medium,
+            });
+        }
+        let result = Store::format_keeping(medium, &mut self.rng);
+        if let Err(kept) = &result {
+            self.note_store_error(kept.error);
+        }
+        result
+    }
+
+    /// [`Store::commit_table`] of a holder's store.
+    ///
+    /// # Errors
+    /// [`StoreError::Entropy`] while `rng_ok()` is false; otherwise the
+    /// store's.
+    pub fn holder_commit_table<HM: Medium>(
+        &mut self,
+        store: &mut Store<HM>,
+        table: &SessionTable,
+    ) -> Result<(), StoreError> {
+        if !self.rng_ok {
+            return Err(StoreError::Entropy);
+        }
+        let result = store.commit_table(table, &mut self.rng);
+        self.note_result(result)
+    }
+
+    /// [`Store::create_session`] of a holder's store.
+    ///
+    /// # Errors
+    /// [`StoreError::Entropy`] while `rng_ok()` is false; otherwise the
+    /// store's.
+    pub fn holder_create<HM: Medium>(
+        &mut self,
+        store: &mut Store<HM>,
+        s: u8,
+        fingerprint: [u8; 32],
+        status: SessionStatus,
+        hot: &[u8],
+        cold: &[u8],
+    ) -> Result<(), StoreError> {
+        if !self.rng_ok {
+            return Err(StoreError::Entropy);
+        }
+        let result = store.create_session(s, fingerprint, status, hot, cold, &mut self.rng);
+        self.note_result(result)
+    }
+
+    /// [`Store::delete_session`] of a holder's store.
+    ///
+    /// # Errors
+    /// [`StoreError::Entropy`] while `rng_ok()` is false; otherwise the
+    /// store's.
+    pub fn holder_delete<HM: Medium>(
+        &mut self,
+        store: &mut Store<HM>,
+        s: u8,
+    ) -> Result<(), StoreError> {
+        if !self.rng_ok {
+            return Err(StoreError::Entropy);
+        }
+        let result = store.delete_session(s, &mut self.rng);
+        self.note_result(result)
+    }
+
+    /// Fill a holder's 16-byte identifier from the checked source.
+    ///
+    /// # Errors
+    /// [`StoreError::Entropy`] while `rng_ok()` is false, `out` untouched; or
+    /// when the continuous test refuses the draw, which clears `rng_ok` and
+    /// zeroes `out`.
+    pub fn holder_id(&mut self, out: &mut [u8; 16]) -> Result<(), StoreError> {
+        if !self.rng_ok {
+            return Err(StoreError::Entropy);
+        }
+        if self.rng.fill(out).is_err() {
+            out.zeroize();
+            self.rng_ok = false;
+            return Err(StoreError::Entropy);
+        }
+        Ok(())
+    }
+
+    fn note_result(&mut self, result: Result<(), StoreError>) -> Result<(), StoreError> {
+        if let Err(error) = result {
+            self.note_store_error(error);
+        }
+        result
+    }
+
+    /// §6.5: a draw the continuous test refused blocks every later draw
+    /// until the next boot's test.
+    fn note_store_error(&mut self, error: StoreError) {
+        if error == StoreError::Entropy {
+            self.rng_ok = false;
+        }
     }
 }
 

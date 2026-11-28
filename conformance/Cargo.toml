@@ -20,6 +20,8 @@ cairn-store = { path = "../crates/cairn-store" }
 # Enables Session::test_halt_now and test_push_queued_key for this crate only
 # (Q-7; controller decision of 2026-11-22, Stage C B7).
 cairn-core = { path = "../crates/cairn-core", features = ["test-hooks"] }
+# The U6 outbox (ruling R7-C9; design note 9.3, authorised by the controller).
+cairn-delivery = { path = "../crates/cairn-delivery" }
 
 [dev-dependencies]
 # The M1 tests use the in-memory medium, `cairn_store::mem` (feature `test-util`).

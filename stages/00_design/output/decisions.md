@@ -855,3 +855,19 @@ The owner pasted an outside AI review (Devin) and the instruction below in chat,
 **Also.** U7F-3: tests killing mutants S1h and S5b, and the reviewer's probe D as a test. U7F-4: the "nothing destroyed in a boot that saw a read error" wording says "before that boot commit".
 
 **Cost if wrong.** A flash cell that reads wrong twice in a row loses a session. **Reversal:** the keep rule of ruling 3, with its R10 cost.
+
+## 2026-11-26: U4, the capped sender, and when the first capped announcement goes out (maintainer, owner-delegated, reversible)
+
+**Finding.** Assessment F2 (a capped sender never sends its RESYNC, because `send_check` returns before `take_resync`) was true on `main`. On `P=QP` the M7 slice already makes `Node::tick` poll every paired session, and a capped one at most once per `capped_resync_gap_ms` (`poll_row` in `node/carrier.rs`). U4 therefore adds no code: it adds 11 regression tests (`crates/cairn-core/tests/u4_capped_driver.rs`) that reach the cap by real traffic and recover through `tick` alone; 10 of them fail on a mutant that restores F2, and 12 of 12 hand mutants of the polling path are killed.
+
+**Ruling.** The first capped announcement (rule (e)) goes out on the first tick at least `capped_resync_gap_ms` after the session's last frame, unless a received frame triggers it earlier. It can therefore come up to one gap (60 s) after the send that capped the session. Fail-closed: no extra airtime and no headroom spent, only latency within the stated bound. **Reversal:** let `poll_row` skip the pace while no capped announcement has been sent.
+
+**Carried to U11.** The `cairn-accept` drain reboots both nodes when a probe send is refused, which could hide a stall; no acceptance cell reaches the cap (it needs about 7,650 frames). U11 removes the reboot from the drain, or justifies it, and adds a cell where senders reach the cap.
+
+## 2026-11-26: The outbox build review, the sizing rule and the undeclared geometry (maintainer, owner-delegated, reversible)
+
+**Context.** The build review of `cairn-delivery` (`stages/03_verify/output/c9_build_review.md`) is PASS WITH FIXES; send-once held in every probe. C9B-1: a region exactly at the declared sizing rule could be wedged for good by one torn power loss.
+
+**Rulings.** (1) The sizing rule is `sectors >= capacity + 5`, at least one slot per sector (37 sectors at the default capacity of 32): it keeps two sectors with nothing live, which are erased without a copy. Shown on the in-memory medium with one power loss at a time: 54,000 random scripts and 22,830 power-loss-at-every-mutation runs at regions exactly at the rule, no wedge, against 75 wedges in 8,258 runs at the old rule. A real flash part is checked in Phase 3. (2) C9B-2: the region geometry stays optional (`None` by default). Making it mandatory would re-freeze the C9 oracle (its units use the default and one needs an undeclared region), and the review found an undeclared undersized region fails loudly (`Unknown`, poisoned outbox, `open` refused after reboot), never silently. A platform build declares the geometry; Phase 3 makes that a checklist item. (3) C9B-3: order to one peer is not kept across a row that did not read; nothing is lost or duplicated by it (documented).
+
+**Reversal.** (1) Return to the old rule, at the cost of the wedge. (2) Make the geometry mandatory and re-freeze the oracle.

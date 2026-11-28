@@ -131,6 +131,7 @@ dependencies = [
  "cairn-airtime",
  "cairn-chunk",
  "cairn-core",
+ "cairn-delivery",
  "cairn-primitives",
  "cairn-sim",
  "cairn-store",
@@ -141,6 +142,16 @@ name = "cairn-core"
 version = "0.0.0"
 dependencies = [
  "cairn-chunk",
+ "cairn-primitives",
+ "cairn-store",
+ "zeroize",
+]
+
+[[package]]
+name = "cairn-delivery"
+version = "0.0.0"
+dependencies = [
+ "cairn-core",
  "cairn-primitives",
  "cairn-store",
  "zeroize",
