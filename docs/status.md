@@ -85,6 +85,10 @@ Every item below was checked by a separate AI session, never by a human cryptogr
 - The 10,000-per-cell acceptance run, the section 16 protocol test vectors and the held-out suite.
 - The Phase 1 whole-branch review. No human cryptographer review (G3), no audit (G5), nothing run on a radio.
 
+### Messages lost at a power cut during receipt (measured 2026-11-28; fix designed, not built)
+
+With today's core, a power cut or a store failure in the last step of a receipt's commit leaves the new state durable while the body was never released, so that one message is lost. v0.3 §7.4 allows it. The first lossless carrier measured it: 228 of 43,204 messages in a held-out run of the `internet-basic` cell with 1,499 injected power losses. On the LoRa cells the same loss hides among channel losses. Ruling R7-C11 (receipt-durable delivery, `docs/spec-drafts/v0.4/inbox.md`) is the designed fix: reviewed twice by a separate AI session, its third round not re-reviewed, **no code**. Its costs and the owner's open decisions are in `stages/00_design/output/inbox_design.md` and in `decisions.md` (2026-11-28).
+
 ## Continuous integration
 
 `.github/workflows/verify.yml` runs `make verify` and `make push-check` on every pull request and on pushes to `main`. On 2026-11-21, after the repository became public, it ran on the nine open pull requests and every run ended in failure. The cause: `make verify` passed, and `make push-check` then failed because the checkout was shallow, so the four recorded false positives appeared under a commit id that `.gitleaksignore` cannot list. The working branch (pull request 10) checks out the full history.
