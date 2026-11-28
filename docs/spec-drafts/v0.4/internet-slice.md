@@ -35,16 +35,19 @@ The core checks only that the content is at least 1 byte (an empty one is K-01's
 
 **Sending.** A new sending interface `send_control(peer, content)` seals `0x02 || content` through the §9.2 SEND row (DATA, or DATA_RK where that row sends one), like a capability statement. It is a message frame for the send cap of v0.3 §7.6. Before any state changes it refuses:
 
-- K-09 while the exchange gate (C8 §7.8.5) is shut;
 - K-10 (new) when the peer's accepted statement has feature bit 0 clear, or this side's own statement has it clear;
 - `BodyTooLong` when `1 + len(content)` exceeds B (C8 §7.8.4).
+
+It is **not** held behind the exchange gate (round 2, S1D-6). C8 gates user messages only ("Statements, RESYNC and every other frame are not gated", capabilities.md line 110; the K-09 row names "a user send"), and K-10 already requires that the peer has accepted a statement of this side with bit 0 set. Round 1's K-09 refusal amended C8 without a ruling proposal and added a round trip.
+
+**§9 rows (S1D-27).** A valid 0x02 body in DATA_RK reaches the §9 rows as a valid statement does (C8 line 43): a halting DATA_RK that carries one still halts. K-11, like K-07, keeps the body from the §9 rows. A D-row refusal in the mailbox layer comes after the core's commit and changes nothing in the core.
 
 **New rows, for C8 §7.8.6.**
 
 | ID | Where | Condition | Action | State change |
 |---|---|---|---|---|
 | K-10 | §1.1 | Sender: `send_control` while either side's feature bit 0 is clear | Refuse the send | None |
-| K-11 | §1.1 | Authentic application message of type 0x02 with empty content, own feature bit 0 set | Drop, count, show | Entry erased |
+| K-11 | §1.1 | Authentic application message of type 0x02 with empty content, own feature bit 0 set | Drop, count, show; the body reaches no §9 row | Entry erased |
 
 ### 1.2 Feature bit 0 of the capability statement (amends C8 §7.8.2)
 
@@ -73,7 +76,7 @@ Exactly one disposition per frame. Nothing else of this draft is in S1-U1a: no t
 
 ### 1.4 What does not change
 
-No frame type, frame size, key derivation, label of v0.3 §3, window, resync rule, ratchet rule, pairing flight, store record (v0.3 §8) or vector changes. R7-C7 (the late RESYNC) and R7-C8 (statements, the exchange gate) are used as they are; R7-C9 (the outbox) gains one carrier bit (§7). The v0.3 property that a duplicated or replayed frame finds no tag (v0.3 line 581, M-03) is what makes an at-least-once mailbox safe.
+No frame type, frame size, key derivation, label of v0.3 §3, window, resync rule, ratchet rule, pairing flight, store record (v0.3 §8) or vector changes. R7-C7 (the late RESYNC) and R7-C8 (statements, the exchange gate) are used as they are; R7-C9 (the outbox) gains one carrier bit (§7, in plan unit S1-U6 after a C9 re-freeze). The capability statement does not change at run time (§6.2), so C8's "Change" rule is untouched. The v0.3 property that a duplicated or replayed frame finds no tag (v0.3 line 581, M-03) is what is intended to keep an at-least-once mailbox from delivering a message twice; that this holds through the mailbox is a design argument, not yet tested or reviewed (S1D-19).
 
 ## 2. The mailbox control channel
 
@@ -238,7 +241,9 @@ Between a client (the mailbox layer of a node) and a relay, as requests and resp
 
 ### 4.1 What a recipient draws and commits before it asks
 
-Before CREATE, the recipient draws `recv_cap` and `queue_secret` (32 bytes each, through the node's checked source, §1.3) and commits them in the mailbox region with the queue in state `Creating` (§7.4). A power loss after that commit and before the response is recovered by sending the same CREATE again: CREATE is idempotent on `recv_verifier` (§4.3). The relay never sees `queue_secret`.
+Before CREATE, the recipient draws `recv_cap` and `queue_secret` (32 bytes each, through the node's checked source, §1.3) and commits them in the mailbox region with the queue in state `Creating`, its request (`requested` and the token) and `create_attempts` = 1 (§7.4, M1). A power loss after that commit and before the response is recovered by sending the same CREATE again: the relay answers an equal request (same `recv_verifier`, same values as requested, same token) with CREATED and the same identifiers, whatever its policy is now (§4.3, S1D-10).
+
+**Retries and abandonment (S1D-10).** Each later CREATE for the queue first commits `create_attempts` + 1. After a link failure, BUSY or RATE the client retries with backoff. It abandons the queue when `create_attempts` reaches 16 with no CREATED (Decision (v0.4 draft), reversible), or at once on CONFLICT or REFUSED (Q-08): it erases the `Creating` entry and its secrets in one commit and shows "could not create a mailbox at this relay". Abandoning loses no message: no descriptor naming the queue was ever sent (one is sent only after CREATED, M2). The only residue is an empty queue at the relay, if the relay created it and every answer was lost; it accepts no PUT (nobody holds its descriptor) and ends with its lifetime. An abandoned queue frees its slot (§6.3).
 
 ### 4.2 Requests
 
@@ -367,7 +372,7 @@ CREATED arithmetic: 1 + 16 + 16 + 2 + 2 + 4 + 4 + 4 = 49.
 
 ### 4.5 Quota, retention, lifetime
 
-Decision (v0.4 draft), reversible; policy, not protocol. A client asks for `lifetime_s` 30 days, `retention_s` 14 days and `quota_cells` 1024; the relay may grant less. A queue accepts PUT for its lifetime; a stored cell stays for its retention, also after the lifetime ended, so an expired descriptor stops new writes and loses nothing already stored. Retention is the one way a stored cell is lost without being fetched, and the recipient is told (`expired`, Q-07). The numbers for a deployed relay are the owner's (design note, owner question 3).
+Decision (v0.4 draft), reversible; policy, not protocol. A client asks for `lifetime_s` 30 days, `retention_s` 14 days and `quota_cells` 1024; the relay may grant less. A queue accepts PUT for its lifetime; a stored cell stays for its retention, also after the lifetime ended, so an expired descriptor stops new writes and loses nothing already stored. Retention is the one way an honest relay loses a stored cell without its being fetched, and the recipient is told: `expired_total` is cumulative and committed with each erasure, and the client shows the difference from its own committed `expired_seen` (Q-07), so a lost CELLS answer, a client crash or a relay crash loses no report (S1D-9). A malicious relay can still erase cells and report nothing; that is the availability it already controls. The numbers for a deployed relay are the owner's (design note, owner question 3).
 
 ### 4.6 Fetching and acknowledging
 
@@ -399,7 +404,9 @@ The queue protocol runs only inside this link. The link protects the requests (c
 
 ### 5.1 The relay key
 
-The relay holds one static X-Wing key pair: `relay_ek` (1216 bytes, v0.3 line 34) and its 32-byte seed. `relay_key_hash = SHA-256("cairn/v1/mbx/relay-key" || LP(relay_ek))`. The client obtains `relay_ek` once per relay with KEY_REQUEST (unauthenticated) and accepts it only if its hash equals the DESCRIPTOR's (or the recipient's own configuration's) `relay_key_hash`; it may keep it.
+The relay holds one static X-Wing key pair: `relay_ek` (1216 bytes, v0.3 line 34) and its 32-byte seed. `relay_key_hash = SHA-256("cairn/v1/mbx/relay-key" || LP(relay_ek))`. The client obtains `relay_ek` once per relay with KEY_REQUEST (unauthenticated) and accepts it only if its hash equals a pin it already holds; it may keep it.
+
+**Where each side's pin comes from (S1D-17).** A sender takes the pin from the DESCRIPTOR, which arrives inside the authenticated session. A recipient that creates a queue takes it from its own configuration, where the user or the relay's operator entered or scanned it out of band (with the relay's address, from the operator directly); it never learns its own pin by KEY_REQUEST. **Trust on first use is not allowed:** a client with no configured pin for a relay sends no CREATE to it and shows that the pin is missing. With trust on first use, an attacker on the network at that first contact would host the queue and see every cell and capability for it.
 
 ### 5.2 Handshake
 
@@ -463,7 +470,7 @@ k_conf   = Expand(K_link, "cairn/v1/mbx/link/confirm-key", 32)
 confirm_r = HMAC(k_conf, "cairn/v1/mbx/link/confirm-r" || th_link)
 ```
 
-`Combine` is v0.3 §4.2, unchanged; in this call its two fingerprint inputs carry `relay_key_hash` and the hash of the client's ephemeral key (they are LP fields of the IKM, so any 32-byte values are encoded unambiguously), and both components carry their full ciphertext and encapsulation key, as v0.3 line 107 requires wherever an X-Wing secret enters a Cairn key. The relay checks `relay_key_hash` against its own key before decapsulating (L-05 on mismatch), and the version and suite (L-05). The client compares `confirm_r` in constant time (L-02); a match shows that the far end decapsulated `ct_s`, so it holds the pinned key's seed. The client erases `esk_c`, `ss_s`, `ss_e`, `K_link` and `k_conf` once `k_c2r` and `k_r2c` are derived and `confirm_r` is checked; the relay erases its copies after sending HELLO_R. The relay draws `ct_e`'s encapsulation randomness from its own source; the client draws `epk_c` and `ct_s`'s from the node's checked source.
+`Combine` is v0.3 §4.2, unchanged; in this call its two fingerprint inputs carry `relay_key_hash` and the hash of the client's ephemeral key (they are LP fields of the IKM, so any 32-byte values are encoded unambiguously), and both components carry their full ciphertext and encapsulation key, as v0.3 line 107 requires wherever an X-Wing secret enters a Cairn key. The relay checks `relay_key_hash` against its own key before decapsulating (L-05 on mismatch), and the version and suite (L-05). The client compares `confirm_r` in constant time (L-02); a match is intended to show that the far end decapsulated `ct_s`, so that it holds the pinned key's seed (by design, not reviewed: note question C1, S1D-19). The client erases `esk_c`, `ss_s`, `ss_e`, `K_link` and `k_conf` once `k_c2r` and `k_r2c` are derived and `confirm_r` is checked; the relay erases its copies after sending HELLO_R. The relay draws `ct_e`'s encapsulation randomness from its own source; the client draws `epk_c` and `ct_s`'s from the node's checked source.
 
 Why two encapsulations: `ss_s` authenticates the relay and protects the link against a recorder; `ss_e` keeps a recorded link secret if the relay's static seed is stolen later. Neither is a signature.
 
@@ -478,7 +485,7 @@ After HELLO_R, every message on the stream is a record.
 | length | 4 | u32 length of what follows, 1 to 1048576 |
 | body | variable | KEY_REQUEST, KEY, HELLO or HELLO_R before the handshake; a record after it |
 
-Total: 4
+Total: 4 plus the body (S1D-37)
 
 #### Frame: link record
 
@@ -487,9 +494,9 @@ Total: 4
 | msg | 1 | 0x14 |
 | ciphertext | variable | AEAD-Seal(k_dir, nonce, AAD, request or response) |
 
-Total: 1
+Total: 1 plus the ciphertext (S1D-37)
 
-`k_dir` is `k_c2r` for client records and `k_r2c` for relay records. `nonce = u32(0) || u64(counter)`, the counter starting at 0 in each direction and rising by one per record; it is not sent. `AAD = u8(0x14) || u32(length)`. A party closes the link before its counter reaches 2^32 (Decision (v0.4 draft)); a new link is a new handshake. Records are strictly request then response; a client sends its next request only after the response to the previous one.
+`k_dir` is `k_c2r` for client records and `k_r2c` for relay records. `nonce = u32(0) || u64(counter)`, the counter starting at 0 in each direction and rising by one per record; it is not sent. `AAD = u8(0x14) || u32(length)`. A party closes the link before its counter reaches 2^32 (Decision (v0.4 draft): a conservative policy far below the u64 counter's range, not a usage bound cited from RFC 8452; the cryptographer may set another, S1D-25); a new link is a new handshake. Records are strictly request then response; a client sends its next request only after the response to the previous one.
 
 The record limit of 1048576 bytes (2^20, Decision (v0.4 draft)) bounds a CELLS response: the relay returns no more cells than fit, so the client must accept any count from 0 to `max_cells`. At the largest `cell_len` (65535), 16 cells do not fit (10 + 16 x 65543 = 1048698, plus the record's 17 bytes of overhead) and the relay returns at most 15 (10 + 15 x 65543 = 983155).
 
@@ -515,20 +522,26 @@ An outer transport (TLS, a proxy, Tor) may wrap the stream. It counts for nothin
 
 - **One size for all of a session's carriers; the cell adapts, the statement does not (S1D-5, S1D-22).** A node creates a queue only with `cell_len >= own profile max_frame + 30`. Its capability statement stays exactly what C8 gives today (its own §12 profile, set at load), so the mailbox never lowers it and no statement changes at run time: there is no fourth core change, and C8's "Change" rule (which acts at load only, capabilities.md line 107; R7-C8 item 6) needs no amendment. A side that receives on LoRa and the mailbox states its LoRa limits; every frame the peer seals then fits both, and the outbox's byte-identical re-release never meets a frame too large for the carrier that is up. Round 1 instead added `cell_len - 30` as an input to the statement, which needed a restatement at run time that C8 does not have and left a window in which the peer sealed frames that fit no cell (S1D-5). The cost (owner question O7): a session that may use LoRa sends LoRa-sized bodies over the internet too, and its cells are at least that profile's `max_frame` + 30 bytes. Per-carrier statements are an open question (design note C6).
 - **The sender checks the fit.** A sender uses a peer's DESCRIPTOR only while its `cell_len` is at least the peer's accepted statement's `max_frame` + 30. A descriptor below that is not used (D-10, shown once per session per boot) and frames go by another carrier or wait, so a frame is never sealed into a cell it does not fit.
-- **Any frame on any carrier the peer receives on.** A frame may go by the mailbox if the peer's highest accepted state is a DESCRIPTOR that the sender may use (not NONE; `not_before` not later than the sender's clock, if it has one; `not_after` not earlier; not marked unusable by Q-02) and the frame fits its cell; by LoRa if the node has a LoRa carrier; or both. A copy on a second carrier finds no tag (M-03). Default (Decision (v0.4 draft)): the mailbox when it is usable and the link is up, LoRa otherwise; boot RESYNCs on every carrier. A sender cannot tell which copy arrived: v0.3 has no per-message receipt.
+- **Any frame on any carrier the peer receives on.** A frame may go by the mailbox if the peer's highest accepted state is a DESCRIPTOR that the sender may use (not NONE; `not_after` not earlier than the sender's clock, if it has one; not marked unusable by Q-02, D-03 or D-10) and the frame fits its cell; by LoRa if the node has a LoRa carrier; or both. A copy on a second carrier finds no tag (M-03). Default (Decision (v0.4 draft)): the mailbox when it is usable and the link is up, LoRa otherwise; boot RESYNCs on every carrier. A sender cannot tell which copy arrived: v0.3 has no per-message receipt.
 - **Reordering across carriers** is what R7-C7 and the two-block look-ahead absorb (v0.3 §7.5, §7.6). Beyond them, rule (b) and rule (g) RESYNCs recover later frames; an overtaken user frame outside every window is lost, never delivered twice.
-- **A device without a wall clock** (a LoRa node) states `not_before = 0` and `not_after = 0xFFFFFFFF` in its own descriptors and, as a sender, ignores those fields; it learns about expiry from the relay (NOQUEUE, `remaining_s`).
+- **A device without a wall clock** (a LoRa node) states `not_after = 0xFFFFFFFF` in its own descriptors and, as a sender, ignores that field; it learns about expiry from the relay (NOQUEUE, `remaining_s`).
 
 ### 6.3 Rotation, with a bounded overlap
 
-A recipient B rotates a queue when CELLS or CREATED reports `remaining_s` below the rotation margin, when it moves to another relay, when it withdraws, or when its user asks. At most two receive queues exist per session at any time: the current one and one closing.
+A recipient B rotates a queue when CELLS or CREATED reports `remaining_s` below the rotation margin (a closed queue reports 0), when it moves to another relay, or when its user asks. At most two receive queues exist per session at any time, in any states; this is checked at every commit that adds one.
 
-1. Draw new `recv_cap` and `queue_secret`; commit the new queue `Creating` (§4.1).
-2. CREATE on the chosen relay; on CREATED commit the queue `Live` and the own mailbox state DESCRIPTOR at generation + 1, owed, in one commit. The old queue becomes `Overlap` in the same commit. If a queue is already in `Overlap`, B does not start a rotation until that one is destroyed; a forced rotation (Q-05) closes it first.
+**Guard (S1D-11).** A planned rotation starts (step 1) only when the session's only queue is `Live` (or it has none). While any queue is `Creating`, `Overlap`, `Closing` or `Destroying`, a planned rotation waits until that queue is gone.
+
+**Forced rotation (Q-05) and its bound (S1D-11, S1D-18).** NOQUEUE on FETCH or DELETE of the `Live` queue means an honest relay no longer has it, so its cells are gone already. In one commit, B removes that queue (erasing its secrets) and commits the new queue `Creating` (this commit is M1 of the forced rotation), so the count does not rise; any other queue of the session goes on through its own steps. The own state still names the gone queue until M2, which is what the peer holds; the peer's PUT gets NOQUEUE (Q-02) and its frames wait. Bound (Decision (v0.4 draft), reversible): at most one forced rotation per session per hour, and after three in a row on one relay with no successful FETCH between them, B stops creating queues on that relay and shows "the mailbox at this relay keeps losing queues"; a malicious relay can then cost a session at most a few generations, CREATEs and control frames before the user is told, not an unbounded number.
+
+1. Draw new `recv_cap` and `queue_secret`; commit the new queue `Creating` (§4.1, M1).
+2. CREATE on the chosen relay; on CREATED commit, in one commit (M2): the new queue `Live`; the old `Live` queue, if any, `Overlap`; and the own mailbox state DESCRIPTOR of the new queue at generation + 1, owed, with `not_after` set from the granted lifetime (the clock's time plus `lifetime_s`, or 0xFFFFFFFF on a device without a clock).
 3. Send the new state (§2.3). Keep fetching both queues.
 4. When the peer acknowledges the new generation, or when the overlap bound has passed since step 2, whichever is first: CLOSE the old queue, commit `Closing`.
 5. Fetch the old queue until CELLS returns 0 cells after the CLOSE answered DONE; commit `Destroying`.
 6. DESTROY; on DONE or NOQUEUE erase the old queue's capabilities and secret from the region and commit.
+
+**Withdrawal (S1D-13).** To stop receiving by the mailbox, B commits, in one commit (M4), the own state NONE at generation + 1, owed, and its `Live` queue `Overlap`; then steps 3 to 6 as for a rotation. The stored own state is NONE from that commit on, so a reboot can never read one generation as two states. (A session may then hold two non-`Live` queues; the count stays at most two.)
 
 No cell the relay accepted is lost by a rotation: every PUT after CLOSE is refused (NOQUEUE) and its frames stay with the sender (§7.2), and every cell stored before CLOSE is fetched in step 5. A sender that never learns the new descriptor keeps its frames until it does, or sends them by LoRa, or the outbox's not-sent retention ends them (R7-C9 item 7), shown. Decision (v0.4 draft): rotation margin 7 days; overlap bound 72 hours (the outbox's default not-sent retention); both reversible.
 
@@ -542,9 +555,9 @@ No cell the relay accepted is lost by a rotation: every PUT after CLOSE is refus
 
 The platform reports an entry carried (`Outbox::carried`) once one eligible carrier has taken all of its frames. For the mailbox, a frame is taken when its PUT was answered STORED (with `dup` 0 or 1). NOQUEUE, QUOTA, RATE, BUSY, a link failure or no usable descriptor leaves it not taken.
 
-**Assumption to verify:** R7-C9 item 5 says the outbox re-releases a sealed entry's frames "once per open". A frame not taken must then be held by the mailbox layer in RAM and retried until taken, or until the next boot re-releases it. If the outbox offers no way to ask for the frames again without a boot, the plan adds a read-only call that returns a sealed, not carried entry's stored frames (no state change, no core call).
+**Re-release (review check (b)).** No public call of `cairn-delivery` returns a sealed entry's frames again within one open; they go out once per `Outbox::open` (R7-C9 item 5). One path exists without new code: `into_medium` and a fresh `Outbox::open` on the same medium re-release every `Sealed` entry's frames without a reboot, at the cost of the store's boot commits. Plan unit S1-U6 chooses between that path, frames held in RAM, and a new read-only call.
 
-Frames that do not come from the outbox (RESYNC, capability statements, mailbox control) are put once, retried from RAM with the outbox's backoff, and never tracked as carried; the core's own retransmission rules cover their loss.
+**A bounded RAM queue (S1D-35).** Whatever S1-U6 chooses, frames waiting for the mailbox in RAM are bounded: at most 8 outbox frames per peer (the outbox's per-peer limit; Decision (v0.4 draft)), and for frames that do not come from the outbox (RESYNC, capability statements, mailbox control) only the latest of each kind per session, an older one being dropped when a newer one of its kind is queued. An outbox frame dropped from RAM is not lost: its entry stays `Sealed`, not carried, and is re-released by the next re-open or boot. A dropped RESYNC, statement or control frame is covered by the core's and §2.3's own resend rules. These frames are put, retried with the outbox's backoff, and never tracked as carried.
 
 ### 7.3 Receiving from two carriers
 
@@ -606,19 +619,34 @@ Every one of these commits returns before the next step's side effect. A power l
 
 | Point | Commit | Before |
 |---|---|---|
-| M1 | Queue `Creating` with fresh `recv_cap`, `queue_secret` | CREATE is sent |
-| M2 | Queue `Live` (identifiers), old queue `Overlap`, own state DESCRIPTOR at own_gen + 1 | Any frame carrying the new state is released |
-| M3 | A peer state accepted (§2.3 step 4), `acked` raised | The peer's new queue is used; the acknowledgement is sent |
-| M4 | Own state NONE at own_gen + 1 (withdrawal) | The withdrawal is released; the queue is then closed as in §6.3 steps 4 to 6 |
+| M1 | Queue `Creating` with fresh `recv_cap`, `queue_secret`, its request and token, `create_attempts` = 1; then `create_attempts` + 1 before each retry; for a forced rotation, the gone `Live` queue removed in the same commit | CREATE is sent |
+| M2 | Queue `Live` (identifiers), old `Live` queue `Overlap`, own state DESCRIPTOR of the new queue at own_gen + 1 | Any frame carrying the new state is released |
+| M3 | A peer state accepted (§2.3 step 4), `acked` raised; or the own generation moved by D-05 | The peer's new queue is used; the acknowledgement or the restatement is sent |
+| M4 | Own state NONE at own_gen + 1 and the `Live` queue `Overlap`, in one commit (withdrawal) | The withdrawal is released; the queue is then closed as in §6.3 steps 4 to 6 |
 | M5 | Old queue `Closing` | Draining begins (CLOSE answered DONE first) |
 | M6 | Old queue `Destroying` | DESTROY is sent |
 | M7 | Old queue removed, its secrets erased | — |
-| M8 | A page's delete list: (seq, digest) of each cell to delete (§4.6 step 6), replacing the previous list | DELETE is sent |
+| M8 | A page's delete list: (recv_id, seq, digest) of each cell to delete (§4.6 step 6), replacing the previous list | DELETE is sent |
+| M9 | A deleted or replaced session's record: own state NONE and every queue `Destroying`, in one commit (§7.6) | DESTROY is sent for its queues |
+| M10 | The session's record erased with every secret in it (§7.6) | — |
+| Q-07 | `expired_seen` raised to the `expired_total` shown | — (it is committed after the status is shown, so a power loss shows a loss twice, never not at all) |
 | Core | The node's §7.3 and §7.4 commits | A frame is released; a frame's disposition is `Accepted` |
 | Outbox | O1, O2 (R7-C9 items 3, 4) | A body is offered; a frame is handed to a carrier |
 | Relay | Cell stored; cells deleted; queue created, closed, destroyed | STORED, DONE, CREATED is answered |
 
 Sealing a cell and PUT need no commit on the client: the cell is a function of the frame and the queue, and a repeated PUT is STORED with `dup` = 1. Fetching needs none; deleting needs M8 only (§4.6).
+
+### 7.6 A deleted or replaced session (S1D-14)
+
+A session the core has deleted, or replaced by a new pairing with the same peer (a new `th`), leaves a mailbox record and queues behind unless they are removed. The mailbox layer removes them:
+
+1. **When.** At boot, and when the core reports a deletion or replacement, for each mailbox record whose (`peer_fp`, `th`) the core's session list does not contain. Only when that list was read successfully: if the core cannot read its list, or lists the session as unavailable (R7-C9 item 10), nothing is removed (fail closed; §4.6 step 1 applies instead).
+2. **M9.** In one commit: own state NONE and every queue of the record `Destroying`. From here no frame of the old session is fetched or offered: its keys are gone, so its cells could only be `NoTag`.
+3. **DESTROY** each queue; on DONE or NOQUEUE, erase that queue's entry and secrets and commit. No drain: nothing in the queue can be accepted any more. The peer's descriptor for the old session is not used again (the sender rule of §2.3 is per session).
+4. **M10.** When no queue remains, erase the record, with the peer's `queue_secret` in it, and commit (R10).
+5. If the relay cannot be reached, retry with backoff and show once per boot "a mailbox of a removed contact could not be removed at its relay"; the queue then ends with its lifetime at the relay, and its secrets stay in the region until DESTROY succeeds.
+
+A new session with the same peer is a session the mailbox layer first sees (§2.3, Creation): NONE at generation 1, with new queues.
 
 ## 8. Failure rows
 
@@ -654,10 +682,13 @@ E-02 is not a sign of the peer: only the two parties hold `k_env`, so a cell tha
 | Q-02 | §4.3 | NOQUEUE on PUT | Mark the peer's descriptor unusable (RAM) until a higher generation is accepted or the next boot; frames stay; show once | None |
 | Q-03 | §4.3 | QUOTA on PUT | Frames stay; back off; show once ("the contact's mailbox is full") | None |
 | Q-04 | §4.3 | RATE or BUSY | Back off (at least retry_after_s for RATE) | None |
-| Q-05 | §4.3 | NOQUEUE on FETCH or DELETE of an own `Live` queue | Start a forced rotation (§6.3); show once | Queue state unchanged until the rotation commits |
-| Q-06 | §4.4 | CELLS with count above max_cells, a sequence number not strictly increasing, or a cell of the wrong length | As Q-01 | None |
-| Q-07 | §4.3 | CELLS with expired above 0 | Show "n messages may have been lost at the mailbox" for that peer | None |
+| Q-05 | §4.3 | NOQUEUE on FETCH or DELETE of an own `Live` queue | Start a forced rotation (§6.3), within its bound; show once | The gone queue removed and the new one `Creating`, in one commit (M1) |
+| Q-06 | §4.4 | CELLS with count above max_cells, a sequence number not above `after_seq` or not strictly increasing, or a cell of the wrong length | As Q-01 | None |
+| Q-07 | §4.3 | CELLS with `expired_total` above the queue's `expired_seen` | Show "n messages may have been lost at the mailbox" for that peer, n the difference; then commit `expired_seen` | `expired_seen` raised |
 | Q-08 | §4.3 | CONFLICT or REFUSED on CREATE | Never reuse those capabilities: erase the `Creating` queue and its secrets; show; a later attempt draws new ones | Queue removed |
+| Q-09 | §4.1 | `create_attempts` reaches 16 with no CREATED | As Q-08 ("could not create a mailbox at this relay") | Queue removed |
+| Q-10 | §6.3 | Three forced rotations in a row on one relay with no successful FETCH between them | Create no queue on that relay until the user acts; show | None |
+| Q-11 | §5.1 | No configured pin for the recipient's chosen relay | Send no CREATE; show "the mailbox's key is not set" | None |
 
 ### 8.4 Link
 
@@ -677,7 +708,7 @@ Stated for `model/` as v0.3 §6.6, §7.7 and C8 §7.8.8 do. The queries are desc
 
 - **MB1 (descriptor agreement).** If a party adopts a peer mailbox state (g, fields) for session s, the peer issued (g, fields) in session s.
 - **MB2 (no rollback).** A party's adopted peer generation only rises, also when a frame carrying an older state is accepted late, and across a reboot of either party.
-- **MB3 (descriptor secrecy).** `queue_secret` and `recv_cap` are secret from an attacker without the session's state and without the device; with a pre-capture state copy, a `queue_secret` sent after a post-capture healing epoch is secret again (the H1a and H1b pattern).
+- **MB3 (descriptor secrecy).** `queue_secret` and `recv_cap` are secret from an attacker without the session's state and without the device; with a pre-capture state copy, a `queue_secret` sent after a post-capture classical healing step is secret again. This slice heals classically only, so the pattern is HC1a and HC1b of `healing_classical.pv` (claim P4 in `docs/pq-claims.md`: "Holds by design", bounded, in the model; its code "Failed review"), not H1a and H1b of the Braid model, whose claim P5 "Does not work today" (S1D-32). MB3 can be no stronger than P4, and in the code no stronger than P4's code status.
 - **MB4 (envelope adds nothing to break).** With every `k_env`, `send_cap` and `recv_cap` revealed, M1 and M2 hold unchanged.
 - **MB5 (link).** Against an attacker who has broken X25519 but not ML-KEM-768, link requests are secret and a client that accepts `confirm_r` talks to the holder of the pinned key's seed. With the relay's seed revealed after the link closed, its records stay secret. Controls: with both ML-KEM-768 and X25519 broken, both fail.
 - **MB6 (put needs the capability).** The relay stores a cell into a queue only for a holder of its `send_cap`; it deletes one only for a holder of `recv_cap`.
@@ -705,12 +736,12 @@ Each item is a proposal for the owner (frozen v0.3) or the controller (the C8 dr
   - **Prefix check, corrected.** Within every use, no label is a prefix of another. Across uses too, none of the fourteen is a prefix of another: `cell-aad` and `cell-nonce`, `send-cap` and `send-verifier`, `link-root` and `link/...` each differ before either ends. No v0.3 label is a prefix of a `cairn/v1/mbx/` label or the reverse (the nearest, `cairn/v1/msg`, differs at its tenth character). Round 1's claim that this was "the `pair/sas` case" was wrong: that pair is in two different functions, while `link` and `link/c2r` were both HKDF infos. To be checked again by the reviewer of round 2.
 - **P2, v0.3 §2 (line 28) as amended by C8.** Add: "Mailbox suite and cell length are stated inside an established session (§2 of the internet draft); a statement changes no session suite, key, label or derivation."
 - **P3, v0.3 §12 (line 995 and the table).** The fast link row's "(USB, Bluetooth, internet)" is kept for live links; a new row "Mailbox (internet, store and forward)" as in §6.1. Profile notes gain §6.2.
-- **P4, v0.3 §7.4 step 7 (line 579), as amended by C8.** "Deliver the content of a user message; act on a capability statement as §7.8.5 says; output a mailbox control message to the mailbox layer (§1.1)."
+- **P4, v0.3 §7.4 step 7 (line 579), as amended by C8.** "Deliver the content of a user message; act on a capability statement as §7.8.5 says; output a mailbox control message to the mailbox layer (§1.1)." And C8's list of the refusals that keep a body from the §9 rows (C8 line 43) gains K-11; a valid 0x02 body reaches them as a valid statement does (S1D-27).
 - **P5, v0.3 §13 (line 1022).** Rows K-10 and K-11 (to the C8 list) and D-, E-, Q-, L-rows (§8). The L- and Q-rows concern the client and relay, not the session; v0.4 may put them in a section of their own.
 - **P6, v0.3 §15.3 (line 1137, "Frame length is visible; padding is not specified in v0.3").** On the mailbox, length is hidden from the relay and the network by fixed cells; on LoRa it is still visible (C4b remains optional).
 - **P7, v0.3 §16.** New vector sets (§10). An addition, no existing vector changes.
-- **P8, C8 §7.8.1.** Type 0x02 assigned (§1.1); "any other value is K-07" becomes "any other value, and 0x02 when the own feature bit 0 is clear, is K-07". Re-freezes the C8 oracle only if an existing C8 unit asserts that 0x02 is K-07 under a statement with bit 0 set, which no build can send today. **To verify** against `conformance/tests/c8*`.
-- **P9, C8 §7.8.2.** Feature bit 0 defined (§1.2); "What a side states" amended. Same oracle note as P8.
+- **P8, C8 §7.8.1.** Type 0x02 assigned (§1.1); "any other value is K-07" becomes "any other value, and 0x02 when the own feature bit 0 is clear, is K-07". Review check (c) found no C8 unit in conflict, provided `NodeConfig::new` keeps bit 0 clear and `capabilities.md` is not edited (the C8 oracle parses it). **Where the amended text lives (S1D-34):** not in `capabilities.md`; in a new v0.4 file beside it (for example `docs/spec-drafts/v0.4/capabilities-amendments.md`), written when the controller records P8, or, if the owner prefers one file, the C8 oracle is re-frozen by a human after `capabilities.md` is edited.
+- **P9, C8 §7.8.2.** Feature bit 0 defined (§1.2); "What a side states" amended. Same conditions and the same location as P8. A future unit that states bit 0 must not reuse `c8_api.rs`'s `stated()` (review check (c)).
 - **P10, C8 §7.8.5 "Over the open pairing link".** Extend from "every frame the node's periodic poll releases" to also the mailbox layer's control frames of the same poll.
 - **P11, R7-C9 (the outbox's carrier rule).** `Carriers::MAILBOX = 0x02` is accepted (§7.1). Round 1 cited it as "R7-C9 O-9"; O-9 is a row of `u6_outbox_design.md` (line 182), not of the ruling, and the rule is also enforced by the frozen unit `c9_accept_commits_before_the_core_is_asked` (`conformance/tests/c9/units.rs` lines 761 to 767: `MESH | 0x02` is refused with `DeliveryError::Carrier`) and by `record::decode_hot`, which refuses any stored `carriers` other than `MESH` (`crates/cairn-delivery/src/record.rs` lines 129 to 131), so a region written with the new bit is unreadable by an older build (S1D-7). **P11 therefore re-freezes the C9 oracle**: it is done in plan unit S1-U6 only, after a session that does not implement it re-freezes `ORACLE_c9` with this proposal as the reason and the controller decides the outbox record format (a new region format version, or an older build that refuses such a region as unavailable). Until then the unit stops as "Blocked: needs a human". Plan unit S1-U1 uses `Carriers::MESH` as a stand-in bit and changes no outbox record or frozen C9 unit.
 - **Not amended:** v0.3 §8 (the mailbox region is not session state, the R7-C9 item 2 precedent); v0.3 §6 (pairing untouched); v0.3 §7.1 frame types (no new type); v0.3 §7.6 (R7-C7 is used as adopted).
