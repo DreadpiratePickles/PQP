@@ -350,3 +350,7 @@ No other F0 unit changes; the checklist (47 units) is unchanged. Checked by comp
 **Hash note.** Regenerating `oracle.sha256` also re-hashes `conformance/Cargo.toml`, which was already stale on the base (`origin/pqp/u5-base`): the U6 build (`56e5b1c`, "build(c9): the persistent outbox, crate cairn-delivery (U6, R7-C9)") added the `cairn-delivery` dependency after the F0 freeze without re-hashing, so `shasum -c` failed on that one entry before this round. This round does not change the file; the controller records the re-hash with the R7-C9 change as its reason.
 
 **Re-freeze: `ORACLE_f0` = `336f4c4`** (`336f4c4efcc426f0d5f53e721d448d104210b1aa`, on `pqp/u5-round3`). Reason: R7-C8 (proposed), round 3. It supersedes `fca4fd9`. `oracle.sha256` covers the same 23 paths and checks clean.
+
+## Build: R7-C8 (2026-11-27, branch `pqp/c8-build`, by the U5 build session)
+
+The U5 build changes three F0 oracle files that are also build sources: `crates/cairn-core/src/lib.rs` (the `caps` module and its exports), `crates/cairn-core/src/error.rs` (`CoreError::Capability` and `CapsFailure`) and `crates/cairn-core/src/session/state.rs` (the capability state in `SessionCounters`). As the brief allows, only these three entries of `oracle.sha256` were re-hashed; no F0 test file and no other entry changed. `shasum -a 256 -c stages/02_build/loop/f0/oracle.sha256` checks clean, and `--test f0` passes 47 of 47.

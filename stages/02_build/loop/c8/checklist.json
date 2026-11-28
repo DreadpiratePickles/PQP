@@ -9,7 +9,7 @@
       "kept_commit": null,
       "spec": "draft \u00a77.8.5 Exchange gate, row K-09; R7-C8 item 2; C8O-2",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c8_no_user_body_before_the_exchange"
     },
     {
@@ -21,7 +21,7 @@
       "kept_commit": null,
       "spec": "F3; draft \u00a77.8.4, K1; R7-C8 item 3",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c8_mismatched_profiles_deliver_or_fail_loudly"
     },
     {
@@ -33,7 +33,7 @@
       "kept_commit": null,
       "spec": "draft \u00a77.8.4; R7-C8 item 3",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c8_no_body_above_peer_stated_maximum"
     },
     {
@@ -45,7 +45,7 @@
       "kept_commit": null,
       "spec": "draft \u00a77.8.5, K2; \u00a77.4 line 581; R7-C8 item 4",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c8_replayed_statement_is_refused"
     },
     {
@@ -57,7 +57,7 @@
       "kept_commit": null,
       "spec": "draft \u00a77.8.5 row K-03, K2; \u00a77.5; R7-C8 items 4, 7",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c8_older_statement_is_refused"
     },
     {
@@ -69,7 +69,7 @@
       "kept_commit": null,
       "spec": "draft \u00a77.8.2 row K-02; R7-C8 items 2, 8; R9",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c8_incompatible_version_is_explicit_error"
     },
     {
@@ -81,7 +81,7 @@
       "kept_commit": null,
       "spec": "draft \u00a77.8.5, \u00a77.8.7; R7-C8 items 5, 7",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c8_statement_survives_reboot"
     },
     {
@@ -93,7 +93,7 @@
       "kept_commit": null,
       "spec": "draft \u00a77.8.5 Sending, Acknowledgement; \u00a77.8.3; R7-C8 item 6",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c8_lost_statement_is_resent"
     },
     {
@@ -103,7 +103,7 @@
       "kept_commit": null,
       "spec": "draft \u00a77.8.5 Receiving frames, rows K-04, K-05; R7-C8 item 6",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c8_oversize_frame_is_loud"
     },
     {
@@ -115,7 +115,7 @@
       "kept_commit": null,
       "spec": "draft \u00a77.8.2 Checks, rows K-01, K-07; R7-C8 item 3; C8O-12",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c8_invalid_statement_is_refused"
     },
     {
@@ -127,7 +127,7 @@
       "kept_commit": null,
       "spec": "draft \u00a77.8.5 Sending; R7-C8 item 6; C8O-16",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c8_statements_leave_only_at_tick"
     },
     {
@@ -139,7 +139,7 @@
       "kept_commit": null,
       "spec": "draft \u00a77.8.2 Checks step 2; R7-C8 item 3; C8O-3",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c8_version_checked_before_length"
     },
     {
@@ -151,7 +151,7 @@
       "kept_commit": null,
       "spec": "draft \u00a77.8.6; R7-C8 item 5; C8O-4",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c8_k_rows_erase_the_entry"
     },
     {
@@ -163,7 +163,7 @@
       "kept_commit": null,
       "spec": "draft \u00a77.8.3; R7-C8 item 6; C8O-5",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c8_resend_interval_doubles_to_ceiling"
     },
     {
@@ -175,7 +175,7 @@
       "kept_commit": null,
       "spec": "draft \u00a77.8.6; R7-C8 items 5, 7; C8O-5",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c8_k_rows_counted"
     },
     {
@@ -187,7 +187,7 @@
       "kept_commit": null,
       "spec": "draft \u00a77.8.5 Acknowledgement; R7-C8 item 5; C8O-4",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c8_refused_statement_acknowledges_nothing"
     },
     {
@@ -199,7 +199,7 @@
       "kept_commit": null,
       "spec": "draft \u00a77.8.5 Accepting step 2, rows K-06, K-08, K4; R7-C8 item 5; C8O-6",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c8_acknowledged_rollback_moves_own_generation"
     },
     {
@@ -211,7 +211,7 @@
       "kept_commit": null,
       "spec": "draft \u00a77.8.5 Accepting step 2, K4; R7-C8 items 5, 8; C8O-6",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c8_store_rollback_is_healed"
     },
     {
@@ -223,7 +223,7 @@
       "kept_commit": null,
       "spec": "draft \u00a77.8.5 Receiving frames; R7-C8 item 6; C8O-9",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c8_refused_long_frame_makes_statement_due"
     },
     {
@@ -235,7 +235,7 @@
       "kept_commit": null,
       "spec": "draft \u00a77.8.5 Exchange gate, row K-09; R7-C8 item 2; C8O-2",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c8_old_build_peer_is_never_delivered"
     },
     {
@@ -247,7 +247,7 @@
       "kept_commit": null,
       "spec": "draft \u00a77.8.5 Exchange gate, K-09 send trigger; C8O-23",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c8_gated_send_makes_statement_due"
     },
     {
@@ -257,7 +257,7 @@
       "kept_commit": null,
       "spec": "draft \u00a77.8.7 stored state; S-02; C8O-20",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c8_impossible_capability_state_does_not_decode"
     },
     {
@@ -269,7 +269,7 @@
       "kept_commit": null,
       "spec": "draft \u00a77.8.1 last paragraph, \u00a77.4 step 6; R-02; C8O-19",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c8_halting_data_rk_statement_still_halts"
     },
     {
@@ -281,7 +281,7 @@
       "kept_commit": null,
       "spec": "draft \u00a77.8.5 Sending; design note section 5; C8O-25",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c8_statement_in_data_rk_through_the_exchange"
     },
     {
@@ -293,7 +293,7 @@
       "kept_commit": null,
       "spec": "draft \u00a77.8.5 Sending, send cap; C8O-25",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c8_capped_session_holds_its_statement"
     }
   ]
