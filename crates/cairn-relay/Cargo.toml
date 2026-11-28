@@ -1,0 +1,13 @@
+[package]
+name = "cairn-relay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Experimental self-hosted relay for the Cairn internet slice: in-memory queue service (plan unit S1-U1). Host only. Skeleton: not built yet"
+
+[lints]
+workspace = true
+
+[dependencies]
+cairn-mailbox = { path = "../cairn-mailbox", version = "=0.0.0" }
+cairn-primitives = { path = "../cairn-primitives", version = "=0.0.0" }

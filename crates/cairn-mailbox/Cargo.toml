@@ -1,0 +1,13 @@
+[package]
+name = "cairn-mailbox"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Experimental mailbox client for the Cairn internet slice: cell envelope and queue client (plan unit S1-U1). Skeleton: not built yet"
+
+[lints]
+workspace = true
+
+[dependencies]
+cairn-core = { path = "../cairn-core", version = "=0.0.0" }
+cairn-primitives = { path = "../cairn-primitives", version = "=0.0.0" }
