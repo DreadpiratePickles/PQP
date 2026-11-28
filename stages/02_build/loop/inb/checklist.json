@@ -9,7 +9,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.2 Total; \u00a78.6.4 default; note 5.1 to 5.5",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_api_shape"
     },
     {
@@ -19,7 +19,7 @@
       "kept_commit": null,
       "spec": "note \u00a78 (off by default); i-off-by-default-is-unchanged",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_off_by_default_is_unchanged"
     },
     {
@@ -31,7 +31,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.5 H-04",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_h04_config_refused_before_store_access"
     },
     {
@@ -43,7 +43,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.3 items 1 to 3; \u00a78.6.1; \u00a78.6.2; i-received-after-commit",
       "spec_line": 0,
-      "status": "pending",
+      "status": "blocked",
       "test": "inb_received_after_commit"
     },
     {
@@ -55,7 +55,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.4 table; v0.3 line 687",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_record_bound_per_profile"
     },
     {
@@ -68,7 +68,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.4; \u00a78.6.5 H-01; i-budget-refuses-before-commit",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_budget_refuses_before_commit"
     },
     {
@@ -80,7 +80,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.3 item 1; i-only-user-bodies-enter",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_only_user_bodies_enter"
     },
     {
@@ -92,7 +92,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.5 H-05; i-unkept-refuses-before-trial",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_unkept_refuses_before_trial"
     },
     {
@@ -104,7 +104,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.3 item 4",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_kept_commits_nothing"
     },
     {
@@ -116,7 +116,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.3 item 6 (tick); i-kept-then-tick-removes",
       "spec_line": 0,
-      "status": "pending",
+      "status": "blocked",
       "test": "inb_kept_then_tick_removes"
     },
     {
@@ -128,7 +128,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.3 item 6; i-kept-then-next-commit-removes",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_kept_then_next_commit_removes"
     },
     {
@@ -140,7 +140,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.3 item 4; i-kept-wrong-or-stale-id",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_kept_wrong_or_stale_id"
     },
     {
@@ -152,7 +152,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.3 (at most one body per session)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_second_body_never_overwrites"
     },
     {
@@ -165,7 +165,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.5 after the table; i-unkept-moves-nothing",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_unkept_moves_nothing"
     },
     {
@@ -177,7 +177,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.5 H-05 (other sessions); i-unkept-collision-tries-others",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_unkept_collision_tries_others"
     },
     {
@@ -189,7 +189,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.3 item 5; i-unkept-not-removed-by-commits",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_unkept_not_removed_by_commits"
     },
     {
@@ -201,7 +201,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.3 item 8; i-cut-between-kept-and-removal",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_cut_between_kept_and_removal"
     },
     {
@@ -213,7 +213,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.3 items 3, 5, 7; i-never-kept-two-boots",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_never_kept_two_boots"
     },
     {
@@ -225,7 +225,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.3 items 3, 6; i-boot-then-carrier-without-tick",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_boot_then_carrier_without_tick"
     },
     {
@@ -238,7 +238,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.3 items 1 to 3; S1A-1; i-cut-every-receipt-step",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_cut_every_receipt_step"
     },
     {
@@ -250,7 +250,7 @@
       "kept_commit": null,
       "spec": "S1A-1; i-destroy-io-releases-after-reboot",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_destroy_io_releases_after_reboot"
     },
     {
@@ -262,7 +262,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.3 item 1 (undo point); INB-19; i-refused-receipt-leaves-no-body",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_refused_receipt_leaves_no_body"
     },
     {
@@ -275,7 +275,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.3 item 6 (receipt removes); i-two-receipts-in-a-row",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_two_receipts_in_a_row"
     },
     {
@@ -288,7 +288,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.3 item 8; i-cut-every-removal-step",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_cut_every_removal_step"
     },
     {
@@ -300,7 +300,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.5 H-03; i-send-removal-poisons",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_send_removal_poisons"
     },
     {
@@ -312,7 +312,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.3 item 3; i-boot-second-power-loss",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_boot_second_power_loss"
     },
     {
@@ -324,7 +324,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.3 item 6 (every state); INB-22; i-tick-removal-every-state",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_tick_removal_every_state"
     },
     {
@@ -336,7 +336,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.3 item 6 (halted in RAM); INB-22; D-14; i-ram-halt-keeps-body",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_ram_halt_keeps_body"
     },
     {
@@ -348,7 +348,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.5 H-02; i-erase-refused-retried",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_erase_refused_retried"
     },
     {
@@ -360,7 +360,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.2; i-ids-unique",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_ids_unique"
     },
     {
@@ -372,7 +372,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.5 after the table; D-13; i-config-change-keeps-the-body",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_config_change_keeps_the_body"
     },
     {
@@ -384,7 +384,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.5 after the table",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_inbox_off_releases_held_record"
     },
     {
@@ -396,7 +396,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.1 decoding; i-wrapper-strict",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_wrapper_strict"
     },
     {
@@ -408,7 +408,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.1 (S-02 on a build without it); i-old-build-reads-0x83",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_old_build_reads_0x83"
     },
     {
@@ -420,7 +420,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.6 (effects only)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_session_deleted"
     },
     {
@@ -432,7 +432,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.3 item 7; INB-20; i-platform-store-cut",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_platform_store_cut"
     },
     {
@@ -444,7 +444,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.3 item 7 (mailbox client); INB-8; i-mailbox-keep-between-offers (core part)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_mailbox_keep_between_offers"
     },
     {
@@ -456,7 +456,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.5 after the table (kept cells); i-residue-cell-reported (core part)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_residue_cell_core"
     },
     {
@@ -468,7 +468,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.6; P11; i-removed-body-is-gone (core part)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_removed_body_is_gone"
     },
     {
@@ -481,7 +481,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.3; i-accept-no-loss (core part)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_accept_no_loss"
     },
     {
@@ -493,7 +493,7 @@
       "kept_commit": null,
       "spec": "R9; draft \u00a78.6.1 decoding",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "inb_fuzz_no_panic"
     }
   ]
