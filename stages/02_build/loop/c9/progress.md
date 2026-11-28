@@ -158,3 +158,52 @@ The review branch `pqp/review-c9-build` (`bf3dbc2`) is merged first (fast-forwar
 **C9B-4.** (a) T2f's filter is `passes_a_failed_seal`, unit-tested; (b) no defect: `erase` drops the row only after `holder_delete` returns; the test pins it; (c) `seq` order across freed rows is tested. Mutants on a scratch copy: `t2f-drops-statuses`, `erase-ram-before-commit`, `seq-not-incremented`, and the rule set back to C9O-11's, one sector short and two sectors short: all 6 killed.
 
 Existing tests changed, each for C9B-1 (the rule changed): `crates/cairn-delivery/src/lib.rs` unit test `the_sizing_rule_counts_live_transient_and_reserve_slots`, renamed `the_sizing_rule_counts_sectors`, with values for the new rule; `tests/sizing.rs`, its at-the-rule geometries replaced by geometries at the new rule, exactness checked on sectors, and three geometries that met the old rule added to the refused list; `tests/review_probes.rs` (the reviewer's probes, not oracle files): P3's geometries at the new rule and a refusal at the rule now fails it, P3b rewritten and un-ignored as above.
+
+## R7-C8 adjustment (2026-11-27, branch `pqp/c9-refreeze` from `origin/pqp/c8-build` at `393d90a`)
+
+Written by an oracle session that does not implement; nothing under `crates/*/src` changed. Ruling R7-C8 (U5) stands; the controller ruled (2026-11-27, owner-delegated, reversible) that the C9 oracle is adjusted for it, under the owner's standing grant of 2026-11-22, as F0 and M4b were in U5 round 2 and M3 for R7-C7. The outbox rules for the gate and the limit are in the design note, section "R7-C8 adjustment" (rules 1 to 4).
+
+**Before** (C9 against the C8 build, `cargo test --manifest-path conformance/Cargo.toml --locked --test c9 --no-fail-fast`): 1 pass, 20 fail. Causes: 19 units because the world ticked only I, so R never answered I's statement and every send was refused K-09, which the outbox treated as a retryable refusal (T4: attempts counted, no seal; panics at `settle`, "pump seals its head", `Capability(K09)` from a direct `Node::send`, and the premises of the refused-seal and order units); `c9-accept-commits-before-the-core-is-asked` for the same reason (and, once the world exchanges, for the old limit, 179 against 178). `c9-the-node-lends-no-entropy-source` (static) passed.
+
+**After** (same command, against the same build): 23 units; **20 pass, 3 fail**, each for a source change the builder makes (below). Every unit unrelated to the limit and the gate passes as before. A scratch copy of the build with those three source changes (about ten lines, outside the worktree, not committed) passes 23 of 23.
+
+| Unit | Changed or added | One-line reason |
+|---|---|---|
+| shared `World::build` (every unit through `World::new`, `new2`, `build`) | changed | Completes the capability exchange (`exchange_caps`: I ticks, each receiver ticks, I ticks, every frame carried both ways), design note U5 section 13 category 1; it asserts the gate open at I and I's statement accepted at R and R2 |
+| shared `World::paired` | added | `build` without the exchange, R on a given profile: the fixture of the two new units |
+| `c9-ended-session-shows-not-sent-and-keeps-the-body` | changed | `exchange_caps` after the re-pairing's hello: the new session has its own gate |
+| `c9-sealed-entry-of-an-ended-session-is-not-sent` | changed | The same, for its re-pairing |
+| `c9-accept-commits-before-the-core-is-asked` | changed | The body limit is the R7-C8 limit, `user_limit(MESHTASTIC, MESHTASTIC)` = `max_frame - 21 - 33 - 1` (178), read from the frozen §7.1 totals and the draft's "Frame: application message" total as the C8 units read them, and checked equal to `Node::max_user_body`; every other assertion unchanged (a body of exactly the limit is delivered, one byte more is `BodyTooLong`) |
+| `c9-a-body-queued-before-the-exchange-waits-and-is-sent-once` | added | Rule 1: K-09 is a wait: held, `Waiting` once, no attempt, no write on either medium, kept across a power loss, sent as one frame at the first pump after the exchange, delivered once, never offered again |
+| `c9-a-body-over-the-peer-limit-is-refused-and-blocks-nothing` | added | Rules 2 and 3: I on Meshtastic, R on MeshCore; after the exchange `accept` above the peer's limit (127) is `BodyTooLong` with nothing written, at it is taken; a body taken before the exchange and now too long is `NotSent(TooLong)` once, kept, never sent, and the entries behind it are delivered once each, in order |
+
+No expected frame list moved: no C9 assertion counts I's entries from the pairing on, and a statement takes its entry before the first user message. Not weakened, each checked in the diff: send-once (every "delivered once" and "never offered again" stands, and the new units add two), commit before release (O2 asserts unchanged), every power-loss unit (their loops and fault positions are computed from runs, unchanged), the sizing rule and the refused-seal unit (unchanged; its 3 x 2 region is not touched by the exchange), the holder RNG gates (unchanged), and the heap scans (`m2_heap_scan.rs`, not a C9 file, not touched).
+
+**What the builder implements in `cairn-delivery`** (each turns one failing unit green; checked on the scratch copy):
+
+1. `OutboxConfig::new`: `max_body = profile.max_frame - 21 - 33 - 1` (the application type byte of R7-C8). Turns `c9-accept-commits-before-the-core-is-asked` green. The `src/lib.rs` unit test that asserts `233 - 21 - 33` changes with it.
+2. `Outbox::pump`, the result of `Node::send`: `Err(CoreError::Capability(CapsFailure::K09))` is T3 (wait: `Waiting` once per episode, keeping the row's `waiting` mark, no attempt, no `next_retry`), not T4. Turns `c9-a-body-queued-before-the-exchange-waits-and-is-sent-once` green.
+3. `Outbox::accept`: also `BodyTooLong` when `node.max_user_body(peer)` is `Some(limit)` and the body is longer, in the same place of the refusal order. Turns `c9-a-body-over-the-peer-limit-is-refused-and-blocks-nothing` green (its `NotSent(TooLong)` half already holds through T5).
+
+**`crates/cairn-delivery/tests`: the 8 failing tests** (`cargo test -p cairn-delivery`, against the build; none is in `oracle_files.txt`, so the builder adjusts them with the source):
+
+| Test | Cause | Adjustment |
+|---|---|---|
+| `expiry.rs::an_entry_made_not_sent_is_shown_before_it_expires_at_retention_zero` | `support::node()` pairs I with no peer, so the gate never opens and nothing seals | `support::node()` completes the exchange: a real R and the three ticks, or a forged R statement with `ack_generation` 1 and `wants_ack` clear (U5 section 13 category 1), or the finished exchange state written into I's store as M4b's `limit::exchange` does |
+| `order_and_refusals.rs::a_refused_erase_keeps_the_entry_listed` | the same fixture | the same |
+| `order_and_refusals.rs::seq_order_holds_across_freed_rows` | the same fixture | the same |
+| `sizing.rs::a_region_at_the_sizing_rule_never_refuses_a_full_outbox` | the same fixture | the same |
+| `review_probes.rs::p1_power_loss_two_peers_lossless_exactly_once` | its own world pairs with R and R2 (lines 159 to 168) and never exchanges statements | exchange after the hellos (I, R and R2, I ticks, frames carried both ways) |
+| `review_probes.rs::p3_region_at_the_sizing_rule_never_refuses` | the same world | the same |
+| `review_probes.rs::p3b_a_power_loss_wedges_a_region_at_the_sizing_rule` | the same world, and its re-pairing (lines 483 to 490) | the same, and after each re-pairing |
+| `review_probes.rs::p6_unreadable_row_and_seq_order` | its pairing at lines 903 to 907 | the same |
+
+Also for the builder: `sizing_power.rs` passes against the build, but its pairing (lines 58 to 66, and the re-pairing at 278 to 282) never exchanges statements, so its sweep probably never seals or carries anything and passes on the queued path alone. It needs the same exchange, and a premise that the sweep seals and delivers, or its C9B-1 evidence no longer covers the seal and `carried` mutations. The `src/lib.rs` test `233 - 21 - 33` (item 1 above) is the ninth change.
+
+**Checklist.** Regenerated with `python3.11 scripts/gen_checklist.py m7 --baseline 73ee1552aa3e828a2a59d3f85995d725d0bfe99c --rules stages/02_build/loop/c9/rules.tsv` (the round 2 command and baseline), then `milestone` set to `c9`: 23 units, all `pending`. `rules.tsv` has 23 rows. `oracle_files.txt` is unchanged (3 paths); `oracle.sha256` regenerated, and `shasum -a 256 -c stages/02_build/loop/c9/oracle.sha256` passes.
+
+**Re-freeze: `ORACLE_c9` = `ebcbf8f`** (`ebcbf8ffe5c2faa3ae4bb4d2653f42f16e682ec0`, "oracle(c9): re-freeze for ruling R7-C8 (exchange gate, per-peer body limit)", 2026-11-27, on `pqp/c9-refreeze`). It supersedes `de0e8cd`. The re-frozen oracle is not yet reviewed.
+
+## Build after the R7-C8 re-freeze (2026-11-27, branch `pqp/c8-build`, by the U5 build session)
+
+`origin/pqp/c9-refreeze` (`509128b`) merged. Before the source changes, `--test c9` passed 20 of 23: the three units named in "What the builder implements" failed. Three changes in `crates/cairn-delivery/src`: (1) `OutboxConfig::new`: `max_body = max_frame - 21 - 33 - 1`, the 1 read from the draft's "Frame: application message" total (source and SHA-256 recorded beside the constant); (2) `Outbox::pump`: `Capability(K09)` from `Node::send` is the T3 wait, taken before the row's `waiting` mark is reset, so `Waiting` is shown once per episode, no attempt is counted and nothing is written; (3) `Outbox::accept`: `BodyTooLong` when `Node::max_user_body(peer)` is `Some(l)` and the body is longer than `l`, after the configured-limit check. After: `python3.11 scripts/conformance_done.py --list c9`: pass 23, not-implemented 0, fail 0, missing 0; all 23 marked `done`. The adjusted `cairn-delivery` tests are listed in `stages/02_build/loop/c8/build_adjustments.md`. No C9 oracle file was edited.

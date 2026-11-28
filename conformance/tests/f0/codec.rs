@@ -26,6 +26,16 @@ use crate::support::*;
 
 const S02: CoreError = CoreError::Reject(FailureId::S02);
 
+/// R7-C8 (proposed ruling, `stages/00_design/output/u5_capabilities_design.md`
+/// section 9; draft `docs/spec-drafts/v0.4/capabilities.md` §7.8.7): the core
+/// codec version is 3, and the hot record holds 28 more bytes of capability
+/// state: own generation (4), own capability fields (8), the peer's accepted
+/// generation (4) and capability fields (8), and `acked` (4). They follow the
+/// counters row, before the skipped section (the layout the review measured,
+/// `stages/03_verify/output/c8_oracle_review.md` section 4).
+const HOT_VERSION: u8 = 3;
+const CAPS_HOT: usize = 4 + 8 + 4 + 8 + 4;
+
 fn enc(st: &SessionState) -> (Vec<u8>, Vec<u8>) {
     let (hot, cold) = must(encode_state(st), "encode_state");
     (hot.to_vec(), cold.to_vec())
@@ -63,7 +73,7 @@ fn resync_part_offsets(f_len: usize) -> (usize, usize, usize, usize, usize) {
 pub fn f0_hot_v2_round_trip() {
     let st = state::state(&Shape::fullest());
     let (hot, cold) = enc(&st);
-    assert_eq!(hot[0], 2, "hot version byte is 2 (1.3)");
+    assert_eq!(hot[0], HOT_VERSION, "hot version byte is 3 (1.3, R7-C8)");
     let back = must(decode_state(&hot, &cold), "decode_state");
     let (hot2, cold2) = enc(&back);
     assert_eq!(
@@ -115,7 +125,8 @@ pub fn f0_cold_v2_round_trip() {
 }
 
 /// Unit `f0-hot-v2-strict`: each item of the 1.3 strictness list, versions
-/// 0, 1 and 3, one byte short and one byte past the end give `Reject(S02)`.
+/// 0, 1 and 2 (every version below R7-C8's 3), 4 and 0xFF (versions above
+/// it; C8O-17), one byte short and one byte past the end give `Reject(S02)`.
 pub fn f0_hot_v2_strict() {
     let shape = Shape::fullest();
     let (hot, cold) = enc(&state::state(&shape));
@@ -232,9 +243,10 @@ pub fn f0_hot_v2_strict() {
         h.extend_from_slice(&last);
         assert_s02(&h, &cold, "65 skipped rows");
     }
-    // The counters row is the 12 bytes before the skipped section (1.1).
+    // The counters row is the 12 bytes before the capability state, which is
+    // the CAPS_HOT bytes before the skipped section (1.1, R7-C8).
     let b = record_bounds();
-    let counters = hot.len() - (1 + b.skipped_rows * b.skipped_row) - 12;
+    let counters = hot.len() - (1 + b.skipped_rows * b.skipped_row) - CAPS_HOT - 12;
     assert_eq!(
         hot[counters], 1,
         "layout: halted byte (the fullest state is halted)"
@@ -267,7 +279,8 @@ pub fn f0_hot_v2_strict() {
     );
     patch(retained - 1, 3, "other-chain count 3");
 
-    for version in [0u8, 1, 3] {
+    for version in [0u8, 1, 2, 4, 0xFF] {
+        assert_ne!(version, HOT_VERSION, "a version other than the current one");
         patch(0, version, &format!("hot version {version}"));
     }
     assert_s02(&hot[..hot.len() - 1], &cold, "hot one byte short");
@@ -574,7 +587,7 @@ pub fn f0_hot_prefix_is_m2_layout() {
         }
     }
     let (hot, _) = records(&p.sr, 0);
-    assert_eq!(hot[0], 2, "version byte 2");
+    assert_eq!(hot[0], HOT_VERSION, "version byte 3 (R7-C8)");
     assert_eq!(be32(&hot, at::SEND_BLOCK), 1, "block after 40 sends");
     assert_eq!(hot[at::SEND_INDEX], 8, "index after 40 sends");
     assert_eq!(hot[at::SEND_ENTERED], 1, "entered");
@@ -610,7 +623,8 @@ fn fullest_hot_len() -> (usize, usize, usize) {
     let recv_resync = key + 4 + 4;
     let recv = recv_fixed + n * (1 + e) + recv_resync;
     let other = 1 + recv_fixed + n * (1 + e) + recv_resync;
-    let counters = 1 + 2 + 2 + 2 + 2 + 2 + 1;
+    // Counters, then the R7-C8 capability state.
+    let counters = 1 + 2 + 2 + 2 + 2 + 2 + 1 + CAPS_HOT;
     let b = record_bounds();
     let skipped = 1 + b.skipped_rows * b.skipped_row;
     let total = 1 + send + proposed + recv + (1 + 2 * other) + counters + skipped;

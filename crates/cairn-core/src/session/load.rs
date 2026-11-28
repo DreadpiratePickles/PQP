@@ -80,6 +80,8 @@ impl Session {
         let peer = peer_of(&state.cold);
         let mut session = Self::from_state(state, profile, index, status, peer);
         session.boot()?;
+        // R7-C8: a changed profile is stated as the next generation.
+        session.restate_at_load();
         let mut released = Released::default();
         if session.halted() {
             released.notices.push(Notice::HaltedAtLoad);

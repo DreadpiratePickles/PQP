@@ -89,10 +89,24 @@ pub(crate) fn largest_frame(profile: &Profile) -> usize {
     largest
 }
 
-/// R7-11: the largest user body a sender accepts, in every state: the
-/// frame limit minus the overhead (21) minus the DATA_RK prefix (33).
-pub(crate) fn body_limit(profile: &Profile) -> usize {
+/// The largest body field a side states for `profile` (draft §7.8.2 "What a
+/// side states"): its largest frame minus the overhead (21) minus the
+/// DATA_RK prefix (33), so that every body fits DATA_RK (R7-11).
+pub(crate) fn stated_max_body(profile: &Profile) -> usize {
     largest_frame(profile) - m3s::overhead() - rk_fixed()
+}
+
+/// The largest user body a full session's sender accepts once the exchange
+/// is done, in every state: R7-11 as amended by R7-C8 (draft §7.8.4), with
+/// `F = min(own.max_frame, peer.max_frame)` and `B = min(F - 21 - 33,
+/// peer.max_body)`, the content limit is `B - 1` (one byte for the
+/// application type). In these units both sides state `profile` (the
+/// exchanged statement is the peer's own stored one, `exchange`).
+pub(crate) fn body_limit(profile: &Profile) -> usize {
+    let (own_frame, peer_frame) = (largest_frame(profile), largest_frame(profile));
+    let peer_body = stated_max_body(profile);
+    let f = own_frame.min(peer_frame);
+    (f - m3s::overhead() - rk_fixed()).min(peer_body) - 1
 }
 
 // ---------------------------------------------------------------------------
@@ -102,6 +116,7 @@ pub(crate) fn body_limit(profile: &Profile) -> usize {
 /// Two nodes with sessions from `establish_full` (plan 1.6.4), as
 /// `m3s::Side`s. The pairing inputs are `f0s::full_seed`'s; the test's own
 /// entries (`m3s::msg_entry`, `m3s::resync_entry_bytes`) use the same `S_0`.
+/// The R7-C8 capability exchange is completed at setup (`exchange`).
 pub(crate) fn pair_with(profile: Profile) -> (Side, Side) {
     assert_eq!(f0s::S0, m3s::S0, "the entries the test derives use S_0");
     assert_eq!(f0s::TH, m3s::TH);
@@ -133,6 +148,8 @@ pub(crate) fn pair_with(profile: Profile) -> (Side, Side) {
         ),
         "establish_full (R)",
     );
+    drop((i, rs));
+    let (i, rs) = exchange(&mut si, &mut sr, profile);
     (
         Side {
             role: Role::I,
@@ -154,6 +171,111 @@ pub(crate) fn pair_with(profile: Profile) -> (Side, Side) {
 /// `pair_with(MESHTASTIC)`: the profile `m3s::Side::reboot` loads with.
 pub(crate) fn pair() -> (Side, Side) {
     pair_with(MESHTASTIC)
+}
+
+// ---------------------------------------------------------------------------
+// The capability exchange of proposed ruling R7-C8, completed at setup.
+// ---------------------------------------------------------------------------
+
+/// R7-C8 (proposed ruling, `stages/00_design/output/u5_capabilities_design.md`;
+/// draft `docs/spec-drafts/v0.4/capabilities.md` §7.8.7): the core codec
+/// version that holds the capability state.
+pub(crate) const CAPS_CODEC_VERSION: u8 = 3;
+/// The 28 capability bytes of the hot record (draft §7.8.7): own generation
+/// (4), own capability fields (8), the peer's accepted generation (4) and
+/// capability fields (8), `acked` (4). They follow the counters row, before
+/// the skipped section (as `f0/codec.rs` pins).
+pub(crate) const CAPS_HOT: usize = 4 + 8 + 4 + 8 + 4;
+const OWN_GEN: usize = 0;
+const OWN_CAPS: usize = 4;
+const PEER_GEN: usize = 12;
+const PEER_CAPS: usize = 16;
+const ACKED: usize = 24;
+
+/// Offset of the capability state in the hot record of a session with no
+/// skipped key (its last byte is the skipped count 0).
+fn caps_at(hot: &[u8], what: &str) -> usize {
+    assert_eq!(
+        hot[0], CAPS_CODEC_VERSION,
+        "{what}: the hot record is core codec version 3 (R7-C8), which holds the capability state"
+    );
+    assert_eq!(hot.last(), Some(&0), "{what}: no skipped key yet");
+    hot.len() - 1 - CAPS_HOT
+}
+
+fn be32_at(bytes: &[u8], at: usize) -> u32 {
+    u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap())
+}
+
+/// The capability state a fresh full session stores (§7.8.5 "Creation"):
+/// own generation 1, no peer statement, nothing acknowledged. Returns the
+/// offset and the own capability fields as stored.
+fn fresh_caps(hot: &[u8], what: &str) -> (usize, [u8; 8]) {
+    let at = caps_at(hot, what);
+    assert_eq!(be32_at(hot, at + OWN_GEN), 1, "{what}: own generation 1");
+    assert_eq!(be32_at(hot, at + PEER_GEN), 0, "{what}: no peer statement");
+    assert_eq!(be32_at(hot, at + ACKED), 0, "{what}: nothing acknowledged");
+    let own: [u8; 8] = hot[at + OWN_CAPS..at + OWN_CAPS + 8].try_into().unwrap();
+    (at, own)
+}
+
+/// Write into `store`'s fresh session 0 the state a completed exchange
+/// leaves (§7.8.5): the peer's statement, generation 1 with `peer_caps`, is
+/// accepted, and the peer has acknowledged generation 1 of this side. Then
+/// `Session::load` with `profile` (whose statement is the stored own one, so
+/// nothing is restated) and check that the load released nothing.
+pub(crate) fn exchanged_store(
+    store: &mut m3s::St,
+    peer_caps: [u8; 8],
+    profile: Profile,
+    what: &str,
+) -> Session {
+    let (mut hot, cold) = store.load_session(0).unwrap();
+    let (at, _) = fresh_caps(&hot, what);
+    hot[at + PEER_GEN..at + PEER_GEN + 4].copy_from_slice(&1u32.to_be_bytes());
+    hot[at + PEER_CAPS..at + PEER_CAPS + 8].copy_from_slice(&peer_caps);
+    hot[at + ACKED..at + ACKED + 4].copy_from_slice(&1u32.to_be_bytes());
+    store
+        .commit_session::<Seq>(0, &hot, Some(&cold), None)
+        .unwrap();
+    let mut audit = Events::default();
+    let (s, released) = must(
+        Session::load::<_, Seq>(store, 0, profile, false, &mut audit, None),
+        &format!("{what}: load after the exchange"),
+    );
+    assert!(
+        released.frames.is_empty() && released.deliver.is_none(),
+        "{what}: a fresh session's load releases nothing: {released:?}"
+    );
+    s
+}
+
+/// Complete the R7-C8 capability exchange of a fresh pair (I's statement,
+/// R's answer, I's answer: draft §7.8.5 "Exchange gate") as the state it
+/// leaves, without frames: each side holds the other's generation-1
+/// statement (its own capability fields, read from the other's store) and
+/// `acked` = 1. At the session level no call releases a statement
+/// (statements leave only at `Node::tick`), and a statement the test sealed
+/// under the peer's entries would take an entry the real peer then uses, so
+/// the exchange is written into the stored state, as the far positions of
+/// this suite are (`m3s::Side::edit_stored`). No message entry is used, so
+/// every position, count and cadence of the units is as before R7-C8.
+pub(crate) fn exchange(si: &mut m3s::St, sr: &mut m3s::St, profile: Profile) -> (Session, Session) {
+    let (_, i_caps) = fresh_caps(&si.load_session(0).unwrap().0, "I");
+    let (_, r_caps) = fresh_caps(&sr.load_session(0).unwrap().0, "R");
+    (
+        exchanged_store(si, r_caps, profile, "I"),
+        exchanged_store(sr, i_caps, profile, "R"),
+    )
+}
+
+/// `f0s::full_pair()` with the exchange completed (`exchange`).
+pub(crate) fn full_pair() -> f0s::Pair {
+    let mut p = f0s::full_pair();
+    let (i, r) = exchange(&mut p.si, &mut p.sr, MESHTASTIC);
+    p.i = i;
+    p.r = r;
+    p
 }
 
 /// How a send gets its entropy (M4a ruling 6: the RNG test has failed with
@@ -340,9 +462,38 @@ pub(crate) fn resync_at(dir: &str, j: u32, frame: &[u8]) -> Option<ResyncFields>
     }
 }
 
+/// R7-C8 (draft `docs/spec-drafts/v0.4/capabilities.md` §7.8.1, table
+/// "Application types"): the application type of a user message.
+pub(crate) const APP_USER: u8 = 0x00;
+
+/// `body` as a full session carries it (draft §7.8.1): every DATA body and
+/// every non-empty DATA_RK body is `app_type || content`, a user message is
+/// type 0x00 and is delivered as its content. An empty body stays empty (a
+/// DATA_RK may carry none, §7.1 line 514).
+pub(crate) fn user_body(body: &[u8]) -> Vec<u8> {
+    if body.is_empty() {
+        return Vec::new();
+    }
+    [&[APP_USER][..], body].concat()
+}
+
+/// A DATA frame the test seals under `entry`, carrying the user message
+/// `body` (R7-C8: `0x00 || body`).
+pub(crate) fn data_under(entry: &[u8; 48], body: &[u8]) -> Vec<u8> {
+    f0s::data_under(entry, &user_body(body))
+}
+
+/// A DATA frame under message entry `(j, i)` of `dir`'s epoch-0 chain,
+/// carrying the user message `body` (`m3s::data` with the R7-C8 type byte).
+pub(crate) fn data(dir: &'static str, j: u32, i: u8, body: &[u8]) -> Vec<u8> {
+    m3s::data(dir, j, i, &user_body(body))
+}
+
 /// A DATA_RK the test seals under `entry`, plaintext in the §7.1 field order
-/// with a raw absorb byte.
+/// with a raw absorb byte; the body is the user message `body` (R7-C8: its
+/// type byte first, `user_body`).
 pub(crate) fn data_rk_under(entry: &[u8; 48], x: [u8; 32], absorb: u8, body: &[u8]) -> Vec<u8> {
+    let body = &user_body(body)[..];
     let mut plain = Vec::new();
     for (name, len) in spec::frame_fields("DATA_RK plaintext") {
         match name.as_str() {
@@ -626,13 +777,20 @@ fn largest_body_step(
     let prefix = if ty == "DATA_RK" { rk_fixed() } else { 0 };
     assert_eq!(
         msg.len(),
-        m3s::overhead() + prefix + limit,
-        "{what}: the frame carries the whole body"
+        m3s::overhead() + prefix + 1 + limit,
+        "{what}: the frame carries the whole body after its type byte (R7-C8)"
     );
     assert!(
         msg.len() <= largest_frame(profile),
         "{what}: within the largest frame"
     );
+    if ty == "DATA_RK" {
+        assert_eq!(
+            msg.len(),
+            largest_frame(profile),
+            "{what}: the largest DATA_RK fills the frame exactly"
+        );
+    }
     let got = pass(&sent.frames, to, &what);
     assert_eq!(
         delivered_by(&got),
@@ -958,7 +1116,11 @@ pub fn m4_limit_level_allows_proposal_sends() {
         (FrameType::DataRk, 0),
         "the held body is sent as the DATA_RK proposal (R7-33)"
     );
-    assert_eq!(&plain[rk_fixed()..], held.as_slice(), "with the held body");
+    assert_eq!(
+        &plain[rk_fixed()..],
+        user_body(&held).as_slice(),
+        "with the held body, a user message (R7-C8: 0x00 || body)"
+    );
     let proposal = proposal_of(&plain);
     assert_eq!(i.s.view().ratchet, Some(RatchetState::Proposing));
     let got = pass(&sent.frames, &mut r, "R receives the proposal");

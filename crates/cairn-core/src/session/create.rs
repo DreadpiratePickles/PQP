@@ -13,6 +13,7 @@ use super::commit::{self, CreateHow};
 use super::state::{FullSeed, SessionState};
 use super::{place, Session};
 use crate::braid::{Authenticator, BraidCold};
+use crate::caps::CapsState;
 use crate::chain::{RecvChain, SendChain};
 use crate::codec;
 use crate::error::CoreError;
@@ -243,7 +244,9 @@ impl Session {
             public: *x0_public,
             secret: x0_secret.as_mut(),
         };
-        let state = establish_state(&origin, s0, Some(first), Some(b_init))?;
+        let mut state = establish_state(&origin, s0, Some(first), Some(b_init))?;
+        // R7-C8 (draft §7.8.5 "Creation"): generation 1 for this profile.
+        state.hot.counters.caps = CapsState::fresh(&profile);
         // §9.1, line 780: S_0 and B_init are erased where they lie.
         drop(seed);
         Self::establish_records(store, create, state, profile, rng)

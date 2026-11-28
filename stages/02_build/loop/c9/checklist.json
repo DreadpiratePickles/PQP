@@ -7,7 +7,7 @@
       "id": "c9-accept-commits-before-the-core-is-asked",
       "iterations": 0,
       "kept_commit": null,
-      "spec": "Design \u00a73 O1, \u00a74, T1; R7-37 (ii); R7-11 (max_frame - 21 - 33, lines 484, 516); \u00a78 lines 667-680",
+      "spec": "Design \u00a73 O1, \u00a74, T1; R7-37 (ii); R7-11 (max_frame - 21 - 33, lines 484, 516) less the R7-C8 type byte (draft \u00a77.8.4); \u00a78 lines 667-680",
       "spec_line": 0,
       "status": "done",
       "test": "c9_accept_commits_before_the_core_is_asked"
@@ -250,6 +250,31 @@
       "spec_line": 0,
       "status": "done",
       "test": "c9_boot_resync_first_order_delivers_at_most_once"
+    },
+    {
+      "deps": [
+        "c9-accept-commits-before-the-core-is-asked",
+        "c9-capped-session-keeps-the-body-and-sends-it-after-recovery"
+      ],
+      "id": "c9-a-body-queued-before-the-exchange-waits-and-is-sent-once",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "Design R7-C8 adjustment rule 1, T3; draft \u00a77.8.5 exchange gate, K-09; R7-C8",
+      "spec_line": 0,
+      "status": "done",
+      "test": "c9_a_body_queued_before_the_exchange_waits_and_is_sent_once"
+    },
+    {
+      "deps": [
+        "c9-accept-commits-before-the-core-is-asked"
+      ],
+      "id": "c9-a-body-over-the-peer-limit-is-refused-and-blocks-nothing",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "Design R7-C8 adjustment rules 2 and 3, T1r, T5; draft \u00a77.8.4; R7-C8",
+      "spec_line": 0,
+      "status": "done",
+      "test": "c9_a_body_over_the_peer_limit_is_refused_and_blocks_nothing"
     }
   ]
 }

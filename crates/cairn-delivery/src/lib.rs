@@ -66,6 +66,12 @@ pub const DEFAULT_RETRY_MAX_MS: u64 = 3_600_000;
 /// send may have to carry a proposal (R7-11), so a body must fit beside it.
 const DATA_RK_FIXED: usize = 32 + 1;
 
+/// The application type byte of every user body (R7-C8): "Total: 1"
+/// (draft §7.8 "Frame: application message", line 32 of
+/// `docs/spec-drafts/v0.4/capabilities.md`, SHA-256
+/// a3df2a69cecc04a9c2d4373086245efdb844106c2773733e425308d7985cde73).
+const APP_TYPE_LEN: usize = 1;
+
 /// The application's handle of one entry: 16 bytes from the node's checked
 /// source at accept. Never sent on air.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -167,7 +173,9 @@ pub struct OutboxConfig {
 }
 
 impl OutboxConfig {
-    /// capacity 32, per_peer 8, `max_body = profile.max_frame - 21 - 33`,
+    /// capacity 32, per_peer 8, `max_body = profile.max_frame - 21 - 33 - 1`
+    /// (R7-C8: the largest user body to a peer of the same profile, the
+    /// application type byte taken off, draft §7.8.4),
     /// retry_base_ms 1 000, retry_max_ms 3 600 000, not_sent_retention_ms
     /// [`NOT_SENT_RETENTION_MS`], no declared region.
     #[must_use]
@@ -176,7 +184,7 @@ impl OutboxConfig {
         Self {
             capacity: DEFAULT_CAPACITY,
             per_peer: DEFAULT_PER_PEER,
-            max_body: profile.max_frame.saturating_sub(overhead),
+            max_body: profile.max_frame.saturating_sub(overhead + APP_TYPE_LEN),
             retry_base_ms: DEFAULT_RETRY_BASE_MS,
             retry_max_ms: DEFAULT_RETRY_MAX_MS,
             not_sent_retention_ms: NOT_SENT_RETENTION_MS,
@@ -273,7 +281,8 @@ pub enum Event {
     /// of a send whose seal failed (T2f), which the platform hands to the
     /// carrier.
     Node(Output),
-    /// Shown "waiting for peer", once per episode (T3).
+    /// Shown "waiting for peer", once per episode (T3): the cap, a Pending
+    /// or unavailable session, or (R7-C8) the exchange gate, K-09.
     Waiting { id: MessageId },
     /// Shown "not sent" (T5, T7).
     NotSent {
@@ -304,6 +313,8 @@ pub enum DeliveryError {
     /// `per_peer` reached; nothing written.
     PeerFull,
     BodyEmpty,
+    /// Longer than `max_body`, or (R7-C8) than the peer's exchanged limit
+    /// (`Node::max_user_body`); nothing written.
     BodyTooLong,
     /// Not exactly [`Carriers::MESH`].
     Carrier,
@@ -366,7 +377,7 @@ mod tests {
     #[test]
     fn the_default_config_follows_the_design_note() {
         let config = OutboxConfig::new(cairn_core::MESHTASTIC);
-        assert_eq!(config.max_body, 233 - 21 - 33);
+        assert_eq!(config.max_body, 233 - 21 - 33 - 1);
         assert_eq!((config.capacity, config.per_peer), (32, 8));
         assert_eq!(
             (config.retry_base_ms, config.retry_max_ms),

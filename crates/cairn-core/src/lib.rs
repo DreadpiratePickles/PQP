@@ -12,6 +12,7 @@ extern crate alloc;
 
 pub mod audit;
 pub mod braid;
+pub mod caps;
 pub mod cert;
 pub mod chain;
 pub mod codec;
@@ -32,6 +33,7 @@ pub mod skipped;
 
 pub use audit::{Audit, AuditEvent, NoAudit};
 pub use braid::{kdf_ok, Authenticator};
+pub use caps::{Capabilities, CapsFailure, CapsState, CapsView, Limits, Statement};
 pub use chain::{EntryRef, RecvChain, SendChain};
 pub use combine::{combine, Component};
 pub use error::{CoreError, FailureId, HaltCause, RuledFailure};

@@ -278,6 +278,10 @@ pub(super) struct Wiring {
     /// I's hello for its peer, sealed and committed by the session save,
     /// waiting for the SendHello effect.
     hello: Option<(Fingerprint, Vec<u8>)>,
+    /// The peer whose session the last pairing run on this link saved. While
+    /// §12 framing is in force, every frame a tick releases for it also goes
+    /// on the link (R7-C8, draft §7.8.5 "Over the open pairing link").
+    link_peer: Option<Fingerprint>,
 }
 
 impl Wiring {
@@ -290,6 +294,7 @@ impl Wiring {
             framing: Framing::Flights,
             fast: FastReader::default(),
             hello: None,
+            link_peer: None,
         }
     }
 }
@@ -393,6 +398,32 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         }
     }
 
+    /// R7-C8 (draft §7.8.5 "Over the open pairing link"): while §12 framing
+    /// is in force on the link a session was paired over, each frame a tick
+    /// releases for that session also goes on the link as a §12 record, just
+    /// before the same frame by carrier: one sealed frame, as the hello is
+    /// (§6.4). Nothing changes while §6.2 framing is in force.
+    pub(super) fn mirror_on_link(&self, outputs: Vec<Output>) -> Vec<Output> {
+        let Some(link_peer) = self.wiring.link_peer else {
+            return outputs;
+        };
+        if self.wiring.framing != Framing::FastLink {
+            return outputs;
+        }
+        let mut mirrored = Vec::with_capacity(outputs.len());
+        for output in outputs {
+            if let Output::Carrier { peer, frame } = &output {
+                if *peer == link_peer {
+                    if let Ok(record) = fast_link_record(frame) {
+                        mirrored.push(Output::PairingLink(record));
+                    }
+                }
+            }
+            mirrored.push(output);
+        }
+        mirrored
+    }
+
     /// Bytes from the pairing link. While §6.2 framing is in force they go
     /// through the flight reader to the running instance, and are ignored when
     /// no instance exists; while §12 framing is in force each record is a §7
@@ -478,6 +509,7 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         self.drop_owed_results();
         self.wiring.framing = Framing::Flights;
         self.wiring.fast.reset();
+        self.wiring.link_peer = None;
         if self.wiring.run.is_some() {
             return self.drive(PairEvent::Start {
                 start,
@@ -725,6 +757,7 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         match self.install(seed, status_as, how) {
             Ok(out) => {
                 self.forget_owed_results(&peer);
+                self.wiring.link_peer = Some(peer);
                 for o in out {
                     match o {
                         Output::Carrier { peer, frame } => self.wiring.hello = Some((peer, frame)),

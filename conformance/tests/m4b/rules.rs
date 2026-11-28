@@ -66,6 +66,9 @@ pub fn duo() -> Duo {
         ),
         "establish_full (R)",
     );
+    // R7-C8: the capability exchange completed at setup.
+    drop((i, rs));
+    let (i, rs) = crate::limit::exchange(&mut si, &mut sr, MESHTASTIC);
     let side = |role, store, s, seed| Side {
         role,
         store,
@@ -417,7 +420,7 @@ pub fn m4_five_derivations() {
     forward(&frames, &mut d.r, b"i in 2", "R reads I's epoch-2 frame");
     // The test's own frame under R's epoch-1 chain (Turn at 2, RX_D(c-1)):
     // entry (1, 20), which R did not use (its proposal was (1, 0)).
-    let own = f0s::data_under(&entry_at(&ck(&k1, Role::R), 1, 20), b"test r");
+    let own = crate::limit::data_under(&entry_at(&ck(&k1, Role::R), 1, 20), b"test r");
     let got = m3s::must(d.i.recv(&own), "I opens the test's epoch-1 frame");
     assert_eq!(f0s::delivered(&got).as_deref(), Some(&b"test r"[..]));
 }
@@ -641,7 +644,7 @@ pub fn m4_proposer_reads_next_epoch_early() {
         "the proposer holds the tag of epoch 1's entry (0, 0)"
     );
     let got = m3s::must(
-        d.i.recv(&f0s::data_under(&entry, b"early")),
+        d.i.recv(&crate::limit::data_under(&entry, b"early")),
         "I accepts a frame under epoch 1",
     );
     assert_eq!(f0s::delivered(&got).as_deref(), Some(&b"early"[..]));

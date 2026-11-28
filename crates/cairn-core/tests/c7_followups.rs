@@ -15,6 +15,8 @@
 //! nothing releases nothing.
 #![forbid(unsafe_code)]
 
+mod caps_support;
+
 use cairn_core::session::SessionState;
 use cairn_core::{
     codec, resync_entry, seal_frame, FullSeed, NoAudit, Plain, Released, ResyncFields, Role,
@@ -65,8 +67,11 @@ impl Side {
             Role::I => [2; 32],
             Role::R => [1; 32],
         };
+        Session::establish_full(&mut store, 0, peer, seed, MESHTASTIC, false, &mut rng).unwrap();
+        // R7-C8 (design note section 13, category 1): the exchange completed
+        // before the first user message, as stored state.
         let session =
-            Session::establish_full(&mut store, 0, peer, seed, MESHTASTIC, false, &mut rng)
+            caps_support::exchanged::<_, SeqEntropy>(&mut store, 0, MESHTASTIC, &mut NoAudit)
                 .unwrap();
         Side {
             store,

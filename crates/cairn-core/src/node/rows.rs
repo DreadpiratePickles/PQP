@@ -73,7 +73,11 @@ impl<M: Medium, E: Entropy> Node<M, E> {
                 &mut *self.audit,
             );
             match loaded {
-                Ok((session, released)) => {
+                Ok((mut session, released)) => {
+                    session.set_caps_resend_gap(self.config.caps_resend_gap_ms);
+                    if let Some(row) = session.take_caps_shown() {
+                        outputs.push(shown(peer, Status::Capability(row)));
+                    }
                     if session.status() == SessionStatus::Pending {
                         outputs.push(shown(peer, Status::Pending));
                     }
@@ -202,7 +206,10 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         let made =
             Session::establish_full_as(&mut self.store, create, seed, profile, &mut self.rng);
         let mut session = match made {
-            Ok(session) => session,
+            Ok(mut session) => {
+                session.set_caps_resend_gap(self.config.caps_resend_gap_ms);
+                session
+            }
             Err(error) => {
                 if error == CoreError::Store(StoreError::Entropy) {
                     // The continuous test refused the draw (§6.5).
@@ -221,7 +228,7 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         let mut outputs = alloc::vec![shown(peer, show)];
         let mut last_frame_ms = None;
         if role == Role::I && stored == SessionStatus::Paired {
-            let hello = session.poll::<M, E>(&mut self.store, self.now_ms, &mut *self.audit, None);
+            let hello = session.poll_resync::<M, E>(&mut self.store, self.now_ms, &mut *self.audit);
             match hello {
                 Ok(released) => {
                     last_frame_ms = Some(self.now_ms);

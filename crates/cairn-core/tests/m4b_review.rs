@@ -7,6 +7,8 @@
 //! its key is read from the receiver's stored record.
 #![forbid(unsafe_code)]
 
+mod caps_support;
+
 use std::collections::{HashMap, HashSet};
 
 use cairn_core::session::{ChainRole, SessionState};
@@ -128,9 +130,17 @@ impl Side {
             Role::I => [2; 32],
             Role::R => [1; 32],
         };
-        let session =
-            Session::establish_full(&mut store, 0, peer, seed, MESHTASTIC, false, &mut rng)
-                .unwrap();
+        Session::establish_full(&mut store, 0, peer, seed, MESHTASTIC, false, &mut rng).unwrap();
+        // R7-C8 (design note section 13, category 1): the exchange completed
+        // before the first user message, as stored state; both sides state
+        // the same profile, so the peer's fields are this side's own.
+        let session = caps_support::exchanged::<_, SeqEntropy>(
+            &mut store,
+            0,
+            MESHTASTIC,
+            &mut Seen::default(),
+        )
+        .unwrap();
         Side {
             store,
             session,
@@ -474,7 +484,7 @@ fn a_refused_halting_commit_delivers_nothing_and_the_second_copy_halts() {
         &Plain::DataRk {
             ratchet_pk: x,
             absorb: true,
-            body: b"never".to_vec(),
+            body: b"\x00never".to_vec(), // R7-C8: a user message (0x00)
         },
     )
     .unwrap();
@@ -637,7 +647,7 @@ fn a_legacy_proposal_is_durable_in_both_records() {
     for n in 0..40u8 {
         let frame = i
             .session
-            .send(&mut i.store, &[n], &mut i.audit, Some(&mut i.rng))
+            .send(&mut i.store, &[0x00, n], &mut i.audit, Some(&mut i.rng))
             .unwrap();
         if frame[0] == 0x02 {
             proposal = Some(frame);
@@ -828,7 +838,7 @@ fn a_halt_on_the_legacy_receive_path_is_stored() {
         &Plain::DataRk {
             ratchet_pk: x,
             absorb: true,
-            body: b"never".to_vec(),
+            body: b"\x00never".to_vec(), // R7-C8: a user message (0x00)
         },
     )
     .unwrap();
@@ -875,7 +885,7 @@ fn a_halt_in_the_look_ahead_block_of_an_ahead_chain_is_durable() {
             &Plain::DataRk {
                 ratchet_pk: x,
                 absorb: true,
-                body: b"never".to_vec(),
+                body: b"\x00never".to_vec(), // R7-C8: a user message (0x00)
             },
         )
         .unwrap();

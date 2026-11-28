@@ -65,8 +65,10 @@ fn a_delayed_frame_of_an_older_pending_session_does_not_win_on_r() {
     let hello1 = pair_losing_hello(&mut i, &mut r);
     assert_eq!(hello1.len(), 1);
     assert_eq!(rows(&r.node), vec![(i_fp, SessionStatus::Pending)]);
-    let delayed = carrier_frames(&i.node.send(&r_fp, b"run 1, delayed").expect("send"));
-    assert!(!delayed.is_empty());
+    // R7-C8: before the exchange the only frame I's run 1 can send after its
+    // lost hello is its capability statement, released by a tick.
+    let delayed = carrier_frames(&i.node.tick(0));
+    assert_eq!(delayed.len(), 1, "run 1's statement");
 
     i.replace = true;
     r.replace = true;
@@ -138,8 +140,10 @@ fn d_rows(pending_first: bool) -> (Side, Side, Vec<Vec<u8>>) {
     let hello = pair_losing_hello(&mut a, &mut d);
     assert_eq!(hello.len(), 1);
     assert_eq!(rows(&a.node), vec![(d_fp, SessionStatus::Paired)]);
-    let delayed = carrier_frames(&a.node.send(&d_fp, b"run Z, delayed").expect("send"));
-    assert!(!delayed.is_empty());
+    // R7-C8: before the exchange the only frame A's run Z can send after its
+    // lost hello is its capability statement, released by a tick.
+    let delayed = carrier_frames(&a.node.tick(0));
+    assert_eq!(delayed.len(), 1, "run Z's statement");
     (a, d, delayed)
 }
 
@@ -237,7 +241,9 @@ fn delete_session_with_two_rows_deletes_the_pending_row_in_either_order() {
 /// promotes the new session and removes the old one (§6.4, §7.4 step 7, Q-5),
 /// with power lost at every write of that call: the message is delivered at
 /// most once, the new session ends Paired and alone, and the two sessions
-/// talk and step the ratchet from epoch 0.
+/// talk and step the ratchet from epoch 0. R7-C8: the first frame is now I's
+/// capability statement (no user message goes before the exchange), which
+/// is never delivered; the first user message follows the exchange.
 #[test]
 fn a_first_message_promotes_the_replacing_session_across_power_loss() {
     let start = || {
@@ -252,14 +258,17 @@ fn a_first_message_promotes_the_replacing_session_across_power_loss() {
             status_of(&r.node),
             vec![SessionStatus::Paired, SessionStatus::Pending]
         );
-        let sent = carrier_frames(&i.node.send(&r.fp(), b"first").expect("send"));
+        // R7-C8: I's first frame of the new session is its capability
+        // statement (no user message before the exchange), released by a tick.
+        let sent = carrier_frames(&i.node.tick(0));
+        assert_eq!(sent.len(), 1, "I's statement");
         (i, r, sent)
     };
     let writes = {
         let (_i, mut r, sent) = start();
         let before = r.node.medium().mutations();
         let out = feed(&mut r.node, &sent);
-        assert_eq!(delivered(&out), vec![b"first".to_vec()]);
+        assert!(delivered(&out).is_empty(), "a statement is never delivered");
         assert_eq!(results(&out), vec![PairResult::Paired]);
         r.node.medium().mutations() - before
     };
@@ -271,8 +280,13 @@ fn a_first_message_promotes_the_replacing_session_across_power_loss() {
         let mut bodies = delivered(&feed(&mut r.node, &sent));
         r.node = reboot(r.node, 260_000);
         bodies.extend(delivered(&feed(&mut r.node, &sent)));
-        assert!(bodies.len() <= 1, "k {k}: {bodies:?}");
-        let next = carrier_frames(&i.node.send(&r_fp, b"second").expect("send"));
+        assert!(bodies.is_empty(), "k {k}: {bodies:?}");
+        // R7-C8: the rest of the exchange, then the first user message. A
+        // write lost after R took the statement loses the answer R owed (it
+        // is held in RAM), so the exchange runs after I's resend interval.
+        complete_exchange_at(&mut i, &mut r, 400_000);
+        let next = i.node.send(&r_fp, b"second");
+        let next = carrier_frames(&next.unwrap_or_else(|e| panic!("k {k}: send {e:?}")));
         let got = delivered(&feed(&mut r.node, &next));
         assert_eq!(got, vec![b"second".to_vec()], "k {k}");
         assert_eq!(rows(&r.node), vec![(i_fp, SessionStatus::Paired)], "k {k}");

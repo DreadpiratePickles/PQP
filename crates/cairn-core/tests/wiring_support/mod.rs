@@ -13,6 +13,7 @@ use cairn_core::{Fingerprint, Role, MESHTASTIC};
 use cairn_primitives::{Entropy, PrimError};
 use cairn_sim::phone::Phone;
 use cairn_store::mem::MemMedium;
+use cairn_store::Medium;
 
 /// Deterministic node entropy (as `node_support::SeqEntropy`).
 pub struct SeqEntropy {
@@ -303,6 +304,9 @@ pub fn is_flight4(bytes: &[u8]) -> bool {
 /// delivered once, in order.
 pub fn exchange(a: &mut Side, b: &mut Side, count: usize, tag: &str) {
     let to = b.fp();
+    if a.node.max_user_body(&to).is_none() {
+        complete_exchange(a, b);
+    }
     for n in 0..count {
         let body = format!("{tag} {n}").into_bytes();
         let out = a.node.send(&to, &body).expect("send");
@@ -318,4 +322,75 @@ pub fn exchange(a: &mut Side, b: &mut Side, count: usize, tag: &str) {
 pub fn rows(node: &N) -> Vec<(Fingerprint, cairn_store::SessionStatus)> {
     let rows = node.sessions().into_iter();
     rows.map(|row| (row.peer, row.status)).collect()
+}
+
+/// R7-C8 (draft §7.8.5 "Exchange gate"): the capability statements of a pair
+/// that reached Paired, released by ticks at 0 and carried both ways by
+/// carrier until nothing more moves, so that both may send user messages.
+/// The outputs go to each side's log.
+pub fn complete_exchange(a: &mut Side, b: &mut Side) {
+    complete_exchange_at(a, b, 0);
+}
+
+/// [`complete_exchange`] with the ticks at `now_ms`, for a test whose
+/// statements are owed again only after the resend interval.
+pub fn complete_exchange_at(a: &mut Side, b: &mut Side, now_ms: u64) {
+    let (seen_a, seen_b) = complete_exchange_nodes_at(&mut a.node, &mut b.node, now_ms);
+    a.log.extend(seen_a);
+    b.log.extend(seen_b);
+}
+
+/// [`complete_exchange`] on two nodes; returns every output of each, in order.
+pub fn complete_exchange_nodes<M1: Medium, M2: Medium>(
+    a: &mut Node<M1, SeqEntropy>,
+    b: &mut Node<M2, SeqEntropy>,
+) -> (Vec<Output>, Vec<Output>) {
+    complete_exchange_nodes_at(a, b, 0)
+}
+
+/// [`complete_exchange_nodes`] with the ticks at `now_ms`.
+pub fn complete_exchange_nodes_at<M1: Medium, M2: Medium>(
+    a: &mut Node<M1, SeqEntropy>,
+    b: &mut Node<M2, SeqEntropy>,
+    now_ms: u64,
+) -> (Vec<Output>, Vec<Output>) {
+    let (mut seen_a, mut seen_b) = (Vec::new(), Vec::new());
+    for _ in 0..4 {
+        let mut moved = false;
+        for a_ticks in [true, false] {
+            let out = if a_ticks {
+                a.tick(now_ms)
+            } else {
+                b.tick(now_ms)
+            };
+            let mut queue: Vec<(bool, Vec<u8>)> = carrier_frames(&out)
+                .into_iter()
+                .map(|f| (a_ticks, f))
+                .collect();
+            if a_ticks {
+                seen_a.extend(out);
+            } else {
+                seen_b.extend(out);
+            }
+            moved |= !queue.is_empty();
+            while !queue.is_empty() {
+                let (to_b, frame) = queue.remove(0);
+                let out = if to_b {
+                    b.on_carrier(&frame)
+                } else {
+                    a.on_carrier(&frame)
+                };
+                queue.extend(carrier_frames(&out).into_iter().map(|f| (!to_b, f)));
+                if to_b {
+                    seen_b.extend(out);
+                } else {
+                    seen_a.extend(out);
+                }
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+    (seen_a, seen_b)
 }

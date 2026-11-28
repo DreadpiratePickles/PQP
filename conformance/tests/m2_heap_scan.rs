@@ -490,9 +490,38 @@ fn ratchet_session(role: Role) -> (FullStore, Session, CheckedEntropy<SeqEntropy
         x0_secret: (role == Role::R).then_some(x0),
         b_init: SecretBytes::new([0x32; 32]),
     };
-    let session =
-        Session::establish_full(&mut store, 0, peer, seed, MESHTASTIC, false, &mut rng).unwrap();
+    Session::establish_full(&mut store, 0, peer, seed, MESHTASTIC, false, &mut rng).unwrap();
+    let session = exchanged(&mut store);
     (store, session, rng)
+}
+
+/// R7-C8 (design note section 13, category 1): the state a completed
+/// capability exchange leaves (the peer's generation-1 statement accepted,
+/// `acked` = 1), written into the fresh session's store and loaded, as the
+/// M4b fixture `m4b/limit.rs::exchange` does; no message entry is used. Both
+/// sides state the same profile.
+fn exchanged(store: &mut FullStore) -> Session {
+    let (hot, cold) = store.load_session(0).unwrap();
+    let mut state = cairn_core::codec::decode_state(&hot, &cold).unwrap();
+    let caps = &mut state.hot.counters.caps;
+    assert_eq!(
+        (caps.own_generation, caps.peer_generation, caps.acked),
+        (1, 0, 0)
+    );
+    caps.peer_generation = 1;
+    caps.peer = caps.own;
+    caps.acked = 1;
+    let (hot, cold) = cairn_core::codec::encode_state(&state).unwrap();
+    store
+        .commit_session::<SeqEntropy>(0, &hot, Some(&cold), None)
+        .unwrap();
+    let (session, released) =
+        Session::load::<_, SeqEntropy>(store, 0, MESHTASTIC, false, &mut NoAudit, None).unwrap();
+    assert!(
+        released.frames.is_empty(),
+        "a fresh session's load releases nothing"
+    );
+    session
 }
 
 /// Put `keys`, all confirmed, into the stored absorb queue, then power cycle.
@@ -716,6 +745,19 @@ fn install_both(i: &mut ScanNode, r: &mut ScanNode, run: u8, secret: &[u8; 32]) 
     r.install_session(run_seed(Role::R, run), InstallStatus::Pending)
         .unwrap();
     settle(carried(&hello), r, i);
+    exchange_statements(i, r);
+}
+
+/// R7-C8 (design note section 13, category 1): the capability exchange
+/// before the first user message: I's statement, R's answer, I's answer.
+fn exchange_statements(i: &mut ScanNode, r: &mut ScanNode) {
+    settle(carried(&i.tick(0)), r, i);
+    settle(carried(&r.tick(0)), i, r);
+    settle(carried(&i.tick(0)), r, i);
+    assert!(
+        i.max_user_body(&FP_R).is_some() && r.max_user_body(&FP_I).is_some(),
+        "the capability exchange opened the gate at both ends"
+    );
 }
 
 fn epoch_of(node: &ScanNode) -> u32 {
@@ -1361,8 +1403,18 @@ fn outbox_scenario(needle: &[u8; NEEDLE_LEN]) -> OutboxRun {
         }
     };
     let mut i = scan_node(MemMedium::new(8, 32), 1 << 20);
-    i.install_session(run_seed(Role::I, 0), InstallStatus::Paired)
+    let hello = i
+        .install_session(run_seed(Role::I, 0), InstallStatus::Paired)
         .unwrap();
+    // R7-C8 (design note section 13, category 1): a peer node takes the
+    // hello and the capability exchange, so that I may send user messages;
+    // it takes no part in the scan.
+    let mut r = scan_node(MemMedium::new(8, 32), 1 << 21);
+    r.install_session(run_seed(Role::R, 0), InstallStatus::Pending)
+        .unwrap();
+    settle(carried(&hello), &mut r, &mut i);
+    exchange_statements(&mut i, &mut r);
+    drop(r);
     let mut config = OutboxConfig::new(MESHTASTIC);
     config.not_sent_retention_ms = 10_000;
     let [a, b, c, d] = OUTBOX_MARKERS.map(|(_, marker)| outbox_body(&marker));
