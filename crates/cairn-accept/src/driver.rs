@@ -136,6 +136,20 @@ pub enum MailboxFault {
     /// The client treats `NoTag` and `Kept` as `Accepted`: the cell is deleted
     /// although the frame was never accepted.
     DeleteOnNoTag,
+    /// F1: a frame that met a power loss during its offer is never offered to
+    /// the core again (the client is told `NoTag` for it).
+    NeverReofferCut,
+    /// F2: the first frame accepted after each reboot is reported `Kept` to
+    /// the client, so its cell is never deleted.
+    KeepFirstAcceptedAfterReboot,
+    /// F3: the first frame offered after each reboot is dropped for good by
+    /// the core (often the frame whose commit the power loss cut).
+    CoreDropsFirstAfterReboot,
+    /// F4: as F3, but never a frame whose commit a power loss cut.
+    CoreDropsFirstNonCutAfterReboot,
+    /// F5: `NotCommitted` in a call that rebooted is reported to the client as
+    /// `Accepted`, so the cell is deleted.
+    CutReportedAccepted,
 }
 
 /// Half the seeds pair optically, half by short authentication string.
@@ -236,6 +250,12 @@ struct Driver {
     /// reboot does not clear it: it stands for the transport's own retry).
     outbox: [VecDeque<Vec<u8>>; 2],
     mb_fault: Option<MailboxFault>,
+    /// Planted-fault state, per node: a reboot happened and no frame was
+    /// offered since (F3, F4) or accepted since (F2).
+    fault_offer_pending: [bool; 2],
+    fault_accept_pending: [bool; 2],
+    /// F3, F4: frames the core was made to drop (SHA-256).
+    fault_dropped: std::collections::HashSet<[u8; 32]>,
     /// The disposition of the last carrier frame offered to a node.
     last_disposition: Option<Disposition>,
     /// A node rebooted since its queue client last ran: the client is rebuilt.
@@ -475,6 +495,8 @@ impl Driver {
         }
         self.armed[side] = false;
         self.client_reset[side] = true;
+        self.fault_offer_pending[side] = true;
+        self.fault_accept_pending[side] = true;
         let Some(node) = self.nodes[side].take() else {
             return;
         };
@@ -620,7 +642,7 @@ impl Driver {
                 };
                 parts.client.poll(&mut link, &mut sink)
             }
-            Some(MailboxFault::DeleteOnNoTag) | None => parts.client.poll(parts.link, &mut sink),
+            Some(_) | None => parts.client.poll(parts.link, &mut sink),
         };
         let mut progress = false;
         match result {
@@ -911,6 +933,25 @@ impl CoreSink for Sink<'_> {
         if self.driver.client_reset[self.side] {
             return Disposition::NotCommitted;
         }
+        let before_digest = cairn_primitives::hash::sha256(&[frame]);
+        if self.fault == Some(MailboxFault::NeverReofferCut)
+            && self.in_doubt.contains(&before_digest)
+        {
+            return Disposition::NoTag;
+        }
+        let drops = match self.fault {
+            Some(MailboxFault::CoreDropsFirstAfterReboot) => true,
+            Some(MailboxFault::CoreDropsFirstNonCutAfterReboot) => {
+                !self.in_doubt.contains(&before_digest)
+            }
+            _ => false,
+        };
+        if drops && std::mem::take(&mut self.driver.fault_offer_pending[self.side]) {
+            self.driver.fault_dropped.insert(before_digest);
+        }
+        if self.driver.fault_dropped.contains(&before_digest) {
+            return Disposition::NoTag;
+        }
         self.driver.last_disposition = None;
         self.driver.arrived += 1;
         let _ = self.driver.call(self.side, Op::Carrier(frame.to_vec()));
@@ -930,6 +971,18 @@ impl CoreSink for Sink<'_> {
             // names as residue (4.6). The core cannot tell; neither can the
             // harness, so the cell is in doubt, not a violation.
             self.in_doubt.insert(digest);
+        }
+        if self.fault == Some(MailboxFault::KeepFirstAcceptedAfterReboot)
+            && disposition == Disposition::Accepted
+            && std::mem::take(&mut self.driver.fault_accept_pending[self.side])
+        {
+            return Disposition::Kept;
+        }
+        if self.fault == Some(MailboxFault::CutReportedAccepted)
+            && disposition == Disposition::NotCommitted
+            && self.driver.client_reset[self.side]
+        {
+            return Disposition::Accepted;
         }
         // Planted fault: the client is told Accepted for a frame that was not.
         // The audit above still records what the core said.
@@ -1184,6 +1237,9 @@ fn run_on(
         mailbox_mode: carrier == Carrier::Mailbox,
         outbox: [VecDeque::new(), VecDeque::new()],
         mb_fault,
+        fault_offer_pending: [false; 2],
+        fault_accept_pending: [false; 2],
+        fault_dropped: std::collections::HashSet::new(),
         last_disposition: None,
         client_reset: [false; 2],
         held: Vec::new(),
