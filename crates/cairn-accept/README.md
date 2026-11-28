@@ -13,6 +13,8 @@ Dependencies (one line each):
 - `cairn-airtime`: LoRa parameters, so the channel enforces the 255-byte PHY limit (`send_checked`).
 - `rand_chacha` (already in the tree through `cairn-sim`): the scenario's own seeded random stream and the node's test entropy.
 
+Known gap (ruling R7-C8, capability statements). The driver discards the pairing-link outputs after pairing, so the capability exchange runs over the lossy channel and early sends are refused with K-09 (`Capability(K09)`) in almost every conversation. The build session measured this in `make accept-smoke` with a temporary harness: conversations with any K-09 refusal were 197, 192, 199 and 194 of 200 in the four cells (20% independent, 20% bursty, 40% independent, 40% bursty), with 1,940, 2,510, 8,364 and 7,078 refusals. No conversation has a violation. The harness change (three ticks over the open pairing link in setup) is not made yet.
+
 Drain (the controller's ruling, 2026-11-22): spec 7.6 recovers a dead direction only through traffic (rule (b), then rule (g), about two blocks of frames per side). So after the lossy part, with loss off, both sides alternate messages until each side has delivered a message the peer sent after the drain began, or until 128 messages per side. Then one probe each way; a probe not delivered is a violation.
 
 Closed finding: seeds 5048, 5000 and 5201 once failed under this drain because rule (b) never fired (`heard_this_block` was not cleared at block entry). With ruling G1 (branch `s1/rule-b`) and the lease fix of ruling G3 (branch `s1/final`) all three are clean and run un-ignored in `tests/smoke.rs`; `make accept-smoke` on 2026-11-22 reported 0 conversations with violations in each of its four cells.

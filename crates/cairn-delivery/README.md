@@ -2,7 +2,8 @@
 
 > **Unreviewed. Unaudited.** No human cryptographer has reviewed this crate
 > or the Cairn specification under it (gate G3). The C9 oracle was written and
-> reviewed by AI sessions; no human has checked it either.
+> reviewed by AI sessions; no human has checked it either. The re-freeze of the
+> oracle for ruling R7-C8 and the crate changes it needed are not reviewed.
 
 The persistent outbox of plan unit U6 (ruling R7-C9 in
 `stages/00_design/output/revision7_rulings.md`; design
@@ -18,6 +19,18 @@ after a power loss re-releases those frames byte-identically instead of
 asking the core again. The receiver's core accepts at most one copy of a
 message frame (specification line 581, M2 line 613), so no body is delivered
 twice and no entry is used twice by a power loss. No identifier goes on air.
+
+## After ruling R7-C8 (capability statements)
+
+A full session sends no user message until the capability statements are
+exchanged (K-09). For the outbox that is a wait: a body accepted before the
+exchange stays queued, is shown waiting once, counts no attempt, and goes out
+at the first pump after the exchange. `OutboxConfig::new` sets `max_body` to
+`max_frame - 21 - 33 - 1` (the 1 is the application type byte; 178 on
+Meshtastic). `accept` refuses `BodyTooLong`, writing nothing, when a body is
+above that or above the peer's exchanged limit (`Node::max_user_body`). A body
+queued before the exchange that is then above the peer's limit is committed
+not sent (`TooLong`), shown once, and blocks nothing behind it.
 
 ## What it does not give
 
@@ -83,7 +96,7 @@ as a defensive branch: with today's `Node` a session is served only from
 ## Tests
 
 - The C9 oracle: `conformance/tests/c9.rs` and `conformance/tests/c9/units.rs`,
-  21 units, run by `make conformance-done` (`stages/02_build/loop/c9/`).
+  23 units (21 before the R7-C8 re-freeze), run by `make conformance-done` (`stages/02_build/loop/c9/`).
 - The heap scans in `conformance/tests/m2_heap_scan.rs` (the five `outbox_`
   tests, in `make verify`): no body marker, no wrapping key an entry's hot
   record had, no encoded frame list, and no frame of a carried, cancelled or
