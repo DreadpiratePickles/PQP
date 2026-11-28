@@ -66,3 +66,36 @@ Review: `stages/03_verify/output/c8_oracle_review.md` (ACCEPT WITH CHANGES; 0 Hi
 **F0 and M4b adjusted** for R7-C8 (C8O-13). The units and their one-line reasons are in `stages/02_build/loop/f0/progress.md` ("Fifth oracle correction") and `stages/02_build/loop/m4b/progress.md` ("R7-C8 adjustment"). Against today's code F0 does not compile and M4b fails 52 of 54, so `make conformance-done` fails for those two milestones until the C8 build lands (design note section 13).
 
 **Re-freeze: `ORACLE_c8` = `fca4fd9`** (`fca4fd9bef66a9807a9a35c9e5275a7d9a5967de`, "oracle(c8, f0, m4b): round 2, twenty units and the API target; F0 and M4b adjusted for R7-C8", on `pqp/u5-design`). It supersedes `5dc6687`. `oracle.sha256` holds the 5 paths and checks clean. The oracle is not yet re-reviewed.
+
+## Round 3: the delta review (C8O-17 to C8O-25) applied (2026-11-27)
+
+Review: "Delta review of round 2 (2026-11-26)" in `stages/03_verify/output/c8_oracle_review.md` (ACCEPT WITH CHANGES; 0 High, 1 Medium, 8 Low), with the controller's rulings for C8O-19, C8O-20 and C8O-23 (each fail closed) and the bounded pairing-link item. Branch `pqp/u5-round3`, cut from `origin/pqp/u5-base` (`2a3e468`). An earlier round 3 was lost before it was pushed; this one was redone from the review. The ruling stays proposed. The design note's "Round 3" table maps every finding.
+
+**How round 3 was checked.** The scratchpad prototype the earlier rounds were checked against no longer exists (and, C8O-25, its round-2 code was the designer's own adaptation). Every round-3 change was checked only by compiling and by running against today's code, where every c8 unit is expected to fail at its first R7-C8 assertion, and does. No unit has been run against a build that implements R7-C8.
+
+- **Design commit `4114122`** (`41141229103852f2393fdf3f8db2ab43487e6a28`) is the new checklist baseline.
+
+**Units changed or added (one line each):**
+- `c8-k-rows-erase-the-entry` (changed): adds K-09, a user message before any peer statement is accepted, whose entry is erased (C8O-18).
+- `c8-k-rows-counted` (changed): adds K-09, counted once (C8O-18; kills the surviving mutant `k09_uncounted`).
+- `c8-acknowledged-rollback-moves-own-generation` (changed): after R's generation 2 is accepted, a K-06 statement of generation 1 moves the own generation (to 10) and not the limits, and K-06 alone is shown (C8O-18; kills `heal_takes_older_fields`).
+- `c8-gated-send-makes-statement-due` (new, `c8/units.rs`): a send refused by K-09 makes the owed statement due at the next tick, at most once per base resend gap (C8O-23 as ruled).
+- `c8-impossible-capability-state-does-not-decode` (new, `c8/session.rs`): pins a fresh session's 28 stored bytes; own generation 0 or `acked` above own is S-02 at the codec and at `Session::load` (C8O-20 as ruled).
+- `c8-halting-data-rk-statement-still-halts` (new, `c8/session.rs`): a halting DATA_RK (R-02) carrying a valid, a K-06 or a K-08 statement still halts; a K-03 one does not reach §9 (C8O-19 as ruled).
+- `c8-statement-in-data-rk-through-the-exchange` (new, `c8/session.rs`): the real exchange through `Session::poll`, then a restatement as a DATA_RK repeating I's proposal; R steps on it, answers under epoch 1, and obeys the new limits (C8O-25; merge condition).
+- `c8-capped-session-holds-its-statement` (new, `c8/session.rs`): a capped session holds a statement made due by K-06 and releases it at the first poll after the cap is released (C8O-25; merge condition).
+
+The session-level units drive `Session::poll` where a node would tick (`Node::tick` calls it, design note section 10), on the F0 pairing, and reuse `f0/support.rs`, `m3/support.rs`, `m4a/support.rs` and `m4b/limit.rs` read-only; `c8.rs` includes them as `m4b.rs` does, and `oracle_files.txt` now lists them (10 paths). F0 is adjusted for C8O-17 and C8O-20 (`stages/02_build/loop/f0/progress.md`, "Round 3"). No M4b file changes.
+
+**Not done as units, and why.** The pairing-link exchange (design note, "Exchange over the open pairing link") needs the `pairing` feature, which the conformance package does not build; a wiring test by the builder is a merge condition instead.
+
+**Notes for the builder.** Statements leave from `Session::poll` (the units call it directly); a K-06 statement is reported by `on_frame` as `Err(Capability(K06))` after its commit; `acked` never exceeds the own generation (K-08 changes neither); a stored own generation 0 or `acked` above own is S-02. The three session-level C8O-19 and C8O-25 units are merge conditions for the slice review.
+
+**Checklist.** Regenerated with `python3.11 scripts/gen_checklist.py m7 --baseline 41141229103852f2393fdf3f8db2ab43487e6a28 --rules stages/02_build/loop/c8/rules.tsv`, then `milestone` set to `c8`: 25 units, all `pending`.
+
+**Evidence.**
+- `cargo test --manifest-path conformance/Cargo.toml --test c8 --no-run` compiles with no warning. `cargo fmt --check` passes on the conformance package. Against today's code all 25 units fail at an R7-C8 assertion.
+- `python3.11 scripts/conformance_done.py --list c8`: pass 0, not-implemented 0, fail 25, missing 0.
+- `c8_api.rs` is unchanged and still compiles only once the API of design section 10 exists.
+
+**Re-freeze: `ORACLE_c8` = `336f4c4`** (`336f4c4efcc426f0d5f53e721d448d104210b1aa`, "oracle(c8, f0): round 3 re-freeze, twenty-five c8 units; F0 adjusted for C8O-17 and C8O-20", on `pqp/u5-round3`). It supersedes `fca4fd9`. `oracle.sha256` holds the 10 paths of `oracle_files.txt` and checks clean. `ORACLE_m4b` stays `fca4fd9` (no M4b file changed). The round-3 oracle is not yet reviewed.

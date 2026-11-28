@@ -12,10 +12,28 @@
 //! run time until it is done. Not in `make verify`. Round 2 (oracle review
 //! `stages/03_verify/output/c8_oracle_review.md`) adds ten units, five of
 //! them the review's probes adopted. The new API of design section 10 is
-//! tested by the separate target `c8_api.rs`.
+//! tested by the separate target `c8_api.rs`. Round 3 (the delta review,
+//! C8O-17 to C8O-25) adds five units, four of them at the session level in
+//! `c8/session.rs`.
 
 #[path = "c8/units.rs"]
 mod units;
+
+// Round 3: the session-level units (`c8/session.rs`, a child of `units`)
+// reuse the F0, M3, M4a and M4b fixtures read-only, as `m4b.rs` does; most
+// of their items are unused here.
+#[path = "f0/support.rs"]
+#[allow(dead_code, unused_imports)]
+mod f0s;
+#[path = "m4b/limit.rs"]
+#[allow(dead_code, unused_imports)]
+mod limit;
+#[path = "m3/support.rs"]
+#[allow(dead_code, unused_imports)]
+mod m3s;
+#[path = "m4a/support.rs"]
+#[allow(dead_code, unused_imports)]
+mod m4as;
 
 #[test]
 fn c8_no_user_body_before_the_exchange() {
@@ -115,4 +133,29 @@ fn c8_refused_long_frame_makes_statement_due() {
 #[test]
 fn c8_old_build_peer_is_never_delivered() {
     units::c8_old_build_peer_is_never_delivered()
+}
+
+#[test]
+fn c8_gated_send_makes_statement_due() {
+    units::c8_gated_send_makes_statement_due()
+}
+
+#[test]
+fn c8_impossible_capability_state_does_not_decode() {
+    units::session::c8_impossible_capability_state_does_not_decode()
+}
+
+#[test]
+fn c8_halting_data_rk_statement_still_halts() {
+    units::session::c8_halting_data_rk_statement_still_halts()
+}
+
+#[test]
+fn c8_statement_in_data_rk_through_the_exchange() {
+    units::session::c8_statement_in_data_rk_through_the_exchange()
+}
+
+#[test]
+fn c8_capped_session_holds_its_statement() {
+    units::session::c8_capped_session_holds_its_statement()
 }

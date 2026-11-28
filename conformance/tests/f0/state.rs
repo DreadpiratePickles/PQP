@@ -284,12 +284,31 @@ pub fn hot(shape: &Shape) -> HotState {
             cadence_a: CADENCE_A,
             retention: RETENTION,
             braid: BRAID_HOT,
-            // R7-C8: the capability state (28 hot bytes); its default is
-            // "no state", the oracle does not pin its fields.
-            caps: Default::default(),
+            // R7-C8: the capability state (28 hot bytes) of a fresh full
+            // session, own generation 1 (C8O-20: an impossible capability
+            // state, such as own generation 0, does not decode). The oracle
+            // does not pin the field's own members: it takes the value from
+            // the stored record of a session `establish_full` made.
+            caps: fresh_counters().caps,
         },
         skipped,
     }
+}
+
+/// The counters of a fresh full session (`establish_full`, plan 1.6.4),
+/// decoded from its own encoding: their capability state is what a fresh
+/// full session stores (draft `docs/spec-drafts/v0.4/capabilities.md`
+/// §7.8.7: own generation 1, peer generation 0, `acked` 0). `c8`'s unit
+/// `c8-impossible-capability-state-does-not-decode` pins those bytes.
+pub fn fresh_counters() -> SessionCounters {
+    let pair = crate::support::full_pair();
+    let (hot, cold) = crate::support::encoded(&pair.i);
+    crate::support::must(
+        cairn_core::codec::decode_state(&hot, &cold),
+        "decode_state of a fresh full session",
+    )
+    .hot
+    .counters
 }
 
 pub fn ratchet(shape: &Shape) -> RatchetCold {
