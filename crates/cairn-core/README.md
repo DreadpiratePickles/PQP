@@ -41,6 +41,12 @@ Each of the following is open. The ids are those of `stages/03_verify/output/m2_
 - **M-08, M-09, legacy calls only.** A commit that fails leaves the session's RAM state ahead of the store ("reload from store on next boot"). The calls the node uses put the state back (rebuild plan 1.5).
 - **M2-F5, rest.** Keys that move pass through the stack, and the stack is not checked in any gate. It is wiped in one place: 16 KiB before a new or loaded state is built and before an install (M7R-4). A scratch probe on the host found copies of `S_0`, `B_init` or `x_0` in the dead stack while a pairing runs (1 to 7 of each after a flight), and none at the end of a direct install or of a pairing run that stops at a cut save; registers, pieces shorter than 32 bytes and the riscv32 target were not measured.
 
+## Capability statements and upgrading (proposed ruling R7-C8)
+
+Full sessions carry every body as an application message (`cairn_core::caps`, draft `docs/spec-drafts/v0.4/capabilities.md` §7.8): a user message, or a capability statement that tells the peer what frames and bodies this side accepts. A sender obeys the smaller of its own profile and the peer's statement. No user message is sent or delivered until the two sides have exchanged statements (the exchange gate, `Capability(K09)`); statements leave only at `Node::tick`.
+
+Upgrading to the build with capability statements (R7-C8) changes the session state format (core codec version 3). Sessions stored by an earlier build cannot be read: each shows as lost (`SessionLost`) after the upgrade, its records are kept, and nothing is sent or delivered for it. Pair each contact again in person, after both devices run the new build: a device with the new build paired with a device on an earlier build refuses every message in both directions and shows `Capability(K09)`, because the earlier build never sends a capability statement.
+
 ## Certificates and pairing (§5, §6; milestone M6, first slice)
 
 Written test-first on branch `s1/pairing` on 2026-11-22. Not reviewed by anyone yet; nothing below is a security statement.

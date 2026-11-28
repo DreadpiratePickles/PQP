@@ -29,6 +29,7 @@ use zeroize::Zeroizing;
 
 use crate::audit::{Audit, AuditEvent};
 use crate::braid::BraidHot;
+use crate::caps::CapsState;
 use crate::chain::{counter_at, MAX_BLOCK};
 use crate::codec;
 use crate::error::{CoreError, FailureId};
@@ -58,6 +59,7 @@ mod ratchet;
 mod receive;
 mod send;
 mod state;
+mod statement;
 mod sync;
 mod window;
 
@@ -129,6 +131,8 @@ pub struct Session {
     /// only. A failed call puts it back, except a failed legacy commit
     /// (`test-hooks`), which leaves RAM ahead of the store.
     cold_dirty: bool,
+    /// R7-C8: the RAM half of the capability state (`session/statement.rs`).
+    caps: statement::CapsRam,
 }
 
 /// What one session did with a frame whose trials the node shares.
@@ -147,6 +151,7 @@ fn establish_counters() -> SessionCounters {
         cadence_a: 0,
         retention: 0,
         braid: BraidHot::default(),
+        caps: CapsState::default(),
     }
 }
 
@@ -174,6 +179,7 @@ impl Session {
             limiter: ReplyLimiter::new(),
             now_ms: 0,
             cold_dirty: false,
+            caps: statement::CapsRam::default(),
         };
         session.ensure_window();
         session
@@ -378,6 +384,18 @@ impl Session {
             return Err(CoreError::Halted);
         }
         self.tick(monotonic_ms);
+        // R7-C8 K-04: a frame longer than this side's own max_frame whose
+        // tag this full session holds, before any AEAD trial, nothing changed.
+        if frame.len() > self.profile.max_frame && self.is_full() {
+            let held = frame
+                .get(1..5)
+                .and_then(|tag| <[u8; 4]>::try_from(tag).ok())
+                .is_some_and(|tag| self.holds_tag(tag));
+            if held {
+                self.note_oversize();
+                return Err(CoreError::Capability(crate::caps::CapsFailure::K04));
+            }
+        }
         // Steps 1 and 2 (M-01, M-02), before the tag table.
         if frame.len() > self.profile.max_frame || frame.len() < FRAME_OVERHEAD {
             return Err(CoreError::Reject(FailureId::M01));
@@ -423,6 +441,9 @@ impl Session {
                 trials: received.trials,
                 released: None,
             });
+        }
+        if received.accepted {
+            self.caps_accepted();
         }
         let mut released = Released::default();
         if received.promoted {

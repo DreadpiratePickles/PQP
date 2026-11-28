@@ -32,6 +32,7 @@ use cairn_store::{
 use zeroize::Zeroize;
 
 use crate::audit::{Audit, NoAudit};
+use crate::caps::{CapsFailure, CapsView};
 use crate::error::{CoreError, FailureId};
 use crate::profile::Profile;
 use crate::session::{Diagnostics, Session, SessionView};
@@ -63,6 +64,10 @@ pub struct NodeConfig {
     /// frames of a capped session. 60 seconds by default, the interval of the
     /// reply rule (f): a peer answers no more often than that.
     pub capped_resync_gap_ms: u64,
+    /// R7-C8 (draft §7.8.3): the base interval between two statement frames
+    /// of a session whose statement is not acknowledged; it doubles after
+    /// each resend up to one hour. 60 seconds by default. RAM only.
+    pub caps_resend_gap_ms: u64,
     /// The platform's RNG startup test (§6.5), run at every boot on two
     /// draws taken through the checked source. Its parameters are a Phase 3
     /// choice; the continuous test of `CheckedEntropy` runs on every draw.
@@ -80,6 +85,7 @@ impl NodeConfig {
             busy_mesh: false,
             boot_resync_gap_ms: 1_000,
             capped_resync_gap_ms: 60_000,
+            caps_resend_gap_ms: 60_000,
             rng_startup_test: no_extra_test,
         }
     }
@@ -141,6 +147,10 @@ pub enum Status {
     Refused(FailureId),
     Paired,
     Pending,
+    /// R7-C8: a capability row of draft §7.8.6 for this peer (K-01 to K-09).
+    /// K-04 is not authenticated: its text must not blame the peer. K-09 says
+    /// that the exchange with this contact is not complete.
+    Capability(CapsFailure),
 }
 
 /// The status a new session is saved with (§6.4: R Pending, I Paired).
@@ -305,6 +315,19 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     pub fn session_th(&self, peer: &Fingerprint) -> Option<[u8; 32]> {
         let index = self.send_row_of(peer)?;
         self.session(index).map(Session::transcript_hash)
+    }
+
+    /// R7-C8: the capability state of the session [`Node::send`] to `peer`
+    /// would use; `None` for an unknown peer or a session not loaded.
+    pub fn capabilities(&self, peer: &Fingerprint) -> Option<CapsView> {
+        self.session(self.send_row_of(peer)?)?.capabilities()
+    }
+
+    /// R7-C8 (draft §7.8.4): the largest user body [`Node::send`] to `peer`
+    /// takes now; `None` for an unknown peer, a session not loaded, or while
+    /// the exchange gate refuses sends (K-09).
+    pub fn max_user_body(&self, peer: &Fingerprint) -> Option<usize> {
+        self.session(self.send_row_of(peer)?)?.max_user_body()
     }
 
     /// The §13 "count" diagnostics of a loaded session.

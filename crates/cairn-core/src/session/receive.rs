@@ -14,13 +14,16 @@ use cairn_primitives::Entropy;
 use cairn_store::{Medium, SessionStatus, Store};
 
 use super::commit::Undo;
+use super::statement::App;
 use super::Session;
 use crate::audit::{Audit, AuditEvent};
+use crate::caps::APP_TYPE_LEN;
 use crate::chain::{EntryRef, ENTRIES_PER_BLOCK};
 use crate::error::{CoreError, FailureId, HaltCause};
 use crate::frame::{open_counted, Entry, FrameType, Plain, FRAME_OVERHEAD, MAX_CANDIDATES};
 use crate::resync;
 use crate::{Dir, Role};
+use zeroize::Zeroize;
 
 /// A held message entry, named without borrowing it.
 #[derive(Clone, Copy)]
@@ -237,6 +240,28 @@ impl Session {
             }
             Err(other) => return Err(CoreError::Reject(other)),
         };
+        // R7-C8 (draft §7.8.1, §7.8.6): the application envelope of a full
+        // session and the K-rows, still at step 6, before any §9 row. A
+        // refused body is dropped like M-06: its entry erased and committed.
+        let app = self.app_check(&plain);
+        match app {
+            App::Refuse(row, counted) => {
+                if counted {
+                    self.count_invalid_plaintext();
+                }
+                self.erase(held)?;
+                self.commit_receipt::<M, E>(store, receipt, false, audit)?;
+                self.after_refused(row);
+                return Err(CoreError::Capability(row));
+            }
+            App::EmptyUser => {
+                self.count_invalid_plaintext();
+                self.erase(held)?;
+                self.commit_receipt::<M, E>(store, receipt, false, audit)?;
+                return Err(CoreError::Reject(FailureId::M06));
+            }
+            App::Legacy | App::Empty | App::User | App::Statement { .. } => {}
+        }
         // Step 7. The ratchet's row first (1.7 step 5): it is pure, so a halt
         // changes nothing but the consumed entry and Halted (R7-26 (i)).
         let (epoch, counter) = self.position_of(held);
@@ -262,7 +287,14 @@ impl Session {
             hot.recv_resync = resync::on_message_frame(&hot.recv_resync, block);
         }
         self.count_accepted();
+        // A statement's accepted state goes in the receipt commit (§7.8.5 step 5).
+        if let App::Statement { judged, .. } = &app {
+            self.state.hot.counters.caps = judged.next;
+        }
         self.commit_receipt::<M, E>(store, receipt, false, audit)?;
+        if let App::Statement { judged, wants_ack } = &app {
+            self.after_statement(judged, *wants_ack);
+        }
         // After the receipt commit: "heard" (G1), the limiter reset by any
         // other authenticated frame (line 606), then what the frame owes.
         self.sync.heard = true;
@@ -284,7 +316,17 @@ impl Session {
         outcome.cap_released = capped_before && !self.capped_now();
         outcome.accepted = true;
         outcome.promoted = self.promote();
-        outcome.body = plain.take_body();
+        outcome.body = match app {
+            App::Legacy => plain.take_body(),
+            // The content of a user message (§7.8.1); a statement, or an
+            // empty DATA_RK body, delivers nothing.
+            App::User => plain.take_body().map(|mut body| {
+                let content = body.get(APP_TYPE_LEN..).unwrap_or_default().to_vec();
+                body.zeroize();
+                content
+            }),
+            _ => None,
+        };
         Ok(outcome)
     }
 

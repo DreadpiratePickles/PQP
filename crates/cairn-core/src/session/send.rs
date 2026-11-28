@@ -11,6 +11,7 @@ use super::ratchet::SendPlan;
 use super::sync::bit;
 use super::{place, Notice, Released, Session, DATA_RK_FIXED};
 use crate::audit::Audit;
+use crate::caps::CapsFailure;
 use crate::error::{CoreError, FailureId};
 use crate::frame::FRAME_OVERHEAD;
 use crate::resync::{self, DecisionPoint, MessageGate, ResyncDecision, ResyncRule};
@@ -29,6 +30,10 @@ impl Session {
         }
         if body.is_empty() {
             return Err(CoreError::BodyEmpty);
+        }
+        if self.is_full() {
+            // R7-C8: the exchange gate (K-09), then the limits of draft §7.8.4.
+            self.caps_send_check(body)?;
         }
         let framed = body.len().saturating_add(FRAME_OVERHEAD + DATA_RK_FIXED);
         if framed > self.profile.max_frame {
@@ -122,8 +127,16 @@ impl Session {
         audit: &mut dyn Audit,
         rng: Option<&mut CheckedEntropy<E>>,
     ) -> Result<Released, CoreError> {
-        self.send_check(body)?;
+        if let Err(error) = self.send_check(body) {
+            if error == CoreError::Capability(CapsFailure::K09) {
+                self.note_gated_send(monotonic_ms);
+            }
+            return Err(error);
+        }
         self.tick(monotonic_ms);
+        // R7-C8: in a full session the body travels as a user message (§7.8.1).
+        let wrapped = self.is_full().then(|| Self::user_message(body));
+        let body = wrapped.as_ref().map_or(body, |wrapped| wrapped.as_slice());
         let mut undo = self.undo_point()?;
         let result = self.send_staged::<M, E>(store, body, audit, rng, &mut undo);
         if result.is_err() {
@@ -136,7 +149,7 @@ impl Session {
 
     /// Steps 4 to 7 of 1.7, on the state in place: the ratchet's SEND row,
     /// the block-start RESYNC, the message frame, then the one commit.
-    fn send_staged<M: Medium, E: Entropy>(
+    pub(super) fn send_staged<M: Medium, E: Entropy>(
         &mut self,
         store: &mut Store<M>,
         body: &[u8],

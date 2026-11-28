@@ -5,6 +5,8 @@
 use cairn_primitives::PrimError;
 use cairn_store::StoreError;
 
+use crate::caps::CapsFailure;
+
 /// One row of §13. `as_str` is the id as the table prints it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FailureId {
@@ -184,6 +186,11 @@ pub enum CoreError {
     HaltedBy(HaltCause),
     /// R7-12: the turn holder's SEND at c = 2^32 - 1 that cannot be sent; no state change.
     EpochLimit,
+    /// R7-C8 (draft §7.8.6): a capability row. From a receipt after the commit
+    /// that consumed the entry (K-01 to K-03, K-05, K-07, K-09), or before any
+    /// trial with nothing changed (K-04); from a send refused by the exchange
+    /// gate (K-09), before any change.
+    Capability(CapsFailure),
 }
 
 /// Ruled failure rows that the frozen §13 table does not hold (plan

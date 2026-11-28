@@ -11,6 +11,7 @@ use zeroize::Zeroizing;
 
 use super::{In, Out, ENTRY_WIRE, HOT_VERSION, SKIPPED_WIRE};
 use crate::braid::BraidHot;
+use crate::caps::{CapsState, CAPS_WIRE};
 use crate::chain::{RecvChain, SendChain, ENTRIES_PER_BLOCK, MAX_BLOCK};
 use crate::error::{CoreError, FailureId};
 use crate::resync::{LastResync, RecvResync, SendResync, RESYNC_FRAME_LEN};
@@ -65,6 +66,7 @@ const BOUND: usize = {
         + 1
         + MAX_OTHERS * other
         + COUNTERS
+        + CAPS_WIRE
         + 1
         + SKIPPED_CAP * SKIPPED_WIRE
 };
@@ -106,7 +108,7 @@ fn size(st: &HotState) -> usize {
             size = size.add(RECV_RESYNC);
         }
     }
-    size.add(COUNTERS + 1)
+    size.add(COUNTERS + CAPS_WIRE + 1)
         .rows(st.skipped.len(), SKIPPED_WIRE)
         .0
 }
@@ -216,6 +218,8 @@ pub(crate) fn encode(st: &HotState) -> Result<Zeroizing<Vec<u8>>, CoreError> {
         out.put(&value.to_be_bytes())?;
     }
     out.u8(c.braid.emit_index)?;
+    // R7-C8: the capability state after the counters row (draft §7.8.7).
+    out.put(&c.caps.to_bytes())?;
     // Skipped rows (M2 layout).
     out.count(st.skipped.len())?;
     for (epoch, counter, entry) in st.skipped.held() {
@@ -383,6 +387,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<HotState, CoreError> {
     if emit_index > BRAID_LAST_INDEX {
         return Err(S02);
     }
+    let caps = CapsState::from_bytes(&input.arr::<CAPS_WIRE>()?).ok_or(S02)?;
     let counters = SessionCounters {
         halted,
         cadence_a,
@@ -393,6 +398,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<HotState, CoreError> {
             refill_user_frames,
             emit_index,
         },
+        caps,
     };
     let skip_n = input.count(SKIPPED_CAP)?;
     let mut skipped = Skipped::new();

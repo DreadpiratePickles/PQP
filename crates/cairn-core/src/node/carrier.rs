@@ -8,6 +8,7 @@ use cairn_store::{Medium, SessionStatus, MAX_SESSIONS};
 use super::rows::shown;
 use super::{Node, Output, Status};
 use crate::audit::AuditEvent;
+use crate::caps::CapsFailure;
 use crate::error::{CoreError, FailureId};
 use crate::frame::{FrameType, FRAME_OVERHEAD, MAX_CANDIDATES};
 use crate::session::{Notice, Released, Session};
@@ -40,8 +41,12 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// consumed, nothing is written, delivered or sent.
     pub fn on_carrier(&mut self, frame: &[u8]) -> Vec<Output> {
         let mut outputs = Vec::new();
+        if frame.len() > self.config.profile.max_frame {
+            self.oversize(frame, &mut outputs);
+            return outputs;
+        }
         // §7.4 steps 1 and 2 (M-01, M-02), before the tag table.
-        if frame.len() > self.config.profile.max_frame || frame.len() < FRAME_OVERHEAD {
+        if frame.len() < FRAME_OVERHEAD {
             return outputs;
         }
         let Some(ty) = frame.first().copied().and_then(FrameType::from_code) else {
@@ -89,13 +94,56 @@ impl<M: Medium, E: Entropy> Node<M, E> {
                 Err(CoreError::Reject(FailureId::M09) | CoreError::Store(_)) => {
                     outputs.push(shown(peer, Status::StoreError));
                 }
+                // R7-C8: an authentic body dropped by a capability row is
+                // shown, never answered on air (draft §7.8.6).
+                Err(CoreError::Capability(row)) => {
+                    outputs.push(shown(peer, Status::Capability(row)));
+                }
                 // Authentic and dropped (M-05 to M-07), or halted by it.
                 Err(_) => {}
             }
+            self.show_caps(index, peer, &mut outputs);
             self.report_halt(index, peer, &mut outputs);
             break;
         }
         outputs
+    }
+
+    /// R7-C8 K-04 (draft §7.8.6): a frame longer than this side's own
+    /// max_frame under a tag a served session holds is refused before any
+    /// AEAD trial, counted and shown once until a frame of that session is
+    /// accepted. No entry is used and nothing is written. Not authenticated.
+    /// With no held tag it stays silent (M-03).
+    fn oversize(&mut self, frame: &[u8], outputs: &mut Vec<Output>) {
+        let Some(Ok(tag)) = frame.get(1..5).map(<[u8; 4]>::try_from) else {
+            return;
+        };
+        let held = (0..MAX_SESSIONS).find(|index| {
+            self.session(*index)
+                .is_some_and(|session| session.holds_tag(tag))
+        });
+        let Some(session) = held
+            .and_then(|index| self.rows.get_mut(index))
+            .and_then(|row| row.session.as_mut())
+        else {
+            return;
+        };
+        let peer = session.peer();
+        if session.note_oversize() {
+            outputs.push(shown(peer, Status::Capability(CapsFailure::K04)));
+        }
+    }
+
+    /// A capability row the session asks to show for `peer` (K-06, K-08).
+    fn show_caps(&mut self, index: usize, peer: Fingerprint, outputs: &mut Vec<Output>) {
+        let row = self
+            .rows
+            .get_mut(index)
+            .and_then(|row| row.session.as_mut())
+            .and_then(Session::take_caps_shown);
+        if let Some(row) = row {
+            outputs.push(shown(peer, Status::Capability(row)));
+        }
     }
 
     /// What an accepted frame releases, in order: the body, the promotion, the
@@ -342,7 +390,30 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         else {
             return;
         };
-        match session.poll::<M, E>(&mut self.store, self.now_ms, &mut *self.audit, None) {
+        let result = session.poll::<M, E>(&mut self.store, self.now_ms, &mut *self.audit, None);
+        // R7-C8: an owed statement or an answer, after any RESYNC (draft
+        // §7.8.5 "Sending"). Statements leave only here. The RESYNCs `poll`
+        // committed are released whatever the statement's commit does.
+        let statement = if result.is_ok() {
+            let rng = Self::proposal_rng(self.rng_ok, &mut self.rng);
+            session.poll_statement::<M, E>(&mut self.store, self.now_ms, &mut *self.audit, rng)
+        } else {
+            Ok(Released::default())
+        };
+        for result in [result, statement] {
+            self.polled(index, peer, result, outputs);
+        }
+    }
+
+    /// What one poll of row `index` released or refused.
+    fn polled(
+        &mut self,
+        index: usize,
+        peer: Fingerprint,
+        result: Result<Released, CoreError>,
+        outputs: &mut Vec<Output>,
+    ) {
+        match result {
             Ok(released) => {
                 if let Some(row) = self.rows.get_mut(index) {
                     row.refusal_shown = false;
