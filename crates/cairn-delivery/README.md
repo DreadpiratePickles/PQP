@@ -3,7 +3,8 @@
 > **Unreviewed. Unaudited.** No human cryptographer has reviewed this crate
 > or the Cairn specification under it (gate G3). The C9 oracle was written and
 > reviewed by AI sessions; no human has checked it either. The re-freeze of the
-> oracle for ruling R7-C8 and the crate changes it needed are not reviewed.
+> oracle for ruling R7-C8 and the crate changes it needed were covered by the U5 slice
+> review of 2026-11-28 (`stages/03_verify/output/c8_build_review.md`, PASS WITH FIXES).
 
 The persistent outbox of plan unit U6 (ruling R7-C9 in
 `stages/00_design/output/revision7_rulings.md`; design
