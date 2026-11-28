@@ -40,6 +40,13 @@ what it keeps when it is dropped.
   SIZE, like any unknown operation. No retention, lifetime, `expired_total` or
   rate policy (`remaining_s` is the whole lifetime, `expired_total` is 0).
 - The store is memory: nothing survives the process.
+- **Lookups by identifier are not constant time.** Finding a queue by `recv_id`
+  or `send_id` stops at the first match, so its time depends on which identifier
+  is known and where its queue sits. Only the final comparison of a presented
+  capability's verifier with the stored one, and CREATE's lookup by receive
+  verifier, are constant time. A relay learns nothing new from its own timing;
+  an outside observer of the relay's timing is not in this unit's threat
+  statement.
 - The relay sees which queue each request names, when, and that a put repeats an
   earlier one. A relay is not trusted with message content (cells are sealed),
   but it can withhold, reorder or erase.
