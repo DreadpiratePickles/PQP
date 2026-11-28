@@ -896,3 +896,22 @@ The owner pasted an outside AI review (Devin) and the instruction below in chat,
 **Also accepted from the build,** as choices the draft did not settle: when a poll has committed RESYNCs and the statement then fails, the RESYNCs are released and the statement stays due; K-06 is returned as an error only when the receipt released no frame; a legacy epoch-0 session stores default capability bytes and anything else is S-02; the pairing-link rule is kept per peer. The wallet link sizes bodies for a peer of the same profile; that is a stated limitation of a parked crate.
 
 **Reversal.** Amend R7-C8 (drop the type byte or the gate) and restore `ORACLE_c9` = `de0e8cd`.
+
+## 2026-11-28: Stage 1 (the internet slice), the draft review, and the rulings taken on it (maintainer, owner-delegated, reversible)
+
+**Context.** Under ruling 3 of 2026-11-27 the v0.4 specification work of Stage 1 started when U5 merged. A design session wrote `docs/spec-drafts/v0.4/internet-slice.md`, the design note `stages/00_design/output/s1_internet_slice_design.md` and the build plan `docs/superpowers/plans/2026-11-28-stage1-internet-slice.md`. A separate AI session reviewed the draft and the note (`stages/03_verify/output/s1_draft_review.md`): PASS WITH FIXES, 3 high, 17 medium, 17 low. The author applied all 37 in a round 2 that has not been re-reviewed.
+
+**Rulings.**
+
+1. **The receive disposition is its own unit.** The review showed by reading `node/carrier.rs` that whether a received frame was committed cannot be worked out from the node's outputs. It becomes a return value of the core, built oracle-first as unit S1-U1a before the relay work, with nothing else of the control channel in it.
+2. **A cell is never deleted on "no tag".** A cell whose frame the core does not accept is kept at the relay; the queue's quota and retention bound the storage. The cost is stated in the plan: a finished frame can be reported "may have been lost" at retention. It over-reports and never under-reports.
+3. **The first unit changes no outbox record.** S1-U1 uses the existing `MESH` carrier bit as a stand-in; the mailbox carrier bit waits for S1-U6 and a C9 re-freeze by a session that does not implement.
+4. **Ruling R7-C10** (six labels of the mailbox layer and the cell envelope) is recorded in `revision7_rulings.md`, adopted ahead of the cryptographer's answer, covering only what S1-U1a and S1-U1 need. The frozen v0.3 text is not edited.
+5. **A vector-generation tool.** The system's OpenSSL, called from a committed `python3.11` script that records the library's version string and its own SHA-256, may produce the AES-256-GCM-SIV known answers. Tests read the vector files and never call it. No second implementation of X-Wing is available without an install; the link's vectors (S1-U4) stay an open gap.
+6. **Merges.** Stage 1 work lands on `P=QP`; `main` receives `P=QP` only at the Stage 0 exit gate; Stage 1's own exit gate is a later, separate event (the note's question O11).
+
+**Not decided here, the owner's:** loopback sockets in tests (O1; until answered every test uses in-process transports), any relay deployment and its defaults, the relay's licence, the metadata posture of the alpha, the claims block, and the note's other O items. Questions C1 to C8 are for the human cryptographer.
+
+**Known limit stated by the author and accepted for the experimental slice:** after a rollback of a node's mailbox region, cells in a queue created after the restored image cannot be fetched; the peer stops writing to it within one round trip and the loss is shown (D-05). That is lost-but-shown, not loss-free.
+
+**Reversal.** Drop R7-C10 and the three documents; nothing in the core depends on them yet.

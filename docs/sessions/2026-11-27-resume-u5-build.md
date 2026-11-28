@@ -56,11 +56,23 @@ Owner instruction (chat, 2026-11-27): see where the last merge left `P=QP`, say 
 2. `docs/review-packet.md` section 7.1 and question 7 still describe "smallest profile until a statement arrives"; R7-C8 sends no user message before the exchange. The packet text and the hashes in `docs/g3/ARTIFACTS.md` are refreshed together before the owner sends it.
 3. `docs/status.md`'s C9 row still carries the sentence "the build has no independent review yet" beside the later build review; a dated sentence, left as written.
 
+## 2026-11-28: harness fix merged; Stage 1 design, its review and round 2
+
+- **Pull request 58 merged** (`pqp/accept-link-exchange`): three of four acceptance conversations finish the capability exchange over the open pairing link; one in four part early. Controller's re-run on the merged branch: `cargo test -p cairn-accept` 39 passed, `make accept-smoke` exit 0 with no violation; sends refused across the four smoke cells 3,485 (2,440 of them K-09), against 20,795 before, a count that offered each refused send twice. Conversations that part early at 40% loss still see many early refusals (1,195 and 885 K-09 in 50 conversations each): how fast the exchange completes by carrier alone goes to U11.
+- **Stage 1 design** on `pqp/s1-design` (deep tier, documents only): the draft `docs/spec-drafts/v0.4/internet-slice.md`, the design note and the build plan `docs/superpowers/plans/2026-11-28-stage1-internet-slice.md`.
+- **Draft review (S1-U0)** by a separate deep-tier session: PASS WITH FIXES, 3 high (each a way to lose messages with no sign), 17 medium, 17 low; six findings block the first unit. Its reading checks: the receive disposition cannot be derived from `Node::on_carrier`'s outputs; the outbox cannot hand back a sealed entry's frames without a fresh `open`; no C8 unit conflicts with type 0x02 while the feature bit is off; the system OpenSSL reproduced 26 of 26 RFC 8452 AES-256-GCM-SIV cases through `ctypes`, and no second X-Wing is available.
+- **Round 2** by the author: all 37 findings applied or answered, four by a different fix than suggested; new unit S1-U1a (the receive disposition, alone); S1-U1's delete rule written out; the cell AAD binds the queue, not the announcing generation. Round 2 adds rows and commit points the review did not see (FETCH `after_seq`, M8 to M10, D-10, Q-09 to Q-11) and is **not re-reviewed**; every Total should be re-derived by the next reviewer.
+- **Rulings** in `decisions.md` ("2026-11-28: Stage 1"), and R7-C10 recorded in `revision7_rulings.md`.
+- **Running:** the owed slice review of U5 (deep tier, mutations) on `pqp/review-u5-slice`. Interim notes from it: several low-rated test gaps (a second peer over one pairing link, a pairing run that saves and then fails, a failed statement commit after committed RESYNCs, the K-04 check at the session API). No verdict yet.
+- **Next:** the S1-U1a oracle (deep tier, a session that does not implement), then its build, then S1-U1. Only one build tree fits on this machine's disk at a time, so these wait for the U5 review to release it.
+
 ## Parked for the owner
 
 - Reminder (once per session): the review packet for the human cryptographer (gate G3) has not been sent; it has a long lead time and gates the post-quantum re-key (M5).
 - The account's weekly usage stood at 89% at the start of this session.
 - The wiki handoff on this machine was last generated on 2026-11-08 and says a weekly review is due.
+- Stage 1 questions for the owner, from the design note (O1 to O13): first, whether tests and a local two-process demo may use loopback sockets (127.0.0.1); then any relay deployment and its defaults, the relay's licence, what the relay may learn in the alpha, LoRa-sized bodies over the internet, a phone without a radio as a node, the claims wording. Eight questions (C1 to C8) are for the human cryptographer and join the review packet.
+- `docs/review-packet.md` question 7 and `docs/g3/ARTIFACTS.md` need a refresh before the packet is sent: the capabilities default changed with R7-C8, and the tree has moved.
 
 ## State
 

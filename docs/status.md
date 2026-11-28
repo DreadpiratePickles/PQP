@@ -122,6 +122,8 @@ Still his alone: reading and ratifying revision 6; asking the upstream `frodo-ke
 
 Not built, and not in specification v0.3. The order adopted on 2026-11-20: finish and harden the Phase 1 core, simulate one session over two carriers, draft a specification v0.4 with model queries, and only then write an internet carrier. The delegated defaults are in `decisions.md` ("Internet plan, delegated defaults"). Research: `research_notes/Adoption and internet reach/internet_carrier.md`.
 
+Since 2026-11-28 (Stage 1 of the P=QP plan, started under ruling 3 of 2026-11-27): a draft `docs/spec-drafts/v0.4/internet-slice.md`, a design note and a build plan exist. A separate AI session reviewed the draft (PASS WITH FIXES, 3 high, 17 medium, 17 low findings, `stages/03_verify/output/s1_draft_review.md`); the author's revision has not been re-reviewed. Ruling R7-C10 records the mailbox layer's labels and cell envelope for the first units. No code exists. The owner's questions (loopback sockets in tests, any deployment, the relay's licence, what the relay may learn in the alpha) and eight questions for the human cryptographer are in the design note.
+
 ## How to check
 
 See "Try it" in the [README](../README.md#try-it).
