@@ -2,13 +2,13 @@
 
 **Unit.** None yet; proposed here as plan units I-U1 to I-U4 (section 11). Written 2026-11-28 by the inbox design session, which writes no code and edits no existing specification, test or source file. The owner approved designing it on 2026-11-28 ("Yes, design it"). Branch `pqp/inbox-design`, cut from `origin/pqp/s1-u1-build` with `origin/P=QP` merged.
 
-**State.** Round 2 (2026-11-28), applying the review `stages/03_verify/output/inbox_design_review.md` (PASS WITH FIXES, INB-1 to INB-18) and the controller's direction for round 2. The design that stands is A0 with erase rule (ii) (sections 0, 3.F, 4); round 1's A1 is kept in 3.A and section 13; the review's findings are mapped in section 14. Round 2 is not reviewed. Nothing here is built. Draft specification text: `docs/spec-drafts/v0.4/inbox.md`. Proposed ruling R7-C11: section 12. Every property below is **by design, not reviewed**: it is argued by walking the store mutations (the receipt and boot rows also walked by the review against the store code), not shown by a test or a model.
+**State.** Round 3 (2026-11-28), applying the delta review of round 2 (`stages/03_verify/output/inbox_design_review.md`, "Delta review of round 2", INB-19 to INB-23) and the controller's ruling on INB-20. The design that stands is A0K: A0 with a platform signal and a refusal while unmarked (sections 0, 3.H, 4). Round 2's A0 is in 3.F; round 1's A1 is in 3.A and section 13; the findings are mapped in sections 14 (round 2) and 15 (round 3). Round 3 is not reviewed. Nothing here is built. Draft specification text: `docs/spec-drafts/v0.4/inbox.md`. Proposed ruling R7-C11: section 12. Every property below is **by design, not reviewed**: it is argued by walking the store mutations (the receipt and boot rows also walked by the reviews against the store code), not shown by a test or a model.
 
 "Line N" is line N of the frozen `docs/spec/cairn-wire-v0.3.md` (SHA-256 `24c5da1cfc63bf0143a427385de54cbe8d01ad7e75f95f7a19009cc9de11a894`), as in `revision7_rulings.md`. "C8 §7.8.x" is `docs/spec-drafts/v0.4/capabilities.md`. Code is cited as `file:line` on this branch's tip before this note.
 
 ## 0. The choice in one paragraph
 
-**Round 2: A0, rule (ii)** (section 3.F). A received user body of a full session is committed **in the same store commit as its receipt**, in the session's own hot record (as candidate A, 3.A), and released after that commit as `Output::Received { peer, id, body }` with a 41-byte identifier `th || dir || epoch || counter` that never goes on air. A boot that loads a record holding a body releases it again under the same identifier. With **no acknowledgement**, the body is removed at the session's first commit made by a later call, or by a hot commit of its own at the first `Node::tick` after the release, whichever comes first. So a record holds at most one body, there is no capacity, no full-inbox row and no receive-side stall. At every cut of the receipt, either the frame is still acceptable or its body is released at the next boot that loads the session; that covers all 228 measured losses (all at the receipt commit's destroy step, 1.6) and S1A-1. The application keeps a released body before the platform calls the node again, and treats a repeated identifier as the same message. A body above a byte budget tied to the platform's record slot (by default every LoRa body; on a fast link bodies up to 1,604 bytes) is not held and keeps today's behaviour. The inbox is switched on by `NodeConfig::inbox`, off by default, so no frozen oracle changes. **The deciding argument:** walk 1 of 3.F releases every measured loss case at boot with no acknowledgement, and every Medium finding the review traced to A1's acknowledgement and backpressure (INB-3, INB-8, INB-11, INB-15, INB-17) disappears with it. A0 does not hold messages for an absent application; that is a separate feature, kept in section 13 and not in R7-C11.
+**Round 3: A0 with a platform signal** (section 3.H; the controller's ruling on INB-20). A received user body of a full session is committed **in the same store commit as its receipt**, in the session's own hot record, and released after that commit as `Output::Received { peer, id, body }` with a 41-byte identifier `th || dir || epoch || counter` that never goes on air. A boot that loads a record holding a body releases it again under the same identifier. The body stays in the record, rewritten by every commit of that session and released by every boot, **until the platform calls `Node::kept(id)`**: the platform says it has stored the body durably. The call commits nothing; it marks the held body in RAM. After the mark, the body is removed by the session's next commit, or at the latest by the node's own commit at the next `tick`. While a session holds a body that is not marked, it accepts no further frame: refused before any AEAD trial, nothing committed, entries kept, shown once (row H-05). So a record holds at most one body; there is no capacity setting and no acknowledgement commit. At every cut, either the frame is still acceptable or its body is released at the next boot that loads the session, and no body is removed before the platform said it had stored it. A platform that stores each body and signals before its next call never stalls. An absent or slow platform stalls that session's receive side: on the mailbox the cells stay at the relay (nothing lost within the relay's retention); on LoRa refused frames are gone. With no signal, the plaintext stays on the flash with no time bound. **The deciding argument:** round 2's "keep before the next call" could not be checked by the node and the planned mailbox fetch cycle broke it (INB-20); with the signal, the node removes a body only after the platform has said so, and the cost of a platform that does not say so is a visible stall, not a silent loss.
 
 ## 1. The exact failure
 
@@ -173,6 +173,8 @@ The values 178 and 127 agree with `crates/cairn-delivery/README.md` ("178 on Mes
 
 ### 3.F Round 2: A0, the same commit with no acknowledgement
 
+**Round 3 note.** Kept as written in round 2. Its removal rule is superseded by 3.H. Its platform rule (1), "keep before the next call", cannot be checked by the node, and the planned fetch cycle breaks it (INB-20). Its receipt, boot and removing-commit walks still hold, and 3.H relies on them.
+
 Recorded by the review (`stages/03_verify/output/inbox_design_review.md`, task 9, "A simpler design the note did not list") and set by the controller for round 2: the owner asked for a fix to messages lost at a power cut during receipt, not for a message-holding feature.
 
 **Mechanism.** As A1 up to the release: the content is added to the session's hot state after every decision row and committed in the receipt's own commit (3.A); it is released with its id after that commit returned, and again by every boot that loads a record holding it. It is then **removed without any acknowledgement**: no `ack` call, no capacity above one body per session, no row I-01, no receive-side stall. Two erase rules are compared. In both, a body counts as *released* once the call that output it has returned (in-call release) or once boot returned (boot release); the commits made inside that call or that boot (the DATA_RK emission commit, `session.rs:488`; the boot commit, line 679 to 680) still carry it, because they come before the handover.
@@ -269,292 +271,437 @@ Neither rule needs an ordering obligation between sessions: each session's body 
 | Changes §8 | hot record contents (line 624), boot (line 676 to 682) | hot record contents and bound (line 624, 687) | no (a region outside §8) | hot record contents | the store's error contract |
 | Session record size | 11 + n bytes while one body waits | grows to `capacity` bodies | unchanged | +44 bytes per kept entry | unchanged |
 
+### 3.H Round 3: A0 with a platform signal (A0K, the design that stands)
+
+**Why round 2's rule fails.** The delta review (`inbox_design_review.md`, "Delta review of round 2", D2) shows the loss: `on_carrier(F_X)` returns `Received { id_X, X }`; the platform holds X in RAM and calls `on_carrier(F_Y)`, `send`, `pump` or `tick`; that call's commit returns and destroys the slot that held X; power is cut before the platform's own write of X. F_X's entry is consumed and X is gone. The node cannot see whether the platform kept X, and the stage 1 fetch cycle (`docs/superpowers/plans/2026-11-28-stage1-internet-slice.md` lines 50 to 57) offers one cell per call in a loop with no keep point between offers.
+
+**The rule (controller's ruling on INB-20).**
+1. `Node::kept(id: InboxId) -> KeptReport` (`Marked` or `NotHeld`): the platform says it has stored the body with that id durably. It commits nothing. It sets a RAM mark on the held body if, and only if, a loaded session holds a body under exactly that id; otherwise it changes nothing and returns `NotHeld`.
+2. **Until the mark, no commit removes the body.** Every commit of that session (receipt commits of other frames cannot happen, see 3; sends, RESYNC emissions, statements, halt commits, boot commits) rewrites it, and every boot releases it again. The mark is RAM state and is lost at a reboot: after a boot every held body is unmarked again.
+3. **While a session holds an unmarked body it accepts no frame** (row H-05): a frame whose tag that session holds is refused for that session before any AEAD trial; nothing is committed; entries are kept; `Disposition::Kept` when no other session takes the frame; `Status::Unkept` shown once per session until a mark. (The first review, task 3b, judged this form, round 1's I-01, the fail-closed one: nothing the session holds moves, so every refused frame can still be opened later.)
+4. **After the mark**, the body is removed exactly as in A0 rule (ii): by the session's next commit (the next receipt, which at once holds the new body; a send; any other commit), or at the latest by a hot commit the node makes at the next `tick`.
+5. At most one body per session at one time; no capacity setting; no acknowledgement commit.
+
+The round-2 "released" flag is no longer needed: removal now depends on the mark, and the mark can be set only by the platform, which learns the id from a release.
+
+**Notation.** As in 3.F, plus K: the platform's `kept(id)` call; S: the platform's own durable write of the body (outside Cairn), which precedes K.
+
+**Walk 1, a well-behaved platform** (S then K before its next call into the node).
+
+| Step | What happens | Medium | Stall? |
+|---|---|---|---|
+| `on_carrier(F_X)` | receipt commit returns with X; `Received { id_X, X }` | g+1: entry consumed, X | — |
+| S, K(id_X) | X stored by the platform; mark set in RAM | unchanged | — |
+| `on_carrier(F_Y)` | the session holds a marked body, so the frame is tried; Y's receipt commit removes X and adds Y | g+2: Y | no |
+| or `tick` | removal commit | g+2: no body | no |
+
+A platform that does S and K before its next call never sees H-05. One mark costs nothing on the flash.
+
+**Walk 2, cuts at each step** (both carriers).
+
+| Cut | Boot loads | Released at boot | Platform must | Lost | Twice |
+|---|---|---|---|---|---|
+| receipt m0, m1 (or cold) | g | nothing; frame acceptable again | — | nothing durable | no |
+| receipt m2, or `Io` at m2 | g+1 (X) | X, unmarked | S (if not yet), then K | nothing | no |
+| after `Received`, before S | g+1 (X) | X, unmarked | S, K | nothing: no commit removed X, because none can before K | no |
+| after S, before K | g+1 (X) | X again, same id | recognise id_X as stored (dedup), K | nothing | same id |
+| after K, before the removing commit | g+1 (X) (the mark was RAM) | X again, same id | dedup, K again | nothing | same id |
+| removing commit e0, e1 | g+1 (X) | X again, same id | dedup, K again | nothing | same id |
+| removing commit e2, or after it returned | g+2 (no X) | nothing | — | nothing | no |
+| Y's receipt (removing X) m0, m1 | g+1 (X) | X again; F_Y acceptable again | dedup, K | nothing | same id |
+| Y's receipt m2 | g+2 (Y) | Y, unmarked | S, K for Y | nothing (X was marked, so stored) | no |
+| a boot that releases X is cut, at any mutation (3.F walk 3) | the same content | X again | dedup, K | nothing | same id |
+
+**Walk 3, an absent or slow platform on the mailbox** (no K for X).
+
+1. X is released; the platform does not signal. X stays in the record; every boot releases it again.
+2. The client goes on with the fetch cycle (plan lines 50 to 57). X's cell was `Accepted`, so it is on the delete list and deleted at the end of the cycle; that is safe, because X is durable in the node until the mark.
+3. Every later cell of that session is H-05: `Kept`, never deleted on `Kept` (plan line 54). The pass rule (line 55) ends the cycle when a pass accepts nothing. Cells of other sessions are unaffected.
+4. The relay's quota for that queue fills; the sender's PUT gets QUOTA (Q-03, shown once to the sender); the sender's outbox entry is sealed, not `NotSent`, so it waits with no time bound and `per_peer` (8) then refuses new messages to that peer (first review, task 3a, mailbox row; `u6_outbox_design.md` T13).
+5. Kept cells that outlive the relay's `retention_s` are erased and counted in `expired_total`, shown to the recipient (Q-07; internet-slice draft line 393).
+6. When the platform signals K, the next fetch accepts the cells in sequence order.
+
+**Nothing is lost within the relay's retention.** Beyond it, kept cells are erased at the relay and shown to the recipient as expired.
+
+**Walk 4, an absent or slow platform on LoRa** (no K for X; the first review's task 3a LoRa row, restated for one body).
+
+1. Every frame of that session that arrives before K is refused by H-05 and is gone: the outbox emits a sealed frame once per open (R7-C9 item 5), so nothing resends it.
+2. The refused frames include statements, DATA_RK and RESYNC frames, so the session's capability exchange, ratchet and RESYNC replies wait (first review task 3a; no deadlock and no permanent desync found there).
+3. The sender keeps advancing. Once it is beyond block b + 1, its frames are outside the look-ahead (line 585), so **frames sent after K are M-03 too**, until a RESYNC lands: by the sender's rule (g) after a RESYNC of the receiver, by the sender's reboot, or by the sender reaching its cap and retransmitting (§7.6; first review task 3a).
+4. The receiver shows `Unkept` once; the sender is told nothing.
+
+**On LoRa an absent platform loses messages,** both during the stall and after it until a RESYNC lands. Those are frames the node **never accepted**, refused visibly at the receiver. This is the cost of the controller's ruling ("a visible stall is preferred to a silent loss"). A LoRa platform must signal promptly (O-5).
+
+**Walk 5, a platform that never signals, across two boots.** Boot 1 releases X; no K; every frame of the session is H-05; boot 2 releases X again, same id; and so on. The plaintext of X stays on the flash with **no time bound**. Nothing is lost and nothing is duplicated under two ids.
+
+**Soundness check against the controller's three tests.**
+
+- **Loss.** No commit removes a body before K. A platform that sends K without having stored the body discards it knowingly; that is its act, not the node's.
+- **Duplicate under two ids.** Not found: the id is fixed by the entry (3.F, review task 1d).
+- **Deadlock for a well-behaved platform.** Not found: such a platform signals before its next call, so H-05 never triggers (walk 1). After a boot, H-05 is active until the platform has deduplicated and signalled the boot-released body, and that is one call.
+
+The rule is accepted as ruled.
+
+**Exposure.**
+
+| | A0K |
+|---|---|
+| Plaintext in the loaded record | from the receipt commit until the removing commit after K returned: the next commit of the session, at the latest the next tick. **No time bound if the platform never calls K** |
+| After a cut in the removing commit, or a check-failing old slot | until the next boot completes (then released again if the loaded record holds it) |
+| Removal refused without poisoning (H-02) | until a retry at a tick succeeds |
+| A session halted in RAM (`ram_halt`) | no commit (5.4); until the reboot, which releases the body again |
+| A session lost at a boot | its one body, until the session is deleted |
+| At one time, per device | at most one body per session (at most 64, `MAX_SESSIONS`, `crates/cairn-store/src/medium.rs:12`) |
+| Core RAM, application copies | as 3.F |
+
+**Flash writes per message.** As A0 rule (ii): the receipt commit grows by 11 + n bytes; at most one removing commit per held message (none if the session's next commit, for example the next receipt, comes after K and before the tick). While a body waits unmarked, every commit of that session and every boot commit rewrites it.
+
 ## 4. The choice, fail closed, and why
 
-**Chosen: A0 with erase rule (ii)** (3.F). The receipt commit makes "entry consumed" and "body durable" one fact of one record, as A1 did; the body is removed at the first later commit of the session or at the first tick after its release.
+**Chosen: A0K** (3.H): the body is committed in the receipt's own commit, released with its id, kept in the record until the platform's `kept(id)` signal, and then removed by the session's next commit or at the latest at the next tick; while it is unmarked the session refuses every frame before any trial.
 
-1. **It covers every measured loss and needs no acknowledgement.** Walk 1 of 3.F: the m2 row (all 228 losses, 1.6) and S1A-1 are released at boot; a cut after the handover and before the application kept the body is released again because no later call has committed the session. The acknowledgement of A1 adds only the holding of bodies for an application that has not taken them by its next call, which the owner did not ask for.
-2. **Atomicity needs no new rule**, as for A1: the §8 commit's one-loadable-generation property (line 674), walked against the store code by the review (task 1). No reconciliation, no new commit on the receive path before the release.
-3. **No stall.** At most one body per record at one time (3.F), so no capacity, no full-inbox row, no frozen skipped keys or windows, no QUOTA build-up at the relay, no loss amplification on LoRa. The review's INB-3, INB-8, INB-11, INB-15 and INB-17 all come from the acknowledgement and I-01; they move to section 13 with A1.
-4. **Exposure bounded by a stated event in time.** Plaintext of a held body outlives the receipt until the first later commit or the first tick after the release (3.F "Exposure"), at most one body per session at one time.
-5. **No randomness per message.** The removing commit is a hot commit of one session; it draws nothing.
+1. **It covers every measured loss** (3.F walk 1; 3.H walk 2): the m2 row (all 228 losses, 1.6) and S1A-1 are released at boot.
+2. **No body is removed before the platform said it stored it** (3.H rule 2). This closes INB-20, which round 2's unenforceable "keep before the next call" left open.
+3. **Atomicity needs no new rule**: the §8 commit's one-loadable-generation property (line 674), walked against the store code by the review (task 1, D1).
+4. **The cost of a bad platform is visible.** A platform that does not signal stalls one session's receive side (H-05, shown) instead of losing a body silently (the controller's ruling). A well-behaved platform never stalls (3.H walk 1).
+5. **No capacity, no acknowledgement commit, no randomness per message.** The signal commits nothing; the removing commit is an ordinary hot commit.
 
 **Rejected.**
 
-- **A0 rule (i) (next commit only):** no time bound on an idle session's last body, which is also redelivered at every boot until the session commits.
-- **A1 (acknowledgement, capacity, I-01):** holds messages for an absent application, which is a separate feature with its own owner decisions; it also brings the stall and the loss amplification of the review's tasks 2c and 3a. Kept in section 13, not deleted.
-- **A2 (cold record):** rewrites the Braid state (about 7.3 KB, line 687) per user receipt.
-- **A3 (a third record):** reopens the reviewed store. Under A0 the fast-link case is handled by the byte budget (5.5); A3 stays the option if the owner wants large fast-link bodies held (O-4).
-- **B:** two stores, a reconciliation rule, an entropy draw per message, plaintext of frames never accepted.
-- **C:** loses the message on LoRa; changes line 581 and M2.
-- **D:** covers only the power-on case. With A0 it would only shorten a delay that ends at the next boot; reversible option O-9.
+- **A0 rule (ii) of round 2 (removal at the next commit or tick, no signal):** loses a body when the platform calls the node before its own durable write (INB-20, delta review D2), which the planned fetch cycle does.
+- **A0 rule (i):** as round 2.
+- **A1 (acknowledgement commit, capacity, I-01 for a longer queue):** holds several messages for an absent application. That is a separate feature (section 13).
+- **The other candidates:** as round 2 (A2, A3, B, C, D).
 
-**Fail closed, restated for A0.** (1) Nothing is added to the hot state before every decision row of the receipt has passed (§7.4 steps 1 to 6, the R7-C8 K-rows, the §9 rows, the halting rows); a refusal adds nothing. (2) The entry is hot state, so the existing undo (`receive.rs:159` to `:162`) removes it with the rest when the receipt commit did not return; nothing is released in that call. (3) A body is released only after a returned commit (in-call) or from a loaded record after the boot commits returned (boot). (4) No counter, entry or key is reused: the inbox adds none, and the removing commit is an ordinary commit with a fresh generation. (5) One id is never two bodies (6.1 I2). (6) A body above the byte budget is not added at all (5.5): the record can never outgrow the declared slot, so the inbox adds no `Io` path at m1.
+**Fail closed, restated for A0K.**
+
+1. Nothing is added to the session's state before every decision row of the receipt has passed (§7.4 steps 1 to 6, the R7-C8 K-rows, the §9 rows, the halting rows). A refusal adds nothing.
+2. **Corrected (INB-19).** The held body and its mark are part of the receipt's undo point, together with the codec's hot state. `Session::snapshot` and `restore` (`crates/cairn-core/src/session.rs:327` to `:338`) cover only `codec::encode_hot` and `decode_hot`, so the build must add the held body and the mark to the snapshot, or snapshot the whole wrapped record. A receipt whose commit did not return, whether refused without stopping the store (`NoErasedLocation` at m0) or failed, restores the body slot and the mark as they were before the frame.
+   - Without this, the delta review's sequences A and B make a later commit write a body for an entry that was never consumed.
+   - Nothing is released in that call.
+3. A body is released only after a returned commit (in the call) or from a loaded record after the boot commits returned (at boot).
+4. A body is removed only by a commit that begins after its mark.
+5. No counter, entry or key is reused.
+6. One id is never two bodies.
+7. A body above the byte budget is not added at all, so the record never exceeds the declared figure.
 
 ## 5. The application interface
 
 ### 5.1 Switching it on, and configuration changes
 
-`NodeConfig` gains `inbox: Option<InboxConfig>`, default `None` (`crates/cairn-core/src/node.rs:55` to `:75`; tests build it with `NodeConfig::new` or `..NodeConfig::new`, so the field is source-compatible). `InboxConfig { record_plaintext_bytes: u32 }`: the largest core hot bytes the platform's hot record slots hold (5.5), default 11,932 (line 687). With `None`, a new body is never added and is output as today's `Output::Deliver`.
+As round 2. `NodeConfig` gains `inbox: Option<InboxConfig>`, default `None`. `InboxConfig { record_plaintext_bytes: u32 }`, default 11,932 (line 687); it is defined in 5.5. The scope is full sessions only (INB-14).
 
-**Scope (INB-14).** Full sessions only. A session whose `app_check` returns `App::Legacy` (no Braid, `session/statement.rs:166`; R7-C8 item 1, `test-hooks` only) keeps today's behaviour.
+**Configuration changes** (one rule, INB-1). Decoding uses fixed limits only. A held body found at boot is released, then waits for its mark and is removed as usual, whatever the configuration now says; only new bodies follow the configuration.
 
-**One rule for a configuration change (INB-1).** Decoding a record never depends on the running configuration: the entry is checked against fixed limits only (7.4). The configuration decides only whether a **new** body is added and up to which size. So, whatever changed between two boots (the inbox switched off, the slot figure lowered, the profile changed under R7-C8 item 6), a record holding a body loads, the body is released by that boot as `Received` with its id, and it is removed at the first later commit or tick as usual. No session is lost to a configuration change, and no body is dropped by one. A configuration whose `record_plaintext_bytes` is below `hot_bound() + 11 + 1` (no body could be held) is refused by `Node::boot` with an error before any store access (decided here, D-10).
+**Inbox switched off with an unmarked body** (decided here, D-13). The session still refuses frames until the body is marked. Otherwise a body could be removed by a commit before it was stored. A configuration that can hold no body is refused by `Node::boot` (H-04).
 
 ### 5.2 Handover
 
+As round 2. The new output variant is `Output::Received { peer, id, body }`. `Deliver` means "not held". `cairn-accept/src/driver.rs:439` to `:467` gains one `match` arm (INB-13).
+
+**When `Received` is output:**
+- in the call whose receipt commit returned;
+- by `Node::boot`, after boot's commits returned, in session order, before any other output for that session.
+
+**A later commit in the same call fails** (delta review, "did not cover"). If a later commit in the call fails after `Received` was produced (a DATA_RK's emission commit), the release is not withdrawn (today's `m3_failed_emission_commit_still_delivers_body`). If the platform does not see it, the boot releases it again. Either way nothing is lost, because nothing removes the body before the mark.
+
+### 5.3 Identifier
+
+As round 2: `th (32) || dir (1) || epoch (4) || counter (4)`, 41 bytes.
+
+**INB-15, returning: confirmed.** `kept` takes only the id. The node finds the session whose `th` matches and whose held body has that `dir`, epoch and counter. Two sessions never share a `th`: it is new at every pairing run (`node.rs`, `session_th`; first review task 5). A replacing pairing, which lists one fingerprint twice while the new session is Pending (store README "A replacing pairing"), therefore cannot confuse two sessions. A mark is never set on a session other than the one the id names.
+
+### 5.4 The signal, removal, and what the platform must do
+
 ```text
-Output::Received { peer: Fingerprint, id: InboxId, body: Vec<u8> }
+Node::kept(id: InboxId) -> KeptReport        // Marked | NotHeld; commits nothing
 ```
 
-A new variant rather than a field on `Deliver`, because three places destructure `Deliver` without `..` (`crates/cairn-core/tests/u4_capped_driver.rs:94` and `crates/cairn-core/tests/node_support/mod.rs:120`, protected tests, and `crates/cairn-wallet-link/src/adapters/node.rs:281`). `Output` has no `#[non_exhaustive]`. **Correction (INB-13):** `crates/cairn-accept/src/driver.rs:439` to `:467` matches `Output` without a wildcard, so adding the variant breaks `cairn-accept`'s build; I-U1 adds one arm there (not a protected file; never reached with the inbox off). The other matches found have a wildcard arm or a `filter_map` with one; `u4_capped_driver.rs:99` panics on any other output and is never reached with the inbox off.
+- **`Marked`:** a loaded session holds a body under exactly that id; the RAM mark is set (idempotent).
+- **`NotHeld`:** anything else, with nothing changed. Examples:
+  - a wrong id;
+  - a stale id whose body was already removed;
+  - an id from before a rollback;
+  - an id of a session not loaded.
 
-`Deliver` stays the output for a node with the inbox off, a legacy session, and a body above the byte budget (5.5): `Deliver` means "not held".
+**Removal after the mark.** The first commit of that session that begins after the mark writes the record without the body. It can be the next receipt (which adds the new body in the same commit), a send, a RESYNC emission, a statement, a halt commit, or the node's own commit at `tick`.
 
-`Received` is output (1) in the call whose receipt commit returned, where `Deliver` is output today (`node/carrier.rs:206` to `:210`); (2) by `Node::boot`, once for every body of every loaded session, after boot's own commits returned, in session order, before any other output **for that session** (INB-16: `Node::boot` may output `Status::RngError` before the store boots, `node.rs:262` to `:267`). There is no pull call and no acknowledgement.
+**Where the tick removal sits (INB-22).** For every loaded session holding a marked body, whatever its state (not Paired, Pending, holding a boot RESYNC, halted by a protocol row, capped), `tick` makes the removing commit first:
+- before `release_next_held` (`node/carrier.rs:392`);
+- before `poll_row` and before every one of its early returns (`:403` to `:425`: a held boot RESYNC, no session, halted or not Paired, capped within its gap).
 
-### 5.3 Identifier (INB-7, INB-12)
+**Sessions halted in RAM** (`ram_halt`, `session/commit.rs:199`). The `ram_halt` flag is set when a restore failed, and the state of such a session is no longer trusted. It makes **no** commit, the removal included. Its body stays on the flash until the reboot, which loads the stored generation and releases the body again, unmarked (decided here, D-14).
 
-```text
-InboxId = th (32) || dir (1) || u32 epoch || u32 counter        41 bytes, big-endian
-```
+**Removal failures.**
+- **H-02:** a removing commit refused without stopping the store is retried at every tick and shown once.
+- **H-03:** one that stops the store is resolved by the reboot, whose boot releases the body again.
 
-- `th`: the session's transcript hash (§6.3; 32 bytes, SHA-256 output, line 49). It is stored in the **cold** record (`crates/cairn-core/src/codec/cold.rs:142`; line 625) and is in RAM for every loaded session; it is already public to the application through `Node::session_th`.
-- `dir`: the direction of the chain the frame was received on (`Dir`, `crates/cairn-core/src/lib.rs:67`): 0x00 for `I2R`, 0x01 for `R2I`. It makes the id unique across the two sides of one session: the message I sent at (c, n) and the message R sent at (c, n) differ in `dir`.
-- `epoch`, `counter`: the opening entry's (§7.2; `position_of`, `receive.rs:286`).
+**The platform must** (INB-20, as a requirement):
+1. **Store, then signal.** For each `Received`, store the body durably by its own means, then call `kept(id)`. Until it does, that session refuses every frame (H-05).
+   - "Store" means durable: it survives a power loss.
+   - A platform that calls `kept` before its write is durable can lose the body. That is the delta review's D2 loss sequence, moved from the node to the platform's own write.
+2. **Deduplicate by id.** Recognise a `Received` whose id it has already stored, treat it as the same message, and call `kept(id)` again. Durable memory of the bodies it stored, keyed by id, is enough. The minimum is the last released id of each session, kept durably, because only the latest body of a session can be released again (delta review D2).
+3. **Call `tick`** at its own interval. After the mark, the plaintext is on the flash until the next commit of that session or the next tick (O-3).
 
-Properties, by design, not reviewed (the review's task 5 walked the cases): nothing on the wire; the same at every release of one body, across reboots and cuts; one id per body (a re-accepted frame opens under the same entry); two bodies under one id only by a rollback of the flash (P7), which the application must show. The id is computed from values the session holds; nothing new is stored for it.
+**A body that crashes the platform before it signals (INB-17, returning).** The body is released at every boot. The session refuses every frame until the platform signals, so the crash repeats at every boot and the session's receive side stays stalled.
+- **What the platform should do:** store first (a byte copy), signal, then process. A crash while processing then does not repeat, because the body is removed after the mark.
+- **If storing itself crashes:** the platform may call `kept(id)` without storing, which discards the body knowingly. This is its own decision, and it should be shown to the user.
+- **Otherwise:** delete the session, which loses the session and the body.
+- Stated, not prevented.
 
-### 5.4 Removal, and what the platform must do
+**Late redelivery, every case (INB-21).** A body is released again, long after it was handled, at a boot whose loaded record still holds it. That happens:
+1. after a cut between the release and the platform's signal (the normal case);
+2. after a cut between the signal and the removing commit's m1;
+3. after a cut in the removing commit before m1;
+4. while a removal refused by H-02 has not yet been retried with success;
+5. when the platform signalled but no commit and no tick followed before the reboot;
+6. for a `ram_halt` session (D-14);
+7. after a rollback of the flash (P7).
 
-Rule (ii) of 3.F. The core marks a body released when the call that output it returns, or when boot returns. The first commit of that session in any later call carries the removal; `Node::tick` first makes a hot commit of its own for every session still holding a released body, then does its other work (`poll_row`). The removing commit runs whether the session is live, capped or halted: a halted session can hold a body only if a halt commit came in the same call after the receipt commit, so the removal must not need the session to be live (decided here, D-4; a unit checks it). A removing commit refused without poisoning (`NoErasedLocation`) is retried at every tick and shown once (`Status::InboxEraseRefused`, D-12); one that poisons the store is resolved by the reboot, whose boot releases the body again.
+In every case it carries the same id, and the platform's dedup memory (item 2) recognises it.
 
-**The platform must:**
-1. hand every `Received` body to the application, and have the application keep it by its own means, before making its next call into the node (any call can remove it);
-2. treat a `Received` whose id it has seen as the same message (it is released again after a cut between the release and the removal);
-3. call `tick` at its own interval: the plaintext of a held body is on the flash until the first tick after its release (O-3: a maximum interval, if the owner wants a stated time).
+### 5.5 Byte budget and flash budget
 
-**A body that crashes the application (INB-17, as it applies to A0).** The body is released again only at a boot that follows a cut before its removal. If the application keeps the body (rule 1) before processing it, the next call removes it and a crash while processing does not repeat. If the application crashes while keeping it, every boot releases it again until a call is made; the platform should make the next call (normally `tick`) before processing. Stated, not prevented.
+As round 2. A body is held only if `11 + len <= record_plaintext_bytes - hot_bound()`, with `hot_bound()` = 10,317. At the default figure the budget is 1,604 bytes: every LoRa body is held, and on a fast link bodies up to 1,604 bytes. A body above the budget keeps today's behaviour (H-01, `Output::Deliver`, not held, counted and shown once per session), and its loss at a cut is today's.
 
-### 5.5 Byte budget and flash budget (INB-2, INB-8 as it applies)
+**On a fast link most bodies may be above 1,604 bytes**, so at the default figure the inbox may protect few of them there (delta review D4).
 
-**Budget.** A body is held only if `11 + len <= record_plaintext_bytes - hot_bound()`, with `hot_bound()` the code's fullest version-3 hot record (10,317 bytes, 3.F) and 11 the wrapper tag and entry header (7.4). The check is made at the append, after the decision rows and before the receipt commit, so the record can never exceed the declared figure. At the default 11,932 (line 687) the budget is 1,604 bytes of content (11,932 - 10,317 - 11, computed).
+**The slot figure (INB-21).**
+- `record_plaintext_bytes` is the largest **core hot bytes** a hot record slot holds. It **excludes** the 27-byte record frame (line 639) and the 46-byte hot envelope (`crates/cairn-store/README.md` line 188), so a slot must hold `record_plaintext_bytes + 73` bytes.
+- The node cannot measure its slots, so the figure is the platform's word. An over-declared figure makes a receipt commit fail at m1 with `Io`, which poisons the store, and the inbox does not prevent it. On the mailbox the same cell then does it again after every reboot (first review INB-2 sequence).
+- Per-profile figures as round 2: Meshtastic 10,506 / 10,579, MeshCore 10,455 / 10,528, Reticulum 10,738 / 10,811, fast link 11,932 / 12,005 at the default.
 
-| Profile | Largest content | Held at the default? | Fullest hot bytes with a body | Record slot needed (27-byte record frame, line 639; 46-byte hot envelope, store README line 188) |
-|---|---|---|---|---|
-| Meshtastic | 178 | yes, every body | 10,506 | 10,579 |
-| MeshCore | 127 | yes | 10,455 | 10,528 |
-| Reticulum | 410 | yes | 10,738 | 10,811 |
-| Fast link | 65,480 | up to 1,604 bytes; above, not held | 11,932 at the default figure | 12,005 at the default; 75,881 to hold every fast-link body |
+### 5.6 Requirements on the mailbox client and the coordinator (INB-8, returning; INB-20)
 
-So at the default no record exceeds line 687's 11,932, and **line 687 is not amended**. A platform that raises `record_plaintext_bytes` above 11,932 sizes its slots beyond line 687, which is its own stated departure (O-4). Holding every fast-link body needs two record slots of 75,881 bytes per session, 9,712,768 bytes for 64 sessions (computed; review 2a item 4 gave about 9.9 MB from rounder figures).
+**Requirement on plan unit S1-U1's client and on the later delivery coordinator.** In step 4 of the fetch cycle (plan line 54), after an offer returns `Received`, the client stores that body durably and calls `kept(id)` **before it offers the next cell**. The DELETE stays at the end of the cycle (step 6).
 
-**A body above the budget** keeps today's behaviour: it is released as `Output::Deliver` after the receipt commit and is not held. **Its loss case, stated:** a cut at the receipt commit's destroy step, an `Io` at that step, or a cut before the platform kept it, loses it exactly as today (1.2). It is counted (`diagnostics.not_held`) and shown once per session (`Status::NotHeld`). Draft row H-01; the other draft rows are H-02 (removal refused, retried), H-03 (removal stopped the store) and H-04 (configuration refused at boot), `docs/spec-drafts/v0.4/inbox.md` §8.6.5. Round 1's I-01 (full inbox) is not part of this design. With the default figure this happens only on a fast link, for bodies of 1,605 bytes or more.
+**What the client sees if it does not.** The next cell of that session returns `Kept` (H-05). It is kept, never deleted on that disposition, and offered again in a later pass or cycle: no loss within the relay's retention (3.H walk 3).
+- Cells of other sessions are unaffected.
+- The pass rule (line 55) ends the cycle when a pass accepts nothing. So a client that signals only after the cycle moves one message per session per cycle, which is slow but loses nothing.
 
-**The fast link under A0** has no stall (INB-8): there is no capacity, so a mailbox page moves every message in one fetch cycle; each held body adds at most one removing commit of an 11,932-byte record at the default figure.
+**The acceptance harness** must model the platform's durable store with its own cut point, between `Received` and the store and between the store and `kept`, not keep bodies in memory (delta review INB-20).
 
-**Power-loss window and wear (review 2b).** Every commit of a session holding a body programs up to 11 + n more bytes; at the default figure the record stays within the 12 KB that line 687's Phase 3 measurement already covers. Wear: up to two hot commits per held user message instead of one (3.F, "Flash writes per message"), one per frame for all other frames.
+These are requirements on the plan (`docs/superpowers/plans/2026-11-28-stage1-internet-slice.md`), which this session does not edit (owner or plan author, O-12).
+
+### 5.7 Two sessions holding one tag (INB-11, returning)
+
+`on_carrier_with_disposition` tries every session that holds a frame's tag within one shared budget of four trials (`node/carrier.rs:83` to `:138`; first review task 4).
+- **The rule.** H-05 skips only the candidates of a session holding an unmarked body; the frame is tried against the other sessions that hold the tag, as today. It is `Kept` only if none takes it.
+- **If the frame was in fact for the stalled session,** the other sessions' trials fail (counted as today's AEAD failures), the stalled session's entry is untouched, and the frame can still be opened after the mark (mailbox).
+- **Unit:** `i-unkept-collision-tries-others`.
 
 ## 6. Invariants, the checker and the audit rule
 
 ### 6.1 Invariants (by design, not reviewed)
 
-- **I1 Commit before release.** A `Received` in a call follows that call's returned receipt commit; a `Received` at boot names a body in a record boot loaded, and comes after that boot's commits returned.
-- **I2 One body per id.** Every `Received` with one id carries the same bytes (absent a rollback of the flash, P7).
-- **I3 Nothing held is lost.** If a receipt's commit reached the medium and its body was within the budget, the body is output as `Received` at least once: in the call if the call returned, otherwise at the first boot that loads the session (INB-16: not "the next boot"; a session out of service at a boot releases at a later one; a lost or deleted session never).
-- **I4 Removed means gone, within the store's destroy rule.** After the removing commit returned, no later boot releases that id; the record that held it opens under no key on the medium once its superseded slot is destroyed: at the commit's step 4, or at the next boot after a cut there or after a slot that failed its check twice (INB-6 d).
+- **I1 Commit before release.** As round 2.
+- **I2 One body per id.** As round 2.
+- **I3 Nothing held is lost.** If a receipt's commit reached the medium and its body was within the budget, the body stays on the medium until a commit that began after the platform's `kept` for its id. It is output as `Received` in the call if the call returned, and at every boot that loads the session until then.
+- **I4 Removed means gone, within the store's destroy rule.** As round 2.
 - **I5 One at a time.** A record holds at most one body.
-- **I6 Only user content.** Only application type 0x00 content of a full session within the budget enters; statements, 0x02 control (draft), refused bodies, halting rows and §9-only frames never do.
+- **I6 Only user content.** As round 2.
+- **I7 Refused while unmarked.** While a session holds an unmarked body, no frame is tried for it (H-05): no AEAD trial, no commit, no entry change.
+- **I8 Undo covers the body.** After a receipt whose commit did not return, the session's body slot and mark equal those before the frame (INB-19).
 
 ### 6.2 The checker (`cairn-accept`)
 
-1. **Keys.** Deliveries are judged by id `(th, dir, epoch, counter)` with the inbox on; the sender's seal record names the same four values. Two `Received` with one id and one body: a redelivery, allowed. One id, two bodies: `IdConflict`. One sealed message received under two ids: `DeliveredTwice`. With the inbox off, today's check by body bytes.
-2. `DeliverBeforeCommit` for in-call releases (an `Opened` audit event in the same call); a boot `Received` must carry what the peer sealed at that position.
-3. **`AcceptedLost`.** At the end of a run, for every frame the sender sealed with a user body within the budget, the read-only test hook `would_open(frame) -> bool` (`test-hooks`, no state change) says whether the receiver could still open it; a frame that cannot, in a session not deleted or lost, whose id was never `Received`, is `AcceptedLost`.
-4. **`ReleasedAfterRemoval`.** A boot `Received` for an id whose removing commit returned before that boot.
-5. **Held cells (INB-9).** A cell still at the relay at the end is residue if its frame was `Accepted`, or its id was `Received`, or `would_open` says its entry is consumed (a statement, a RESYNC, an empty DATA_RK, an erasing-row frame cut at m2: consumed, no body, nothing lost); it is `NotHeldLost` (counted, today's in-doubt class) if it carried a body above the budget, was consumed and never released; otherwise `CellNeverAccepted`. So the in-doubt class is removed for held bodies and kept, under its new name, only for bodies above the budget (none on the LoRa profiles at the default figure).
+As round 2 (keys by `(th, dir, epoch, counter)`, `IdConflict`, `DeliveredTwice`, `DeliverBeforeCommit`, `AcceptedLost`, `ReleasedAfterRemoval`, the held-cell rule with `would_open`, `NotHeldLost`), plus:
+
+- **`RemovedBeforeKept`.** A body whose record no longer holds it, while no `kept` for its id was called before the removing commit began. The harness platform logs each `kept`.
+- **`UnkeptTried`.** An AEAD trial or a commit for a session that holds an unmarked body. This needs a test-hook count of trials per session.
+- **Platform model.** The harness platform stores each body with its own cut point and calls `kept` only after the store. A run with the platform's store cut must show no `AcceptedLost`.
 
 ### 6.3 The disposition
 
-The four values stay (`node.rs:126` to `:145`). With the inbox on, `Accepted` for a held user message implies "entry consumed and body durable"; the converse does not hold (a cut or `Io` at m2 is `NotCommitted` with the body durable), and `Accepted` still covers the erasing rows and the reopened kept RESYNC (review task 7). The mailbox delete rule (delete on `Accepted` only) is unchanged.
-
-**The residue cell (INB-4 c).** After a cut at m2 the cell is `NotCommitted`, then `NoTag` at every later fetch (the entry is consumed), so the client never deletes it; at the relay's `retention_s` it is erased and counted in `expired_total`, which the client shows (Q-07; `docs/spec-drafts/v0.4/internet-slice.md` line 393). **The user is then told that a message expired which was in fact delivered.** Stated as a limitation of R7-C11; O-7 (a 32-byte frame digest stored with the body, so the client can delete that cell after the boot) would remove it and is the owner's.
+As round 2, plus: H-05 gives `Kept` (nothing committed, entries kept). The residue cell's false "expired" report after a cut at m2 is a limitation (O-7).
 
 ## 7. Effects on other rulings and the specification
 
 ### 7.1 R7-C9 (outbox)
 
-Unchanged. No receiver-side refusal is added, so no QUOTA build-up and no change to what a sender sees. Boot `Received` outputs go to the application, not to a carrier, so R7-C9 item 9 (outbox frames before the node's boot outputs to the carrier) is unaffected. The note's round-1 statements about QUOTA and the 72-hour expiry (INB-4 a, b) concerned I-01 and are corrected in section 13.
+Unchanged in mechanism. **Corrected for round 3:** H-05 is a receiver-side refusal again, so an absent platform makes the sender see QUOTA on the mailbox, with its sealed entry waiting with no time bound and `per_peer` refusing new messages (3.H walk 3). On LoRa the sender sees nothing (walk 4). Boot `Received` outputs go to the platform, not to a carrier, so R7-C9 item 9 is unaffected.
 
 ### 7.2 R7-C8 (capabilities)
 
-The envelope check (`app_check`, `session/statement.rs:165` to `:190`) and every K-row run before the append; only application type 0x00 enters, as its content without the type byte (as `receive.rs:339` to `:349` takes it today). K-09 (gate shut) delivers nothing, so nothing enters before the exchange. K-04 and K-05 refuse before any append. The planned 0x02 mailbox control (plan S1-U2) is acted on, not held: a cut at m2 consumes its entry and loses its output, which is acceptable only because the mailbox layer resends a descriptor until acknowledged (review task 7).
+As round 2. Additionally, H-05 stops statements and their acknowledgements from that peer while unmarked; an owed own statement keeps being resent (60 s doubling to 1 h, R7-C8 item 6) and lands after the mark. H-05 runs after K-04 (an oversize frame is refused for its size first) and before any trial (decided here, D-5).
 
 ### 7.3 R7-37 (i)
 
-Untouched: it concerns bodies a session sends. The inbox is a rule of its own (R7-C11 item 3).
+Untouched.
 
-### 7.4 The hot record encoding (INB-1, INB-5)
+### 7.4 The hot record encoding
 
-The codec is **not changed**: `codec::decode_state`, `decode_hot`, `encode` and `hot_bound()` stay as they are, with version 3 (`crates/cairn-core/src/codec.rs:136`). The inbox is a **wrapper outside the codec**, applied by the session's load and commit paths (`session/load.rs`, `session/commit.rs`) to the core hot bytes the store carries:
+As round 2: the codec, `decode_state`, `decode_hot` and `hot_bound()` are unchanged; the wrapper has tag 0x83 and fixed limits, and there is no empty wrapper.
 
-| Field | Bytes | Description |
-|---|---|---|
-| tag | 1 | 0x83: inbox wrapper around codec version 3 (high bit: wrapper; low bits: the inner codec version) |
-| epoch | 4 | u32, big-endian |
-| counter | 4 | u32, big-endian |
-| len | 2 | u16, big-endian, 1 to 65,480 |
-| content | len | the user content |
-| inner | rest | the codec's version-3 hot bytes, decoded strictly by the unchanged codec |
-| Total | 11 + len + inner | |
+The mark is **not** stored: it is RAM state, so the wrapper layout is unchanged in round 3.
 
-- A record with no body is the codec's bytes, starting 0x03, byte for byte as today. A record with a body starts 0x83. There is no wrapper with nothing in it: `len` 0 is refused, so one state has one encoding.
-- **Fixed limits (INB-1).** `len` is checked against 1 to 65,480 (the largest content of any profile: line 995's 65,535 minus 55, section 2), never against the running configuration or profile. A wrapper that is truncated, has `len` out of range, or whose inner bytes do not decode is S-02, as for any record that does not decode.
-- **F0 keeps its meaning (INB-5).** `f0-hot-v2-strict` patches byte 0 of a version-3 record to 0, 1, 2, 4 and 0xFF (`conformance/tests/f0/codec.rs:282`) and calls `decode_state` (`:44` to `:49`), a codec function the wrapper does not touch, so each is refused by the codec for its version as today; 0x83 is not among them. `f0-hot-bound-fullest` (`:636` to `:650`) asserts `codec::hot_bound()`, which is unchanged; the wrapper's own bound (`hot_bound() + 11 + budget`) is a separate function. The F0 load units call `Session::load` with version-3 records, which pass through the wrapper's 0x03 branch unchanged. Read, not run; the F0 oracle's owner is asked to confirm in writing (O-8).
-- **An older build finding 0x83.** Its codec refuses an unknown version as S-02; `Session::load` returns S-02 (`session/load.rs:78`) and the node shows `SessionLost`; the store's row and records stay (`node.rs:157` to `:159`). The session is **unusable on the older build** and loads again after an upgrade, unless the user re-pairs or deletes it, which the `SessionLost` text invites (review task 6). Owner item O-6.
-- **Version policy.** The tag is not a codec version and leaves the codec's version policy (U7-S1 (c)) as it is.
+**Where the wrapper is applied** (delta review D3). It is split off before `decode_state` in the load path (`session/load.rs:71`; `legacy.rs:109` stays on the codec, legacy sessions never hold a body). The undo path (`session.rs:327` to `:338`) carries the held body and mark beside the codec snapshot (INB-19).
 
-### 7.5 The v0.3 text the draft amends (owner's, as ruling proposals)
+**Other suites** (delta review D3).
+- The C8 stored-state unit (`c8/session.rs:169`, asserting `hot[0] == 3` with no receipt) is unaffected.
+- s1a's twin comparisons stay valid only if both twins run one configuration; the build plan pins it (11.2).
 
-§7.4 step 7 (line 579, "deliver the body"); M2 (line 613); the hot record contents (line 624); boot (lines 676 to 682, a release step after the boot commits). Line 687 is **not** amended at the default figure (5.5). Line 688 (deletion) is not amended: a body is always released before any later call, so a deletion discards at most a body already handed over. No §3 label, frame type, frame size, §6 derivation, §7.2 entry derivation, §9 or §10 key schedule, §8 record version, store envelope version, codec version or vector changes.
+### 7.5 The v0.3 text the draft amends
+
+As round 2 (lines 579, 613, 624, 676 to 682), plus §7.4 after the tag lookup and K-04: row H-05. Line 687 is not amended at the default figure. Line 688 is not amended: a deletion with an unmarked body discards a body the platform may not have stored. It is shown before the deletion's commit (`Status::InboxDiscarded`), and the deletion is the user's act (O-6).
 
 ## 8. Frozen oracle units whose expectations would change
 
-**None** with the inbox off by default, and none touched by this design (review task 10, suite by suite, read not run):
-
-| Suite | With the inbox off |
-|---|---|
-| s1a | unchanged: `NodeConfig::new` (`s1a/support.rs:453`) |
-| c8 | unchanged: `config(profile)` uses `NodeConfig::new` (`c8/units.rs:423`) |
-| c9 | unchanged (`c9/units.rs:143`, `:341`) |
-| m4b | unchanged as far as read; not checked unit by unit |
-| s1 | unchanged; `cairn-accept` (not frozen) gains one `match` arm (INB-13) |
-| f0 | unchanged: the codec and `hot_bound()` are untouched (7.4) |
-| node tests (`node_support`, `u4_capped_driver`) | unchanged |
-
-If the owner makes the inbox on by default (O-1), s1a, c8, c9, m4b, s1 and the node tests would see `Received` where they match `Deliver` and would need their oracle writers to re-freeze them; f0 would still not change. Listed, not run. Review probe `p3_destroy_failure_delivers_once_across_reboot` stays `#[ignore]` and unchanged.
+As round 2: **none** with the inbox off by default; none touched by this design. The F0 codec units keep their meaning (delta review D3). Read, not run. If the owner makes the inbox on by default (O-1), the oracle writers of s1a, c8, c9, m4b and s1 would re-freeze their units.
 
 ## 9. Open questions
 
 **For the cryptographer.**
-- C-1. Is it acceptable that an accepted message's plaintext outlives the receipt, under wrapping keys on the same flash, until the first later commit or tick (at most one body per session at one time), and with no bound for a session lost at a boot; given that its erasure now rests on the slot destroy being a real destroy on the device (line 684, §15, unverified on the ESP32-S3), which until now protected keys only?
-- C-2. The id carries `th` in clear to the application; `th` is already public through `Node::session_th`. Hash it under a new label, or keep the raw 41 bytes?
-- C-3. The same plaintext is resealed under successive one-way wrapping keys with the fixed zero nonce (line 641) while it waits; under A0 that is the receipt commit, any commits of the same call, boot commits, and the removing commit. Does that change any argument of the store review (U7)?
-
-(C-4 of round 1, I-01 as an unauthenticated signal, moves to section 13.)
+- **C-1.** Is it acceptable that an accepted message's plaintext outlives the receipt, under wrapping keys on the same flash?
+  - It lasts until the platform's signal plus the next commit or tick, with **no time bound if the platform never signals**, and with no bound for a session lost at a boot.
+  - Its erasure rests on the slot destroy being a real destroy on the device (line 684, §15, unverified on the ESP32-S3).
+- **C-2.** `th` in the id is already public through `Node::session_th`. Should it be hashed under a new label?
+- **C-3.** Is there any consequence of resealing one plaintext under successive one-way wrapping keys with the fixed zero nonce (line 641)? While a body waits unmarked, that happens at every commit of the session and every boot.
+- **C-4 (returning).** Is H-05's refusal before the trial acceptable?
+  - The signal comes from local state. The only outside traces are the absence of replies on air, and at the relay a recipient that fetches and stops deleting (first review task 4).
+  - While unmarked, forged frames under a held tag of that session cost no AEAD trial.
 
 **For the owner.**
-- O-1. Switch the inbox on in the product build (this note: yes), and off by default in `NodeConfig` (this note: off, so no frozen oracle changes)?
-- O-2. Accept P11 and residual risk 12 (section 10) as written.
-- O-3. A maximum tick interval stated for the platform, so the plaintext bound is a time, not "the platform's interval".
-- O-4. The fast link: hold only bodies up to the default budget (1,604 bytes, today's behaviour above), or have the platform size slots to hold more (up to 75,881-byte slots for every body), or A3 for that profile.
-- O-5. Hold messages for an absent application (section 13): a separate feature, not in R7-C11.
-- O-6. Accept that a downgrade makes a session holding a body unusable on the older build until the upgrade.
-- O-7. The residue cell's false "expired" report (6.3): accept it as a limitation, or store a 32-byte frame digest with the body so the client deletes the cell.
-- O-8. Ask the F0 oracle's owner to confirm in writing that `f0-hot-v2-strict` and `f0-hot-bound-fullest` keep their meaning (7.4).
-- O-9. Adopt D as well (release at once when only the destroy failed with power on).
-- O-10. v0.4 carries this as §8.6; the amended v0.3 lines (7.5).
-- O-11. Partial §11 objects across a reboot (1.4): out of scope; a §11 user object of up to 15,936 bytes exceeds the default budget and would not be held.
+- **O-1.** Product on; default off.
+- **O-2.** P11 and residual risk 12 as written in section 10, including **no time bound if the platform never signals**.
+- **O-3.** A maximum tick interval, so the bound after the signal is a time.
+- **O-4.** The fast link: the default 1,604-byte budget, larger slots, or A3.
+- **O-5.** On LoRa an absent or slow platform loses the frames refused while unmarked, and frames after the signal until a RESYNC lands (3.H walk 4). Accept this, or have the carrier-aware option of the first review's task 3b looked at (let RESYNC frames through on LoRa, which needs `on_carrier` to know the carrier).
+- **O-6.** Deleting a session with an unmarked body discards it, shown. Accept this, or refuse the deletion until the body is marked.
+- **O-7.** The residue cell's false "expired" report.
+- **O-8.** The F0 owner's written confirmation.
+- **O-9.** Adopt D as well.
+- **O-10.** v0.4 placement.
+- **O-11.** §11 objects.
+- **O-12.** Add the keep-and-signal step to the stage 1 plan's fetch cycle (5.6) and the durable-store model to the acceptance harness.
+- **O-13.** Holding several messages for an absent application (section 13): a later feature.
 
 **Decided here, reversible.**
-- D-1. The wrapper outside the codec, tag 0x83, no empty wrapper (7.4).
-- D-2. The id is the raw 41 bytes.
-- D-3. Erase rule (ii).
-- D-4. The removing commit runs on a capped or halted session.
-- D-7. Boot releases in session order, before any other output for that session.
-- D-8. A new variant `Output::Received`; `Deliver` means "not held".
-- D-10. A configuration that can hold no body is refused at boot before any store access.
-- D-11. Bodies above the budget keep today's behaviour, counted and shown once per session.
-- D-12. A removing commit refused without poisoning is retried at every tick, shown once.
+- D-1. The wrapper.
+- D-2. The raw 41-byte id.
+- D-4. Removal on a capped or protocol-halted session.
+- D-5. Row order K-04, then H-05.
+- D-7. Boot release order.
+- D-8. The new variant.
+- D-10. A configuration that can hold no body is refused.
+- D-11. Bodies above the budget are not held.
+- D-12. A refused removal is retried at every tick.
+- D-13. With the inbox switched off, an unmarked body still stalls the session until marked.
+- D-14. A `ram_halt` session makes no removing commit; the reboot re-releases.
+- D-15. `kept` takes only the id and commits nothing.
+- D-16. H-05 with a tag held by two sessions refuses only the stalled session's candidates (5.7).
 
-## 10. Draft threat-model and claims text (for the owner to apply)
+## 10. Draft threat-model and claims text (for the owner to apply; INB-23)
 
 **`docs/pq-claims.md`, new row beside P10:**
 
 | ID | Claim | Attacker | Gives up | Where | Status |
 |---|---|---|---|---|---|
-| P11 | A received message the node has just accepted cannot be read from a seized device | Physical | Nothing | Inbox, R7-C11 | **Not provided.** A user message the node has accepted is kept, in its session's record, encrypted under wrapping keys stored on the same flash, which gives erasure, not secrecy against whoever holds the device. Its body is readable from a flash dump from its receipt until the commit that removes it returns: the session's first commit in a later call, or at the latest the commit the node makes at the first tick after the release. At most one body per session is held at one time. After a power loss inside that commit, or when the old key slot failed its check at that commit, the body stays readable until the next boot completes. If the removing commit is refused, it stays readable until a retry succeeds. A session that does not load at a boot keeps its one body on the flash, with no bound, until it is deleted. The erasure relies on the key slot destroy really destroying on the device (§8 line 684, unverified on the ESP32-S3). The message key itself is still erased at the receipt. Copies handed to the application are outside Cairn. Rollback is not detected (P7): an earlier key slot and record written back make the node release a removed message again, under the same id | `i-removed-body-is-gone` (I-U2 flash dump), `i-tick-removes`; Phase 3 flash dump |
+| P11 | A received message the node has accepted cannot be read from a seized device | Physical | Nothing | Inbox, R7-C11 | **Not provided.** A user message the node has accepted is kept, in its session's record, encrypted under wrapping keys stored on the same flash, which gives erasure, not secrecy against whoever holds the device. Its body is readable from a flash dump from its receipt until the platform has said it stored the body (`kept`) and the next commit of that session in a later call, or the node's commit at the next tick, has returned. **If the platform never says so, the body stays readable with no time bound.** After the signal the bound is the platform's tick interval, open until a maximum is set. At most one body per session is held at one time. After a power loss inside the removing commit, or when the old key slot failed its check at that commit, the body stays readable until the next boot completes. If the removing commit is refused, it stays readable until a retry succeeds. A session halted in RAM, or one that does not load at a boot, keeps its body on the flash until the next boot or until it is deleted. The erasure relies on the key slot destroy really destroying on the device (§8 line 684, unverified on the ESP32-S3). The message key itself is still erased at the receipt. Copies the platform stored are outside Cairn. Rollback is not detected (P7): an earlier key slot and record written back make the node release a removed message again, under the same id | `i-removed-body-is-gone` (I-U2 flash dump), `i-kept-then-tick-removes`, `i-never-kept-two-boots`; Phase 3 flash dump |
 
-**`stages/00_design/output/threat_model.md`, "Captures a device" row, "Gives up" column, add:** "the received message of each contact accepted since that session's last commit or the last tick (at most one per session at one time), and that of any session the node could not load".
+**`stages/00_design/output/threat_model.md`, "Captures a device" row, "Gives up" column, add:** "the received message of each contact, from its receipt until the platform has stored it and that session's next commit in a later call or the node's next tick has removed it (with no bound while the platform has not stored it; at most one per session at one time), and that of any session the node could not load".
 
-**Residual risk 12 (new):** "12. A received message is readable from a seized device from its receipt until the node removes it: at that session's next commit or, at the latest, at the first tick after the message was handed to the application. After a power loss in that commit, it stays readable until the next boot. A session the node cannot load keeps its message until it is deleted. At most one message per session at one time. Writing an earlier record back to the flash makes the node release a removed message again under the same id. Neither is detected (R7-C11; P7, P11)."
+**Residual risk 12 (new):** "12. A received message is readable from a seized device from its receipt until the node removes it. That happens after the platform has said it stored the message, at that session's next commit in a later call or at the node's next tick. If the platform never says so, the message stays readable with no time bound. If the removing commit is refused, it stays readable until a retry succeeds. After a power loss in that commit, it stays readable until the next boot. A session halted in RAM keeps its message until the next boot, and a session the node cannot load keeps it until the session is deleted. At most one message per session is held at one time. Writing an earlier record back to the flash makes the node release a removed message again under the same id. Neither is detected (R7-C11; P7, P11)."
 
-**Wording.** Nothing here claims the inbox is secure or lossless. "Nothing held is lost" (I3) is a design property, argued by walking the cuts and checked by the review against the store code, to be shown by the units of section 11; it becomes a claim only when they pass and are reviewed.
+**Wording.** Nothing here claims the inbox is secure or lossless. I3 is a design property, argued by walking the cuts and checked by the reviews against the store code, to be shown by the units of section 11.
 
 ## 11. Units and build plan
 
 ### 11.1 Units (described, not written)
 
-Written by an oracle session that does not implement, deep tier (they change receive rows and the store's use). Each names its expected failure on today's code. Every unit asserting a release also asserts "no `Received` in a call whose receipt commit did not return" (review task 10).
+Written by an oracle session that does not implement, deep tier. Each names its expected failure on today's code. Every unit asserting a release also asserts that no `Received` appears in a call whose receipt commit did not return. The harness platform models a durable store with its own cut point (5.6).
 
 | Unit | What it shows | Fails today because |
 |---|---|---|
-| `i-off-by-default-is-unchanged` | with `inbox: None`, outputs and record bytes equal today's for a reference conversation | (passes; regression guard) |
-| `i-received-after-commit` | a user message gives `Received` after the receipt commit; the id is `th || dir || epoch || counter` | no `Received` |
-| `i-cut-every-receipt-step` | cuts at every mutation of the receipt, plain and torn, DATA and DATA_RK (including the emission commit m4 to m7): before m2, no body and the frame is accepted again later; from m2, the body is released at boot, same id; never in the failed call | the body is lost at m2 |
-| `i-destroy-io-releases-after-reboot` | `Io` at m2 with power on (S1A-1): `NotCommitted`, nothing released in the call, `Received` after the reboot | lost |
-| `i-released-again-before-removal` | a cut after the call returned and before any later call: boot releases the same id and body | no inbox |
-| `i-next-call-removes` | a later call that commits the session (a send, the next receipt) removes the body; a reboot after it releases nothing | no inbox |
-| `i-tick-removes` | with no other commit, the first tick after the release commits the removal; a reboot after it releases nothing | no inbox |
-| `i-cut-every-removal-step` | cuts at e0, e1, e2 of the removing commit: before e2 the body is released again, same id, and removed at the first tick after that boot; at e2 not | no inbox |
-| `i-boot-second-power-loss` | a second power loss at every mutation of the boot that would release the body (as `power_strong.rs` does for the store): the next boot releases the same id once | no inbox |
-| `i-two-receipts-in-a-row` | X released, Y's receipt cut at every step: X again before Y's m2, Y after; never X after Y's receipt returned | no inbox |
-| `i-ids-unique` | ids across a ratchet step, a retained epoch, a skipped key, a RESYNC jump, a replacing pairing with the same peer, and the two directions of one session are distinct; a re-accepted frame gives the same id | no id |
-| `i-only-user-bodies-enter` | statements (0x01), K-05, K-07, K-09 (gate shut), M-05, M-06, a halting DATA_RK with a user body, and §9-only frames leave no body | no inbox |
-| `i-halted-session-removes` | a body held in a record whose session halted in the same call is released at boot and removed at the first tick | no inbox |
-| `i-config-change-keeps-the-body` | a body waiting across a reboot with the inbox switched off, the slot figure lowered, and the profile changed: the session loads, the body is released and removed; none is `SessionLost` | no inbox |
-| `i-budget-refuses-before-commit` | a body above the budget is not added: `Deliver`, `NotHeld` shown once, the record never exceeds the declared figure; a medium whose record slot is exactly the declared figure never refuses a write | no budget |
-| `i-wrapper-strict` | 0x03 records are byte-for-byte today's; a wrapper with `len` 0, `len` above 65,480, truncated, or with inner bytes that do not decode is S-02; `codec::hot_bound()` is unchanged | no wrapper |
-| `i-erase-refused-retried` | a removing commit refused by `NoErasedLocation` is retried at every tick and shown once | no inbox |
-| `i-residue-cell-reported` (I-U3) | after an m2 cut on the mailbox, the cell is `NoTag` thereafter and is counted in `expired_total` at retention: the limitation of 6.3, as an acceptance cell | (records today's behaviour) |
-| `i-removed-body-is-gone` (I-U2) | flash dumps after e1 complete (openable), after a cut at e2 (openable until the boot, not after it), after the removing commit returned and after the next boot; heap scan after removal finds no core copy | no inbox |
-| `i-accept-no-loss` (I-U3) | `cairn-accept` with the inbox on over seeds 1 to 200: no `AcceptedLost`, no `IdConflict`, no `ReleasedAfterRemoval`; non-body frames cut at m2 are residue, not `CellNeverAccepted` | in-doubt class |
+| `i-off-by-default-is-unchanged` | with `inbox: None`, outputs and record bytes equal today's | (passes; regression guard) |
+| `i-received-after-commit` | `Received` after the receipt commit, with the id `th || dir || epoch || counter` | no `Received` |
+| `i-cut-every-receipt-step` | cuts at every receipt mutation, plain and torn, DATA and DATA_RK (emission commit included): before m2 no body and the frame is accepted later; from m2 released at boot | lost at m2 |
+| `i-destroy-io-releases-after-reboot` | `Io` at m2 with power on (S1A-1) | lost |
+| `i-refused-receipt-leaves-no-body` (INB-19) | a receipt refused at m0 by `NoErasedLocation` (store not stopped), then a send commit and a boot: no body is released for the unconsumed entry; with X marked and held, the refused receipt of Y leaves X, marked, in RAM and on the medium | no inbox |
+| `i-unkept-refuses-before-trial` | while unmarked, a held-tag frame of that session is `Kept`, no AEAD trial (test-hook count), nothing committed, entries byte-equal, `Unkept` shown once | no H-05 |
+| `i-unkept-moves-nothing` | while unmarked, a burst of frames (user, statement, DATA_RK, RESYNC) leaves skipped keys, window, ratchet and capability state byte-equal | no H-05 |
+| `i-unkept-collision-tries-others` | H-05 with a tag held by two sessions: the frame is tried for the other session and accepted if it is its frame | no H-05 |
+| `i-unkept-not-removed-by-commits` | while unmarked, a send, a RESYNC emission and a statement commit each keep the body; a boot releases it again | no inbox |
+| `i-kept-then-next-commit-removes` | after `kept(id)`, the next commit of the session (a send; the next receipt, which holds the new body) removes it; a reboot after it releases nothing of it | no `kept` |
+| `i-kept-then-tick-removes` | after `kept(id)` with no other commit, the next tick commits the removal; a reboot after it releases nothing | no `kept` |
+| `i-kept-wrong-or-stale-id` | `kept` with a wrong id, with an id already removed, with an id of another session, and before any release: `NotHeld`, nothing changed, the session still stalled when unmarked | no `kept` |
+| `i-cut-between-kept-and-removal` | a cut after `kept` and before the removing commit: the boot releases the same id, unmarked; the session refuses frames until `kept` again | no `kept` |
+| `i-cut-every-removal-step` | cuts at e0, e1, e2 of the removing commit (tick's and a send's): before e2 released again, same id; at e2 not | no inbox |
+| `i-send-removal-poisons` | a removing commit made by a `send` that poisons the store: after the reboot the body is released again, same id | no inbox |
+| `i-never-kept-two-boots` | a platform that never signals, across two boots: released at each boot, same id; every frame of the session refused; nothing lost, nothing under two ids | no inbox |
+| `i-boot-then-carrier-without-tick` | a boot releases X, then `on_carrier` for that session with no tick: refused (H-05) if not marked; if marked first, the receipt removes X and holds the new body | no inbox |
+| `i-boot-second-power-loss` | a second power loss at every mutation of the boot that releases the body: the next boot releases the same id once | no inbox |
+| `i-two-receipts-in-a-row` | X marked, Y's receipt cut at every step: X again before Y's m2, Y after | no inbox |
+| `i-tick-removal-every-state` (INB-22) | the tick removal is made for a session not Paired (Pending), holding a boot RESYNC, protocol-halted and capped within its gap | no inbox |
+| `i-ram-halt-keeps-body` (INB-22) | a session halted in RAM holding a marked body makes no commit; after the reboot the body is released again | no inbox |
+| `i-ids-unique` | ids across a ratchet step, a retained epoch, a skipped key, a RESYNC jump, a replacing pairing, and the two directions | no id |
+| `i-only-user-bodies-enter` | 0x01, K-05, K-07, K-09, M-05, M-06, a halting DATA_RK with a user body and §9-only frames hold nothing | no inbox |
+| `i-config-change-keeps-the-body` | a body waiting across a reboot with the inbox switched off, the slot figure lowered and the profile changed: released; with the inbox off still refusing until marked (D-13) | no inbox |
+| `i-budget-refuses-before-commit` | a body above the budget is not held (H-01, `Deliver`, shown once); the record never exceeds the declared figure | no budget |
+| `i-wrapper-strict` | 0x03 records are byte-for-byte today's; 0x83 with `len` 0 or above 65,480, truncated, or with bad inner bytes is S-02; `codec::hot_bound()` unchanged | no wrapper |
+| `i-old-build-reads-0x83` | a build without the feature finding a 0x83 record: S-02, `SessionLost` shown, nothing destroyed; after an upgrade the session loads | (records today's behaviour on the old side) |
+| `i-erase-refused-retried` | a removing commit refused by `NoErasedLocation` is retried at every tick, shown once | no inbox |
+| `i-platform-store-cut` (INB-20) | the harness platform cut between `Received` and its store, and between its store and `kept`: no `AcceptedLost`; the body comes back at boot | no inbox |
+| `i-mailbox-keep-between-offers` (I-U3, INB-8, INB-20) | a fetch cycle with two cells for one session: a client that stores and signals between offers accepts both in one cycle; one that does not gets `Kept` for the second, deletes nothing of it, and accepts it in a later cycle; a cut between the two offers loses nothing | no inbox |
+| `i-residue-cell-reported` (I-U3) | the m2 residue cell's `expired_total` at retention, as an acceptance cell | (records today's behaviour) |
+| `i-removed-body-is-gone` (I-U2) | flash dumps after e1, after a cut at e2, after removal and after the next boot; the m2 heap scan covers the held body in RAM and finds no core copy after removal | no inbox |
+| `i-accept-no-loss` (I-U3) | `cairn-accept` with the inbox on over seeds 1 to 200, platform store cuts included: no `AcceptedLost`, `IdConflict`, `ReleasedAfterRemoval`, `RemovedBeforeKept` or `UnkeptTried` | in-doubt class |
 
 ### 11.2 Build plan, in dependency order
 
 | Step | Unit | Crates and files | Oracle writer | Loop check |
 |---|---|---|---|---|
-| 1 | Owner rulings O-1, O-2, O-4, O-5, O-7; R7-C11 recorded | — | — | — |
-| 2 | I-U0: the draft §8.6 reviewed (deep tier, a session that did not write it) | `docs/spec-drafts/v0.4/inbox.md` | reviewer | single pass: no executable oracle for prose |
-| 3 | I-U1 oracle written and frozen | `conformance/tests/i_*.rs` (new), its `oracle_files.txt` | non-implementer, deep tier | — |
-| 4 | I-U1 build: the core | `cairn-core`: `node.rs` (config, `Output::Received`, boot release, the boot check of D-10), `node/carrier.rs` (release with id), `session/receive.rs` (append before `commit_receipt`, budget check), `session/commit.rs` (removal at the next commit), `session/load.rs` (wrapper), a new `inbox.rs` module (wrapper encode and decode), `node/carrier.rs` `tick` (removing commit); `cairn-accept/src/driver.rs` (one `match` arm, INB-13) | — | **build-down loop**: oracle = the frozen I-U1 units plus `make verify`; units checkable one by one; isolated branch; more than four rounds expected; budget, no-progress and repeated-failure stops in the runner as the loop contract states; protected: existing tests, vectors, the frozen spec, the I-U1 oracle, F0 |
-| 5 | I-U2: heap and flash-dump audit | `cairn-core/tests` (new file beside `m2_heap_scan.rs`) | non-implementer, deep tier | single pass: one unit |
-| 6 | I-U3: the checker by id, `AcceptedLost`, `ReleasedAfterRemoval`, `IdConflict`, the held-cell rule with `would_open`, `NotHeldLost`; the `would_open` test hook | `cairn-accept` (`driver.rs`, `accept.rs`), `cairn-core` (`test-hooks`) | non-implementer, deep tier (changes the acceptance judge) | repair loop on the seeds: oracle = a held-out seed run; checker files protected from the implementer |
-| 7 | I-U4: docs | `crates/cairn-core/README.md`, `docs/status.md`; claims and threat text applied by the owner | — | single pass |
-| 8 | Review of I-U1 to I-U3 (deep tier, separate session); held-out run on `internet-basic` with injected power losses | — | reviewer | — |
+| 1 | Owner rulings O-1, O-2, O-4, O-5, O-6, O-7, O-12; R7-C11 recorded | — | — | — |
+| 2 | Plan amendment: keep-and-signal in the S1-U1 fetch cycle; durable-store model in the acceptance harness (5.6) | `docs/superpowers/plans/2026-11-28-stage1-internet-slice.md` | plan author | single pass |
+| 3 | I-U0: the draft §8.6 reviewed (deep tier, a session that did not write it) | `docs/spec-drafts/v0.4/inbox.md` | reviewer | single pass: no executable oracle for prose |
+| 4 | I-U1 oracle written and frozen | `conformance/tests/i_*.rs` (new), its `oracle_files.txt` | non-implementer, deep tier | — |
+| 5 | I-U1 build: the core | `cairn-core`: `node.rs` (config, `Output::Received`, `kept`, boot release, H-04), `node/carrier.rs` (H-05 before the trials, after K-04; release with id; the tick removal before `release_next_held` and `poll_row`), `session.rs` (undo snapshot and restore carry the held body and mark, INB-19), `session/receive.rs` (append before `commit_receipt`, budget, H-01), `session/commit.rs` (removal by the first commit after the mark; none for `ram_halt`), `session/load.rs` (wrapper split before `decode_state`), a new `inbox.rs` (wrapper encode and decode); `cairn-accept/src/driver.rs` (one `match` arm) | — | **build-down loop**: oracle = the frozen I-U1 units plus `make verify`; units checkable one by one; isolated branch; more than four rounds expected; budget, no-progress and repeated-failure stops in the runner as the loop contract states; protected: existing tests, vectors, the frozen spec, the I-U1 oracle, F0; s1a twin comparisons pinned to one configuration |
+| 6 | I-U2: heap and flash-dump audit | `cairn-core/tests` (new file beside `m2_heap_scan.rs`) | non-implementer, deep tier | single pass |
+| 7 | I-U3: the checker (6.2) and the harness platform with a durable store and cut points; the mailbox client's keep-and-signal; `would_open` and the per-session trial count as test hooks | `cairn-accept` (`driver.rs`, `accept.rs`), the S1-U1 client, `cairn-core` (`test-hooks`) | non-implementer, deep tier (changes the acceptance judge) | repair loop on the seeds: oracle = a held-out seed run; checker files protected from the implementer |
+| 8 | I-U4: docs | `crates/cairn-core/README.md`, `docs/status.md`; claims and threat text applied by the owner | — | single pass |
+| 9 | Review of I-U1 to I-U3 (deep tier, separate session); held-out run on `internet-basic` with injected power losses, platform store cuts included | — | reviewer | — |
 
-**Re-freezes.** None with the inbox off by default: no frozen oracle file changes (section 8). If O-1 makes it default-on, the oracle writers of s1a, c8, c9, m4b and s1 adjust and re-freeze their units before step 4, and f0 re-hashes `conformance/Cargo.toml` as in `145f5b7`. The I-U1 oracle is frozen at step 3 by its writer and re-frozen only by that writer after a review finding.
+**Re-freezes.** None with the inbox off by default (section 8). If O-1 makes it default-on, the oracle writers of s1a, c8, c9, m4b and s1 adjust and re-freeze their units before step 5. The I-U1 oracle is frozen at step 4 by its writer and re-frozen only by that writer after a review finding.
 
-**Who may not write what.** The I-U1 implementer may add tests and may not edit the I-U1 oracle, the s1a, c8, c9, m4b, f0 or s1 oracles, any `tests/vectors/` file or the frozen specification; a needed change stops the task as "Blocked: needs a human".
+**Who may not write what.** As round 2.
 
 ## 12. Proposed ruling R7-C11
 
-### R7-C11 Receipt-durable delivery (S1A-1 and the S1 measurement; proposed 2026-11-28 by the inbox design session, round 2 after the review `inbox_design_review.md`; for the controller to record)
+### R7-C11 Receipt-durable delivery (S1A-1 and the S1 measurement; proposed 2026-11-28 by the inbox design session, round 3 after the delta review of round 2 and the controller's ruling on INB-20; for the controller to record)
 
 **Ruling.** For P=QP, ahead of specification v0.4, a node with the inbox switched on follows `docs/spec-drafts/v0.4/inbox.md` (§8.6). The frozen v0.3 text is not edited; v0.4 carries the text.
 
-1. **Same commit.** In a full session, a received user body (application type 0x00, its content) within the byte budget is added to the session's hot record after every decision row of §7.4, R7-C8 and §9 has passed, and is committed in the receipt's own commit. A receipt whose commit did not return releases nothing in that call; boot decides from the generation it loads.
-2. **Release and id.** The body is output as `Output::Received { peer, id, body }` after that commit, and again by any boot that loads a record holding it, after that boot's commits returned. The id is `th || dir || u32 epoch || u32 counter` (41 bytes) of the entry that opened it; it is never sent on any carrier. The application keeps a released body before the platform calls the node again, and treats a repeated id as the same message.
-3. **Removal without acknowledgement.** The body is removed by the session's first commit in a later call, or at the latest by a hot commit the node makes at the first `tick` after the release, on a live, capped or halted session. A record holds at most one body. There is no acknowledgement call, capacity or full-inbox row. The inbox is a rule of its own: R7-37 (i) concerns outgoing bodies.
-4. **Budget.** A body is held only if it fits `record_plaintext_bytes - hot_bound() - 11` (default 11,932 - 10,317 - 11 = 1,604 bytes: every LoRa body); the check is made before the receipt commit. A body above it keeps today's behaviour (`Output::Deliver`, not held, counted and shown once per session).
-5. **Encoding.** The codec and `hot_bound()` are unchanged. A record holding a body is wrapped outside the codec: tag 0x83, epoch, counter, len (1 to 65,480), content, then the unchanged version-3 bytes. Decoding never depends on the running configuration; a configuration change never loses a session or a body.
-6. **Amended for nodes with the inbox on:** §7.4 step 7 (line 579) "deliver the body" reads "add the body to the session's record in the receipt commit; release it with its id after that commit"; M2 (line 613) reads "releases at most one body per id, and may release it again under that id until it is removed"; line 624 adds the held body to the hot record; boot (lines 676 to 682) gains a last step releasing every held body. Line 687 holds at the default budget. No label, frame, size, derivation, key schedule, record version, codec version or vector changes.
-7. **Opt-in.** `NodeConfig::inbox`, default `None`, keeps today's behaviour; the product build switches it on. Legacy sessions keep today's behaviour.
-8. **Checker.** With the inbox on, `cairn-accept` judges deliveries by `(th, dir, epoch, counter)`, adds `AcceptedLost`, `ReleasedAfterRemoval` and `IdConflict`, and decides held cells by acceptance, release or the receiver's would-open answer; the in-doubt class remains only for bodies above the budget.
+1. **Same commit.** In a full session, a received user body (application type 0x00, its content) within the byte budget is added to the session's hot record after every decision row of §7.4, R7-C8 and §9 has passed, and is committed in the receipt's own commit. The held body is part of the receipt's undo point: a receipt whose commit did not return, refused or failed, leaves the session's held body as it was and releases nothing in that call; boot decides from the generation it loads.
+2. **Release and id.** The body is output as `Output::Received { peer, id, body }` after that commit, and again by every boot that loads a record holding it, after that boot's commits returned. The id is `th || dir || u32 epoch || u32 counter` (41 bytes) of the entry that opened it; it is never sent on any carrier.
+3. **The platform's signal.** The platform stores a released body durably, then calls `Node::kept(id)`, which commits nothing and marks the held body in RAM if, and only if, a loaded session holds a body under that id. The platform recognises a repeated id as the same message and signals again; it remembers durably at least the last released id of each session.
+4. **Removal.** No commit removes a body before its mark; every commit and every boot of that session carries it until then. After the mark, the body is removed by the session's next commit, or at the latest by a hot commit the node makes at the next `tick`, for a session in any state except one halted in RAM, whose body waits for the reboot. The mark is lost at a reboot; the boot releases the body again.
+5. **One body, refused while unmarked.** A record holds at most one body. While a session holds an unmarked body, a frame whose tag it holds is refused for that session before any trial (row H-05: kept, nothing committed, shown once), after K-04; other sessions holding the tag are tried as today. There is no capacity setting and no acknowledgement commit. The inbox is a rule of its own: R7-37 (i) concerns outgoing bodies.
+6. **Budget.** A body is held only if it fits `record_plaintext_bytes - hot_bound() - 11` (default 11,932 - 10,317 - 11 = 1,604 bytes: every LoRa body), checked before the receipt commit; `record_plaintext_bytes` excludes the 73 bytes of record frame and hot envelope. A body above it keeps today's behaviour (`Output::Deliver`, not held, counted and shown once per session).
+7. **Encoding.** The codec and `hot_bound()` are unchanged. A record holding a body is wrapped outside the codec: tag 0x83, epoch, counter, len (1 to 65,480), content, then the unchanged version-3 bytes. The mark is not stored. Decoding never depends on the running configuration; a configuration change never loses a session or a body.
+8. **Amended for nodes with the inbox on:** §7.4 step 7 (line 579) "deliver the body" reads "add the body to the session's record in the receipt commit; release it with its id after that commit"; §7.4 gains row H-05 after the tag lookup and K-04; M2 (line 613) reads "releases at most one body per id, and may release it again under that id until it is removed"; line 624 adds the held body to the hot record; boot (lines 676 to 682) gains a last step releasing every held body. Line 687 holds at the default budget. No label, frame, size, derivation, key schedule, record version, codec version or vector changes.
+9. **Opt-in and the client.** `NodeConfig::inbox`, default `None`, keeps today's behaviour; the product build switches it on; legacy sessions keep today's behaviour. The mailbox client stores and signals each released body before it offers the next cell.
+10. **Checker.** With the inbox on, `cairn-accept` judges deliveries by `(th, dir, epoch, counter)`, adds `AcceptedLost`, `ReleasedAfterRemoval`, `IdConflict`, `RemovedBeforeKept` and `UnkeptTried`, models the platform's durable store with its own cut point, and decides held cells by acceptance, release or the receiver's would-open answer; the in-doubt class remains only for bodies above the budget.
 
-**Why.** S1A-1 and the S1 measurement (228 of 43,204 messages lost across 1,499 injected power losses on `internet-basic`, all at the receipt commit's last step): the entry is consumed durably while the body exists only in RAM. Putting the body in the same commit makes "entry consumed" and "body durable" one fact of one record, by the §8 commit's existing one-loadable-generation property, with no reconciliation, no randomness per message and no change to the store code. Removing it at the next commit or tick fixes the loss without holding messages for an absent application, which the owner did not ask for, and without a receive-side stall.
+**Why.** S1A-1 and the S1 measurement (228 of 43,204 messages lost across 1,499 injected power losses on `internet-basic`, all at the receipt commit's last step): the entry is consumed durably while the body exists only in RAM. Putting the body in the same commit makes "entry consumed" and "body durable" one fact of one record, by the §8 commit's existing one-loadable-generation property. Removing it only after the platform says it stored it closes the loss the delta review found in round 2 (INB-20), and makes the cost of a platform that does not say so a visible stall of one session instead of a silent loss.
 
-**Cost.** Plaintext of each accepted, held message on the flash under wrapping keys on the same flash, at most one per session at one time, from its receipt until the session's next commit or the first tick after its release; until the next boot after a cut in that commit or a check-failing old slot; and with no bound for a session that does not load (P11, residual risk 12). Its erasure relies on the slot destroy on the device. Up to one extra hot commit per held message (two hot commits per received user message instead of one in §8's wear terms). Each commit of a session holding a body writes 11 + n more bytes; at the default budget every hot record stays within line 687's 11,932. On a fast link bodies above 1,604 bytes are not held and are lost at a cut as today. The application can see a message twice under one id after a cut. A residue cell after a cut at the receipt's last step is later reported to the user as expired although delivered (unless O-7). A downgrade makes a session holding a body unusable on the older build until the upgrade.
+**Cost.**
+- **Plaintext at rest.** Each accepted, held message is on the flash under wrapping keys on the same flash, at most one per session at one time. It stays from its receipt until the platform's signal plus the session's next commit or the next tick: **no time bound if the platform never signals**. It stays until the next boot after a cut in the removing commit, a check-failing old slot or a halt in RAM, and with no bound for a session that does not load (P11, residual risk 12). Its erasure relies on the slot destroy on the device.
+- **Stall.** While a body is unmarked the session refuses every frame. On the mailbox the cells wait at the relay, the sender sees QUOTA and its outbox fills (nothing lost within the relay's retention). On LoRa the refused frames are lost, and frames sent after the signal are lost too until a RESYNC lands.
+- **Flash.** Up to one extra hot commit per held message. Each commit of a session holding a body writes 11 + n more bytes. At the default budget every hot record stays within line 687's 11,932. On a fast link bodies above 1,604 bytes are not held and are lost at a cut as today.
+- **Platform duties.** The platform must store durably, deduplicate by id and signal. The mailbox client must do so between offers.
+- **Other.** A residue cell after a cut at the receipt's last step is later reported to the user as expired although delivered (unless O-7). A downgrade makes a session holding a body unusable on the older build until the upgrade.
 
-**Units (conformance, oracle written before the code by a session that does not implement, deep tier):** the twenty units of section 11.1.
+**Units (conformance, oracle written before the code by a session that does not implement, deep tier):** the thirty-three units of section 11.1.
 
-**Reversal.** Switch `NodeConfig::inbox` off: no new body is held; a body already held is still released at boot and removed at the next tick, and the records return to plain version-3 bytes. Removing the code afterwards costs only records still wrapped (none once every session has committed or ticked) and the I-U1 to I-U3 units, retired with the ruling; the checker returns to the in-doubt class.
+**Reversal.** Switch `NodeConfig::inbox` off. No new body is held. A body already held is still released at boot, still stalls its session until signalled (D-13), and is removed after the signal, and the records return to plain version-3 bytes. Removing the code afterwards costs only records still wrapped and the I-U1 to I-U3 units, retired with the ruling. The checker returns to the in-doubt class.
 
-**Status.** Proposed, round 2. Not reviewed after round 2. v0.3 is not edited.
+**Status.** Proposed, round 3. Not reviewed after round 3. v0.3 is not edited.
 
-**Owner items:** O-1 (product on; default off), O-2 (P11 and residual risk 12), O-3 (a maximum tick interval), O-4 (the fast-link budget), O-5 (holding messages for an absent application, section 13, not in this ruling), O-6 (downgrade), O-7 (the residue cell), O-8 (F0 confirmation). Cryptographer: C-1 to C-3.
+**Owner items:** O-1 (product on; default off), O-2 (P11 and residual risk 12, including no time bound without the signal), O-3 (a maximum tick interval), O-4 (the fast-link budget), O-5 (the LoRa loss while unmarked), O-6 (deletion with an unmarked body), O-7 (the residue cell), O-8 (F0 confirmation), O-12 (the plan's keep-and-signal step), O-13 (holding several messages, section 13, not in this ruling). Cryptographer: C-1 to C-4.
 
 ## 13. Later: holding messages for an absent application (not in R7-C11)
+
+**Round 3.** R7-C11 now holds one body per session until the platform signals (`kept`) and refuses frames while unmarked, so INB-8, INB-11, INB-15 and INB-17 return for that rule and are answered in 5.4 to 5.7 (section 15). What stays here, and is not in R7-C11: a capacity above one, an explicit acknowledgement commit, and what a longer queue stops.
 
 This is A1's acknowledgement, capacity and full-inbox row, kept from round 1 for a later decision. It is a message-holding feature (a radio node holding messages for a phone that is away), with its own owner decisions: plaintext at rest without a time bound, capacity, and what a full store stops. It would build on R7-C11: the same commit and the same id, with removal by acknowledgement instead of by the next commit or tick, and the round-2 fixes (fixed decoding limits, the byte budget, the wrapper outside the codec, the direction byte) would carry over.
 
@@ -608,3 +755,21 @@ Review: `stages/03_verify/output/inbox_design_review.md` (PASS WITH FIXES; 0 cri
 | INB-18 | L | done | The base is the code's 10,317 (rechecked); a held body adds 11 + n bytes; Reticulum's 10,738 is within line 687 under A0; the wear line in §8's terms (3.F, 5.5) |
 
 Review task 1 (the central claim held against the store code at every cut) is relied on, not re-walked, for the receipt and boot rows that A0 shares with A1; 3.F walks the rows that are new to A0 (the removing commit, two receipts in a row with removal).
+
+## 15. Round 3: the delta review and what changed
+
+Delta review: "Delta review of round 2 (2026-11-28)" in `stages/03_verify/output/inbox_design_review.md` (ACCEPT WITH CHANGES; INB-19, INB-20 High; INB-21 to INB-23 Low). Controller's ruling on INB-20: replace "keep before the next call" by a platform signal, with a refusal while unmarked.
+
+| ID | Sev. | Done or answered | What changed |
+|---|---|---|---|
+| INB-19 | H | done | The held body and its mark are part of the receipt's undo point beside the codec snapshot (`session.rs:327` to `:338`); section 4 fail closed (2) corrected; draft §8.6.3 item 1; invariant I8; unit `i-refused-receipt-leaves-no-body` (both of the review's sequences) |
+| INB-20 | H | done, as ruled | A0K (3.H): `Node::kept(id)` commits nothing and marks; no commit removes an unmarked body; H-05 refuses every frame of a session with an unmarked body before any trial. Walks for a well-behaved platform, every cut, an absent platform on the mailbox and on LoRa, and a platform that never signals. Platform requirement in 5.4; mailbox client requirement in 5.6 (O-12); units `i-platform-store-cut`, `i-mailbox-keep-between-offers` and the signal units. No sequence found that loses a body, gives it two ids or deadlocks a well-behaved platform |
+| INB-21 | L | done | Every late-redelivery case listed (5.4, seven cases; draft §8.6.3); the platform's durable dedup memory stated (at least the last released id per session); `record_plaintext_bytes` excludes the 73 bytes, and an over-declared figure gives `Io` at m1, not prevented (5.5) |
+| INB-22 | L | done | The tick removal is made for every session holding a marked body, in any state, before `release_next_held` and before every early return of `poll_row` (5.4); a `ram_halt` session makes no commit and its body is released again after the reboot (D-14); units `i-tick-removal-every-state`, `i-ram-halt-keeps-body` |
+| INB-23 | L | done | P11, the threat-model line and residual risk 12 rewritten for A0K: "next commit in a later call or the next tick" after the signal; no time bound without the signal; the tick interval open (O-3); the refused removal; `ram_halt` (section 10) |
+| INB-8 | (returning) | done | Requirement on the S1-U1 client and the later coordinator: store and signal each `Received` before the next offer; without it the next cell of that session is `Kept`, no loss within retention (5.6) |
+| INB-11 | (returning) | done | H-05 skips only the stalled session's candidates; other sessions holding the tag are tried as today (5.7, D-16); unit `i-unkept-collision-tries-others` |
+| INB-15 | (returning) | confirmed | `kept` takes only the 41-byte id; `th` is new at every pairing run, so a replacing pairing cannot confuse two sessions (5.3) |
+| INB-17 | (returning) | done | A body that crashes the platform before it signals is released at every boot and stalls the session; store first, signal, then process; a platform may signal to discard knowingly, or delete the session (5.4) |
+| D7 units | — | done | Added: refused receipt; platform store cut; two cells in one fetch cycle; boot then `on_carrier` without tick; tick removal for not Paired and held RESYNC; `ram_halt`; old build finding 0x83; a send-made removal that poisons; the heap scan of the held body; and the signal units (refused while unmarked, mark then removal at the next commit and at the tick, wrong or stale id, cut between mark and removal, never signalled across two boots, the mailbox client between offers). Thirty-three units in 11.1 |
+| D8 "did not cover" | — | answered | A `Received` produced before a later commit of the same call fails is not withdrawn; if the platform never sees it, the boot releases it; nothing removes it before the mark (5.2) |
