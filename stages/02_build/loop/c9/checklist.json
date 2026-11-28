@@ -9,7 +9,7 @@
       "kept_commit": null,
       "spec": "Design \u00a73 O1, \u00a74, T1; R7-37 (ii); R7-11 (max_frame - 21 - 33, lines 484, 516) less the R7-C8 type byte (draft \u00a77.8.4); \u00a78 lines 667-680",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c9_accept_commits_before_the_core_is_asked"
     },
     {
@@ -22,7 +22,7 @@
       "kept_commit": null,
       "spec": "Design \u00a75 (every row); \u00a78 lines 667-682; R5",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c9_power_loss_at_every_write_boundary"
     },
     {
@@ -34,7 +34,7 @@
       "kept_commit": null,
       "spec": "Design \u00a73 O2, \u00a75; \u00a77.3 step 4 line 569; \u00a77.4 line 581; M2 line 613; line 600; R7-C9 item 5",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c9_no_body_sent_twice_as_two_messages"
     },
     {
@@ -46,7 +46,7 @@
       "kept_commit": null,
       "spec": "R7-37 (iii), (iv); \u00a77.6 lines 603, 607; Design T3",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c9_capped_session_keeps_the_body_and_sends_it_after_recovery"
     },
     {
@@ -58,7 +58,7 @@
       "kept_commit": null,
       "spec": "Design \u00a74; R7-C9 item 6; contact limit line 62",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c9_full_outbox_refuses_and_loses_nothing"
     },
     {
@@ -70,7 +70,7 @@
       "kept_commit": null,
       "spec": "Design \u00a72 retry bound, T4; R7-C9 item 6",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c9_retry_timing_obeys_its_bound"
     },
     {
@@ -82,7 +82,7 @@
       "kept_commit": null,
       "spec": "R10 line 1086; \u00a78 lines 672, 688; Design \u00a77, T8, T9; R7-C9 item 7",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c9_cancelled_and_delivered_entries_are_erased"
     },
     {
@@ -94,7 +94,7 @@
       "kept_commit": null,
       "spec": "Design T6, T2; R7-37 (iii); R7-C9 item 9 (O-3)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c9_reboot_resumes_every_pending_entry_exactly_once"
     },
     {
@@ -106,7 +106,7 @@
       "kept_commit": null,
       "spec": "R7-37 (v); Design T5, T9; R7-C9 item 10",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c9_ended_session_shows_not_sent_and_keeps_the_body"
     },
     {
@@ -118,7 +118,7 @@
       "kept_commit": null,
       "spec": "Design \u00a76 (opening a region, domain separation); \u00a78 line 680; R7-20",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c9_a_region_that_is_not_an_outbox_is_refused"
     },
     {
@@ -130,7 +130,7 @@
       "kept_commit": null,
       "spec": "Design \u00a72 session classes, T6, T7; R7-37 (v); C9O-1, C9O-2; R7-C9 item 10",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c9_sealed_entry_of_an_ended_session_is_not_sent"
     },
     {
@@ -142,7 +142,7 @@
       "kept_commit": null,
       "spec": "Design \u00a72 session classes, T3, T6u; R7-20, R7-22; C9O-2 (probe P1); R7-C9 item 10",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c9_unavailable_session_keeps_a_sealed_entry"
     },
     {
@@ -154,7 +154,7 @@
       "kept_commit": null,
       "spec": "Design T10, O-7; R7-20; C9O-1",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c9_unreadable_entry_is_kept_and_loads_later"
     },
     {
@@ -166,7 +166,7 @@
       "kept_commit": null,
       "spec": "Design T11, T12; C9O-1",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c9_wrong_state_calls_change_nothing"
     },
     {
@@ -178,7 +178,7 @@
       "kept_commit": null,
       "spec": "Design \u00a72 head of its peer; R7-37 (iii); C9O-1 (probe P3)",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c9_each_peer_gets_one_offer_per_pump"
     },
     {
@@ -190,7 +190,7 @@
       "kept_commit": null,
       "spec": "Design \u00a79.2, O-2; \u00a78 line 665; C9O-1, C9O-3 (probe P2); R7-C9 item 8",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c9_a_failed_rng_refuses_and_writes_nothing"
     },
     {
@@ -200,7 +200,7 @@
       "kept_commit": null,
       "spec": "Design \u00a79.2; threat T7; C9O-3 (probe P4); R7-C9 item 8",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c9_the_node_lends_no_entropy_source"
     },
     {
@@ -212,7 +212,7 @@
       "kept_commit": null,
       "spec": "Design \u00a75 last row, T5, T7, T9, \u00a76 opening a region; \u00a78 lines 667-688; C9O-1",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c9_power_loss_inside_cancel_not_sent_and_first_open"
     },
     {
@@ -224,7 +224,7 @@
       "kept_commit": null,
       "spec": "Design T2f, O2, \u00a74; \u00a77.6 rule (a) line 602; C9O-5; R7-C9 items 4, 6",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c9_a_refused_seal_backs_off_and_keeps_the_resync"
     },
     {
@@ -236,7 +236,7 @@
       "kept_commit": null,
       "spec": "Design \u00a77 retention, T13; C9O-4; R7-C9 item 7",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c9_a_not_sent_body_expires"
     },
     {
@@ -248,7 +248,7 @@
       "kept_commit": null,
       "spec": "\u00a77.6 rule (a) line 602; Design \u00a75, O-3; C9O-7; R7-C9 item 9",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c9_boot_resync_first_order_delivers_at_most_once"
     },
     {
@@ -261,7 +261,7 @@
       "kept_commit": null,
       "spec": "Design R7-C8 adjustment rule 1, T3; draft \u00a77.8.5 exchange gate, K-09; R7-C8",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c9_a_body_queued_before_the_exchange_waits_and_is_sent_once"
     },
     {
@@ -273,7 +273,7 @@
       "kept_commit": null,
       "spec": "Design R7-C8 adjustment rules 2 and 3, T1r, T5; draft \u00a77.8.4; R7-C8",
       "spec_line": 0,
-      "status": "pending",
+      "status": "done",
       "test": "c9_a_body_over_the_peer_limit_is_refused_and_blocks_nothing"
     }
   ]
