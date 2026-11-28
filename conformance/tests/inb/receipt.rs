@@ -33,6 +33,8 @@ pub fn inb_received_after_commit() {
     let frame = dev.user(1, b"after the commit");
     let id = dev.id_at(0, 0, 1);
     premise!(id.len() == dev.d.id_len, "the draft's id adds up");
+    let start = dev.mutations();
+    let before = crate::support::stored_hot_at(&dev.flash, 0).map(|(g, _)| g);
     let got = dev.receive(&frame, 0, b"after the commit", &id, "a user message");
     premise!(got.mutated, "the receipt commits");
     // The H-05 units count trials through this audit event.
@@ -40,10 +42,28 @@ pub fn inb_received_after_commit() {
         got.trials > 0,
         "the audit counts the AEAD trial (AeadTrial)"
     );
+    // Round 2 (B1): was `got.sealed.contains(&hot_id)`, a store audit event
+    // the core never emits. The same fact from the medium, read as the call
+    // returns its `Received` and before anything else runs: the call wrote
+    // the hot record and a key slot, and the generation the next boot loads
+    // advanced and is the wrapped form (its content, epoch and counter are
+    // checked just below).
+    let ops = dev.ops_since(start);
     need!(
-        got.sealed.contains(&dev.k.hot_id),
-        "the receipt commit seals the hot record: {:?}",
-        got.sealed
+        ops.contains(&Op::WriteRecord(dev.k.hot_id)) && ops.contains(&Op::WriteKey),
+        "the receipt's commit wrote the hot record and its key slot: {ops:?}"
+    );
+    let after = crate::support::stored_hot_at(&dev.flash, 0);
+    need!(
+        after.as_ref().map(|(g, _)| *g) > before,
+        "the receipt's commit returned: the loadable hot generation advanced ({before:?} to {:?})",
+        after.as_ref().map(|(g, _)| *g)
+    );
+    need!(
+        after
+            .as_ref()
+            .is_some_and(|(_, hot)| hot.first() == Some(&dev.d.tag)),
+        "the generation committed before `Received` returned is the wrapped form"
     );
     let held = dev.held(0);
     need!(

@@ -43,7 +43,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.3 items 1 to 3; \u00a78.6.1; \u00a78.6.2; i-received-after-commit",
       "spec_line": 0,
-      "status": "blocked",
+      "status": "done",
       "test": "inb_received_after_commit"
     },
     {
@@ -116,7 +116,7 @@
       "kept_commit": null,
       "spec": "draft \u00a78.6.3 item 6 (tick); i-kept-then-tick-removes",
       "spec_line": 0,
-      "status": "blocked",
+      "status": "done",
       "test": "inb_kept_then_tick_removes"
     },
     {

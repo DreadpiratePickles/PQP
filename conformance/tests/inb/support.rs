@@ -660,6 +660,12 @@ fn envelope_layout() -> (usize, usize) {
 /// highest generation whose key slot checks and whose record opens under it.
 /// `None` when no record of the session opens.
 pub fn stored_hot(medium: &impl Medium, s: usize) -> Option<Vec<u8>> {
+    stored_hot_at(medium, s).map(|(_, hot)| hot)
+}
+
+/// `stored_hot` with the generation it was loaded from (round 2, B1: the
+/// medium's view of "a hot commit returned", as no store audit hook exists).
+pub fn stored_hot_at(medium: &impl Medium, s: usize) -> Option<(u64, Vec<u8>)> {
     let hot_id = u16::try_from(2 * s + 1).expect("record id");
     let slots = medium.key_slots().ok()?;
     let mut best: Option<(u64, Vec<u8>)> = None;
@@ -685,14 +691,14 @@ pub fn stored_hot(medium: &impl Medium, s: usize) -> Option<Vec<u8>> {
             }
         }
     }
-    let (_, plain) = best?;
+    let (generation, plain) = best?;
     let (len_at, len_width) = envelope_layout();
     let len = plain[len_at..len_at + len_width]
         .iter()
         .fold(0usize, |acc, b| (acc << 8) | usize::from(*b));
     let hot = plain[len_at + len_width..].to_vec();
     assert_eq!(hot.len(), len, "the hot envelope's length field");
-    Some(hot)
+    Some((generation, hot))
 }
 
 /// Whether any record on the medium that opens under any key slot still on

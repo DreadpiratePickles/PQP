@@ -8,7 +8,8 @@ use cairn_store::SessionStatus;
 use crate::inbox;
 use crate::receipt::quiet_unless_accepted;
 use crate::support::{
-    any_record_holds, contains, shows_count, some_x, stored_hot, Dev, Op, XorShift, PROFILE,
+    any_record_holds, contains, shows_count, some_x, stored_hot, stored_hot_at, Dev, Op, XorShift,
+    PROFILE,
 };
 use crate::{need, premise};
 
@@ -215,15 +216,34 @@ pub fn inb_kept_then_next_commit_removes() {
 }
 
 /// `i-kept-then-tick-removes`: after `kept` with no other commit, the next
-/// tick commits the removal (hot record sealed); a reboot releases nothing;
+/// tick commits the removal (a hot commit leaving version-3 bytes); a reboot
+/// releases nothing;
 /// a second tick commits nothing more.
 pub fn inb_kept_then_tick_removes() {
     let mut dev = marked(b"x");
+    let start = dev.mutations();
+    let before = stored_hot_at(&dev.flash, 0).map(|(g, _)| g);
     let tick = dev.tick(1);
     need!(tick.mutated, "the tick commits the removal");
+    // Round 2 (B1): was `tick.sealed.contains(&hot_id)`, a store audit event
+    // the core never emits. The same fact from the medium: the tick wrote the
+    // hot record and a key slot, the loadable generation advanced, and it
+    // holds plain version-3 bytes (no wrapper).
+    let ops = dev.ops_since(start);
     need!(
-        tick.sealed.contains(&dev.k.hot_id),
-        "the removal seals the hot record"
+        ops.contains(&Op::WriteRecord(dev.k.hot_id)) && ops.contains(&Op::WriteKey),
+        "the removal is a hot commit: {ops:?}"
+    );
+    let after = stored_hot_at(&dev.flash, 0);
+    need!(
+        after.as_ref().map(|(g, _)| *g) > before,
+        "the removal's commit returned: the loadable hot generation advanced"
+    );
+    need!(
+        after
+            .as_ref()
+            .is_some_and(|(_, hot)| hot.first() == Some(&cairn_core::codec::HOT_VERSION)),
+        "the removal leaves plain version-3 bytes"
     );
     need!(dev.held(0).is_none(), "removed");
     let second = dev.tick(2);
