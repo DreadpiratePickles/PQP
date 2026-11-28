@@ -1,0 +1,30 @@
+# C8 units: proposed ruling R7-C8 of stages/00_design/output/u5_capabilities_design.md
+# (last section; plan unit U5, finding F3): authenticated per-session capabilities,
+# carried as an application message inside DATA. Draft text: docs/spec-drafts/v0.4/capabilities.md (§7.8).
+# Round 2 (oracle review C8O-1 to C8O-16) renames the first unit and adds ten units; round 3 (delta review C8O-17 to C8O-25) adds the last five.
+# id<TAB>spec reference<TAB>deps (comma separated). Tests: conformance/tests/c8.rs.
+c8-no-user-body-before-the-exchange	draft §7.8.5 Exchange gate, row K-09; R7-C8 item 2; C8O-2
+c8-mismatched-profiles-deliver-or-fail-loudly	F3; draft §7.8.4, K1; R7-C8 item 3	c8-no-user-body-before-the-exchange
+c8-no-body-above-peer-stated-maximum	draft §7.8.4; R7-C8 item 3	c8-no-user-body-before-the-exchange
+c8-replayed-statement-is-refused	draft §7.8.5, K2; §7.4 line 581; R7-C8 item 4	c8-no-body-above-peer-stated-maximum
+c8-older-statement-is-refused	draft §7.8.5 row K-03, K2; §7.5; R7-C8 items 4, 7	c8-replayed-statement-is-refused
+c8-incompatible-version-is-explicit-error	draft §7.8.2 row K-02; R7-C8 items 2, 8; R9	c8-no-body-above-peer-stated-maximum
+c8-statement-survives-reboot	draft §7.8.5, §7.8.7; R7-C8 items 5, 7	c8-mismatched-profiles-deliver-or-fail-loudly
+c8-lost-statement-is-resent	draft §7.8.5 Sending, Acknowledgement; §7.8.3; R7-C8 item 6	c8-statements-leave-only-at-tick
+c8-oversize-frame-is-loud	draft §7.8.5 Receiving frames, rows K-04, K-05; R7-C8 item 6
+c8-invalid-statement-is-refused	draft §7.8.2 Checks, rows K-01, K-07; R7-C8 item 3; C8O-12	c8-incompatible-version-is-explicit-error
+c8-statements-leave-only-at-tick	draft §7.8.5 Sending; R7-C8 item 6; C8O-16	c8-no-user-body-before-the-exchange
+c8-version-checked-before-length	draft §7.8.2 Checks step 2; R7-C8 item 3; C8O-3	c8-incompatible-version-is-explicit-error
+c8-k-rows-erase-the-entry	draft §7.8.6; R7-C8 item 5; C8O-4	c8-invalid-statement-is-refused
+c8-resend-interval-doubles-to-ceiling	draft §7.8.3; R7-C8 item 6; C8O-5	c8-lost-statement-is-resent
+c8-k-rows-counted	draft §7.8.6; R7-C8 items 5, 7; C8O-5	c8-k-rows-erase-the-entry
+c8-refused-statement-acknowledges-nothing	draft §7.8.5 Acknowledgement; R7-C8 item 5; C8O-4	c8-lost-statement-is-resent
+c8-acknowledged-rollback-moves-own-generation	draft §7.8.5 Accepting step 2, rows K-06, K-08, K4; R7-C8 item 5; C8O-6	c8-statement-survives-reboot
+c8-store-rollback-is-healed	draft §7.8.5 Accepting step 2, K4; R7-C8 items 5, 8; C8O-6	c8-acknowledged-rollback-moves-own-generation
+c8-refused-long-frame-makes-statement-due	draft §7.8.5 Receiving frames; R7-C8 item 6; C8O-9	c8-oversize-frame-is-loud
+c8-old-build-peer-is-never-delivered	draft §7.8.5 Exchange gate, row K-09; R7-C8 item 2; C8O-2	c8-no-user-body-before-the-exchange
+c8-gated-send-makes-statement-due	draft §7.8.5 Exchange gate, K-09 send trigger; C8O-23	c8-no-user-body-before-the-exchange
+c8-impossible-capability-state-does-not-decode	draft §7.8.7 stored state; S-02; C8O-20	
+c8-halting-data-rk-statement-still-halts	draft §7.8.1 last paragraph, §7.4 step 6; R-02; C8O-19	c8-acknowledged-rollback-moves-own-generation
+c8-statement-in-data-rk-through-the-exchange	draft §7.8.5 Sending; design note section 5; C8O-25	c8-no-user-body-before-the-exchange
+c8-capped-session-holds-its-statement	draft §7.8.5 Sending, send cap; C8O-25	c8-acknowledged-rollback-moves-own-generation

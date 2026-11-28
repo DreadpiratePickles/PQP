@@ -286,5 +286,44 @@ pub fn pair() -> (N, N, Seals, Seals) {
     for frame in carriers(&hello) {
         r.on_carrier(&frame);
     }
+    complete_exchange(&mut i, &mut r);
     (i, r, wi, wr)
+}
+
+/// R7-C8 (draft §7.8.5 "Exchange gate"): the capability statements, released
+/// by ticks at 0 and carried both ways (I's statement, R's answer, I's
+/// answer), so that both may send user messages. Each statement takes a
+/// message entry and is recorded among the seals.
+pub fn complete_exchange(i: &mut N, r: &mut N) {
+    for _ in 0..4 {
+        let mut moved = false;
+        for first in [true, false] {
+            let (a, b) = if first {
+                (&mut *i, &mut *r)
+            } else {
+                (&mut *r, &mut *i)
+            };
+            let mut queue: Vec<(bool, Vec<u8>)> = carriers(&a.tick(0))
+                .into_iter()
+                .map(|f| (true, f))
+                .collect();
+            moved |= !queue.is_empty();
+            while !queue.is_empty() {
+                let (to_b, frame) = queue.remove(0);
+                let out = if to_b {
+                    b.on_carrier(&frame)
+                } else {
+                    a.on_carrier(&frame)
+                };
+                queue.extend(carriers(&out).into_iter().map(|f| (!to_b, f)));
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+    assert!(
+        i.max_user_body(&fp(2)).is_some() && r.max_user_body(&fp(1)).is_some(),
+        "the capability exchange opened the gate at both ends"
+    );
 }

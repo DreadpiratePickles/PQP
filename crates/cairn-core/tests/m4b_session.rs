@@ -4,6 +4,8 @@
 //! records, so every frame a test seals is one the peer could have sent.
 #![forbid(unsafe_code)]
 
+mod caps_support;
+
 use cairn_core::session::{ChainRole, SessionState};
 use cairn_core::{
     codec, resync_entry, seal_frame, CoreError, EntryRef, FailureId, FullSeed, HaltCause, NoAudit,
@@ -54,8 +56,12 @@ impl Side {
             Role::I => [2; 32],
             Role::R => [1; 32],
         };
+        Session::establish_full(&mut store, 0, peer, seed, MESHTASTIC, false, &mut rng).unwrap();
+        // R7-C8 (design note section 13, category 1): the exchange completed
+        // before the first user message, as stored state; both sides state
+        // the same profile, so the peer's fields are this side's own.
         let session =
-            Session::establish_full(&mut store, 0, peer, seed, MESHTASTIC, false, &mut rng)
+            caps_support::exchanged::<_, SeqEntropy>(&mut store, 0, MESHTASTIC, &mut NoAudit)
                 .unwrap();
         Side {
             store,
@@ -202,7 +208,7 @@ fn a_halt_under_an_ahead_chain_consumes_the_entry_and_nothing_else() {
         &Plain::DataRk {
             ratchet_pk: x,
             absorb: true,
-            body: b"never".to_vec(),
+            body: b"\x00never".to_vec(), // R7-C8: a user message (0x00)
         },
     )
     .unwrap();

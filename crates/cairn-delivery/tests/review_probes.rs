@@ -70,6 +70,26 @@ fn boot(medium: MemMedium, start: u128) -> (N, Vec<Output>) {
     }
 }
 
+/// R7-C8 (design note U5 section 13 category 2): the capability exchange of
+/// I and R, three ticks at 0 (I's statement, R's answer, I's answer), each
+/// frame carried to the other side; both gates open afterwards.
+fn exchange_pair(i: &mut N, r: &mut N) {
+    for i_ticks in [true, false, true] {
+        let (from, to) = if i_ticks {
+            (&mut *i, &mut *r)
+        } else {
+            (&mut *r, &mut *i)
+        };
+        for frame in frames_of(&from.tick(0)) {
+            let _ = to.on_carrier(&frame);
+        }
+    }
+    assert!(
+        i.max_user_body(&fp(2)).is_some() && r.max_user_body(&fp(1)).is_some(),
+        "the capability exchange opened the gate at both ends"
+    );
+}
+
 fn frames_of(outputs: &[Output]) -> Vec<Vec<u8>> {
     outputs
         .iter()
@@ -209,7 +229,38 @@ impl Sim {
             refusals: Vec::new(),
         };
         sim.air(hellos);
+        // R7-C8: the capability exchange with R and R2 before any user
+        // message (design note U5 section 13 category 2).
+        sim.exchange_caps();
+        let gates_open = [fp(2), fp(3)].map(|peer| sim.i().max_user_body(&peer).is_some());
+        assert_eq!(gates_open, [true, true], "the exchange opened I's gates");
         sim
+    }
+
+    /// R7-C8: I's statements, the receivers' answers and I's answers, each
+    /// released by a tick at the current time and carried losslessly.
+    fn exchange_caps(&mut self) {
+        let now = self.now;
+        let out = self.i().tick(now);
+        self.air(frames_of(&out));
+        self.tick_peers(now);
+        let out = self.i().tick(now);
+        self.air(frames_of(&out));
+    }
+
+    /// R7-C8: R and R2 tick as nodes do (their statements and answers leave
+    /// only at a tick); what they release is carried to I, and what I
+    /// answers in the receipt goes on the air.
+    fn tick_peers(&mut self, now: u64) {
+        let mut back = frames_of(&self.r.tick(now));
+        back.extend(frames_of(&self.r2.tick(now)));
+        let mut forward = Vec::new();
+        if let Some(i) = self.i.as_mut() {
+            for frame in &back {
+                forward.extend(frames_of(&i.on_carrier(frame)));
+            }
+        }
+        self.air(forward);
     }
 
     fn i(&mut self) -> &mut N {
@@ -371,6 +422,7 @@ impl Sim {
         let now = self.now;
         let out = self.i().tick(now);
         self.air(frames_of(&out));
+        self.tick_peers(now);
         let (ob, i) = self.parts();
         let pumped = ob.pump(i, now);
         self.note_error("pump", pumped.error);
@@ -490,6 +542,8 @@ impl Sim {
             .install_session(seed(Role::R, g, fp(2)), InstallStatus::Pending)
             .unwrap();
         self.air(hellos);
+        // R7-C8: the new session's own exchange.
+        self.exchange_caps();
     }
 
     fn one_op(&mut self) {
@@ -555,6 +609,7 @@ impl Sim {
             let now = self.now;
             let out = self.i().tick(now);
             self.air(frames_of(&out));
+            self.tick_peers(now);
             let (ob, i) = self.parts();
             let pumped = ob.pump(i, now);
             self.note_error("settle pump", pumped.error);
@@ -909,6 +964,7 @@ fn p6_unreadable_row_and_seq_order() {
     for frame in &hello {
         r.on_carrier(frame);
     }
+    exchange_pair(&mut i, &mut r);
     let config = OutboxConfig::new(MESHTASTIC);
     let (mut ob, _) = O::open(MemMedium::new(8, 16), &mut i, config).unwrap();
     let a = ob.accept(&mut i, &fp(2), b"A", Carriers::MESH).unwrap();

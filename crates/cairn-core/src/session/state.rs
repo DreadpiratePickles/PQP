@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 use cairn_primitives::SecretBytes;
 
 use crate::braid::{BraidCold, BraidHot, BraidState};
+use crate::caps::CapsState;
 use crate::chain::{RecvChain, SendChain};
 use crate::ratchet::{AbsorbQueue, RatchetCold, RatchetState};
 use crate::resync::{RecvResync, SendResync};
@@ -71,6 +72,8 @@ pub struct SessionCounters {
     /// Retention count (R7-07); zero when a chain becomes current.
     pub retention: u16,
     pub braid: BraidHot,
+    /// R7-C8: the capability state (draft §7.8.7); the default is "no state".
+    pub caps: CapsState,
 }
 
 /// Cold fields (1.1).

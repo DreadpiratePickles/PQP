@@ -86,7 +86,7 @@ fn halting_frame(i: N) -> (N, Vec<u8>) {
     let plain = Plain::DataRk {
         ratchet_pk: x25519::public_key(&key(0x21)),
         absorb: true,
-        body: b"never".to_vec(),
+        body: b"\x00never".to_vec(), // R7-C8: a user message (0x00)
     };
     let (i, _) = boot(store.into_medium(), 59);
     assert_eq!(view(&i, fp(2)).ratchet, Some(RatchetState::Proposing));
@@ -294,6 +294,8 @@ fn a_record_without_a_ratchet_is_not_served_and_not_deleted() {
             .install_session(seed(Role::R, 1, 3), InstallStatus::Pending)
             .unwrap();
         feed(&mut third, &frames(&hello));
+        // R7-C8: the capability exchange before the first user message.
+        complete_exchange(&mut i, &mut third, 0);
         for n in 0..3u8 {
             feed(&mut r, &frames(&i.send(&fp(2), &[n]).unwrap()));
         }
@@ -349,6 +351,8 @@ fn a_held_boot_resync_goes_with_its_deleted_session() {
         .install_session(seed(Role::R, 1, 3), InstallStatus::Pending)
         .unwrap();
     feed(&mut third, &frames(&hello));
+    // R7-C8: the capability exchange before the first user message.
+    complete_exchange(&mut i, &mut third, 0);
     feed(&mut r, &frames(&i.send(&fp(2), b"a").unwrap()));
     feed(&mut third, &frames(&i.send(&fp(3), b"b").unwrap()));
     for delete in [false, true] {
@@ -403,7 +407,9 @@ fn chunk_and_ack_frames_are_dropped() {
         assert_eq!(rows(&r), vec![(fp(1), SessionStatus::Paired)]);
     }
     let body = b"the same entry".to_vec();
-    let frame = seal_frame(last.unwrap(), &Plain::Data { body: body.clone() }).unwrap();
+    // R7-C8 (draft §7.8.1): a user message is `0x00 || content`.
+    let message = [&[0x00][..], &body].concat();
+    let frame = seal_frame(last.unwrap(), &Plain::Data { body: message }).unwrap();
     assert_eq!(
         delivered(&feed(&mut r, &[frame])),
         vec![(fp(1), body)],

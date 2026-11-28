@@ -256,13 +256,16 @@ pub fn m4_halt_survives_reboot() {
         let mut x = victim(row);
         let peer = x.peer_dir();
         let control = must(
-            recv(&mut x, &m3s::data(peer, 0, 1, b"before the halt")),
+            recv(&mut x, &crate::limit::data(peer, 0, 1, b"before the halt")),
             &format!("{what}: a DATA before the halt"),
         );
         assert_eq!(f0s::delivered(&control), Some(b"before the halt".to_vec()));
         let frame = halting_frame(row, 0, b"halting body");
         assert_halts(&mut x, &frame, &m3s::msg_entry(peer, 0, 0), row, &what);
-        let later = vec![frame.clone(), m3s::data(peer, 0, 2, b"after the halt")];
+        let later = vec![
+            frame.clone(),
+            crate::limit::data(peer, 0, 2, b"after the halt"),
+        ];
         assert_all_refused(&mut x, &later, &format!("{what}: halted"));
         for b in 0..2 {
             let what = format!("{what}, boot {b}");

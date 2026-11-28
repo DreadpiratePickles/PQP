@@ -54,7 +54,11 @@ fn a_failed_rng_at_a_proposal_is_shown_and_the_message_goes_as_data() {
     r.install_session(seed(Role::R, 1, 2), InstallStatus::Pending)
         .unwrap();
     feed(&mut r, &frames(&hello));
-    for n in 0..32u8 {
+    // R7-C8: the capability exchange before the first user message; I's two
+    // statements are frames of the epoch, so 30 user sends bring the next to
+    // the 33rd frame, the proposal.
+    complete_exchange(&mut i, &mut r, 0);
+    for n in 0..30u8 {
         let out = i.send(&fp(2), &[n]).unwrap();
         assert_eq!(delivered(&feed(&mut r, &frames(&out))).len(), 1);
     }

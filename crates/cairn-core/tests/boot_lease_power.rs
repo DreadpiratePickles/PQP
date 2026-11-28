@@ -237,7 +237,17 @@ fn pair_sides(context: &str) -> [Side; 2] {
         .unwrap();
     let (_, failed) = deliver(&mut r, &hello);
     assert!(!failed, "{context}: hello");
-    [i, r]
+    // R7-C8: the capability exchange before the first user message (I's
+    // statement, R's answer, I's answer), each frame watched like any other.
+    let mut sides = [i, r];
+    for from in [0, 1, 0] {
+        let out = sides[from].node().tick(0);
+        let out = sides[from].release(&out, context);
+        assert_eq!(out.len(), 1, "{context}: one statement");
+        let (_, failed) = deliver(&mut sides[1 - from], &out);
+        assert!(!failed, "{context}: statement");
+    }
+    sides
 }
 
 /// Frames to `to`: the bodies it delivered, and whether its store failed.

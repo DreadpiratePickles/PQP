@@ -15,7 +15,10 @@ use cairn_core::{codec, resync_entry, seal_frame, Plain, ResyncFields, Role};
 use cairn_primitives::CheckedEntropy;
 use cairn_store::mem::MemMedium;
 use cairn_store::{Medium, MediumError, RecordSlot, SessionStatus, SlotAddr, Store, KEY_SLOT_LEN};
-use node_support::{boot, config, delivered, fp, frames, medium, seed, statuses, SeqEntropy};
+use node_support::{
+    boot, complete_exchange, config, delivered, forged_statement, fp, frames, medium, seed,
+    statuses, SeqEntropy,
+};
 
 /// `MemMedium` that refuses key-slot programs: a commit then fails before
 /// anything is written and the store is not stopped (1.4a). The refusals
@@ -126,7 +129,10 @@ fn a_refused_promotion_commit_keeps_the_session_silent_until_it_is_retried() {
             r.install_session(seed(Role::R, 1, 2), InstallStatus::Pending)
                 .unwrap();
             drop(hello);
-            let first = frames(&i.send(&fp(2), b"first").unwrap());
+            // R7-C8: I's first frame is its capability statement (no user
+            // message goes before the exchange), which is never delivered.
+            let first = frames(&i.tick(0));
+            assert_eq!(first.len(), 1, "I's statement");
             skip.set(Some(after));
             let out = take(&mut r, &first);
             let shown = statuses(&out);
@@ -137,11 +143,15 @@ fn a_refused_promotion_commit_keeps_the_session_silent_until_it_is_retried() {
             assert!(!shown.contains(&(Some(fp(1)), Status::Paired)), "{out:?}");
             assert!(frames(&out).is_empty(), "{out:?}");
             let got = delivered(&out);
+            assert!(got.is_empty(), "a statement is never delivered");
+            // R7-C8: whether the receipt was committed is read from the
+            // statement R holds, where the delivered body was read before.
+            let taken = |r: &FN| r.capabilities(&fp(1)).is_some_and(|c| c.peer.is_some());
             if after == 0 {
-                assert!(got.is_empty(), "before its commit");
+                assert!(!taken(&r), "before its commit");
                 assert_eq!(status(&r), SessionStatus::Pending);
             } else {
-                assert_eq!(got, vec![(fp(1), b"first".to_vec())]);
+                assert!(taken(&r), "after its receipt commit");
             }
             // Still refused: nothing leaves.
             assert!(r.send(&fp(1), b"no").is_err());
@@ -155,7 +165,8 @@ fn a_refused_promotion_commit_keeps_the_session_silent_until_it_is_retried() {
             }
             if after == 0 {
                 let out = take(&mut r, &first);
-                assert_eq!(delivered(&out), vec![(fp(1), b"first".to_vec())]);
+                assert!(delivered(&out).is_empty(), "a statement is never delivered");
+                assert!(taken(&r), "taken at the retry");
                 assert!(statuses(&out).contains(&(Some(fp(1)), Status::Paired)));
             } else {
                 let out = r.tick(300_000);
@@ -167,6 +178,9 @@ fn a_refused_promotion_commit_keeps_the_session_silent_until_it_is_retried() {
                     .iter()
                     .all(|o| !matches!(o, Output::Deliver { .. })));
             }
+            // R7-C8: the rest of the exchange (R's answer, resent after the
+            // interval, and I's), then R's first user message.
+            complete_exchange(&mut i, &mut r, 400_000);
             let back = frames(&r.send(&fp(1), b"now").unwrap());
             let got: Vec<_> = back.iter().flat_map(|f| i.on_carrier(f)).collect();
             assert_eq!(delivered(&got), vec![(fp(2), b"now".to_vec())]);
@@ -194,8 +208,10 @@ fn pending(skip: &Rc<Cell<Option<u32>>>) -> (FN, node_support::N) {
 #[test]
 fn a_send_after_a_refused_promotion_commits_the_table_first() {
     let skip = Rc::new(Cell::new(None));
-    let (mut r, mut i) = pending(&skip);
-    let first = frames(&i.send(&fp(2), b"first").unwrap());
+    let (mut r, _i) = pending(&skip);
+    // R7-C8: I's first frame is its statement (no user message goes before
+    // the exchange), played by hand so that R may send.
+    let first = vec![forged_statement(Role::I, 1, 2)];
     skip.set(Some(1));
     let out = take(&mut r, &first);
     assert!(!statuses(&out).contains(&(Some(fp(1)), Status::Paired)));

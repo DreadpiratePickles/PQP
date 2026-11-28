@@ -47,7 +47,9 @@ fn store_failed(outputs: &[cairn_core::node::Output]) -> bool {
 fn send_outputs_only_after_commit() {
     let probe = {
         let (mut i, _r) = pair();
-        for _ in 0..32 {
+        // R7-C8: I's two statements of the exchange are frames of the
+        // epoch too, so 30 user sends bring the probe to the 33rd frame.
+        for _ in 0..30 {
             i.send(&fp(2), b"w").unwrap();
         }
         let before = i.medium().mutations();
@@ -57,7 +59,7 @@ fn send_outputs_only_after_commit() {
     // Adjusted for M7 (owner's standing grant of 2026-11-22): M2's legacy send
     // committed the lease and the message separately (6 mutations); the new
     // API writes both in one commit (plan 1.5: one commit per call). This
-    // send is the 33rd of the epoch, so it is also the ratchet proposal and
+    // send is the 33rd frame of the epoch, so it is also the ratchet proposal and
     // the commit writes the cold record too (§9.1 cadence (a), §8 step 2).
     assert!(
         probe >= 4,
@@ -68,7 +70,7 @@ fn send_outputs_only_after_commit() {
             let context = format!("k {k} torn {torn}");
             let (mut i, mut r) = pair();
             let mut released = Released::default();
-            for _ in 0..32 {
+            for _ in 0..30 {
                 let out = i.send(&fp(2), b"w").unwrap();
                 released.add(&frames(&out), &context);
                 feed(&mut r, &frames(&out));

@@ -314,7 +314,8 @@ impl Node {
 
 /// Two nodes from `establish_full`; [0] is I, [1] is R.
 pub fn nodes() -> [Node; 2] {
-    let p = f0s::full_pair();
+    // R7-C8: the capability exchange completed at setup.
+    let p = crate::limit::full_pair();
     [
         Node {
             role: Role::I,

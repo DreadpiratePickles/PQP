@@ -29,6 +29,7 @@ use zeroize::Zeroizing;
 
 use crate::audit::{Audit, AuditEvent};
 use crate::braid::BraidHot;
+use crate::caps::CapsState;
 use crate::chain::{counter_at, MAX_BLOCK};
 use crate::codec;
 use crate::error::{CoreError, FailureId};
@@ -58,6 +59,7 @@ mod ratchet;
 mod receive;
 mod send;
 mod state;
+mod statement;
 mod sync;
 mod window;
 
@@ -129,6 +131,8 @@ pub struct Session {
     /// only. A failed call puts it back, except a failed legacy commit
     /// (`test-hooks`), which leaves RAM ahead of the store.
     cold_dirty: bool,
+    /// R7-C8: the RAM half of the capability state (`session/statement.rs`).
+    caps: statement::CapsRam,
 }
 
 /// What one session did with a frame whose trials the node shares.
@@ -137,6 +141,9 @@ pub(crate) struct Shared {
     pub(crate) trials: usize,
     /// `None` when no held entry opened the frame (M-03, M-04).
     pub(crate) released: Option<Released>,
+    /// R7-C8: the frame was an accepted K-06 statement (draft §7.8.6), which
+    /// `on_frame` reports as `Capability(K06)` after its commit.
+    pub(crate) k06: bool,
 }
 
 /// The counters of a new session (N13: only constructors and the decoder
@@ -147,6 +154,7 @@ fn establish_counters() -> SessionCounters {
         cadence_a: 0,
         retention: 0,
         braid: BraidHot::default(),
+        caps: CapsState::default(),
     }
 }
 
@@ -174,6 +182,7 @@ impl Session {
             limiter: ReplyLimiter::new(),
             now_ms: 0,
             cold_dirty: false,
+            caps: statement::CapsRam::default(),
         };
         session.ensure_window();
         session
@@ -378,6 +387,18 @@ impl Session {
             return Err(CoreError::Halted);
         }
         self.tick(monotonic_ms);
+        // R7-C8 K-04: a frame longer than this side's own max_frame whose
+        // tag this full session holds, before any AEAD trial, nothing changed.
+        if frame.len() > self.profile.max_frame && self.is_full() {
+            let held = frame
+                .get(1..5)
+                .and_then(|tag| <[u8; 4]>::try_from(tag).ok())
+                .is_some_and(|tag| self.holds_tag(tag));
+            if held {
+                self.note_oversize();
+                return Err(CoreError::Capability(crate::caps::CapsFailure::K04));
+            }
+        }
         // Steps 1 and 2 (M-01, M-02), before the tag table.
         if frame.len() > self.profile.max_frame || frame.len() < FRAME_OVERHEAD {
             return Err(CoreError::Reject(FailureId::M01));
@@ -395,6 +416,11 @@ impl Session {
         audit.event(AuditEvent::TagLookup);
         let shared = self.on_frame_shared::<M, E>(store, frame, audit, MAX_CANDIDATES)?;
         match shared.released {
+            // R7-C8: a K-06 statement is reported after its commit; frames
+            // the emission commit released are returned instead.
+            Some(released) if shared.k06 && released.frames.is_empty() => {
+                Err(CoreError::Capability(crate::caps::CapsFailure::K06))
+            }
             Some(released) => Ok(released),
             None if shared.trials > 0 => Err(CoreError::Reject(FailureId::M04)),
             None => Err(CoreError::Reject(FailureId::M03)),
@@ -422,7 +448,11 @@ impl Session {
             return Ok(Shared {
                 trials: received.trials,
                 released: None,
+                k06: false,
             });
+        }
+        if received.accepted {
+            self.caps_accepted();
         }
         let mut released = Released::default();
         if received.promoted {
@@ -440,6 +470,7 @@ impl Session {
         Ok(Shared {
             trials: received.trials,
             released: Some(released),
+            k06: received.k06,
         })
     }
 

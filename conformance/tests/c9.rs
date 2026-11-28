@@ -14,8 +14,10 @@
 //! specification's constants and the epoch-0 key derivations; the file is not
 //! changed.
 //!
-//! Twenty-one units: ten of round 1, and eleven of round 2 after the oracle
-//! review (`stages/03_verify/output/c9_oracle_review.md`, C9O-1 to C9O-7).
+//! Twenty-three units: ten of round 1, eleven of round 2 after the oracle
+//! review (`stages/03_verify/output/c9_oracle_review.md`, C9O-1 to C9O-7),
+//! and two of the R7-C8 adjustment (2026-11-27: the capability exchange and
+//! the per-peer body limit of ruling R7-C8).
 //!
 //! Does not compile until `crates/cairn-delivery` exists with the API of
 //! section 9.1 of the design note, `Node` has the holder methods of section
@@ -131,4 +133,14 @@ fn c9_a_not_sent_body_expires() {
 #[test]
 fn c9_boot_resync_first_order_delivers_at_most_once() {
     units::c9_boot_resync_first_order_delivers_at_most_once()
+}
+
+#[test]
+fn c9_a_body_queued_before_the_exchange_waits_and_is_sent_once() {
+    units::c9_a_body_queued_before_the_exchange_waits_and_is_sent_once()
+}
+
+#[test]
+fn c9_a_body_over_the_peer_limit_is_refused_and_blocks_nothing() {
+    units::c9_a_body_over_the_peer_limit_is_refused_and_blocks_nothing()
 }
