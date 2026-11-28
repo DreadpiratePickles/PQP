@@ -62,7 +62,28 @@ fn pair() -> (N, N) {
     r.install_session(seed(Role::R, 0), InstallStatus::Pending)
         .unwrap();
     air(&mut i, &mut r, frames(&hello));
+    exchange(&mut i, &mut r);
     (i, r)
+}
+
+/// R7-C8 (design note U5 section 13 category 2): the capability exchange of
+/// a new session, I's statement, R's answer and I's answer, each released by
+/// a tick at 0 and carried losslessly; both gates open afterwards.
+fn exchange(i: &mut N, r: &mut N) {
+    let out = i.tick(0);
+    air(i, r, frames(&out));
+    let out = r.tick(0);
+    let mut to_r = Vec::new();
+    for frame in frames(&out) {
+        to_r.extend(frames(&i.on_carrier(&frame)));
+    }
+    air(i, r, to_r);
+    let out = i.tick(0);
+    air(i, r, frames(&out));
+    assert!(
+        i.max_user_body(&FP_R).is_some() && r.max_user_body(&FP_I).is_some(),
+        "the capability exchange opened the gate at both ends"
+    );
 }
 
 fn frames(outputs: &[Output]) -> Vec<Vec<u8>> {
@@ -75,20 +96,28 @@ fn frames(outputs: &[Output]) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// R hears `to_r`; its replies go to I, and I's back, until quiet.
-fn air(i: &mut N, r: &mut N, mut to_r: Vec<Vec<u8>>) {
+/// R hears `to_r`; its replies go to I, and I's back, until quiet. Returns
+/// how many bodies R delivered.
+fn air(i: &mut N, r: &mut N, mut to_r: Vec<Vec<u8>>) -> u64 {
+    let mut delivered = 0;
     for _ in 0..32 {
         if to_r.is_empty() {
-            return;
+            return delivered;
         }
         let mut to_i = Vec::new();
         for frame in to_r.drain(..) {
-            to_i.extend(frames(&r.on_carrier(&frame)));
+            let out = r.on_carrier(&frame);
+            delivered += out
+                .iter()
+                .filter(|o| matches!(o, Output::Deliver { .. }))
+                .count() as u64;
+            to_i.extend(frames(&out));
         }
         for frame in to_i {
             to_r.extend(frames(&i.on_carrier(&frame)));
         }
     }
+    delivered
 }
 
 /// The key ring, for a wedge's report: record id and generation of each
@@ -165,6 +194,10 @@ struct Run {
     now: u64,
     serial: u32,
     generation: u8,
+    /// R7-C8 premise: message frames the outbox handed over (sealed
+    /// entries), and bodies R delivered.
+    released: u64,
+    delivered: u64,
 }
 
 /// What stopped a run: the power loss armed on the region (expected), or a
@@ -201,13 +234,15 @@ impl Run {
         let mut out = Vec::new();
         for event in events {
             match event {
-                Event::Carrier { frame, .. } | Event::Node(Output::Carrier { frame, .. }) => {
+                Event::Carrier { frame, .. } => {
+                    self.released += 1;
                     out.push(frame.clone());
                 }
+                Event::Node(Output::Carrier { frame, .. }) => out.push(frame.clone()),
                 _ => {}
             }
         }
-        air(&mut self.i, &mut self.r, out);
+        self.delivered += air(&mut self.i, &mut self.r, out);
     }
 
     fn step(&mut self, op: Op) -> Result<(), Stop> {
@@ -228,7 +263,14 @@ impl Run {
                 self.now += 1_500;
                 let now = self.now;
                 let tick = self.i.tick(now);
-                air(&mut self.i, &mut self.r, frames(&tick));
+                self.delivered += air(&mut self.i, &mut self.r, frames(&tick));
+                // R7-C8: R ticks too (its answers leave only at a tick).
+                let tick = self.r.tick(now);
+                let mut to_r = Vec::new();
+                for frame in frames(&tick) {
+                    to_r.extend(frames(&self.i.on_carrier(&frame)));
+                }
+                self.delivered += air(&mut self.i, &mut self.r, to_r);
                 let (ob, i) = (self.ob.as_mut().unwrap(), &mut self.i);
                 let pumped = ob.pump(i, now);
                 self.platform(&pumped.events);
@@ -282,6 +324,8 @@ impl Run {
                     .install_session(seed(Role::R, g), InstallStatus::Pending)
                     .unwrap();
                 air(&mut self.i, &mut self.r, frames(&hello));
+                // R7-C8: the new session's own exchange.
+                exchange(&mut self.i, &mut self.r);
                 Ok(())
             }
         }
@@ -365,6 +409,8 @@ fn start(config: OutboxConfig, sectors: u16, per: u16) -> Run {
         now: 0,
         serial: 0,
         generation: 0,
+        released: 0,
+        delivered: 0,
     }
 }
 
@@ -397,8 +443,17 @@ fn one(
     }
     let total = run.ob().medium().mutations();
     run.recover()
-        .map(|()| total)
-        .map_err(|stop| format!("no power loss: {stop:?}"))
+        .map_err(|stop| format!("no power loss: {stop:?}"))?;
+    // R7-C8 premise: the run without a power loss really seals and
+    // delivers, so the sweep's power losses cover the seal and `carried`
+    // mutations (C9B-1), not only the queued path.
+    if run.released == 0 || run.delivered == 0 {
+        return Err(format!(
+            "premise: the run sealed {} frames and delivered {} bodies",
+            run.released, run.delivered
+        ));
+    }
+    Ok(total)
 }
 
 /// Every geometry exactly at the rule: `holds(capacity)` and not
