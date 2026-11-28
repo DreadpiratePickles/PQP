@@ -9,7 +9,7 @@ Status (2026-11-28): merged into `P=QP` by pull request 64 (plan unit S1-U1);
 not on `main`. Reviewed once by a separate AI session
 (`stages/03_verify/output/s1_build_review.md`): PASS WITH FIXES, no critical or
 high finding open. Fixes for its findings S1B-5 to S1B-13 are on branch
-`pqp/s1-u1-fixes` (pull request 67), open and not itself reviewed. The path
+`pqp/s1-u1-fixes`, merged with pull request 67 on 2026-11-28 and not itself reviewed. The path
 exists only in one process over an in-process transport: there is no network
 code and nothing is deployed.
 
@@ -45,19 +45,27 @@ R7-C10. `no_std` with `alloc`, `forbid(unsafe_code)`, builds for
 
 - **A message can be lost at a power cut during its receipt.** With today's
   core, if the power is cut in the last step of the commit of a received frame,
-  the new state is saved but the body was never released, and the relay's copy
-  can no longer be opened. The specification allows this (v0.3 §7.4). A
+  the new state is saved but the body was never released. The relay's copy can
+  still be opened by the cell layer, but the core answers `NoTag` (its tag is no
+  longer held), so the message cannot be recovered from it. The specification allows this (v0.3 §7.4). A
   persistent inbox is being designed to close it; it is not built.
 - **No link handshake** (draft section 5), so no confidentiality or
   authentication of requests on the way to the relay: the transport is whatever
-  the caller gives.
+  the caller gives. Every FETCH and DELETE carries `recv_cap` in the clear, so
+  anyone on the path between client and relay can read every cell's ciphertext
+  and delete every cell, and every PUT carries `send_cap`.
 - **No control messages, descriptors or generations**: the caller installs the
   queue identifiers and `queue_secret`.
 - **No rotation, no CLOSE or DESTROY, no retention or lifetime handling, no
   mailbox region and no point M8**: the delete list is RAM only, so a cell
   accepted just before a power loss stays at the relay (draft 4.6 "Residue").
 - **The relay sees who writes to which queue, and when**, and that a put repeats
-  an earlier one (deterministic cells).
+  an earlier one (deterministic cells). It compares verifiers, not capabilities:
+  it never holds a capability, only the hash of one.
+- `CellKeys` hands out `k_env` and `k_nonce` through public accessors. The frozen
+  oracle units read them (`conformance/tests/s1/cell_units.rs`, and the API
+  target in `stages/02_build/loop/s1/progress.md` lists them), so they stay
+  public; no other caller uses them (review S1B-9).
 - A malicious relay can still withhold, reorder or erase cells.
 - No Q-02 to Q-05 handling: a NOQUEUE, BUSY or RATE answer to a FETCH or DELETE
   is a `BadResponse`; a PUT reports them as `PutOutcome`.

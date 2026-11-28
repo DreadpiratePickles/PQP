@@ -1654,3 +1654,63 @@ fn outbox_scan_finds_a_dropped_body_copy() {
     });
     assert_eq!(sizes, vec![32]);
 }
+
+// ---- Appended for the heap-scan rows finding (`heap_scan_rows_finding.md`,
+// 2026-11-28). `m7_loaded_rows_keep_no_secret_of_each_other` finds the boot's
+// output vector only where a copy left in the dead stack lines up with the
+// unused tail of an `Output::Status`, which depends on the build's stack
+// layout: it failed with `CARGO_INCREMENTAL=0` and passed in the other modes
+// with 20 bytes of the secret in the same block. This unit plants the copies at
+// every byte offset, so the block is found in every build mode.
+
+/// As `leave_on_stack`, with the copies starting `shift` bytes into the frame.
+#[inline(never)]
+fn leave_on_stack_at(secret: &[u8; 32], shift: usize) {
+    let mut frame = [0u8; DEAD_STACK];
+    for (n, byte) in frame.iter_mut().enumerate() {
+        *byte = secret[(n + 32 - shift % 32) % 32];
+    }
+    std::hint::black_box(&frame);
+}
+
+/// The status outputs of a boot that loads three rows keep no byte of the
+/// stack they were built over: no freed block holds a planted copy of `x_0`,
+/// whatever its offset in the dead stack.
+#[test]
+fn boot_status_outputs_keep_no_stale_stack_at_any_offset() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let [_, _, (_, secret)] = run_secrets(0);
+    let needle: [u8; NEEDLE_LEN] = secret[..NEEDLE_LEN].try_into().unwrap();
+    let mut found = Vec::new();
+    for shift in 0..32 {
+        let mut r = scan_node(MemMedium::new(8, 32), 1 << 24);
+        for other in [0, 1, 2] {
+            let mut seed = run_seed(Role::R, other);
+            seed.fp_i = [0x61 + other; 32];
+            r.install_session(seed, InstallStatus::Pending).unwrap();
+        }
+        let medium = r.into_medium();
+        let ((node, outputs), sizes) = freed_blocks_holding(&needle, || {
+            leave_on_stack_at(&secret, shift);
+            let (node, outputs) = ScanNode::boot(
+                medium.reboot(),
+                SeqEntropy { next: 1 << 30 },
+                NodeConfig::new(MESHTASTIC),
+            )
+            .unwrap();
+            (node, std::hint::black_box(outputs))
+        });
+        assert_eq!(outputs.len(), 3, "premise: one Pending status per row");
+        let (_, dropped) = freed_blocks_holding(&needle, || drop(outputs));
+        drop(node);
+        if !sizes.is_empty() || !dropped.is_empty() {
+            found.push((shift, sizes, dropped));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "boot outputs over planted stack (shift, during boot, dropping the outputs): {found:?}"
+    );
+}

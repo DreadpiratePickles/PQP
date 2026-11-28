@@ -33,9 +33,9 @@ const FRAME_LEN_FIELD: usize = 2;
 /// Overhead of a cell around a frame: nonce, tag and the length field
 /// (R7-C10 item 8: "30 bytes of overhead"; item 4: a frame is at most
 /// `cell_len - 30`).
-const CELL_OVERHEAD: usize = NONCE_AND_TAG_LEN + FRAME_LEN_FIELD;
+pub const CELL_OVERHEAD: usize = NONCE_AND_TAG_LEN + FRAME_LEN_FIELD;
 /// The shortest frame a cell may hold (R7-C10 item 4: "21 to `cell_len - 30` bytes").
-const MIN_FRAME_LEN: usize = 21;
+pub const MIN_FRAME_LEN: usize = 21;
 /// The smallest `cell_len` (R7-C10 item 8: "at least 212").
 const MIN_CELL_LEN: usize = 212;
 
@@ -103,11 +103,15 @@ impl CellKeys {
         &self.send_cap
     }
 
+    /// Public because the frozen oracle units read it (review S1B-9); nothing
+    /// else outside this module needs it.
     #[must_use]
     pub fn k_env(&self) -> &SecretBytes<32> {
         &self.k_env
     }
 
+    /// Public because the frozen oracle units read it (review S1B-9); nothing
+    /// else outside this module needs it.
     #[must_use]
     pub fn k_nonce(&self) -> &SecretBytes<32> {
         &self.k_nonce

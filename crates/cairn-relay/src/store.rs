@@ -2,6 +2,8 @@
 //!
 //! Experimental: do not rely on this for safety.
 
+use cairn_primitives::SecretBytes;
+
 /// A CREATE request as sent (not as granted), kept so an equal repeat is
 /// answered CREATED whatever the relay's policy is now (draft section 4.3).
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -214,7 +216,17 @@ impl Store for MemStore {
     }
 
     fn find_by_recv_verifier(&self, verifier: &[u8; 32]) -> Option<&QueueRecord> {
-        self.queues.iter().find(|q| &q.recv_verifier == verifier)
+        // Every stored verifier is compared, in constant time, whether or not an
+        // earlier one matched: the time does not depend on a verifier's prefix.
+        let presented = SecretBytes::new(*verifier);
+        let mut found = None;
+        for queue in &self.queues {
+            let same = SecretBytes::new(queue.recv_verifier) == presented;
+            if same && found.is_none() {
+                found = Some(queue);
+            }
+        }
+        found
     }
 
     fn commit(&mut self, changes: Vec<Change>) -> Result<(), StoreError> {
