@@ -18,6 +18,8 @@ the property they are named for (`stages/03_verify/output/m1_store_review.md`,
 `m2_message_chain_review.md`). A passing run here is therefore weak evidence
 until those tests are replaced.
 
+The oracles of three rulings are also here, each written before its code by a session that did not write the code: the overtaken RESYNC (`tests/c7.rs`, R7-C7), per-session capabilities (`tests/c8.rs`, with the API target `tests/c8_api.rs`, R7-C8; 25 units) and the persistent outbox (`tests/c9.rs`, R7-C9; 23 units after its re-freeze for R7-C8). Separate AI sessions reviewed the C7 and C9 oracles and rounds 1 and 2 of the C8 oracle; the round-3 C8 oracle and the C9 re-freeze are not reviewed.
+
 ## Constants come from the specification
 
 A test never types a size, label or failure ID. It reads it through
