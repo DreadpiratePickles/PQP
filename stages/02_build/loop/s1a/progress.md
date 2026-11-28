@@ -102,4 +102,4 @@ Existing suites: `cargo test --manifest-path conformance/Cargo.toml --locked --n
 
 ## Oracle freeze
 
-Recorded in the next commit.
+**`ORACLE_s1a` = `4e9335a`** (`4e9335a09168bb76a15d1b53cb98613f23ebc0fd`, "oracle(s1a): units for the receive disposition (plan S1-U1a, draft §1.3)", 2026-11-28, on `pqp/s1-u1a-oracle`). Checklist 27 units, all `pending`. `oracle.sha256` holds the 9 paths of `oracle_files.txt`; `shasum -a 256 -c stages/02_build/loop/s1a/oracle.sha256` must pass at every later tip. This file is not in the list, so the freeze line could be added after it. Not yet reviewed: the oracle review comes before the build.
