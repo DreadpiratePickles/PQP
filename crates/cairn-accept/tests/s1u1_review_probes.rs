@@ -61,3 +61,47 @@ fn review_plan_audit_no_never_accepted_cell_at_the_end() {
         }
     }
 }
+
+/// Delta review (S1B-1 fix), finding S1B-5: on the held-out seeds 900000 to
+/// 900199, count the seeds where planted fault F1 or F3 is not caught, and
+/// among them the seeds where the fault did harm anyway (fewer messages
+/// delivered, or a cell held that the honest run does not hold). Pins the
+/// counts measured on the fix at `24c9cc4`; a change in them means the audit
+/// changed and this review's numbers must be re-read.
+#[test]
+fn review_uncaught_f1_and_f3_seeds() {
+    use cairn_accept::{run_mailbox_faulted, MailboxFault};
+    let held = |o: &cairn_accept::Outcome| {
+        let mut v: Vec<(u8, u64)> = o.held.iter().map(|h| (h.queue, h.seq)).collect();
+        v.sort_unstable();
+        v
+    };
+    // [fault] = (uncaught, of which fewer delivered, of which extra held cells)
+    let mut tally = [(0u32, 0u32, 0u32); 2];
+    let mut extra_seeds = Vec::new();
+    for seed in 900_000..900_200u64 {
+        let scenario = generate(seed, CELL);
+        let honest = run_carrier(&scenario, false, Carrier::Mailbox);
+        assert!(honest.violations.is_empty(), "seed {seed} honest");
+        for (i, fault) in [
+            MailboxFault::NeverReofferCut,
+            MailboxFault::CoreDropsFirstAfterReboot,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let faulted = run_mailbox_faulted(&scenario, false, fault);
+            if !faulted.violations.is_empty() {
+                continue;
+            }
+            tally[i].0 += 1;
+            tally[i].1 += u32::from(faulted.stats.delivered < honest.stats.delivered);
+            if held(&faulted) != held(&honest) {
+                tally[i].2 += 1;
+                extra_seeds.push((i, seed));
+            }
+        }
+    }
+    eprintln!("uncaught (count, fewer delivered, extra held): F1 {:?}, F3 {:?}; extra-held seeds {extra_seeds:?}", tally[0], tally[1]);
+    assert_eq!(tally, [(88, 0, 1), (19, 0, 0)]);
+}

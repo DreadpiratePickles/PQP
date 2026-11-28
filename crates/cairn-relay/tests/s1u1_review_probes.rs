@@ -188,7 +188,7 @@ fn review_fuzz_relay_requests_no_panic_and_refusals_change_nothing() {
         })
         .expect("encodable"),
     );
-    let mut rng = Rng(0x00E1_A7);
+    let mut rng = Rng(0x00_E1A7);
     let (mut changed, mut refused) = (0u32, 0u32);
     for i in 0..6_000u32 {
         let request = if i % 4 == 0 {
@@ -320,4 +320,40 @@ fn review_quota_never_evicts_and_seq_is_never_reused() {
         wire::delete_request(&q.recv_id, &q.recv_cap, &[(3, cell_digest(&c[0]))]).expect("d");
     assert_eq!(relay.handle(&wrong).expect("a"), vec![wire::ST_DONE, 0]);
     assert_eq!(relay.store().snapshot()[0].cells.len(), 2);
+}
+
+/// Mutant r11: a commit whose second change fails leaves nothing of the
+/// first (`Store::commit`: "every change atomically and durably, or none").
+#[test]
+fn review_memstore_commit_is_all_or_nothing() {
+    use cairn_relay::{Change, Store, StoreError};
+    let mut relay = Relay::new(MemStore::new(), Box::new(Counter(0)));
+    let q = create(&mut relay, 6, 8);
+    let cap = *q.keys.send_cap().expose();
+    for n in 0..2u16 {
+        let cell = seal_cell(&q.keys, &q.shape, &frame(n)).expect("seal");
+        assert_eq!(
+            relay.handle(&put_req(&q, &cap, &cell)).expect("a"),
+            vec![wire::ST_STORED, 0]
+        );
+    }
+    let before = relay.store().snapshot();
+    let commits = relay.store().commit_count();
+    let result = relay.store_mut().commit(vec![
+        Change::EraseCell {
+            recv_id: q.recv_id,
+            seq: 1,
+        },
+        Change::EraseCell {
+            recv_id: q.recv_id,
+            seq: 99,
+        },
+    ]);
+    assert_eq!(result, Err(StoreError::Failed));
+    assert_eq!(
+        relay.store().snapshot(),
+        before,
+        "a failed commit changed the store"
+    );
+    assert_eq!(relay.store().commit_count(), commits);
 }
