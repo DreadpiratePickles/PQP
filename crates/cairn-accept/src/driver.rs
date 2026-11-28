@@ -24,8 +24,7 @@ pub use cairn_core::controller::Mode;
 
 use crate::checker::{check, Event, Violation, CADENCE_FRAMES};
 use crate::mailbox::{
-    classify, DeleteBeforeCommitLink, FinalOffer, HeldCell, HeldClass, Mailbox, PutStep,
-    COMMIT_MIN_MUTATIONS,
+    classify, CutRecord, DeleteBeforeCommitLink, FinalOffer, HeldCell, HeldClass, Mailbox, PutStep,
 };
 use crate::scenario::{Scenario, Step};
 
@@ -623,6 +622,12 @@ impl Driver {
         let Some(mb) = self.mb.as_mut() else {
             return false;
         };
+        // The reader's reboot loses its deleted-digest set at once: a copy put
+        // now meets a client without it.
+        let reader = 1 - side;
+        if std::mem::take(&mut self.client_reset[reader]) {
+            mb.reset_client(reader);
+        }
         while let Some(frame) = self.outbox[side].front() {
             match mb.put(side, frame) {
                 PutStep::Stored => progress = true,
@@ -655,7 +660,6 @@ impl Driver {
             accepted: parts.accepted,
             cut: parts.cut,
             fault,
-            failures: parts.failures,
         };
         let result = match fault {
             Some(MailboxFault::DeleteBeforeCommit) => {
@@ -993,11 +997,20 @@ impl Driver {
                 },
             };
             self.events.push(event);
+            let is_message = cell
+                .frame
+                .as_deref()
+                .and_then(|frame| frame.first().copied())
+                .and_then(FrameType::from_code)
+                .is_some_and(|kind| {
+                    matches!(kind, FrameType::Data | FrameType::DataRk | FrameType::Chunk)
+                });
             self.held.push(HeldCell {
                 queue: cell.queue,
                 seq: cell.seq,
                 accepted: cell.accepted || taken.contains(&key),
                 in_doubt: class == HeldClass::LostAtCommit,
+                is_message,
                 class,
             });
         }
@@ -1012,11 +1025,9 @@ struct Sink<'a> {
     /// SHA-256 of every frame the core accepted from this queue.
     accepted: &'a mut std::collections::HashSet<[u8; 32]>,
     /// SHA-256 of every frame whose offer a power loss cut, with the cut's
-    /// index within the call (medium mutations, 0-based).
-    cut: &'a mut std::collections::HashMap<[u8; 32], u64>,
+    /// index within the call and the core's first answer after the reboot.
+    cut: &'a mut std::collections::HashMap<[u8; 32], CutRecord>,
     fault: Option<MailboxFault>,
-    /// Harness failures noted during the cycle (see `Mailbox::failures`).
-    failures: &'a mut Vec<String>,
 }
 
 impl CoreSink for Sink<'_> {
@@ -1040,7 +1051,7 @@ impl CoreSink for Sink<'_> {
             && self
                 .cut
                 .get(&before_digest)
-                .is_some_and(|k| *k >= G1_MIN_CUT_INDEX)
+                .is_some_and(|record| record.index >= G1_MIN_CUT_INDEX)
         {
             return Disposition::NoTag;
         }
@@ -1051,7 +1062,12 @@ impl CoreSink for Sink<'_> {
             }
             _ => false,
         };
-        if drops && std::mem::take(&mut self.driver.fault_offer_pending[self.side]) {
+        // A frame the core already accepted (a re-put copy) is not one the core
+        // can still drop: it does not use up the fault's "first frame".
+        if drops
+            && !self.accepted.contains(&before_digest)
+            && std::mem::take(&mut self.driver.fault_offer_pending[self.side])
+        {
             self.driver.fault_dropped.insert(before_digest);
         }
         if self.driver.fault_dropped.contains(&before_digest) {
@@ -1070,27 +1086,27 @@ impl CoreSink for Sink<'_> {
         let digest = cairn_primitives::hash::sha256(&[frame]);
         if disposition == Disposition::Accepted {
             self.accepted.insert(digest);
-            // The end audit assumes a receipt commit makes at least
-            // COMMIT_MIN_MUTATIONS mutations; a shorter one breaks its rule.
-            let made = self
-                .driver
-                .mutations(self.side)
-                .saturating_sub(mutations_before);
-            // (A call that rebooted the node restarts its counter: not measured.)
-            // A call with no mutation at all (4 of 22,941 on seeds 1 to 299)
-            // has no commit a cut could strike.
-            if made != 0 && made < COMMIT_MIN_MUTATIONS && !self.driver.client_reset[self.side] {
-                self.failures.push(format!(
-                    "a receipt commit made {made} mutations, fewer than the audit's {COMMIT_MIN_MUTATIONS}"
-                ));
-            }
-        } else if disposition == Disposition::NotCommitted && self.driver.client_reset[self.side] {
-            // The power went during this frame's offer. Where, within the call,
-            // is the evidence the end audit needs to excuse its cell as a
-            // message lost at the last step of the commit; a cut whose place
-            // is not known counts as index 0 (no excuse).
+        }
+        if disposition == Disposition::NotCommitted && self.driver.client_reset[self.side] {
+            // The power went during this frame's offer. The core's answer at
+            // the frame's first offer after the reboot decides, later, what its
+            // cell is (`classify`); the index is kept for planted fault G1.
             let at = self.driver.cut_at[self.side].unwrap_or(mutations_before);
-            self.cut.insert(digest, at.saturating_sub(mutations_before));
+            self.cut.insert(
+                digest,
+                CutRecord {
+                    index: at.saturating_sub(mutations_before),
+                    first_reoffer: None,
+                },
+            );
+        } else if let Some(record) = self.cut.get_mut(&digest) {
+            if record.first_reoffer.is_none() {
+                record.first_reoffer = match disposition {
+                    Disposition::Accepted => Some(FinalOffer::Accepted),
+                    Disposition::NoTag => Some(FinalOffer::NoTag),
+                    Disposition::Kept | Disposition::NotCommitted => None,
+                };
+            }
         }
         if self.fault == Some(MailboxFault::KeepFirstAcceptedAfterReboot)
             && disposition == Disposition::Accepted

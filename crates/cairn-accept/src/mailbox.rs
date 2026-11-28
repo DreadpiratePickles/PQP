@@ -32,14 +32,6 @@ const MAX_CELLS: u8 = wire::MAX_PAGE;
 /// Mixed into the scenario seed for the harness's own stream.
 const STREAM: u64 = 0x4D41_494C_424F_5853;
 
-/// The shortest receipt commit that returns, in medium mutations (measured:
-/// 3 or 4 on every accepted frame of the held-out run). A power cut at
-/// mutation index `COMMIT_MIN_MUTATIONS - 1` or later in a receipt call
-/// strikes the last step of the commit; earlier cuts leave the frame
-/// acceptable. `driver.rs` stops the run as a harness failure if a commit
-/// of 1 or 2 mutations is ever seen, so the figure cannot drift unnoticed.
-pub const COMMIT_MIN_MUTATIONS: u64 = 3;
-
 /// What the end audit found a still-held cell to be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeldClass {
@@ -47,16 +39,18 @@ pub enum HeldClass {
     /// client had every chance: a violation (`CellNeverDeleted`).
     NeverDeleted,
     /// Its frame was accepted and deleted; the sender re-put a byte-identical
-    /// copy after the recipient's deleted-digest set (RAM) was lost. Allowed,
-    /// counted apart (draft 4.6, first kind of residue).
+    /// copy after the reader REBOOTED, so the reader's deleted-digest set (RAM)
+    /// was gone. Allowed, counted apart (draft 4.6, first kind of residue). A
+    /// copy re-put with no reader reboot since the delete is `NeverDeleted`.
     RePutResidue,
-    /// A message lost for good: power was cut in the last step of its
-    /// receipt's commit, so the state is saved, the body was never released
-    /// and the cell can no longer be opened. Offered once more at the end the
-    /// core says `NoTag`, and the cut is on record. Allowed, counted apart
-    /// (spec v0.3 7.4).
+    /// A frame lost for good: power was cut in its receipt's commit and the
+    /// core's answer at the frame's FIRST re-offer after the reboot was
+    /// `NoTag`, so the cut left the entry consumed (state saved, body never
+    /// released; the cell still opens but the core will not accept it). It is
+    /// still `NoTag` at the end. Allowed, counted apart (spec v0.3 7.4).
     LostAtCommit,
-    /// Never accepted, yet the core accepts it when offered at the end: the
+    /// Never accepted, and either the core accepts it when offered at the end,
+    /// or it met a power cut and was never offered again afterwards: the
     /// client skipped it. A violation (`CellNotReoffered`).
     NotReoffered,
     /// Never accepted and not explained: a violation (`CellNeverAccepted`).
@@ -71,10 +65,13 @@ pub struct HeldCell {
     pub seq: u64,
     /// The frame was accepted by the core (earlier, or at the end audit).
     pub accepted: bool,
-    /// The cell is a message lost at a power cut in the last step of its
-    /// receipt's commit (`HeldClass::LostAtCommit`). The field keeps its first
-    /// name, "in doubt", because committed tests read it.
+    /// The cell holds a frame lost at a power cut in its receipt's commit
+    /// (`HeldClass::LostAtCommit`). The field keeps its first name, "in
+    /// doubt", because committed tests read it.
     pub in_doubt: bool,
+    /// The frame carries an application message (DATA, DATA_RK or CHUNK), not
+    /// an ACK or a RESYNC.
+    pub is_message: bool,
     pub class: HeldClass,
 }
 
@@ -88,13 +85,25 @@ pub struct HeldFrame {
     pub frame: Option<Vec<u8>>,
     /// The core accepted this frame at an earlier offer.
     pub accepted: bool,
-    /// The cut index (medium mutation, 0-based, within the call) of the power
-    /// loss that met this frame's offer, when one did.
-    pub cut_index: Option<u64>,
+    /// The power loss that met this frame's offer, when one did.
+    pub cut: Option<CutRecord>,
     /// The cell was stored, deleted, and stored again.
     pub reput: bool,
-    /// The reader's client no longer remembers deleting this cell.
-    pub forgotten: bool,
+    /// The reader rebooted between the delete of this cell and the re-put of
+    /// the copy that is held now.
+    pub rebooted_before_reput: bool,
+}
+
+/// A power loss that met a frame's offer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CutRecord {
+    /// The medium mutation index, 0-based within the call, the cut struck at.
+    /// Kept for the planted fault G1 and for diagnosis; the audit does not
+    /// read it.
+    pub index: u64,
+    /// What the core said at the frame's first offer after the reboot that
+    /// followed the cut (`Accepted` or `NoTag`; other answers leave it open).
+    pub first_reoffer: Option<FinalOffer>,
 }
 
 /// What the core said when the end audit offered a held frame once more.
@@ -107,25 +116,36 @@ pub enum FinalOffer {
 }
 
 /// The rule of the end audit for one held cell (plan S1-U1 pass rule, with
-/// review findings S1B-1 and S1B-4).
+/// review findings S1B-1, S1B-4, S1B-5 and S1B-6).
+///
+/// The class of a frame that met a power cut comes from the core's answer at
+/// the frame's first re-offer after the reboot, which is exact: `NoTag` means
+/// the cut left the entry consumed. No commit length is assumed.
 #[must_use]
 pub fn classify(held: &HeldFrame, final_offer: Option<FinalOffer>) -> HeldClass {
     if held.accepted {
-        return if held.reput && held.forgotten {
+        return if held.reput && held.rebooted_before_reput {
             HeldClass::RePutResidue
         } else {
             HeldClass::NeverDeleted
         };
     }
-    match final_offer {
-        Some(FinalOffer::Accepted) => HeldClass::NotReoffered,
-        Some(FinalOffer::NoTag)
-            if held
-                .cut_index
-                .is_some_and(|k| k >= COMMIT_MIN_MUTATIONS - 1) =>
-        {
-            HeldClass::LostAtCommit
-        }
+    match (final_offer, held.cut) {
+        (Some(FinalOffer::Accepted), _) => HeldClass::NotReoffered,
+        (
+            Some(FinalOffer::NoTag),
+            Some(CutRecord {
+                first_reoffer: Some(FinalOffer::NoTag),
+                ..
+            }),
+        ) => HeldClass::LostAtCommit,
+        (
+            Some(FinalOffer::NoTag),
+            Some(CutRecord {
+                first_reoffer: None,
+                ..
+            }),
+        ) => HeldClass::NotReoffered,
         _ => HeldClass::NeverAccepted,
     }
 }
@@ -166,6 +186,35 @@ pub enum PutStep {
     Dropped,
 }
 
+/// How the sender re-releases frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReputPolicy {
+    Never,
+    /// An honest sender in a seeded minority of conversations: some deleted
+    /// cells are put again at once, some after the reader's next reboot.
+    Seeded,
+    /// Planted fault G2: every deleted cell, at once.
+    Every,
+}
+
+/// A frame to put again, once the reader has rebooted past `after_epoch` when
+/// that is set.
+struct PendingReput {
+    frame: Vec<u8>,
+    after_epoch: Option<u64>,
+    /// The reader has rebooted past `after_epoch`; the copy goes at the next
+    /// round, so that the frames the node released are the first the rebooted
+    /// reader offers to the core, as in a run with no re-put.
+    armed: bool,
+}
+
+/// Mixed into the scenario seed for the choices of the re-putting sender.
+const CHAOS_STREAM: u64 = 0x5245_5055_5453_4E44;
+/// One conversation in this many has a re-putting sender.
+const REPUT_ONE_IN: u32 = 4;
+/// Of the cells such a sender sees deleted, one in this many is put again.
+const REPUT_CELL_ONE_IN: u32 = 3;
+
 pub struct Mailbox {
     relay: SharedRelay,
     setups: [QueueSetup; 2],
@@ -175,20 +224,29 @@ pub struct Mailbox {
     clients: [QueueClient; 2],
     /// Per queue: SHA-256 of every frame the core accepted from it.
     accepted: [HashSet<[u8; 32]>; 2],
-    /// Per queue: SHA-256 of every frame whose offer a power loss cut, with
-    /// the cut's index within the call (medium mutations, 0-based).
-    cut: [HashMap<[u8; 32], u64>; 2],
+    /// Per queue: SHA-256 of every frame whose offer a power loss cut.
+    cut: [HashMap<[u8; 32], CutRecord>; 2],
     /// Per queue: cells stored, deleted and stored again.
     reput: [HashSet<[u8; 32]>; 2],
+    /// Per queue: how many times the reader's client was rebuilt after a node
+    /// reboot (its deleted-digest set lost).
+    client_epoch: [u64; 2],
+    /// Per queue: the reader's `client_epoch` when it last deleted the cell.
+    deleted_epoch: [HashMap<[u8; 32], u64>; 2],
+    /// Per queue: re-put cells the reader had rebooted since deleting.
+    reput_after_reboot: [HashSet<[u8; 32]>; 2],
     /// Per queue: cell digest to frame digest of every cell the relay stored.
     puts: [HashMap<[u8; 32], [u8; 32]>; 2],
-    /// Planted fault G2: every cell the reader deleted is put once more, by a
-    /// sender that re-releases a frame the relay already stored.
-    reput_every: bool,
-    /// Frame by cell digest of every cell put while `reput_every` is set.
+    /// The sender re-releases frames the relay stored and the reader deleted
+    /// (draft 4.6 allows it): in a minority of conversations by seed, and in
+    /// every one under planted fault G2.
+    reput_policy: ReputPolicy,
+    /// The harness's own stream for the choices above.
+    chaos_rng: ChaCha8Rng,
+    /// Frame by cell digest of every cell put while a re-put is possible.
     released: [HashMap<[u8; 32], Vec<u8>>; 2],
     /// Per queue: frames waiting to be put again.
-    pending_reput: [Vec<Vec<u8>>; 2],
+    pending_reput: [Vec<PendingReput>; 2],
     /// Frames refused as too long or too short for the cell (zero required).
     pub oversize: u64,
     /// Harness failures that must never happen on an in-process link.
@@ -285,6 +343,12 @@ impl Mailbox {
             return Err("two queues".into());
         };
         let setups = [q0, q1];
+        let mut chaos_rng = ChaCha8Rng::seed_from_u64(seed ^ CHAOS_STREAM);
+        let reput_policy = if chaos_rng.next_u32().is_multiple_of(REPUT_ONE_IN) {
+            ReputPolicy::Seeded
+        } else {
+            ReputPolicy::Never
+        };
         let put_keys = [setups[0].keys()?, setups[1].keys()?];
         Ok(Mailbox {
             clients: [client(&setups[1], 0)?, client(&setups[0], 1)?],
@@ -302,8 +366,12 @@ impl Mailbox {
             accepted: [HashSet::new(), HashSet::new()],
             cut: [HashMap::new(), HashMap::new()],
             reput: [HashSet::new(), HashSet::new()],
+            client_epoch: [0; 2],
+            deleted_epoch: [HashMap::new(), HashMap::new()],
+            reput_after_reboot: [HashSet::new(), HashSet::new()],
             puts: [HashMap::new(), HashMap::new()],
-            reput_every: false,
+            reput_policy,
+            chaos_rng,
             released: [HashMap::new(), HashMap::new()],
             pending_reput: [Vec::new(), Vec::new()],
             oversize: 0,
@@ -315,6 +383,12 @@ impl Mailbox {
     /// is rebuilt. The relay is not touched.
     pub fn reset_client(&mut self, side: usize) {
         let queue = 1 - (side & 1);
+        self.client_epoch[queue] += 1;
+        self.rebuild_client(side);
+    }
+
+    fn rebuild_client(&mut self, side: usize) {
+        let queue = 1 - (side & 1);
         match client(&self.setups[queue], side & 1) {
             Ok(fresh) => self.clients[side & 1] = fresh,
             Err(reason) => self.failures.push(reason),
@@ -324,7 +398,13 @@ impl Mailbox {
     /// Planted fault G2 (build review): the sender puts every cell the reader
     /// deleted once more.
     pub fn plant_reput_every(&mut self) {
-        self.reput_every = true;
+        self.reput_policy = ReputPolicy::Every;
+    }
+
+    /// Whether this conversation's sender ever re-puts a cell.
+    #[must_use]
+    pub fn reputs(&self) -> bool {
+        self.reput_policy != ReputPolicy::Never
     }
 
     /// The cells the relay holds in `queue` now (digests).
@@ -350,13 +430,31 @@ impl Mailbox {
         let mut gone: Vec<[u8; 32]> = before.difference(&now).copied().collect();
         gone.sort_unstable();
         for cell in gone {
+            // The epoch is read before the cycle's trailing client reset, so a
+            // node reboot during the cycle counts as one after this delete.
+            self.deleted_epoch[queue].insert(cell, self.client_epoch[queue]);
             let accepted = self.puts[queue]
                 .get(&cell)
                 .is_some_and(|frame| self.accepted[queue].contains(frame));
-            if self.reput_every && accepted && !self.reput[queue].contains(&cell) {
-                if let Some(frame) = self.released[queue].get(&cell) {
-                    self.pending_reput[queue].push(frame.clone());
-                }
+            if !accepted || self.reput[queue].contains(&cell) {
+                continue;
+            }
+            let wanted = match self.reput_policy {
+                ReputPolicy::Never => false,
+                ReputPolicy::Every => true,
+                ReputPolicy::Seeded => self.chaos_rng.next_u32().is_multiple_of(REPUT_CELL_ONE_IN),
+            };
+            if !wanted {
+                continue;
+            }
+            let later = self.reput_policy == ReputPolicy::Seeded
+                && self.chaos_rng.next_u32().is_multiple_of(2);
+            if let Some(frame) = self.released[queue].get(&cell) {
+                self.pending_reput[queue].push(PendingReput {
+                    frame: frame.clone(),
+                    after_epoch: later.then_some(self.client_epoch[queue]),
+                    armed: false,
+                });
             }
         }
     }
@@ -365,10 +463,23 @@ impl Mailbox {
     pub fn flush_reputs(&mut self, side: usize) -> bool {
         let side = side & 1;
         let mut progress = false;
-        for frame in std::mem::take(&mut self.pending_reput[side]) {
-            match self.put(side, &frame) {
+        for mut pending in std::mem::take(&mut self.pending_reput[side]) {
+            if pending
+                .after_epoch
+                .is_some_and(|epoch| self.client_epoch[side] <= epoch)
+            {
+                // The reader has not rebooted since: wait for it.
+                self.pending_reput[side].push(pending);
+                continue;
+            }
+            if pending.after_epoch.is_some() && !pending.armed {
+                pending.armed = true;
+                self.pending_reput[side].push(pending);
+                continue;
+            }
+            match self.put(side, &pending.frame) {
                 PutStep::Stored => progress = true,
-                PutStep::Retry => self.pending_reput[side].push(frame),
+                PutStep::Retry => self.pending_reput[side].push(pending),
                 PutStep::Dropped => {}
             }
         }
@@ -378,7 +489,7 @@ impl Mailbox {
     /// Planted fault G2: reader `side`'s client loses its deleted-digest set
     /// although the node did not reboot.
     pub fn forget_deleted_set(&mut self, side: usize) {
-        self.reset_client(side);
+        self.rebuild_client(side);
     }
 
     /// Puts one frame the node of `side` released into its queue.
@@ -397,9 +508,13 @@ impl Mailbox {
                         let digest = cell_digest(&cell);
                         if !dup && self.puts[side].contains_key(&digest) {
                             self.reput[side].insert(digest);
+                            let deleted = self.deleted_epoch[side].get(&digest).copied();
+                            if deleted.is_some_and(|epoch| self.client_epoch[side] > epoch) {
+                                self.reput_after_reboot[side].insert(digest);
+                            }
                         }
                         self.puts[side].insert(digest, hash::sha256(&[frame]));
-                        if self.reput_every {
+                        if self.reputs() {
                             self.released[side].insert(digest, frame.to_vec());
                         }
                     }
@@ -432,7 +547,6 @@ impl Mailbox {
             link: &mut self.poll_links[side],
             accepted: &mut self.accepted[queue],
             cut: &mut self.cut[queue],
-            failures: &mut self.failures,
             recv_id: setup.recv_id,
             recv_cap: setup.recv_cap,
             cell_len: setup.shape.cell_len,
@@ -460,9 +574,9 @@ impl Mailbox {
                     seq: stored.seq,
                     cell_digest: stored.digest,
                     accepted: frame_digest.is_some_and(|d| self.accepted[queue].contains(&d)),
-                    cut_index: frame_digest.and_then(|d| self.cut[queue].get(&d).copied()),
+                    cut: frame_digest.and_then(|d| self.cut[queue].get(&d).copied()),
                     reput: self.reput[queue].contains(&stored.digest),
-                    forgotten: !self.clients[1 - queue].deleted_set_contains(&stored.digest),
+                    rebooted_before_reput: self.reput_after_reboot[queue].contains(&stored.digest),
                     frame,
                 });
             }
@@ -504,8 +618,7 @@ pub struct PollParts<'a> {
     pub client: &'a mut QueueClient,
     pub link: &'a mut InProcessLink,
     pub accepted: &'a mut HashSet<[u8; 32]>,
-    pub cut: &'a mut HashMap<[u8; 32], u64>,
-    pub failures: &'a mut Vec<String>,
+    pub cut: &'a mut HashMap<[u8; 32], CutRecord>,
     pub recv_id: [u8; 16],
     pub recv_cap: [u8; 32],
     pub cell_len: u16,

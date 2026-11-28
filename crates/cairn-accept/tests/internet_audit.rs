@@ -5,7 +5,7 @@
 //! them.
 #![forbid(unsafe_code)]
 
-use cairn_accept::mailbox::{classify, FinalOffer, HeldClass, HeldFrame};
+use cairn_accept::mailbox::{classify, CutRecord, FinalOffer, HeldClass, HeldFrame};
 use cairn_accept::{
     generate, run_carrier, run_mailbox_faulted, Carrier, Cell, MailboxFault, Violation,
 };
@@ -157,25 +157,38 @@ fn the_honest_run_is_clean_on_the_seeds_of_g1_g2_and_f1() {
     }
 }
 
-fn held(accepted: bool, cut_index: Option<u64>, reput: bool, forgotten: bool) -> HeldFrame {
+/// A held frame: `cut` is the first re-offer's answer after a cut, `None` for no cut
+/// on record; `Some(None)` is a cut whose frame was never offered again.
+fn held(
+    accepted: bool,
+    cut: Option<Option<FinalOffer>>,
+    reput: bool,
+    rebooted_before_reput: bool,
+) -> HeldFrame {
     HeldFrame {
         queue: 0,
         seq: 1,
         cell_digest: [0; 32],
         frame: Some(vec![0; 40]),
         accepted,
-        cut_index,
+        cut: cut.map(|first_reoffer| CutRecord {
+            index: 2,
+            first_reoffer,
+        }),
         reput,
-        forgotten,
+        rebooted_before_reput,
     }
 }
 
+/// S1B-5 and S1B-6 changed this rule: the class of a cut frame comes from the
+/// core's answer at its first re-offer, not from a mutation index, and a re-put
+/// copy is excused only after a reader reboot.
 #[test]
 fn the_audit_rule_sorts_each_held_cell() {
     use FinalOffer::{Accepted, NoTag, Other};
-    // An accepted frame's cell must have been deleted, unless it is a re-put
-    // copy the client had forgotten.
     let c = |h, f| classify(&h, f);
+    // An accepted frame's cell must have been deleted, unless it is a re-put
+    // copy that arrived after the reader rebooted.
     assert_eq!(
         c(held(true, None, false, true), None),
         HeldClass::NeverDeleted
@@ -188,39 +201,61 @@ fn the_audit_rule_sorts_each_held_cell() {
         c(held(true, None, true, true), None),
         HeldClass::RePutResidue
     );
-    // A never-accepted cell is excused only by NoTag at the end plus a cut at
-    // the last step of the commit (index 2 or later).
+    // A never-accepted cell is excused only when the core said NoTag at the
+    // first re-offer after the cut and says NoTag still.
     assert_eq!(
-        c(held(false, Some(2), false, true), Some(NoTag)),
+        c(held(false, Some(Some(NoTag)), false, false), Some(NoTag)),
         HeldClass::LostAtCommit
     );
+    // A cut frame never offered again is a violation whatever the answer now.
     assert_eq!(
-        c(held(false, Some(3), false, true), Some(NoTag)),
-        HeldClass::LostAtCommit
+        c(held(false, Some(None), false, false), Some(NoTag)),
+        HeldClass::NotReoffered
     );
+    // No cut on record: no excuse.
     assert_eq!(
-        c(held(false, Some(1), false, true), Some(NoTag)),
+        c(held(false, None, false, false), Some(NoTag)),
         HeldClass::NeverAccepted
     );
     assert_eq!(
-        c(held(false, None, false, true), Some(NoTag)),
+        c(held(false, Some(Some(NoTag)), false, false), Some(Other)),
         HeldClass::NeverAccepted
     );
     assert_eq!(
-        c(held(false, Some(2), false, true), Some(Other)),
-        HeldClass::NeverAccepted
-    );
-    assert_eq!(
-        c(held(false, Some(2), false, true), None),
+        c(held(false, Some(Some(NoTag)), false, false), None),
         HeldClass::NeverAccepted
     );
     // A frame the core takes at the end was skipped by the client.
     assert_eq!(
-        c(held(false, Some(2), false, true), Some(Accepted)),
+        c(held(false, Some(Some(NoTag)), false, false), Some(Accepted)),
         HeldClass::NotReoffered
     );
     assert_eq!(
-        c(held(false, None, false, true), Some(Accepted)),
+        c(held(false, None, false, false), Some(Accepted)),
         HeldClass::NotReoffered
     );
+}
+
+/// S1B-6: honest conversations reach the re-put excuse (a sender that put a
+/// deleted cell again, the reader rebooted since the delete) with no violation,
+/// and none of them is a copy the reader had no reboot to forget.
+#[test]
+fn the_honest_run_reaches_the_reput_excuse_and_the_first_reoffer_rule() {
+    let (mut reput, mut lost_after_first_reoffer) = (0usize, 0usize);
+    for seed in 1..=50u64 {
+        let outcome = run_carrier(&generate(seed, CELL), false, Carrier::Mailbox);
+        assert_eq!(outcome.violations, vec![], "seed {seed}");
+        reput += outcome
+            .held
+            .iter()
+            .filter(|h| h.class == HeldClass::RePutResidue)
+            .count();
+        lost_after_first_reoffer += outcome
+            .held
+            .iter()
+            .filter(|h| h.class == HeldClass::LostAtCommit)
+            .count();
+    }
+    assert!(reput > 0, "no honest conversation re-put a cell");
+    assert!(lost_after_first_reoffer > 0, "no frame lost at a commit");
 }

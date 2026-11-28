@@ -83,6 +83,7 @@ fn main() {
     let (mut steps, mut stepped, mut long, mut frames) = (0u64, 0u64, 0u64, 0u64);
     // Mailbox carrier: cells held at the end, and in how many conversations.
     let (mut held_reput, mut held_lost, mut held_other, mut held_in) = (0u64, 0u64, 0u64, 0u64);
+    let mut held_lost_messages = 0u64;
     let start = Instant::now();
     for i in 0..n {
         let seed = base.wrapping_add(i);
@@ -101,7 +102,12 @@ fn main() {
                     let how = match h.class {
                         HeldClass::LostAtCommit => {
                             held_lost += 1;
-                            "message lost at a power cut in its receipt commit"
+                            if h.is_message {
+                                held_lost_messages += 1;
+                                "data frame lost at a power cut in its receipt commit"
+                            } else {
+                                "ACK or RESYNC lost at a power cut in its receipt commit"
+                            }
                         }
                         HeldClass::RePutResidue => {
                             held_reput += 1;
@@ -157,8 +163,9 @@ fn main() {
     };
     let held_note = if mailbox {
         format!(
-            ", {} cells still held at the end in {held_in} conversations: {held_lost} frames lost at a power cut in the last step of their receipt's commit, each a message or a RESYNC (state saved, body never released; allowed by spec v0.3 7.4 today), {held_reput} copies of accepted frames re-put after a delete, {held_other} unexplained (violations)",
-            held_lost + held_reput + held_other
+            ", {} cells still held at the end in {held_in} conversations: {held_lost_messages} data frames (DATA, DATA_RK or CHUNK: the messages; the sent and delivered counts above are the exact tally) and {} other frames (ACK or RESYNC) lost at a power cut in their receipt's commit (the core said NoTag at the frame's first re-offer after the reboot: state saved, body never released; allowed by spec v0.3 7.4 today), {held_reput} copies of accepted frames re-put after the reader rebooted, {held_other} unexplained (violations)",
+            held_lost + held_reput + held_other,
+            held_lost - held_lost_messages,
         )
     } else {
         String::new()
