@@ -125,7 +125,8 @@ pub fn f0_cold_v2_round_trip() {
 }
 
 /// Unit `f0-hot-v2-strict`: each item of the 1.3 strictness list, versions
-/// 0, 1 and 2 (every version below R7-C8's 3), one byte short and one byte past the end give `Reject(S02)`.
+/// 0, 1 and 2 (every version below R7-C8's 3), 4 and 0xFF (versions above
+/// it; C8O-17), one byte short and one byte past the end give `Reject(S02)`.
 pub fn f0_hot_v2_strict() {
     let shape = Shape::fullest();
     let (hot, cold) = enc(&state::state(&shape));
@@ -278,7 +279,8 @@ pub fn f0_hot_v2_strict() {
     );
     patch(retained - 1, 3, "other-chain count 3");
 
-    for version in [0u8, 1, 2] {
+    for version in [0u8, 1, 2, 4, 0xFF] {
+        assert_ne!(version, HOT_VERSION, "a version other than the current one");
         patch(0, version, &format!("hot version {version}"));
     }
     assert_s02(&hot[..hot.len() - 1], &cold, "hot one byte short");

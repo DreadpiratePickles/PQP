@@ -517,7 +517,14 @@ struct Book {
 
 impl Book {
     fn new(k: &K, dir: &'static str) -> Book {
-        let mut bk: [u8; 32] = expand(&s0(), &label(&format!("chain/{dir}")));
+        Book::of_chain(k, dir, expand(&s0(), &label(&format!("chain/{dir}"))))
+    }
+
+    /// The entries of blocks 0 to BLOCKS - 1 of the chain whose chain key
+    /// is `ck` (§7.2 `BK_0 = CK`): the session-level units read epoch-0
+    /// and epoch-1 frames of the F0 pairing with it.
+    fn of_chain(k: &K, dir: &'static str, ck: [u8; 32]) -> Book {
+        let mut bk = ck;
         let mut rows = Vec::new();
         for _ in 0..BLOCKS {
             for i in 0..k.per_block {
@@ -571,8 +578,18 @@ enum Seen {
 }
 
 fn seen(k: &K, book: &Book, frame: &[u8]) -> Seen {
+    try_seen(k, book, frame).unwrap_or_else(|| {
+        panic!(
+            "a released frame of type {:#04x} opens under no entry of the {} chain the test derives",
+            frame[0], book.dir
+        )
+    })
+}
+
+/// `seen`, or `None` for a frame that opens under no entry of `book`.
+fn try_seen(k: &K, book: &Book, frame: &[u8]) -> Option<Seen> {
     if frame.first() == Some(&k.resync_code) {
-        return Seen::Resync;
+        return Some(Seen::Resync);
     }
     let tag: [u8; 4] = frame[1..5].try_into().expect("tag");
     for row in book.rows.iter().filter(|row| book.tag(row) == tag) {
@@ -582,13 +599,13 @@ fn seen(k: &K, book: &Book, frame: &[u8]) -> Seen {
         let body = match ty {
             FrameType::Data => plain,
             FrameType::DataRk => plain[k.rk_fixed..].to_vec(),
-            _ => return Seen::Other,
+            _ => return Some(Seen::Other),
         };
         let Some(&ty) = body.first() else {
-            return Seen::Other;
+            return Some(Seen::Other);
         };
         let content = &body[k.app_len..];
-        return if ty == k.user_type {
+        return Some(if ty == k.user_type {
             Seen::User {
                 content: content.to_vec(),
                 body_len: body.len(),
@@ -597,12 +614,9 @@ fn seen(k: &K, book: &Book, frame: &[u8]) -> Seen {
             Seen::Statement(k.decode(content))
         } else {
             Seen::Other
-        };
+        });
     }
-    panic!(
-        "a released frame of type {:#04x} opens under no entry of the {} chain the test derives",
-        frame[0], book.dir
-    );
+    None
 }
 
 fn statements(k: &K, book: &Book, frames: &[Vec<u8>]) -> Vec<Stmt> {
@@ -1737,12 +1751,31 @@ pub fn c8_version_checked_before_length() {
 }
 
 /// Unit `c8-k-rows-erase-the-entry` (draft §7.8.6 "Drop erases the entry";
-/// C8O-4, review probe `c8_probe_k_rows_erase_the_entry`). Every K-row on an
-/// authentic statement (K-01, K-02, K-03, K-06, K-07) erases its entry: the
-/// same frame again finds no tag, outputs nothing and writes nothing.
+/// C8O-4, review probe `c8_probe_k_rows_erase_the_entry`; K-09 added in round
+/// 3, C8O-18). Every K-row on an authentic statement (K-01, K-02, K-03, K-06,
+/// K-07), and K-09 on an authentic user message, erases its entry: the same
+/// frame again finds no tag, outputs nothing and writes nothing.
 pub fn c8_k_rows_erase_the_entry() {
-    let mut s = Solo::new(Side::I, FAST_LINK);
     let k = K::read();
+    // K-09 first, on a node that has accepted no statement of its peer (the
+    // cases below open its gate).
+    let mut g = Solo::new(Side::I, FAST_LINK);
+    let early = g.forge(&k.user(b"before the exchange"));
+    let out = g.feed(&early);
+    g.assert_refused_as(&out, "K09", "a user message before any statement");
+    let before = g.node().medium().mutations();
+    let out = g.feed(&early);
+    assert!(
+        out.is_empty(),
+        "K-09: the same frame again finds no tag, its entry was erased: {out:?}"
+    );
+    assert_eq!(
+        g.node().medium().mutations(),
+        before,
+        "K-09: the second copy writes nothing"
+    );
+
+    let mut s = Solo::new(Side::I, FAST_LINK);
     let own = k.caps_of(&FAST_LINK);
     let wide = Caps {
         max_body: 300,
@@ -1842,18 +1875,27 @@ pub fn c8_resend_interval_doubles_to_ceiling() {
 }
 
 /// Unit `c8-k-rows-counted` (draft §7.8.6 "Drop, count, show"; C8O-5, review
-/// probe `c8_probe_k_rows_counted`). K-01, K-05 and K-07 are counted once
-/// each; K-02, K-03 and K-06 are not. The unit reads the sum of the two
-/// `Diagnostics` counters, so it does not fix which one the build uses.
+/// probe `c8_probe_k_rows_counted`; K-09 added in round 3, C8O-18). K-01,
+/// K-05, K-07 and K-09 are counted once each; K-02, K-03 and K-06 are not.
+/// The unit reads the sum of the two `Diagnostics` counters, so it does not
+/// fix which one the build uses.
 pub fn c8_k_rows_counted() {
-    let mut s = Solo::new(Side::I, FAST_LINK);
     let k = K::read();
     let own = k.caps_of(&FAST_LINK);
-    let peer = s.peer_fp();
+    let peer = Side::I.other().fp();
     let total = |s: &mut Solo| {
         let d = s.node().diagnostics(&peer).expect("a loaded session");
         d.aead_failures + d.invalid_plaintexts
     };
+    // K-09 on a node that has accepted no statement of its peer.
+    let mut g = Solo::new(Side::I, FAST_LINK);
+    let before = total(&mut g);
+    let early = g.forge(&k.user(b"before the exchange"));
+    let out = g.feed(&early);
+    g.assert_refused_as(&out, "K09", "K-09");
+    assert_eq!(total(&mut g), before + 1, "K-09: counted 1 time(s)");
+
+    let mut s = Solo::new(Side::I, FAST_LINK);
     let (_, out) = s.feed_stmt(&k.stmt(2, own));
     s.assert_accepted(&out, "generation 2");
     let full = k.encode(&k.stmt(3, own));
@@ -2081,6 +2123,41 @@ pub fn c8_acknowledged_rollback_moves_own_generation() {
     let out = s.node().tick(10 * k.gap_ms);
     assert_eq!(released(&k, &s.own, &out), Vec::new(), "acknowledged");
 
+    // Round 3 (C8O-18): R's generation 2 is accepted; then a K-06 statement
+    // of R's older generation 1. It moves I's own generation (step 2) but its
+    // fields are not taken (step 3, property K2), and K-06 alone is shown.
+    let wider = Caps {
+        max_body: 400,
+        ..own
+    };
+    let (_, out) = s.feed_stmt(&Stmt {
+        ack_generation: 6,
+        ..k.stmt(2, wider)
+    });
+    s.assert_accepted(&out, "R's generation 2");
+    let limit = k.limit(&own, &wider);
+    s.limit_is(limit, "after R's generation 2");
+    let (_, out) = s.feed_stmt(&Stmt {
+        ack_generation: 9,
+        ..k.stmt(1, wide)
+    });
+    s.assert_refused_as(
+        &out,
+        "K06",
+        "generation 1 after 2, acknowledging 9: K-06, and not K-03 as well",
+    );
+    s.limit_is(limit, "an older K-06 statement's fields are not taken");
+    let out = s.node().tick(11 * k.gap_ms);
+    assert_eq!(
+        released(&k, &s.own, &out),
+        vec![Stmt {
+            flags: wants,
+            ack_generation: 2,
+            ..k.stmt(10, own)
+        }],
+        "I restates at generation 10, acknowledging R's accepted generation 2"
+    );
+
     let mut s = Solo::new(Side::I, FAST_LINK);
     let out = s.node().tick(1);
     assert_eq!(released(&k, &s.own, &out).len(), 1, "I's first statement");
@@ -2298,3 +2375,55 @@ pub fn c8_old_build_peer_is_never_delivered() {
     }
     s.gated("after the old peer's bodies and the node's resends");
 }
+
+/// Unit `c8-gated-send-makes-statement-due` (draft §7.8.5 "Exchange gate",
+/// last sentence; C8O-23 as ruled). I on the fast link; its statement is
+/// lost (nothing is carried). A user send refused by K-09 makes the owed
+/// statement due at the next tick, whatever the resend interval, but this
+/// happens at most once per base resend interval: a second refused send soon
+/// after makes nothing due. Once that interval has passed since the last
+/// statement the rule released, a refused send makes it due again.
+pub fn c8_gated_send_makes_statement_due() {
+    let mut s = Solo::new(Side::I, FAST_LINK);
+    let k = K::read();
+    let gap = k.gap_ms;
+    let first = Stmt {
+        flags: u64::from(k.wants_ack),
+        ..k.stmt(1, k.caps_of(&FAST_LINK))
+    };
+    let out = s.node().tick(1);
+    assert_eq!(
+        released(&k, &s.own, &out),
+        vec![first],
+        "the first statement"
+    );
+    let out = s.node().tick(2);
+    assert_eq!(released(&k, &s.own, &out), Vec::new(), "not due yet");
+
+    s.gated("a user send before the exchange");
+    let out = s.node().tick(10);
+    assert_eq!(
+        released(&k, &s.own, &out),
+        vec![first],
+        "a send refused by K-09 makes the owed statement due at the next tick"
+    );
+    for t in [20, 10 + gap - 1] {
+        s.gated("another refused send");
+        let out = s.node().tick(t);
+        assert_eq!(
+            released(&k, &s.own, &out),
+            Vec::new(),
+            "at {t} ms: at most once per base resend interval"
+        );
+    }
+    s.gated("a refused send one base interval after the last");
+    let out = s.node().tick(10 + gap);
+    assert_eq!(
+        released(&k, &s.own, &out),
+        vec![first],
+        "one base interval later a refused send makes it due again"
+    );
+}
+
+#[path = "session.rs"]
+pub mod session;
