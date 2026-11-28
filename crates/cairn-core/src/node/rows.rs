@@ -53,6 +53,23 @@ pub(super) fn shown(peer: Fingerprint, status: Status) -> Output {
     }
 }
 
+/// Push a status output built over wiped stack (finding HSR-1). An
+/// `Output::Status` writes 36 of the 64 bytes of an `Output` on a 64-bit host,
+/// and moving it into the vector copies the other bytes from the slot it was
+/// built in: at boot, what the previous row's load or earlier calls left there,
+/// which the caller frees unwiped. [`scrub_stack`] and [`push_built`] are
+/// called from one frame, so the value is built in bytes just wiped. Cost: one
+/// stack wipe per status output.
+pub(super) fn push_shown(outputs: &mut Vec<Output>, peer: Option<Fingerprint>, status: Status) {
+    scrub_stack();
+    push_built(outputs, peer, status);
+}
+
+#[inline(never)]
+fn push_built(outputs: &mut Vec<Output>, peer: Option<Fingerprint>, status: Status) {
+    outputs.push(Output::Status { peer, status });
+}
+
 impl<M: Medium, E: Entropy> Node<M, E> {
     /// Load every listed session (§8 boot). A row that does not load stops
     /// alone (R7-22) and nothing of it is written or destroyed.
@@ -85,10 +102,10 @@ impl<M: Medium, E: Entropy> Node<M, E> {
                     session.set_inbox_budget(self.inbox_budget());
                     releases.push((index, outputs.len()));
                     if let Some(row) = session.take_caps_shown() {
-                        outputs.push(shown(peer, Status::Capability(row)));
+                        push_shown(outputs, Some(peer), Status::Capability(row));
                     }
                     if session.status() == SessionStatus::Pending {
-                        outputs.push(shown(peer, Status::Pending));
+                        push_shown(outputs, Some(peer), Status::Pending);
                     }
                     if let Some(row) = self.rows.get_mut(index) {
                         row.session = Some(session);
@@ -97,9 +114,9 @@ impl<M: Medium, E: Entropy> Node<M, E> {
                         match notice {
                             // Q-10: the halt in the hot record is the truth.
                             Notice::HaltedAtLoad => {
-                                outputs.push(shown(peer, Status::RePairInPerson));
+                                push_shown(outputs, Some(peer), Status::RePairInPerson);
                                 if self.mirror(index).is_err() {
-                                    outputs.push(shown(peer, Status::StoreError));
+                                    push_shown(outputs, Some(peer), Status::StoreError);
                                 }
                             }
                             other => self.show(peer, other, outputs),
@@ -115,14 +132,14 @@ impl<M: Medium, E: Entropy> Node<M, E> {
                 // M-08: the boot RESYNC's commit failed. S-04 and read errors
                 // (R7-22): out of service for this boot.
                 Err(CoreError::Reject(FailureId::M08)) => {
-                    outputs.push(shown(peer, Status::StoreError));
+                    push_shown(outputs, Some(peer), Status::StoreError);
                 }
                 // S-01, S-02: the records do not load or do not parse, name
                 // another peer, or hold no ratchet.
                 Err(
                     CoreError::Store(StoreError::Lost | StoreError::Parse) | CoreError::Reject(_),
                 ) => self.refuse_row(index, peer, outputs),
-                Err(_) => outputs.push(shown(peer, Status::StoreError)),
+                Err(_) => push_shown(outputs, Some(peer), Status::StoreError),
             }
         }
         // In reverse, so that each insertion leaves the earlier positions.
@@ -137,7 +154,7 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         if let Some(row) = self.rows.get_mut(index) {
             row.lost = true;
         }
-        outputs.push(shown(peer, Status::SessionLost));
+        push_shown(outputs, Some(peer), Status::SessionLost);
     }
 
     /// Save a new session from a completed pairing, committed (§8 Session
@@ -431,7 +448,7 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             }
             Notice::PromoteToPaired => return,
         };
-        outputs.push(shown(peer, status));
+        push_shown(outputs, Some(peer), status);
     }
 
     /// The node's one entropy source for a proposal, or `None` after a failed
