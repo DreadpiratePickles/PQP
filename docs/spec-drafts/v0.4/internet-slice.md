@@ -1,6 +1,6 @@
 # Cairn wire specification v0.4, draft: the experimental internet slice (mailbox)
 
-**Status: DRAFT, not frozen, not reviewed.** Proposed text for specification v0.4, written on 2026-11-28 by the Stage 1 design session of the P=QP plan (`docs/superpowers/plans/2026-11-25-p-eq-qp.md` section 4). Design note: `stages/00_design/output/s1_internet_slice_design.md`. Build plan: `docs/superpowers/plans/2026-11-28-stage1-internet-slice.md`. No human cryptographer has seen any of it. No code exists for it. It is not part of the frozen specification `docs/spec/cairn-wire-v0.3.md` (SHA-256 `24c5da1cfc63bf0143a427385de54cbe8d01ad7e75f95f7a19009cc9de11a894`), which is not edited, nor of the draft `docs/spec-drafts/v0.4/capabilities.md` (SHA-256 `a3df2a69cecc04a9c2d4373086245efdb844106c2773733e425308d7985cde73`), which is not edited either because the C8 oracle reads it. Every point where either text would change is listed in "Ruling proposals" below; none is adopted by this file.
+**Status: DRAFT, not frozen; round 2.** Reviewed once by an AI session (`stages/03_verify/output/s1_draft_review.md`, PASS WITH FIXES, findings S1D-1 to S1D-37); this text applies that review, and the design note's "Round 2" table maps each finding to its change. Not reviewed by a human cryptographer. Proposed text for specification v0.4, written on 2026-11-28 by the Stage 1 design session of the P=QP plan (`docs/superpowers/plans/2026-11-25-p-eq-qp.md` section 4). Design note: `stages/00_design/output/s1_internet_slice_design.md`. Build plan: `docs/superpowers/plans/2026-11-28-stage1-internet-slice.md`. No human cryptographer has seen any of it. No code exists for it. It is not part of the frozen specification `docs/spec/cairn-wire-v0.3.md` (SHA-256 `24c5da1cfc63bf0143a427385de54cbe8d01ad7e75f95f7a19009cc9de11a894`), which is not edited, nor of the draft `docs/spec-drafts/v0.4/capabilities.md` (SHA-256 `a3df2a69cecc04a9c2d4373086245efdb844106c2773733e425308d7985cde73`), which is not edited either because the C8 oracle reads it. Every point where either text would change is listed in "Ruling proposals" below; none is adopted by this file.
 
 **Experimental; do not rely on this for safety.** Alpha limits of this slice: text only, one device per person, no hosted backup, no push notifications, in-person pairing only, self-hosted relay only, nothing deployed.
 
@@ -58,18 +58,18 @@ Bits 1 to 15 stay reserved. "What a side states" (C8 §7.8.2) becomes: `features
 
 ### 1.3 A receive disposition (no wire change)
 
-The mailbox client must know whether a frame it fetched was finished with, so that it deletes the cell only after the receiver's commit (§4.6). The node's carrier entry point returns, besides its outputs, one disposition per frame:
+The mailbox client must know whether a frame it fetched was finished with, so that it deletes the cell only when the frame can never be needed again (§4.6). The review found (S1D-4, check (a)) that this cannot be derived from today's outputs: `Status::StoreError` is also shown after a receipt commit that succeeded (a failed RESYNC emission commit, promotion table commit or halt mirror), and "no output" covers M-03, M-04, M-05 to M-07 and a rolled-back refusal alike. So the disposition is **a new return value** of the node's carrier entry point, one per frame, beside the outputs, which do not change. It is built alone, as plan unit S1-U1a, before anything else of this draft.
 
-| Disposition | When | Cell |
+| Disposition | When (judged on this frame's receipt commit only) | What the mailbox client does with the cell (§4.6) |
 |---|---|---|
-| `Accepted` | An entry opened the frame and the §7.4 step 7 commit returned (including a frame refused by a row that erases the entry: M-05, M-06, M-07, K-rows, which also commit) | Delete |
-| `NoTag` | M-01 to M-03: no held entry matched, or the frame was refused before any lookup | Hold for a later pass of the same batch (§4.6), then delete |
-| `Kept` | M-04 (every candidate failed AEAD; entries kept), K-04 | Delete (it cannot become valid: the envelope already authenticated it, so it is damaged or malicious) and count |
-| `NotCommitted` | A commit failed (M-08, M-09 or a store error) | Do not delete; stop the batch; retry after the next boot or the store recovers |
+| `Accepted` | This frame's receipt commit (v0.3 §7.4 step 7) returned. Includes a frame refused by a row that erases its entry and commits (M-05, M-06, M-07, and the K-rows that erase), and a byte-identical RESYNC that reopened the kept entry (v0.3 §7.4 step 7, "Exception": it commits nothing because it changes nothing). A store error later in the same call (the three cases of check (a)) does not change it | Delete: the entry is erased on flash, and a copy of the frame finds no tag for ever (v0.3 line 581) |
+| `NoTag` | M-01, M-02 or M-03: refused before any lookup, or no held entry matched. Nothing committed | Keep. It may be a duplicate, a replay, a frame of a session this node does not serve now (S1D-2), or a frame ahead of the window that a later frame or a RESYNC will make acceptable; the core cannot tell which |
+| `Kept` | M-04 (every candidate failed AEAD; entries kept), K-04, or a refusal after AEAD-Open that the session rolled back (review check (a), last bullet). Nothing committed | Keep, as `NoTag`. An envelope-valid cell can still hold an M-04 frame in an honest case: tags are 4 bytes and not guaranteed distinct (v0.3 line 581), so a frame ahead of the look-ahead can meet a held tag of another entry (S1D-23) |
+| `NotCommitted` | This frame's receipt commit failed or was not tried (M-09, a refused commit, a stopped store) | Keep; stop the cycle; retry at a later poll |
 
-**Assumption to verify:** that today every failed receive commit in `Node::on_carrier` is visible to the caller (as `Status::StoreError` or an error value), so that `NotCommitted` can be derived without guessing. If it is not, the disposition is a new return value of `on_carrier`, not a guess from its outputs.
+Exactly one disposition per frame. Nothing else of this draft is in S1-U1a: no type 0x02, feature bit, `send_control` or draw.
 
-**Also no wire change: one narrow draw for the mailbox layer.** The mailbox layer draws capabilities and queue secrets (§4.1) from the node's checked source, through one more narrow holder call beside the six of R7-C9 item 8 (a 32-byte draw that refuses while the RNG test has failed). No other entropy source exists on the node (TM-1).
+**Also no wire change: one narrow draw for the mailbox layer.** The mailbox layer draws `recv_cap` and `queue_secret` (§4.1), and the link client draws the seed of `epk_c` and the encapsulation randomness of `ct_s` (§5.2), from the node's checked source, through one more narrow holder call beside the six of R7-C9 item 8 (a 32-byte draw that refuses while the RNG test has failed). No other entropy source exists on the node (TM-1). (S1D-29.)
 
 ### 1.4 What does not change
 
@@ -183,9 +183,9 @@ From the 32-byte `queue_secret` of a DESCRIPTOR, both parties derive three 32-by
 | `k_env` | `cairn/v1/mbx/envelope` |
 | `k_nonce` | `cairn/v1/mbx/cell-nonce` |
 
-The relay is given only `send_verifier = SHA-256("cairn/v1/mbx/cap-verifier" || send_cap)` (§4.2). The recipient also holds a receive capability `recv_cap`, 32 bytes drawn independently and never sent to the peer; the relay holds `recv_verifier = SHA-256("cairn/v1/mbx/cap-verifier" || recv_cap)`. A holder of the descriptor can therefore put into the queue and seal cells for it, but cannot fetch, delete, close or destroy it.
+The relay is given only `send_verifier = SHA-256("cairn/v1/mbx/send-verifier" || send_cap)` (§4.2). The recipient also holds a receive capability `recv_cap`, 32 bytes drawn independently and never sent to the peer; the relay holds `recv_verifier = SHA-256("cairn/v1/mbx/recv-verifier" || recv_cap)`. The two verifiers have separate domains (S1D-16), so a value can never serve as both. A holder of the descriptor can therefore put into the queue and seal cells for it, but cannot fetch, delete, close or destroy it.
 
-The new labels are listed in "Ruling proposals", item P1.
+The labels this section and §3.2 use are those of proposed ruling R7-C10 (design note, end), which the controller records before plan unit S1-U1 is built; the others are in "Ruling proposals", item P1.
 
 ### 3.2 Frame: cell
 
@@ -199,7 +199,11 @@ What the relay stores. Exactly `cell_len` bytes, the value in the DESCRIPTOR.
 
 Total: 28 plus the ciphertext, `cell_len` in all
 
-`AAD = "cairn/v1/mbx/cell" || u32(generation) || u16(cell_len)`, where generation is the DESCRIPTOR's. Keys differ per queue already; the AAD also binds a cell to its generation, so a relay cannot replay a cell of one queue into another queue that happens to share a `queue_secret` (which no honest party produces).
+`AAD = "cairn/v1/mbx/cell-aad" || send_id || u16(cell_len)`, where `send_id` (16 bytes) and `cell_len` are the queue's, as in the DESCRIPTOR. Both are fixed for the queue's whole life: the relay assigns `send_id` once at CREATE, and `cell_len` never changes. Nothing in the AAD changes when the same queue is announced again at a new generation (own rollback, §2.3 step 1), so every cell of the queue opens under the same AAD whatever generation the sender read it from.
+
+Why this does not weaken what the round-1 AAD gave (`u32(generation)` in place of `send_id`, S1D-1). The round-1 text gave one reason for binding anything: a relay cannot move a cell from one queue into another queue that shares its `queue_secret`. `send_id` still gives that. Two queues of the recipient never share a `queue_secret` (each is drawn fresh at M1 and never reused, Q-08), so their `k_env` differ; if a dishonest party ever made two share one, the relay draws their `send_id` values independently and uniformly (§4.3), and a relay that gave two of its queues one `send_id` could not route PUT to both. The generation separated nothing more: two cells of one queue at two generations are cells of the same queue, and refusing them was the defect (S1D-1: after a re-announcement every cell failed E-02 and was deleted). `cell_len` stays bound, as before.
+
+The label is `cell-aad`, not round 1's `cell`, so that it is not a prefix of `cell-nonce` (S1D-16).
 
 #### Frame: cell plaintext
 
@@ -235,8 +239,8 @@ The first byte of a request is its operation.
 | Field | Bytes | Description |
 |---|---|---|
 | op | 1 | 0x01 |
-| recv_verifier | 32 | `SHA-256("cairn/v1/mbx/cap-verifier" \|\| recv_cap)` |
-| send_verifier | 32 | `SHA-256("cairn/v1/mbx/cap-verifier" \|\| send_cap)` |
+| recv_verifier | 32 | `SHA-256("cairn/v1/mbx/recv-verifier" \|\| recv_cap)` |
+| send_verifier | 32 | `SHA-256("cairn/v1/mbx/send-verifier" \|\| send_cap)` |
 | cell_len | 2 | u16, at least 212 |
 | quota_cells | 2 | u16, the most cells the queue may hold, 1 or more |
 | retention_s | 4 | u32, how long a stored cell is kept, seconds |
@@ -264,9 +268,12 @@ Total: 49 plus the cell
 | op | 1 | 0x03 |
 | recv_id | 16 | From CREATED |
 | recv_cap | 32 | §3.1 |
+| after_seq | 8 | u64: return only cells with a sequence number above this; 0 for the start of the queue |
 | max_cells | 1 | 1 to 16 |
 
-Total: 50
+Total: 58
+
+Arithmetic: 1 + 16 + 32 + 8 + 1 = 58. `after_seq` is new in round 2: because a client now keeps cells it cannot yet use (§4.6), a FETCH that always returned the lowest sequence numbers would return only those kept cells and never reach newer ones.
 
 #### Frame: DELETE
 
@@ -276,9 +283,11 @@ Total: 50
 | recv_id | 16 | |
 | recv_cap | 32 | |
 | count | 1 | 1 to 16 |
-| seqs | 8 x count | u64 sequence numbers from CELLS |
+| entries | 40 x count | count times: seq u64 from CELLS, then the cell's SHA-256 digest (32 bytes, v0.3 line 49) |
 
-Total: 50 plus 8 per sequence number
+Total: 50 plus 40 per entry
+
+The relay erases a cell only if both its sequence number and its digest match (S1D-30): a relay restored from an older copy of its store, which reuses sequence numbers, then never erases an unread cell for a retried DELETE.
 
 #### Frame: CLOSE and DESTROY
 
@@ -290,17 +299,40 @@ Total: 50 plus 8 per sequence number
 
 Total: 49
 
-Any other first byte, or a length other than the Total, is answered SIZE (§4.4) and changes nothing.
-
 ### 4.3 What the relay does
 
-- **CREATE.** If a queue with this `recv_verifier` exists and every other field is equal, answer CREATED with its identifiers again (idempotent). If it exists with any field different: CONFLICT. Otherwise, if the relay's policy refuses (token, limits, rate): REFUSED. Otherwise draw `recv_id` and `send_id`, 16 bytes each, independently and uniformly, store the queue, and answer CREATED only after the store has committed. The relay may lower `quota_cells`, `retention_s` and `lifetime_s` to its own limits and says so in CREATED; it never raises them.
-- **PUT.** Look the queue up by `send_id` and compare `SHA-256("cairn/v1/mbx/cap-verifier" || send_cap)` with its `send_verifier` in constant time. Unknown, mismatched, closed, or past its lifetime: NOQUEUE (one answer for all four, so a holder of a wrong or old capability learns nothing about which). A cell of the wrong length: SIZE. If a cell with the same SHA-256 digest is stored in this queue: STORED with `dup` = 1, nothing stored. If the queue holds `quota_cells` cells: QUOTA, nothing stored, nothing evicted. Otherwise assign the next sequence number (u64, from 1, strictly increasing, never reused in the queue's life), store the cell with its arrival time, and answer STORED with `dup` = 0 only after the store has committed (commit before acknowledge).
-- **FETCH.** By `recv_id` and `recv_cap` (constant time); unknown or mismatched: NOQUEUE. A queue past its lifetime still answers FETCH and DELETE until its last cell is deleted or expires. Answer CELLS with the stored cells of lowest sequence number, at most `max_cells` and at most what fits the record limit (§5.3), in increasing order. FETCH changes nothing: the same request again returns the same cells until they are deleted.
-- **DELETE.** Erase the named cells; a sequence number that is not stored is ignored. Answer DONE with the number erased, after the store has committed.
-- **CLOSE.** Mark the queue closed for PUT; idempotent; DONE after commit.
-- **DESTROY.** Erase the queue and its cells; idempotent (an unknown queue with a mismatched capability is NOQUEUE; the client treats NOQUEUE after its own DESTROY as done).
-- **Retention.** A cell older than `retention_s` is erased. The relay counts the cells it erased this way since the last CELLS it sent for the queue and reports the count in the next CELLS (`expired`), then resets it. It never erases a cell for room.
+Each request is checked **in the order listed**; the first check that fails gives the answer, and nothing changes (S1D-15). At any step before it changes anything, the relay may answer RATE instead (its rate policy); a failure of its own store at any step is BUSY, with nothing changed. In every step, "look up" means: find the queue by its identifier and compare the presented capability's verifier (§3.1, with the domain for that capability) with the stored one in constant time; an unknown identifier and a mismatched capability give the same answer.
+
+- **Any request.** A first byte that is no operation of §4.2: SIZE. A request shorter than its operation's fixed part (CREATE 78, PUT 49, FETCH 58, DELETE 50, CLOSE and DESTROY 49): SIZE.
+- **CREATE.**
+  1. `token_len` above 64, or a length other than `78 + token_len`: SIZE.
+  2. `cell_len` below 212 (§2.4), or `quota_cells`, `retention_s` or `lifetime_s` equal to 0: SIZE.
+  3. A queue with this `recv_verifier` exists: if its stored request (`send_verifier`, `cell_len`, `quota_cells`, `retention_s`, `lifetime_s` and the token, **as requested**, not as granted) equals this one, answer CREATED with its identifiers and granted values again, whatever the relay's policy is now (S1D-10); otherwise CONFLICT.
+  4. The relay's policy refuses (token, limits): REFUSED.
+  5. Draw `recv_id` and `send_id`, 16 bytes each, independently and uniformly; store the queue with the request as sent and the granted values; answer CREATED only after the store has committed. The relay may lower `quota_cells`, `retention_s` and `lifetime_s` to its own limits and says so in CREATED; it never raises them and never changes `cell_len`.
+- **PUT.**
+  1. Look up by `send_id` with `send_cap`. Unknown, mismatched, closed, or past its lifetime: NOQUEUE (one answer for all four, so a holder of a wrong or old capability learns nothing about which). This comes before the length check because the expected length depends on the queue's `cell_len`, which a holder of a wrong capability is not told.
+  2. A length other than `49 + cell_len`: SIZE.
+  3. A cell with the same SHA-256 digest stored in this queue: STORED with `dup` = 1, nothing stored.
+  4. The queue holds `quota_cells` cells: QUOTA, nothing stored, nothing evicted.
+  5. Assign the next sequence number (u64, from 1, strictly increasing, never reused in the queue's life), store the cell with its arrival time and digest, and answer STORED with `dup` = 0 only after the store has committed (commit before acknowledge).
+- **FETCH.**
+  1. A length other than 58, or `max_cells` 0 or above 16: SIZE.
+  2. Look up by `recv_id` with `recv_cap`; unknown or mismatched: NOQUEUE.
+  3. Answer CELLS with the stored cells whose sequence number is above `after_seq`, lowest first, at most `max_cells` and at most what fits the record limit (§5.3). FETCH changes nothing: the same request again returns the same cells until they are deleted. A queue that is closed or past its lifetime still answers FETCH and DELETE until its last cell is deleted or expires, and reports `remaining_s` = 0.
+- **DELETE.**
+  1. `count` 0 or above 16, or a length other than `50 + 40 x count`: SIZE.
+  2. Look up by `recv_id` with `recv_cap`; unknown or mismatched: NOQUEUE.
+  3. Erase every named cell whose sequence number and digest both match a stored cell; any other entry is ignored. Answer DONE with the number erased, after the store has committed.
+- **CLOSE.**
+  1. A length other than 49: SIZE.
+  2. Look up; NOQUEUE as above.
+  3. Mark the queue closed for PUT; idempotent; DONE with n = 0 after the commit.
+- **DESTROY.**
+  1. A length other than 49: SIZE.
+  2. Look up; NOQUEUE as above (the client treats NOQUEUE after its own DESTROY as done).
+  3. Erase the queue and every cell; DONE with n = 0 after the commit.
+- **Retention.** A cell older than `retention_s` is erased. The relay keeps, per queue, `expired_total`: the number of cells it has erased this way in the queue's life, a u32 that only rises (saturating at 2^32 - 1), committed in the same store commit as the erasure, and reported in every CELLS (S1D-9). It never erases a cell for room.
 - **Order.** The relay keeps cells in sequence order and returns them so. A client MUST NOT rely on it (§4.6).
 
 ### 4.4 Responses
@@ -311,11 +343,11 @@ The first byte of a response is its status.
 |---|---|---|---|
 | 0x81 | CREATED | recv_id 16, send_id 16, cell_len u16, quota_cells u16, retention_s u32, lifetime_s u32 (as granted), remaining_s u32 (lifetime left) | 49 |
 | 0x82 | STORED | dup u8 (0 or 1) | 2 |
-| 0x83 | CELLS | remaining_s u32, expired u32, count u8 (0 to max_cells), then count times (seq u64, cell) | 10 + count x (8 + cell_len) |
-| 0x84 | DONE | n u8 | 2 |
+| 0x83 | CELLS | remaining_s u32 (0 if closed or past its lifetime), expired_total u32 (§4.3, Retention), count u8 (0 to max_cells), then count times (seq u64, cell) | 10 + count x (8 + cell_len) |
+| 0x84 | DONE | n u8: for DELETE the number of cells erased; 0 for CLOSE and DESTROY | 2 |
 | 0xE1 | NOQUEUE | none | 1 |
 | 0xE2 | QUOTA | none | 1 |
-| 0xE3 | SIZE | none | 1 |
+| 0xE3 | SIZE | none (the request is malformed: its length, or a field out of range, §4.3) | 1 |
 | 0xE4 | RATE | retry_after_s u32 | 5 |
 | 0xE5 | REFUSED | none | 1 |
 | 0xE6 | CONFLICT | none | 1 |
@@ -329,16 +361,25 @@ Decision (v0.4 draft), reversible; policy, not protocol. A client asks for `life
 
 ### 4.6 Fetching and acknowledging
 
-The recipient's mailbox layer, for one of its queues:
+**The delete rule.** A cell is deleted only when its frame can never be needed again: its frame was `Accepted` (§1.3), or a byte-identical copy of it was (deterministic cells, §3.2), or the envelope refused it (an E-row: under a fixed `k_env` and AAD it can never open). Every other cell stays at the relay: `NoTag`, `Kept`, `NotCommitted`, and every cell of a session the node does not serve. No cell is deleted on `NoTag` alone (S1D-2, S1D-4).
 
-1. FETCH. Check the response (Q-01, Q-06).
-2. Open every cell (§3.3). A cell refused by an E-row is marked for deletion.
-3. Give the frames to the core in increasing sequence order, one per call, and record each disposition (§1.3). `NotCommitted`: stop; delete nothing of this batch that is not yet `Accepted` or E-refused; retry later.
-4. **Passes.** While the last pass made at least one frame `Accepted`, give the core again, in sequence order, every frame of this batch whose disposition is `NoTag`. A frame that a reordering put ahead of its block (beyond the two-block look-ahead, v0.3 §7.5) is accepted in a later pass once the earlier frames of the batch have moved the window. The passes end after at most `count` rounds; a pass that finds no tag costs no AEAD trial (v0.3 §7.4 step 3).
-5. DELETE every cell of the batch whose frame is `Accepted`, `NoTag` after the last pass, `Kept`, or E-refused. A `NoTag` frame after the last pass is a duplicate, a replay, or a frame further out of order than the batch can repair; deleting it loses nothing the session could still accept from this batch.
-6. FETCH again until CELLS returns 0 cells.
+The recipient's mailbox layer, for one of its queues, once per poll (a **fetch cycle**):
 
-A power loss between step 3 and step 5 loses no message: the cells are fetched again, every frame already accepted finds no tag (M-03), and they are deleted then. The core's commit before release (v0.3 §7.4 step 7) is the commit that matters; the mailbox layer commits nothing here.
+1. **Only a served session.** Fetch a queue only while the node serves its session (Paired or Pending in the core; not halted, not unavailable after a read error, R7-C9 item 10 "unavailable, not gone"). A queue of a session the node does not serve is not fetched at all, so nothing of it is deleted; its cells wait at the relay (below, "What bounds the relay's storage").
+2. **Pages.** FETCH with `after_seq` = 0, then with the highest sequence number of the previous page, until CELLS returns 0 cells. Check each response (Q-01, Q-06). For each page, steps 3 to 7.
+3. **Open** every cell (§3.3). A cell refused by an E-row goes on the page's delete list. A cell whose SHA-256 digest is in the queue's **deleted-digest set** (RAM: the digests of the last 256 cells this client deleted after `Accepted`, kept per queue) goes on the delete list without being offered.
+4. **Offer** the other frames to the core in increasing sequence order, one per call, and record each disposition (§1.3). `Accepted`: on the delete list. `NoTag`, `Kept`: kept. `NotCommitted`: go to step 6 at once with the list as it stands, then end the cycle; retry at a later poll.
+5. **Passes.** While the last pass made at least one frame `Accepted`, offer again, in sequence order, every kept frame of this page. A frame that a reordering put beyond the two-block look-ahead (v0.3 §7.5) is accepted in a later pass once the earlier frames of the page have moved the window. At most `max_cells` passes; a pass that finds no tag costs no AEAD trial (v0.3 §7.4 step 3). A kept frame whose predecessors are on a later page is accepted at the next cycle, when it is fetched again.
+6. **Commit, then DELETE.** Commit the page's delete list in the mailbox region (point M8, §7.5), then DELETE every (seq, digest) on it, only after every listed frame's disposition was returned (so after the core's commit). On DONE, add the `Accepted` digests to the deleted-digest set; the list is cleared at the next M8. At boot, a committed list is sent as DELETE before anything else.
+7. Next page.
+
+A power loss anywhere in the cycle loses no message. Before the core's commit, the frame is still held and the cell still stored. After it and before M8, the cell stays, its frame is `NoTag` from then on and it is kept (the residue below). After M8, the boot sends the DELETE again; a DELETE of a cell already erased is ignored (§4.3).
+
+**What bounds the relay's storage.** Cells kept by this rule (kept frames, every cell of a session not served now) are bounded at the relay by the queue's `quota_cells` and `retention_s` (§4.5). When the quota is full the sender's PUT gets QUOTA (Q-03, shown) and its frames stay in its outbox, which is bounded by its own capacity (8 entries per peer by default) and not-sent retention (72 hours, R7-C9 item 7, shown when it ends). A kept cell that outlives `retention_s` is erased by the relay and counted in `expired_total`, which the client shows when it next fetches the queue (Q-07): never a silent loss. A session not served at one boot is fetched again at the first boot that serves it; a session deleted or replaced is cleaned up as §7.6 says.
+
+**Residue, stated.** Two kinds of cell can stay kept although their frame is finished: a copy of a frame accepted before a reboot of the recipient (the deleted-digest set is RAM), re-put later by the sender; and a frame accepted just before a power loss that came before M8. Each waits for retention and is then counted in `expired_total`: the user may be told that a message "may have been lost" when it was in fact delivered. This over-reports and never under-reports. Its size is bounded by the quota and by the few frames a sender re-puts after acceptance (an outbox re-release of an entry that was not yet carried, R7-C9 item 5; a capped sender's byte-identical RESYNC, v0.3 §7.6).
+
+The core's commit before release (v0.3 §7.4 step 7) is the commit that decides delivery; M8 decides only which cells the client may delete.
 
 **Acknowledgement means deletion, and nothing else.** The relay deletes a cell only on DELETE from the holder of `recv_cap`. FETCH never deletes.
 
@@ -404,7 +445,7 @@ Arithmetic: HELLO 1 + 1 + 1 + 32 + 1216 + 1120 = 2371; HELLO_R 1 + 1120 + 32 = 1
 ss_s     = shared secret of ct_s     (client: from Encapsulate; relay: XWing.Decapsulate(seed, ct_s))
 ss_e     = shared secret of ct_e     (relay: from Encapsulate; client: XWing.Decapsulate(esk_c, ct_e))
 th_link  = SHA-256("cairn/v1/mbx/link/transcript" || LP(HELLO) || LP(ct_e))
-K_link   = Combine("cairn/v1/mbx/link", 0x01, relay_key_hash, SHA-256(epk_c), th_link, ctx = u8(0x01),
+K_link   = Combine("cairn/v1/mbx/link-root", 0x01, relay_key_hash, SHA-256(epk_c), th_link, ctx = u8(0x01),
                    [("xwing-relay", ss_s, ct_s, relay_ek), ("xwing-eph", ss_e, ct_e, epk_c)])
 k_c2r    = Expand(K_link, "cairn/v1/mbx/link/c2r", 32)
 k_r2c    = Expand(K_link, "cairn/v1/mbx/link/r2c", 32)
@@ -462,7 +503,8 @@ An outer transport (TLS, a proxy, Tor) may wrap the stream. It counts for nothin
 
 ### 6.2 Which frame goes where
 
-- **One size for all of a session's carriers.** A party states, in its capability statement, the smallest `max_frame` (and body and chunk payload) of the carriers on which it receives for that session: its own §12 profile, and `cell_len - 30` of its own current DESCRIPTOR if it has one. A side that receives on LoRa and the mailbox therefore states its LoRa limits, and every frame the peer seals fits both. This is the C8 rule ("a sender obeys the peer's statement") with one more input; the outbox's byte-identical re-release then never meets a frame too large for the carrier that is up. The cost: a session that may use LoRa sends LoRa-sized bodies over the internet too. Per-carrier statements are an open question (design note).
+- **One size for all of a session's carriers; the cell adapts, the statement does not (S1D-5, S1D-22).** A node creates a queue only with `cell_len >= own profile max_frame + 30`. Its capability statement stays exactly what C8 gives today (its own §12 profile, set at load), so the mailbox never lowers it and no statement changes at run time: there is no fourth core change, and C8's "Change" rule (which acts at load only, capabilities.md line 107; R7-C8 item 6) needs no amendment. A side that receives on LoRa and the mailbox states its LoRa limits; every frame the peer seals then fits both, and the outbox's byte-identical re-release never meets a frame too large for the carrier that is up. Round 1 instead added `cell_len - 30` as an input to the statement, which needed a restatement at run time that C8 does not have and left a window in which the peer sealed frames that fit no cell (S1D-5). The cost (owner question O7): a session that may use LoRa sends LoRa-sized bodies over the internet too, and its cells are at least that profile's `max_frame` + 30 bytes. Per-carrier statements are an open question (design note C6).
+- **The sender checks the fit.** A sender uses a peer's DESCRIPTOR only while its `cell_len` is at least the peer's accepted statement's `max_frame` + 30. A descriptor below that is not used (D-10, shown once per session per boot) and frames go by another carrier or wait, so a frame is never sealed into a cell it does not fit.
 - **Any frame on any carrier the peer receives on.** A frame may go by the mailbox if the peer's highest accepted state is a DESCRIPTOR that the sender may use (not NONE; `not_before` not later than the sender's clock, if it has one; `not_after` not earlier; not marked unusable by Q-02) and the frame fits its cell; by LoRa if the node has a LoRa carrier; or both. A copy on a second carrier finds no tag (M-03). Default (Decision (v0.4 draft)): the mailbox when it is usable and the link is up, LoRa otherwise; boot RESYNCs on every carrier. A sender cannot tell which copy arrived: v0.3 has no per-message receipt.
 - **Reordering across carriers** is what R7-C7 and the two-block look-ahead absorb (v0.3 §7.5, §7.6). Beyond them, rule (b) and rule (g) RESYNCs recover later frames; an overtaken user frame outside every window is lost, never delivered twice.
 - **A device without a wall clock** (a LoRa node) states `not_before = 0` and `not_after = 0xFFFFFFFF` in its own descriptors and, as a sender, ignores those fields; it learns about expiry from the relay (NOQUEUE, `remaining_s`).
@@ -484,7 +526,7 @@ No cell the relay accepted is lost by a rotation: every PUT after CLOSE is refus
 
 ### 7.1 One more carrier bit
 
-`cairn-delivery`'s `Carriers` gains `MAILBOX = 0x02` beside `MESH = 0x01` (R7-C9 O-9 refuses unknown bits today, so this is a change to its accept rule). An entry may be eligible for either or both. Eligibility is a user or policy choice (for example "never over the internet for this contact"); size is not a reason, because of §6.2.
+`cairn-delivery`'s `Carriers` gains `MAILBOX = 0x02` beside `MESH = 0x01`. Today the outbox refuses any other bit at accept (row O-9 of `u6_outbox_design.md`, a frozen C9 unit) and at record decode, so this is ruling proposal P11 and re-freezes the C9 oracle (S1D-7); it lands in plan unit S1-U6, not before. In this slice an entry is eligible for `MESH` or for `MESH | MAILBOX`, never `MAILBOX` alone (S1D-8): a sealed entry can then always leave by the carrier R7-C9 already has, so no new kind of stuck entry appears. Eligibility is a user or policy choice (for example "never over the internet for this contact"); size is not a reason, because of §6.2.
 
 ### 7.2 "Carried" on the mailbox
 
@@ -555,11 +597,12 @@ Every one of these commits returns before the next step's side effect. A power l
 | M5 | Old queue `Closing` | Draining begins (CLOSE answered DONE first) |
 | M6 | Old queue `Destroying` | DESTROY is sent |
 | M7 | Old queue removed, its secrets erased | — |
+| M8 | A page's delete list: (seq, digest) of each cell to delete (§4.6 step 6), replacing the previous list | DELETE is sent |
 | Core | The node's §7.3 and §7.4 commits | A frame is released; a frame's disposition is `Accepted` |
 | Outbox | O1, O2 (R7-C9 items 3, 4) | A body is offered; a frame is handed to a carrier |
 | Relay | Cell stored; cells deleted; queue created, closed, destroyed | STORED, DONE, CREATED is answered |
 
-Sealing a cell and PUT need no commit on the client: the cell is a function of the frame and the descriptor, and a repeated PUT is STORED with `dup` = 1. Fetching and deleting need none either (§4.6).
+Sealing a cell and PUT need no commit on the client: the cell is a function of the frame and the queue, and a repeated PUT is STORED with `dup` = 1. Fetching needs none; deleting needs M8 only (§4.6).
 
 ## 8. Failure rows
 
@@ -575,6 +618,7 @@ Every row rejects and delivers nothing (R9). None sends anything to the peer: "s
 | D-05 | §2.3 | ack_generation above the own generation, below 2^32 - 1 | Own generation set to a + 1 and restated; show once | Own generation a + 1, `acked` a; the message's state taken as for any valid message |
 | D-06 | §2.3 | The own generation cannot move (2^32 - 1) | State nothing new; show once per session per boot | None |
 | D-09 | §1.1 | Own state owed but `send_control` refuses `BodyTooLong` (a name too long for this session) | Show once per session per boot | None |
+| D-10 | §6.2 | The peer's accepted DESCRIPTOR has `cell_len` below the peer's accepted statement's `max_frame` + 30 | Do not put into that queue; frames go by another carrier or wait; show once per session per boot | None |
 
 ### 8.2 Envelope (in the mailbox layer, on fetch)
 
@@ -626,13 +670,23 @@ Stated for `model/` as v0.3 §6.6, §7.7 and C8 §7.8.8 do. The queries are desc
 
 ## 10. Test vectors
 
-To be generated, never typed: the DESCRIPTOR and NONE encodings, the cell for a fixed `queue_secret`, generation, `cell_len` and frame, and the link handshake for fixed X-Wing seeds, each computed by a program outside the crate under test (`python3.11` for HKDF, HMAC, SHA-256 and the encodings; the AES-256-GCM-SIV and X-Wing values by a second implementation whose source and version are recorded, **to verify which is available without a new install**), with the generating script's SHA-256 beside them, as v0.3 §16 does. They go under a new `tests/vectors/` directory and are then protected.
+To be generated, never typed: the DESCRIPTOR and NONE encodings, the cell for a fixed `queue_secret`, `send_id`, `cell_len` and frame, and the link handshake for fixed X-Wing seeds, each computed by a program outside the crate under test, with the generating script's SHA-256 beside them, as v0.3 §16 does. They go under a new `tests/vectors/` directory and are then protected.
+
+- **HKDF, HMAC, SHA-256 and the encodings:** `python3.11` standard library (`hashlib`, `hmac`).
+- **AES-256-GCM-SIV** (the cell and the link records): the system OpenSSL, called through `ctypes` from a committed `python3.11` script, as a vector-generation tool only (owner's standing tool permission, controller's ruling on S1D-26). Review check (d) found that it reproduces 26 of 26 RFC 8452 cases of `crates/cairn-primitives/tests/vectors/aes_256_gcm_siv_rfc8452.json`. The script first re-checks those 26 cases and refuses to write anything if one fails; it writes, beside the vectors, the library's own version string as the library reports it and the SHA-256 of the library file it loaded, and its own SHA-256 is recorded too. Tests read the vector files only and never call OpenSSL; a machine without that library cannot regenerate the vectors, and says so.
+- **X-Wing: no second implementation here.** OpenSSL has no X-Wing (its TLS hybrid group is a different combiner), and composing one from its ML-KEM-768 and X25519 with deterministic seeds was not shown (review check (d)). The X-Wing parts of the link vectors (plan S1-U4) therefore come from the crate under test and are labelled so; this is an **open gap**, not closed by this draft.
 
 ## Ruling proposals: where v0.3 and the C8 draft would change
 
 Each item is a proposal for the owner (frozen v0.3) or the controller (the C8 draft, which is oracle-bound). Nothing here is adopted.
 
-- **P1, v0.3 §3 (line 69: "A label not in this table MUST NOT be used").** Register: `cairn/v1/mbx/send-cap`, `cairn/v1/mbx/envelope`, `cairn/v1/mbx/cell-nonce` (HKDF info, §3.1); `cairn/v1/mbx/cap-verifier`, `cairn/v1/mbx/relay-key`, `cairn/v1/mbx/link/transcript` (SHA-256 domains); `cairn/v1/mbx/cell` (AEAD associated-data domain); `cairn/v1/mbx/link` (combiner label); `cairn/v1/mbx/link/c2r`, `cairn/v1/mbx/link/r2c`, `cairn/v1/mbx/link/confirm-key` (Expand); `cairn/v1/mbx/link/confirm-r` (HMAC domain). Prefix check for the registry's own rule (within one use, no label a prefix of another): within Expand, `cairn/v1/mbx/link/c2r`, `.../r2c` and `.../confirm-key` share the prefix `cairn/v1/mbx/link/` and none is a prefix of another; the combiner label `cairn/v1/mbx/link` is a prefix of them but is used in a different function (Combine, not Expand), the case v0.3 line 69 already accepts for `pair/sas` and `pair/sas-commit`. To be checked by the reviewer.
+- **P1, v0.3 §3 (line 69: "A label not in this table MUST NOT be used").** Corrected in round 2 (S1D-16). The six labels the cell envelope and the queue verifiers use are proposed for adoption now, ahead of v0.4, as ruling R7-C10 (design note, end), because plan unit S1-U1 needs them; P1 then registers them in v0.4 with the rest. All labels, by use:
+  - HKDF info (Expand): `cairn/v1/mbx/send-cap`, `cairn/v1/mbx/envelope`, `cairn/v1/mbx/cell-nonce` (§3.1; R7-C10); `cairn/v1/mbx/link/c2r`, `cairn/v1/mbx/link/r2c`, `cairn/v1/mbx/link/confirm-key` (§5.2).
+  - Combiner label: `cairn/v1/mbx/link-root` (§5.2). v0.3 §4.2 ends `Combine` with `HKDF-Expand(PRK, label, 32)`, so a combiner label is **also an HKDF info** (round 1 missed this). Round 1's combiner label `cairn/v1/mbx/link` was a prefix of the three link Expand labels within that one use; it is renamed `link-root`, which is a prefix of none.
+  - SHA-256 domains: `cairn/v1/mbx/send-verifier`, `cairn/v1/mbx/recv-verifier` (§3.1; R7-C10; round 1 had one shared domain `cap-verifier`); `cairn/v1/mbx/relay-key` (§5.1); `cairn/v1/mbx/link/transcript` (§5.2); `cairn/v1/mbx/state` (§2.1, the state digest).
+  - AEAD associated-data domain: `cairn/v1/mbx/cell-aad` (§3.2; R7-C10). Round 1's `cairn/v1/mbx/cell` was a prefix of the HKDF info `cairn/v1/mbx/cell-nonce` (different functions, but avoidable); renamed.
+  - HMAC domain: `cairn/v1/mbx/link/confirm-r` (§5.2).
+  - **Prefix check, corrected.** Within every use, no label is a prefix of another. Across uses too, none of the fourteen is a prefix of another: `cell-aad` and `cell-nonce`, `send-cap` and `send-verifier`, `link-root` and `link/...` each differ before either ends. No v0.3 label is a prefix of a `cairn/v1/mbx/` label or the reverse (the nearest, `cairn/v1/msg`, differs at its tenth character). Round 1's claim that this was "the `pair/sas` case" was wrong: that pair is in two different functions, while `link` and `link/c2r` were both HKDF infos. To be checked again by the reviewer of round 2.
 - **P2, v0.3 §2 (line 28) as amended by C8.** Add: "Mailbox suite and cell length are stated inside an established session (§2 of the internet draft); a statement changes no session suite, key, label or derivation."
 - **P3, v0.3 §12 (line 995 and the table).** The fast link row's "(USB, Bluetooth, internet)" is kept for live links; a new row "Mailbox (internet, store and forward)" as in §6.1. Profile notes gain §6.2.
 - **P4, v0.3 §7.4 step 7 (line 579), as amended by C8.** "Deliver the content of a user message; act on a capability statement as §7.8.5 says; output a mailbox control message to the mailbox layer (§1.1)."
@@ -642,5 +696,5 @@ Each item is a proposal for the owner (frozen v0.3) or the controller (the C8 dr
 - **P8, C8 §7.8.1.** Type 0x02 assigned (§1.1); "any other value is K-07" becomes "any other value, and 0x02 when the own feature bit 0 is clear, is K-07". Re-freezes the C8 oracle only if an existing C8 unit asserts that 0x02 is K-07 under a statement with bit 0 set, which no build can send today. **To verify** against `conformance/tests/c8*`.
 - **P9, C8 §7.8.2.** Feature bit 0 defined (§1.2); "What a side states" amended. Same oracle note as P8.
 - **P10, C8 §7.8.5 "Over the open pairing link".** Extend from "every frame the node's periodic poll releases" to also the mailbox layer's control frames of the same poll.
-- **P11, R7-C9 O-9.** `Carriers::MAILBOX = 0x02` is accepted (§7.1).
+- **P11, R7-C9 (the outbox's carrier rule).** `Carriers::MAILBOX = 0x02` is accepted (§7.1). Round 1 cited it as "R7-C9 O-9"; O-9 is a row of `u6_outbox_design.md` (line 182), not of the ruling, and the rule is also enforced by the frozen unit `c9_accept_commits_before_the_core_is_asked` (`conformance/tests/c9/units.rs` lines 761 to 767: `MESH | 0x02` is refused with `DeliveryError::Carrier`) and by `record::decode_hot`, which refuses any stored `carriers` other than `MESH` (`crates/cairn-delivery/src/record.rs` lines 129 to 131), so a region written with the new bit is unreadable by an older build (S1D-7). **P11 therefore re-freezes the C9 oracle**: it is done in plan unit S1-U6 only, after a session that does not implement it re-freezes `ORACLE_c9` with this proposal as the reason and the controller decides the outbox record format (a new region format version, or an older build that refuses such a region as unavailable). Until then the unit stops as "Blocked: needs a human". Plan unit S1-U1 uses `Carriers::MESH` as a stand-in bit and changes no outbox record or frozen C9 unit.
 - **Not amended:** v0.3 §8 (the mailbox region is not session state, the R7-C9 item 2 precedent); v0.3 §6 (pairing untouched); v0.3 §7.1 frame types (no new type); v0.3 §7.6 (R7-C7 is used as adopted).

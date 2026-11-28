@@ -204,3 +204,38 @@ The remote invitation queries (R1 to R3 of `internet_carrier.md` 9.5) belong to 
 - No byte format here has been checked by a test or a second reader; the arithmetic in the draft is the author's and each Total must be re-derived by the oracle writer from the field lists.
 - The assumptions marked "to verify" in the draft (§1.3 the visibility of a failed receive commit; §7.2 re-release without a boot; §10 a second implementation for AES-256-GCM-SIV and X-Wing vectors without a new install; P8 and P9 whether any C8 unit asserts 0x02 is K-07 under feature bit 0) are listed again in the build plan's first unit as checks.
 - Liveness of a capped sender through the mailbox, the reply limiter on a node that reboots often, and a backlog drain of thousands of frames are reasoned, not simulated.
+
+## Proposed ruling R7-C10
+
+### R7-C10 The mailbox layer's labels and cell envelope (Stage 1, findings S1D-1 and S1D-16; proposed 2026-11-28 by the Stage 1 design session, round 2 after the draft review; for the controller to record)
+
+**Ruling.** For P=QP, ahead of specification v0.4, the mailbox layer (`cairn-mailbox`) may use the six labels and the cell envelope below, as `docs/spec-drafts/v0.4/internet-slice.md` §3 gives them. The frozen v0.3 text is not edited; v0.4 registers the labels (ruling proposal P1). This ruling covers only what plan units S1-U1a and S1-U1 need: S1-U1a needs no label and no envelope; S1-U1 needs the six labels and the cell. Every other label and rule of the draft (control messages, the state digest, the link, rotation, the mailbox region) stays a proposal.
+
+1. **Labels.** Used only inside the mailbox layer, never by the core:
+
+   | Label | Use | Purpose |
+   |---|---|---|
+   | `cairn/v1/mbx/send-cap` | HKDF info (Expand) | `send_cap` from `queue_secret` |
+   | `cairn/v1/mbx/envelope` | HKDF info (Expand) | `k_env` from `queue_secret` |
+   | `cairn/v1/mbx/cell-nonce` | HKDF info (Expand) | `k_nonce` from `queue_secret` |
+   | `cairn/v1/mbx/send-verifier` | SHA-256 domain | `send_verifier` from `send_cap` |
+   | `cairn/v1/mbx/recv-verifier` | SHA-256 domain | `recv_verifier` from `recv_cap` |
+   | `cairn/v1/mbx/cell-aad` | AEAD associated-data domain | the cell's AAD |
+
+2. **The prefix argument, corrected.** v0.3 line 69 requires that within each use no label is a prefix of another. Within HKDF info, `send-cap`, `envelope` and `cell-nonce` are not prefixes of one another; within SHA-256 domains, `send-verifier` and `recv-verifier` are not. Across uses, none of the six is a prefix of another either (round 1's AAD domain `cairn/v1/mbx/cell` was a prefix of `cairn/v1/mbx/cell-nonce`, and is renamed `cell-aad`). None is a prefix of a v0.3 label, and no v0.3 label is a prefix of one (`cairn/v1/msg`, the nearest, differs at its tenth character). Round 1's draft argued that a combiner label and Expand labels could share a prefix because they were "different functions"; that was wrong, since v0.3 §4.2 ends `Combine` with `HKDF-Expand(PRK, label, 32)`, so a combiner label is also an HKDF info. That correction concerns the link's labels (P1), not these six; none of these six is a combiner label. Round 1's single verifier domain `cap-verifier` is split in two, so a value can never verify as both a send and a receive capability.
+3. **Derivations.** `send_cap`, `k_env` and `k_nonce` are each `Expand(queue_secret, info, 32)` with the info of item 1 (Expand of v0.3 §1, HKDF-SHA-256); `queue_secret` is 32 bytes drawn by the recipient and used for no other purpose. `send_verifier = SHA-256("cairn/v1/mbx/send-verifier" || send_cap)`; `recv_verifier = SHA-256("cairn/v1/mbx/recv-verifier" || recv_cap)`, where `recv_cap` is 32 bytes drawn by the recipient independently and never sent to the peer. Both inputs after the label are of fixed length.
+4. **Cell.** Exactly `cell_len` bytes: `nonce` (12 bytes) `= HMAC(k_nonce, LP(frame))`, first 12 bytes; the AES-256-GCM-SIV ciphertext of the plaintext under `k_env` and that nonce, without its tag (`cell_len - 28` bytes); the 16-byte tag. Sizes: v0.3 line 48 (RFC 8452 §6 and §5), line 49 (HMAC-SHA-256 output 32 bytes, of which 12 are used). Plaintext: `frame_len` u16, then one §7 frame of 21 to `cell_len - 30` bytes, then zero bytes to `cell_len - 28` in all.
+5. **AAD.** `"cairn/v1/mbx/cell-aad" || send_id || u16(cell_len)`, with the queue's 16-byte `send_id` (assigned by the relay at CREATE) and its `cell_len`. Nothing in it changes when the same queue is announced again at another generation (S1D-1: round 1 bound the announcing generation, so after an own rollback every cell failed and was deleted). Binding `send_id` keeps what the round-1 AAD gave, a cell cannot be moved into another queue that shares its `queue_secret`, since two queues never share one (fresh at M1, never reused) and their `send_id` values are drawn independently.
+6. **Deterministic.** The same frame sealed into the same queue gives the same cell, byte for byte; the relay stores it once (deduplication by SHA-256 digest of the cell). What the relay learns from this: that a put repeats an earlier one.
+7. **Open, in this order.** Length not `cell_len`: E-01. AEAD-Open fails: E-02. `frame_len` below 21 or above `cell_len - 30`, or a padding byte not zero: E-03. Every E-row deletes the cell at the relay and delivers nothing. Otherwise the frame goes to the core's carrier entry point.
+8. **Cell length.** `cell_len` is at least 212 (30 bytes of overhead plus the C8 floor `max_frame` 182, capabilities.md §7.8.3) and, for a queue a node creates, at least its own profile `max_frame` + 30, so every frame its peer may seal for it fits a cell (draft §6.2). A sender seals a frame into a queue only if it fits.
+
+**Why.** S1D-16: v0.3 line 69 forbids a label outside its registry, and S1-U1's codec uses six new ones; as R7-C8 preceded the C8 build, a recorded ruling should precede this one. S1D-1: the round-1 AAD lost every message after a re-announcement; the AAD of item 5 binds the queue, not the generation. The separate verifier domains and the renamed AAD domain remove the two prefix and sharing points the review found.
+
+**Cost.** Thirty bytes of every cell (nonce 12, length 2, tag 16) and padding to `cell_len`. Six labels outside v0.3's registry until v0.4 registers them. One HMAC per sealed frame. The relay sees that a put repeats an earlier one.
+
+**Units (oracle written before the code by a session that does not implement, plan S1-U1):** cell known answers at `cell_len` 212 and one larger value, with AES-256-GCM-SIV values from the system OpenSSL through a committed `python3.11` script (vector-generation tool only) and HKDF, HMAC and SHA-256 from `python3.11`; round trip; E-01, E-02 for every flipped byte and for a cell sealed under another `send_id` or `cell_len`, E-03; determinism; cells of one queue open whatever generation announced it; verifier separation (a `send_cap` presented as a `recv_cap` is NOQUEUE).
+
+**Reversal.** Drop the six labels and the envelope from `cairn-mailbox`; nothing in the core or in a stored record depends on them. Cells already at a relay become unreadable, which loses only experimental test traffic (nothing is deployed).
+
+**Status.** Proposed. Not reviewed by a human cryptographer: the deterministic nonce under AES-256-GCM-SIV is open question C2, and three values from one `queue_secret` is C3. v0.3 is not edited.
