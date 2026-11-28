@@ -6,12 +6,12 @@ use cairn_primitives::Entropy;
 use cairn_store::{Medium, SessionStatus, MAX_SESSIONS};
 
 use super::rows::shown;
-use super::{Node, Output, Status};
+use super::{Disposition, Node, Output, Status};
 use crate::audit::AuditEvent;
 use crate::caps::CapsFailure;
 use crate::error::{CoreError, FailureId};
 use crate::frame::{FrameType, FRAME_OVERHEAD, MAX_CANDIDATES};
-use crate::session::{Notice, Released, Session};
+use crate::session::{Notice, Reached, Released, Session};
 use crate::Fingerprint;
 
 /// Whether `gap` has passed since `last`. A timer that went back counts as
@@ -40,25 +40,44 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// cost the one lookup event and are dropped. No trial runs, no entry is
     /// consumed, nothing is written, delivered or sent.
     pub fn on_carrier(&mut self, frame: &[u8]) -> Vec<Output> {
+        self.on_carrier_with_disposition(frame).0
+    }
+
+    /// [`Node::on_carrier`] and what the node did with the frame (draft
+    /// §1.3): the outputs are the same, byte for byte, and the disposition is
+    /// one of [`Disposition`], taken from the path the frame took and from
+    /// what its receipt commit did, never from the outputs.
+    ///
+    /// `NotCommitted` is reported whenever the receipt commit did not return
+    /// `Ok`, including a failure at its last step (the destruction of the old
+    /// key slot), after which the new state may already be durable and the
+    /// entry consumed. That asymmetry is accepted: it is the safe direction
+    /// (the cell is kept, and a later fetch finds no tag).
+    pub fn on_carrier_with_disposition(&mut self, frame: &[u8]) -> (Vec<Output>, Disposition) {
         let mut outputs = Vec::new();
         if frame.len() > self.config.profile.max_frame {
-            self.oversize(frame, &mut outputs);
-            return outputs;
+            let held = self.oversize(frame, &mut outputs);
+            let disposition = if held {
+                Disposition::Kept
+            } else {
+                Disposition::NoTag
+            };
+            return (outputs, disposition);
         }
         // §7.4 steps 1 and 2 (M-01, M-02), before the tag table.
         if frame.len() < FRAME_OVERHEAD {
-            return outputs;
+            return (outputs, Disposition::NoTag);
         }
         let Some(ty) = frame.first().copied().and_then(FrameType::from_code) else {
-            return outputs;
+            return (outputs, Disposition::NoTag);
         };
         // Step 3 (M-03).
         self.audit.event(AuditEvent::TagLookup);
         if matches!(ty, FrameType::Chunk | FrameType::Ack) {
-            return outputs;
+            return (outputs, Disposition::NoTag);
         }
         let Some(Ok(tag)) = frame.get(1..5).map(<[u8; 4]>::try_from) else {
-            return outputs;
+            return (outputs, Disposition::NoTag);
         };
         let matched: Vec<usize> = (0..MAX_SESSIONS)
             .filter(|index| {
@@ -67,6 +86,7 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             })
             .collect();
         let mut budget = MAX_CANDIDATES;
+        let mut disposition = Disposition::NoTag;
         for index in matched {
             if budget == 0 {
                 break;
@@ -80,43 +100,65 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             };
             let peer = session.peer();
             session.tick(self.now_ms);
-            let result =
-                session.on_frame_shared::<M, E>(&mut self.store, frame, &mut *self.audit, budget);
+            let (result, reached) =
+                session.on_frame_traced::<M, E>(&mut self.store, frame, &mut *self.audit, budget);
             match result {
                 Ok(shared) => {
                     budget = budget.saturating_sub(shared.trials);
+                    if shared.trials > 0 {
+                        // An entry was tried and none opened (M-04), unless a
+                        // later session accepts.
+                        disposition = Disposition::Kept;
+                    }
                     let Some(released) = shared.released else {
                         continue;
                     };
+                    disposition = Disposition::Accepted;
                     self.accepted(index, peer, released, &mut outputs);
                 }
                 // M-09, or a store already stopped: nothing was released.
                 Err(CoreError::Reject(FailureId::M09) | CoreError::Store(_)) => {
+                    disposition = Self::after_error(reached);
                     outputs.push(shown(peer, Status::StoreError));
                 }
                 // R7-C8: an authentic body dropped by a capability row is
                 // shown, never answered on air (draft §7.8.6).
                 Err(CoreError::Capability(row)) => {
+                    disposition = Self::after_error(reached);
                     outputs.push(shown(peer, Status::Capability(row)));
                 }
                 // Authentic and dropped (M-05 to M-07), or halted by it.
-                Err(_) => {}
+                Err(_) => disposition = Self::after_error(reached),
             }
             self.show_caps(index, peer, &mut outputs);
             self.report_halt(index, peer, &mut outputs);
             break;
         }
-        outputs
+        (outputs, disposition)
+    }
+
+    /// The disposition of a call a session ended with an error, from how far
+    /// its receipt commit got: returned (`Accepted`: the row erased the entry
+    /// and committed, or the commit that stored a halt), tried and not
+    /// returned (`NotCommitted`), or never tried (`Kept`: refused before any
+    /// commit, rolled back).
+    fn after_error(reached: Reached) -> Disposition {
+        match reached {
+            Reached::Done => Disposition::Accepted,
+            Reached::Tried => Disposition::NotCommitted,
+            Reached::Untried => Disposition::Kept,
+        }
     }
 
     /// R7-C8 K-04 (draft §7.8.6): a frame longer than this side's own
     /// max_frame under a tag a served session holds is refused before any
     /// AEAD trial, counted and shown once until a frame of that session is
     /// accepted. No entry is used and nothing is written. Not authenticated.
-    /// With no held tag it stays silent (M-03).
-    fn oversize(&mut self, frame: &[u8], outputs: &mut Vec<Output>) {
+    /// With no held tag it stays silent (M-03). `true` when a session holds
+    /// the tag.
+    fn oversize(&mut self, frame: &[u8], outputs: &mut Vec<Output>) -> bool {
         let Some(Ok(tag)) = frame.get(1..5).map(<[u8; 4]>::try_from) else {
-            return;
+            return false;
         };
         let held = (0..MAX_SESSIONS).find(|index| {
             self.session(*index)
@@ -126,12 +168,13 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             .and_then(|index| self.rows.get_mut(index))
             .and_then(|row| row.session.as_mut())
         else {
-            return;
+            return false;
         };
         let peer = session.peer();
         if session.note_oversize() {
             outputs.push(shown(peer, Status::Capability(CapsFailure::K04)));
         }
+        true
     }
 
     /// A capability row the session asks to show for `peer` (K-06, K-08).

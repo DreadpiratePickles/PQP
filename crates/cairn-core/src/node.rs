@@ -120,6 +120,30 @@ pub enum Output {
     Controller(Vec<u8>),
 }
 
+/// What the node did with one carrier frame (draft §1.3), computed from the
+/// path the frame took and what its receipt commit did. Exactly one per frame.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Disposition {
+    /// This frame's receipt commit returned, or it reopened a kept RESYNC
+    /// entry that commits nothing (§7.4 step 7): the frame's entry is
+    /// consumed or deliberately reopened. Also a frame refused by a row that
+    /// erases its entry and commits (M-05 to M-07, the erasing K-rows). A
+    /// later store error in the same call does not change it.
+    Accepted,
+    /// No session holds the frame's tag, or it is shorter than a frame or of
+    /// an unknown type, or CHUNK or ACK (M-01 to M-03). Nothing committed.
+    NoTag,
+    /// A held entry was tried or named and the frame was refused with nothing
+    /// committed and the entries kept (M-04, K-04, a refusal after AEAD-Open
+    /// that the session rolled back).
+    Kept,
+    /// The receipt commit of an authentic frame was tried and did not return
+    /// (M-09, a refused commit, a stopped store). The stored state may
+    /// already be the new one if the failure came at the commit's last step;
+    /// the entry may then be consumed although this value is reported.
+    NotCommitted,
+}
+
 /// What the phone shows (§6.1 RESULT and the §13 actions).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status {

@@ -69,6 +69,21 @@ pub(super) struct Receipt {
     #[cfg(feature = "test-hooks")]
     legacy: bool,
     pub(super) undo: Option<Undo>,
+    /// How far this frame's receipt commit got, recorded by the commit itself.
+    pub(super) reached: Reached,
+}
+
+/// How far a staged receipt commit got. Written by `commit_receipt` as it
+/// runs, never inferred afterwards from the outputs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reached {
+    /// No receipt commit was tried (M-03, M-04, a refusal before the commit,
+    /// a reopened kept entry).
+    Untried,
+    /// The receipt commit was tried and did not return `Ok`.
+    Tried,
+    /// The receipt commit returned `Ok`.
+    Done,
 }
 
 impl Receipt {
@@ -78,6 +93,7 @@ impl Receipt {
             #[cfg(feature = "test-hooks")]
             legacy: false,
             undo: None,
+            reached: Reached::Untried,
         }
     }
 
@@ -86,6 +102,7 @@ impl Receipt {
         Self {
             legacy: true,
             undo: None,
+            reached: Reached::Untried,
         }
     }
 
@@ -363,6 +380,7 @@ impl Session {
         halts: bool,
         audit: &mut dyn Audit,
     ) -> Result<(), CoreError> {
+        receipt.reached = Reached::Tried;
         self.enforce_skipped_cap();
         #[cfg(feature = "test-hooks")]
         if receipt.is_legacy() {
@@ -371,6 +389,7 @@ impl Session {
         let staged = self.stage_hot(Vec::new(), Vec::new(), halts)?;
         self.commit_and_release::<M, E>(store, staged, None, FailureId::M09, audit)?;
         receipt.undo = None;
+        receipt.reached = Reached::Done;
         Ok(())
     }
 
