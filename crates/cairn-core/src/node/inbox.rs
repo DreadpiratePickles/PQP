@@ -38,18 +38,10 @@ fn insert_built(
     outputs.insert(at, Output::Received { peer, id, body });
 }
 
-/// Push a status output of the inbox's rows over wiped stack (HSR-1).
+/// Push a status output of the inbox's rows over wiped stack (HSR-1), by the
+/// one helper every status output of the node uses.
 pub(super) fn push_status(outputs: &mut Vec<Output>, peer: Fingerprint, status: Status) {
-    scrub_stack();
-    push_status_built(outputs, peer, status);
-}
-
-#[inline(never)]
-fn push_status_built(outputs: &mut Vec<Output>, peer: Fingerprint, status: Status) {
-    outputs.push(Output::Status {
-        peer: Some(peer),
-        status,
-    });
+    super::rows::push_shown(outputs, Some(peer), status);
 }
 
 impl<M: Medium, E: Entropy> Node<M, E> {
