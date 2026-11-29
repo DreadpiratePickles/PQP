@@ -945,3 +945,16 @@ The owner pasted an outside AI review (Devin) and the instruction below in chat,
 **Not decided here, the owner's:** O-1 to O-13 of the note (among them: on in the product build; accepting the new limitation beside P10; a maximum tick interval; the fast-link budget; what deleting a session with an unsignalled body does). Questions C-1 to C-4 are for the human cryptographer.
 
 **Reversal.** Drop R7-C11 and the two documents; nothing is built against them yet.
+
+## 2026-11-29: RUSTSEC-2026-0620 ignored; this Mac owns R7-C11 (owner's decisions, chat)
+
+**Context.** CI went red on every pull request into `P=QP` because `cargo deny` reports RUSTSEC-2026-0620, an arithmetic bug in the AVX-512 backend of `curve25519-dalek` 5.0.0 (pulled in by `ed25519-dalek` 3.0.0 and `x25519-dalek` 3.0.0). No fixed version is named. The repository never selects that backend: no `curve25519_dalek_backend` cfg and no AVX-512 target features in `.cargo`, the `Makefile` or `.github`, and the product target riscv32imac has no AVX-512. The maintainer put the choice to the owner, because an ignore weakens the gate.
+
+**Owner's answers (chat, 2026-11-29):** "this mac owns it, keep going and ignore".
+
+**Rulings.**
+
+1. **RUSTSEC-2026-0620 is ignored in `deny.toml`,** with its reason on the line. The ignore is the owner's decision, not a security claim by the maintainer. It is revisited as soon as a fixed `curve25519-dalek` release exists: then the dependency is bumped and the ignore removed. Any change that turns on the AVX-512 backend (a backend cfg, `target-cpu=native`, `+avx512ifma`) must first remove the ignore.
+2. **This Mac owns the R7-C11 build** (`pqp/inbox-build`, `pqp/inbox-oracle-r2`). No session on another machine starts a builder on it.
+
+**Reversal.** (1) Remove the ignore line and accept a red gate until a fixed release. (2) The owner names another machine.
