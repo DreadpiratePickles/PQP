@@ -324,10 +324,10 @@ Result on the merged code: `cargo test --manifest-path conformance/Cargo.toml --
 
 ## Fifth oracle correction: the capability state of proposed ruling R7-C8 (2026-11-26, branch `pqp/u5-design`, by the U5 design and oracle session)
 
-Under the owner's grant of 2026-11-22, with proposed ruling R7-C8 as the reason (`stages/00_design/output/u5_capabilities_design.md`, section 9; draft `docs/spec-drafts/v0.4/capabilities.md`, §7.8.7), on the controller's round-2 instruction for C8O-13. The controller records the ruling; until then it is proposed. R7-C8 adds 28 bytes of capability state to the hot record and moves the core codec version from 2 to 3. Four units and one fixture line are adjusted. No unit is retired, and no assertion is removed or loosened.
+Under the owner's grant of 2026-11-22, with proposed ruling R7-C8 as the reason (`stages/00_design/output/u5_capabilities_design.md`, section 9; draft `docs/spec-drafts/v0.4/capabilities.md`, §7.8.7), on the controller's round-2 instruction for C8O-13. The controller records the ruling; until then it is proposed. R7-C8 adds 28 bytes of capability state to the hot record and moves the core codec version from 2 to 3. Four units and one fixture line are adjusted. No unit is retired. **Corrected in round 3 (C8O-17):** this round said no assertion was removed or loosened; that was wrong, because `f0-hot-v2-strict` lost its case for a version above the current one (next section).
 
 - `f0-hot-v2-round-trip`: the version byte is 3, not 2. The round trip is unchanged.
-- `f0-hot-v2-strict`: the refused versions are 0, 1 and 2 (every version below 3), each still S-02. The counters row is found 28 bytes earlier, before the capability state. Every other S-02 case is kept.
+- `f0-hot-v2-strict`: the refused versions are 0, 1 and 2 (every version below 3), each still S-02. (This loosened the unit: the old list 0, 1, 3 refused the version above the current one, and 0, 1, 2 refuses none above 3; round 3 restores it.) The counters row is found 28 bytes earlier, before the capability state. Every other S-02 case is kept.
 - `f0-hot-prefix-is-m2-layout`: the version byte is 3. Every M2 prefix offset is unchanged.
 - `f0-hot-bound-fullest`: the fullest record is exactly 28 bytes longer (10,317 bytes). It is still checked equal to `hot_bound()` and within the frozen 11,932.
 - Fixture `f0/state.rs::hot`: `SessionCounters` gains `caps: Default::default()`. The oracle does not pin the field's own members. The design note (section 9) records what this pins on the build: a field `caps` whose type implements `Default`, and the 28 bytes placed after the counters row and before the skipped-key section, in the order own generation, own fields, peer generation, peer fields, `acked`, all big-endian.
@@ -335,3 +335,14 @@ Under the owner's grant of 2026-11-22, with proposed ruling R7-C8 as the reason 
 **State.** Against the C8 prototype (the round-2 rules; scratchpad, never committed), `--test f0` gives 47 passed. Against today's code `--test f0` does not compile (no `caps` field), so all 47 units fail until the C8 build lands. As in M3 erratum part 6, `make conformance-done` fails for F0 in that interval (design note section 13). This oracle's file list also names `crates/cairn-core/src/{lib.rs,error.rs,session/state.rs}`. The C8 build changes them and re-hashes those entries; the controller records that re-freeze.
 
 **Re-freeze: `ORACLE_f0` = `fca4fd9`** (`fca4fd9bef66a9807a9a35c9e5275a7d9a5967de`, "oracle(c8, f0, m4b): round 2, twenty units and the API target; F0 and M4b adjusted for R7-C8", on `pqp/u5-design`). Reason: R7-C8 (proposed). It supersedes `8617111`. `oracle.sha256` covers the same 23 paths and checks clean.
+
+## Sixth oracle correction: round 3 of R7-C8 (2026-11-26, branch `pqp/u5-design`, by the U5 design and oracle session)
+
+On the controller's round-3 rulings for the delta review (`stages/03_verify/output/c8_oracle_review.md`, "Delta review of round 2"). The reason is still proposed ruling R7-C8. No unit is retired, and no assertion is removed or loosened; both changes tighten.
+
+- **C8O-17 (Medium).** `f0-hot-v2-strict` refuses hot versions 0, 1, 2, 4 and 0xFF, each S-02. That restores what round 2 dropped: a version above the current one is refused again, as before R7-C8 (when 3 was the version above 2).
+- **C8O-20.** The fixture no longer builds the capability state with `Default::default()`. That forced every build to decode an impossible full-session state (own generation 0, so the exchange gate is shut for ever), which forbade a strict decoder. `f0/state.rs::fresh_counters` reads the counters of a real fresh full session (`support::full_pair`, I's record, decoded once and cached), and `hot` takes `caps` from them. The oracle still pins no member of the capability state. Draft §7.8.7 "Strict decoding" lists the states a decoder refuses (S-02).
+- **C8O-20, new cases in `f0-hot-v2-strict`.** These are on the fullest record, with its caps bytes found right after the counters row.
+  - First, the unit checks that layout: own generation 1, no peer generation, zero peer fields, nothing acknowledged.
+  - One reachable state decodes: peer generation 1 with this side's fields and `acked` 1.
+  - Each of the following is S-02: own generation 0; own max_frame 0; `acked` 2 above own generation 1; a peer field byte with no peer generation; `acked` 1 with no peer generation; peer max_body 0.

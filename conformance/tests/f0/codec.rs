@@ -125,7 +125,9 @@ pub fn f0_cold_v2_round_trip() {
 }
 
 /// Unit `f0-hot-v2-strict`: each item of the 1.3 strictness list, versions
-/// 0, 1 and 2 (every version below R7-C8's 3), one byte short and one byte past the end give `Reject(S02)`.
+/// 0, 1, 2, 4 and 0xFF (every version but R7-C8's 3, below and above it),
+/// one byte short, one byte past the end, and the R7-C8 capability states no
+/// run reaches (draft §7.8.7 "Strict decoding") give `Reject(S02)`.
 pub fn f0_hot_v2_strict() {
     let shape = Shape::fullest();
     let (hot, cold) = enc(&state::state(&shape));
@@ -256,6 +258,58 @@ pub fn f0_hot_v2_strict() {
         "layout: cadence (a) count after halted"
     );
     patch(counters, 2, "halted = 2");
+    // R7-C8 strict decoding (round 3, C8O-20; draft §7.8.7 "Strict
+    // decoding"): the 28 capability bytes follow the counters row. The
+    // fixture holds a fresh full session's state (own generation 1, peer
+    // generation 0 with zero fields, `acked` 0, `state::fresh_counters`).
+    let caps = counters + 12;
+    assert_eq!(be32(&hot, caps), 1, "layout: own generation 1");
+    assert_eq!(be32(&hot, caps + 12), 0, "layout: no peer generation");
+    assert_eq!(
+        &hot[caps + 16..caps + 24],
+        &[0u8; 8],
+        "layout: no peer fields"
+    );
+    assert_eq!(be32(&hot, caps + 24), 0, "layout: nothing acknowledged");
+    let own_fields: [u8; 8] = hot[caps + 4..caps + 12].try_into().unwrap();
+    let with = |edits: &[(usize, &[u8])]| {
+        let mut h = hot.clone();
+        for (at, bytes) in edits {
+            h[caps + at..caps + at + bytes.len()].copy_from_slice(bytes);
+        }
+        h
+    };
+    let one = 1u32.to_be_bytes();
+    let two = 2u32.to_be_bytes();
+    // A reachable state decodes: the peer's generation 1 with the same
+    // fields as this side's, and generation 1 acknowledged.
+    let exchanged = with(&[(12, &one), (16, &own_fields), (24, &one)]);
+    must(
+        decode_state(&exchanged, &cold),
+        "a finished exchange decodes",
+    );
+    assert_s02(&with(&[(0, &[0u8; 4])]), &cold, "own generation 0");
+    assert_s02(&with(&[(4, &[0u8; 2])]), &cold, "own max_frame 0");
+    assert_s02(
+        &with(&[(12, &one), (16, &own_fields), (24, &two)]),
+        &cold,
+        "acked above the own generation",
+    );
+    assert_s02(
+        &with(&[(16, &[1u8])]),
+        &cold,
+        "a peer field byte with no peer generation",
+    );
+    assert_s02(
+        &with(&[(24, &one)]),
+        &cold,
+        "acked 1 with no peer generation",
+    );
+    assert_s02(
+        &with(&[(12, &one), (16, &own_fields), (18, &[0u8; 2])]),
+        &cold,
+        "peer max_body 0",
+    );
     // Current receive chain: count byte after BK_(b+1); 33 rows.
     let recv_bk = find_once(&hot, &marker("recv bk"), "recv BK");
     assert_eq!(
@@ -278,7 +332,9 @@ pub fn f0_hot_v2_strict() {
     );
     patch(retained - 1, 3, "other-chain count 3");
 
-    for version in [0u8, 1, 2] {
+    // Every version but R7-C8's 3: those below it and those above it
+    // (C8O-17: round 2 dropped the version above the current one).
+    for version in [0u8, 1, 2, 4, 0xFF] {
         patch(0, version, &format!("hot version {version}"));
     }
     assert_s02(&hot[..hot.len() - 1], &cold, "hot one byte short");

@@ -20,6 +20,11 @@ a KEM shared secret (sent or received), `ss_frodo`, `S_0` or `B_init`, and on
 R also `x_0`. The secrets are computed from the bytes that crossed the wires
 and checked against the flights, so a wrong value fails the test.
 
+`tests/c8_pairing_link.rs` (C8 oracle, round 3, proposed ruling R7-C8; no
+`unsafe`) pairs two nodes the same way and checks that the capability exchange
+completes over the open pairing link. It is `#[ignore]` until the C8 build
+lands; the slice review runs it with `-- --ignored`.
+
 `make verify` runs its formatting check, clippy, tests and `cargo deny`.
 
 ## Dependencies

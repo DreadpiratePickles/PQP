@@ -216,6 +216,23 @@ pub fn last_resync(cs: u32) -> LastResync {
 }
 
 /// Every hot field present and non-zero (unit f0-hot-v2-round-trip).
+/// R7-C8 (proposed ruling, `stages/00_design/output/u5_capabilities_design.md`
+/// section 9; draft `docs/spec-drafts/v0.4/capabilities.md` §7.8.7; round 3,
+/// C8O-20): the counters of a fresh full session as `establish_full` stores
+/// them, read back from its record. The fixture takes its capability state
+/// from here, so it holds only a state a run reaches (own generation 1,
+/// nothing from the peer) and the build may decode the 28 bytes strictly
+/// (§7.8.7 "Strict decoding"). The oracle pins no member of that state.
+pub fn fresh_counters() -> SessionCounters {
+    static FRESH: std::sync::OnceLock<SessionCounters> = std::sync::OnceLock::new();
+    *FRESH.get_or_init(|| {
+        let p = crate::support::full_pair();
+        let (hot, cold) = p.si.load_session(0).expect("I's fresh records");
+        let st = cairn_core::codec::decode_state(&hot, &cold).expect("a fresh session decodes");
+        st.hot.counters
+    })
+}
+
 pub fn hot(shape: &Shape) -> HotState {
     let cs = shape.cs();
     let mut skipped = Skipped::new();
@@ -284,9 +301,9 @@ pub fn hot(shape: &Shape) -> HotState {
             cadence_a: CADENCE_A,
             retention: RETENTION,
             braid: BRAID_HOT,
-            // R7-C8: the capability state (28 hot bytes); its default is
-            // "no state", the oracle does not pin its fields.
-            caps: Default::default(),
+            // R7-C8: the capability state (28 hot bytes), as a real fresh
+            // full session stores it (round 3, C8O-20; `fresh_counters`).
+            caps: fresh_counters().caps,
         },
         skipped,
     }

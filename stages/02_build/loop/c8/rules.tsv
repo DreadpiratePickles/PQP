@@ -1,7 +1,8 @@
 # C8 units: proposed ruling R7-C8 of stages/00_design/output/u5_capabilities_design.md
 # (last section; plan unit U5, finding F3): authenticated per-session capabilities,
 # carried as an application message inside DATA. Draft text: docs/spec-drafts/v0.4/capabilities.md (§7.8).
-# Round 2 (oracle review C8O-1 to C8O-16) renames the first unit and adds the last ten units.
+# Round 2 (oracle review C8O-1 to C8O-16) renames the first unit and adds ten units; round 3
+# (delta review C8O-17 to C8O-25) adds the last four.
 # id<TAB>spec reference<TAB>deps (comma separated). Tests: conformance/tests/c8.rs.
 c8-no-user-body-before-the-exchange	draft §7.8.5 Exchange gate, row K-09; R7-C8 item 2; C8O-2
 c8-mismatched-profiles-deliver-or-fail-loudly	F3; draft §7.8.4, K1; R7-C8 item 3	c8-no-user-body-before-the-exchange
@@ -23,3 +24,7 @@ c8-acknowledged-rollback-moves-own-generation	draft §7.8.5 Accepting step 2, ro
 c8-store-rollback-is-healed	draft §7.8.5 Accepting step 2, K4; R7-C8 items 5, 8; C8O-6	c8-acknowledged-rollback-moves-own-generation
 c8-refused-long-frame-makes-statement-due	draft §7.8.5 Receiving frames; R7-C8 item 6; C8O-9	c8-oversize-frame-is-loud
 c8-old-build-peer-is-never-delivered	draft §7.8.5 Exchange gate, row K-09; R7-C8 item 2; C8O-2	c8-no-user-body-before-the-exchange
+c8-statement-rides-data-rk-while-proposing	draft §7.8.5 Sending (DATA_RK while Proposing), §9.1 cadence (a); R7-C8 item 6; C8O-5	c8-lost-statement-is-resent
+c8-capped-session-holds-its-statement	draft §7.8.5 Sending (send cap of §7.6); R7-C8 item 6; C8O-5	c8-lost-statement-is-resent
+c8-gated-send-makes-statement-due	draft §7.8.5 Early statements, Exchange gate, row K-09, K3; R7-C8 items 2, 6; C8O-23	c8-no-user-body-before-the-exchange,c8-resend-interval-doubles-to-ceiling
+c8-halting-data-rk-halts-whatever-its-body	draft §7.8.1, §7.4 step 6 as amended, §13 R-02; R7-C8 item 1; C8O-19	c8-k-rows-erase-the-entry
