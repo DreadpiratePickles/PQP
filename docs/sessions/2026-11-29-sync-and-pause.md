@@ -22,10 +22,22 @@ The standing push and merge grant is recorded in `stages/00_design/output/decisi
   - The main checkout is on `P=QP`, fast-forwarded to `26d5e92`. `main` is fast-forwarded to `8662305`.
   - `pqp/u7-fixes-impl` and `docs/public-face` were fast-forwarded. `fix/m1-store` has diverged from its remote and was left as it is: its commits are all on `origin`, and a force push is the owner's.
 - **Created the wiki record `~/Documents/wiki/git/`.**
-  - Contents: the folder `git/pqp/` (on the owner's later word, "make a new pqp folder in the git folder in wiki"), holding `README.md` (remote, branch model, tips, what is unpushed, the work in flight), `pull-requests.md`, `branches.md` and `report-2026-11-29.md` (this report and the resume prompt), and a row in `git/log.md`. The first draft, `git/PQP.md`, is kept as a pointer, because the vault never deletes a file.
+  - Contents: the folder `git/pqp/` (on the owner's later word, "make a new pqp folder in the git folder in wiki"), holding `README.md` (remote, branch model, tips, what is unpushed, the work in flight), `pull-requests.md`, `branches.md`, `log.md` and `report-2026-11-29.md` (this report and the resume prompt). The first draft, `git/PQP.md`, is kept as a pointer, because the vault never deletes a file.
   - Session gandalf-d2 was building the same folder at the same moment. This session overwrote its `README.md` once by mistake, then asked it by message to write the file back. It did, with a PQP row.
-  - From now on this repository's agent edits only the folder `git/pqp/` and its own rows in `git/log.md`.
-- **No pull request was merged into `P=QP` today** except the one that carries this log.
+  - From now on this repository's agent edits only the folder `git/pqp/` and its log `git/pqp/log.md` (the shared `git/log.md` became a pointer when each repository got its own folder).
+- **GitHub-like repository in the wiki** (owner's later word: "each folder in /wiki/git to act like the online github with lightweight repositories without dependencies and treat it just like pushing and merging to github").
+  - The owner chose two options: "Also sync via obsidian" and "Full history, no build/deps".
+  - `~/Documents/wiki/git/pqp/pqp.git` is a bare repository, added to this clone as the remote `wiki`. All 123 GitHub branches were pushed to it with identical tips; `fsck` is clean; it is 6.8 MB.
+  - Its settings: `gc.auto=0`, `receive.unpackLimit=1`, `transfer.unpackLimit=1`, `receive.denyNonFastForwards=true`, no sample hooks.
+  - The wiki sync now lets files inside `git/<name>/<name>.git/` be up to 50 MB. Four new tests; 30 of 30 sync tests pass.
+  - The wiki's `AGENTS.md` invariants 3 and 4 name the exception, recorded as wiki decision `knowledge/decisions/0007-git-folder-repositories.md`.
+  - The gandalf and totem sessions were told to do the same, then write their resume prompts and stop.
+- **Blocked: needs a human. CI is red for every pull request into `P=QP`.**
+  - A RustSec advisory, RUSTSEC-2026-0620 ("Scalar Multiplication Arithmetic Bug in AVX-512 Backend", `curve25519-dalek` 5.0.0, which `ed25519-dalek` 3.0.0 and `x25519-dalek` 3.0.0 pull in), makes `cargo deny` report `advisories FAILED` in `make verify`.
+  - Pull request 70, docs only, failed `verify` for that reason alone (run 46322158597) and is left open, not merged.
+  - The advisory names no fixed version. It affects only the AVX-512 backend, which is chosen by `--cfg curve25519_dalek_backend="avx512"` or by building with `target_feature=+avx512ifma,+avx512vl` or `-C target-cpu=native` on an AVX-512 machine. This repository sets none of these: no match in `.cargo`, the `Makefile` or `.github`. The product target, riscv32imac, has no AVX-512.
+  - Whether to record an ignore for the advisory in the `cargo deny` configuration, or to wait for a fixed release, is the owner's decision. An ignore weakens the gate, and "not affected" is a security claim.
+- **No pull request was merged into `P=QP` today.**
 
 ## State of `P=QP` at `26d5e92`
 
@@ -79,7 +91,7 @@ Paste this to start the next session:
 > Resume Cairn on `P=QP`.
 >
 > 1. **Read first:** the rulebook (CLAUDE.md rule 1), `~/Documents/wiki/agent_os/handoff.md`, the repository's `CLAUDE.md` and `docs/RESUME.md`. Then `docs/sessions/2026-11-29-sync-and-pause.md`, `docs/sessions/2026-11-28-internet-path.md` and `~/Documents/wiki/git/pqp/README.md`.
-> 2. **Sync:** run `git fetch --prune`, fast-forward the local `P=QP` and `main`, and run `git worktree prune`. Compare `origin/pqp/inbox-*` with the tips recorded in the 2026-11-29 log. If they moved, a session on the other machine is still working on R7-C11; do not start a second builder on it. Ask me which machine owns it.
+> 2. **Sync:** run `git fetch --prune`, fast-forward the local `P=QP` and `main`, and run `git worktree prune`. First, ask me about RUSTSEC-2026-0620: CI is red on it, and pull request 70 waits on it. Compare `origin/pqp/inbox-*` with the tips recorded in the 2026-11-29 log. If they moved, a session on the other machine is still working on R7-C11; do not start a second builder on it. Ask me which machine owns it.
 > 3. **If R7-C11 is yours, finish it:**
 >    - Merge `pqp/inbox-oracle-r2` (correction B1) into `pqp/inbox-build`.
 >    - Close the two blocked units, then run `make verify` and `make conformance-done` once each, in the background.
@@ -92,7 +104,7 @@ Paste this to start the next session:
 >    5. U11, the Stage 0 exit gate: `make accept` at 10,000 per cell, held-out seeds, planted faults, §16 vectors, a whole-branch review, the acceptance drain's reboot, a cell that reaches the cap, and a measurement of C8B-1.
 >    6. Only then merge `P=QP` into `main`.
 > 5. **Standing rules:**
->    - Push and merge to GitHub without asking. Force pushes, releases, publishing, spending, security claims, the frozen spec and `tests/vectors/` stay mine.
->    - After every push or merge, update only the folder `~/Documents/wiki/git/pqp/`, append a row to `~/Documents/wiki/git/log.md`, and run `python3 ~/Documents/wiki/scripts/sync/wiki_sync.py`. Session gandalf-d2 shares that folder.
+>    - Push and merge to GitHub without asking. After each one, push the same branches to the remote `wiki` (`~/Documents/wiki/git/pqp/pqp.git`), as `refs/remotes/origin/<b>:refs/heads/<b>`, skipping `origin/HEAD`. Force pushes, releases, publishing, spending, security claims, the frozen spec and `tests/vectors/` stay mine.
+>    - After every push or merge, update only the folder `~/Documents/wiki/git/pqp/`, append a row to `~/Documents/wiki/git/pqp/log.md`, and run `python3 ~/Documents/wiki/scripts/sync/wiki_sync.py`. Session gandalf-d2 keeps `git/gandalf/` and owns `git/README.md`; do not edit them.
 >    - Every agent gets an explicit model: Opus for security work and reviews, Sonnet for mechanical work. At most six agents at once. Each agent uses its own scratch folder. Agents run `make verify` once, in the background, and never poll.
 >    - Keep the session log under `docs/sessions/` as you go.
