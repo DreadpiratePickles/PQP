@@ -91,8 +91,8 @@ Paste this to start the next session:
 > Resume Cairn on `P=QP`.
 >
 > 1. **Read first:** the rulebook (CLAUDE.md rule 1), `~/Documents/wiki/agent_os/handoff.md`, the repository's `CLAUDE.md` and `docs/RESUME.md`. Then `docs/sessions/2026-11-29-sync-and-pause.md`, `docs/sessions/2026-11-28-internet-path.md` and `~/Documents/wiki/git/pqp/README.md`.
-> 2. **Sync:** run `git fetch --prune`, fast-forward the local `P=QP` and `main`, and run `git worktree prune`. First, ask me about RUSTSEC-2026-0620: CI is red on it, and pull request 70 waits on it. Compare `origin/pqp/inbox-*` with the tips recorded in the 2026-11-29 log. If they moved, a session on the other machine is still working on R7-C11; do not start a second builder on it. Ask me which machine owns it.
-> 3. **If R7-C11 is yours, finish it:**
+> 2. **Sync:** run `git fetch --prune`, fast-forward the local `P=QP` and `main`, and run `git worktree prune`. RUSTSEC-2026-0620 is settled: ignored in `deny.toml` on my instruction of 2026-11-29 (decisions.md). Merge pull request 70 once its CI is green. This Mac owns R7-C11; do not ask again.
+> 3. **Finish R7-C11:**
 >    - Merge `pqp/inbox-oracle-r2` (correction B1) into `pqp/inbox-build`.
 >    - Close the two blocked units, then run `make verify` and `make conformance-done` once each, in the background.
 >    - Then the slice review on the deep tier, then a pull request into `P=QP`, merged on green CI.
@@ -108,3 +108,11 @@ Paste this to start the next session:
 >    - After every push or merge, update only the folder `~/Documents/wiki/git/pqp/`, append a row to `~/Documents/wiki/git/pqp/log.md`, and run `python3 ~/Documents/wiki/scripts/sync/wiki_sync.py`. Session gandalf-d2 keeps `git/gandalf/` and owns `git/README.md`; do not edit them.
 >    - Every agent gets an explicit model: Opus for security work and reviews, Sonnet for mechanical work. At most six agents at once. Each agent uses its own scratch folder. Agents run `make verify` once, in the background, and never poll.
 >    - Keep the session log under `docs/sessions/` as you go.
+
+## Owner's answers, 2026-11-29 (late)
+
+- Chat: "this mac owns it, keep going and ignore just keep going, record those and save the answers and stop there im going to start a new session".
+- **RUSTSEC-2026-0620:** ignored in `deny.toml` with its reason; `cargo deny check advisories` reports `advisories ok`. Recorded in `stages/00_design/output/decisions.md` (2026-11-29). The ignore is the owner's decision; it goes when a fixed `curve25519-dalek` release exists.
+- **R7-C11 owner:** this Mac. The branches `pqp/inbox-build` (`5bc0b37`) and `pqp/inbox-oracle-r2` (`ee5965d`, contains `febae31`) have not moved since 2026-11-28.
+- The resume prompt above was updated: step 2 no longer asks, step 3 is unconditional.
+- Session stopped here on the owner's word; the next session starts from the resume prompt.
