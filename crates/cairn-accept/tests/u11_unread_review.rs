@@ -264,6 +264,60 @@ fn a_listed_seed_first_in_the_range_is_known() {
     );
 }
 
+/// An exit-1 run with never-read cases: seed 4011 at 20% bursty loss, whose
+/// cases are listed only for the 40% cell. Both are `NEW`, the conversation's
+/// `VIOLATION` line is printed, the open-ruling line is there and is followed,
+/// as the very last line, by the statement that exit 1 has another cause.
+#[test]
+fn an_exit_1_run_does_not_end_on_the_open_ruling() {
+    let output = accept(&[
+        "--conversations",
+        "1",
+        "--base-seed",
+        "4011",
+        "--loss",
+        "20",
+        "--model",
+        "bursty",
+    ]);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    let cases: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|l| l.starts_with("UNREAD "))
+        .collect();
+    assert_eq!(
+        cases,
+        [
+            "UNREAD loss=20% model=bursty seed=4011 from=I class=dead-direction count=64 NEW",
+            "UNREAD loss=20% model=bursty seed=4011 from=I class=overtaken-resync count=1 NEW",
+        ],
+        "{text}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("VIOLATION seed 4011 cell loss=20 bursty=true: ")),
+        "{text}"
+    );
+    let tail = &lines[lines.len() - 2..];
+    assert_eq!(
+        tail[0], "OPEN OWNER RULING: silent loss, 65 messages in 1 conversations",
+        "{text}"
+    );
+    assert!(tail[1].starts_with("NOT THE OPEN RULING:"), "{text}");
+
+    // An exit-3 run does not carry that line.
+    let (code, known) = bursty_40("4011", "1");
+    assert_eq!(code, Some(3), "{known:?}");
+    assert!(
+        !known.iter().any(|l| l.starts_with("NOT THE OPEN RULING")),
+        "{known:?}"
+    );
+}
+
 /// The mailbox cell takes no count: exit 0, its own line, no case.
 #[test]
 fn the_mailbox_cell_is_unchanged() {
