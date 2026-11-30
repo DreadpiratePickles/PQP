@@ -78,9 +78,23 @@ fn boot_matches(dev: &mut Dev, body: &[u8], id: &[u8], what: &str) {
     }
 }
 
+/// The session `sessions()` is serving for `peer`: its row is listed and its
+/// RAM session is loaded. Listing alone reads the store table
+/// (`Node::sessions` takes the peer from `entry`), so a refused deletion that
+/// cleared only RAM would still look listed.
+fn served<'a>(
+    rows: &'a [cairn_core::node::SessionRow],
+    peer: cairn_core::Fingerprint,
+) -> &'a cairn_core::node::SessionRow {
+    let found: Vec<_> = rows.iter().filter(|row| row.peer == peer).collect();
+    assert_eq!(found.len(), 1, "one row for the peer, got {found:?}");
+    found[0]
+}
+
 /// Store refuses the deletion's key write and does not stop. The call shows
-/// nothing. The row and the body are still there, and the reboot releases
-/// the body once.
+/// nothing. Before any reboot the session is still served in RAM, a second
+/// deletion reaches the store again, and a later commit is accepted, so the
+/// store was not poisoned. The reboot then releases the body once.
 pub fn refused_delete_keeps_row_and_body() {
     let mut dev = Dev::holding(inbox::on(PROFILE), BODY);
     let peer = dev.peer(0);
@@ -101,16 +115,67 @@ pub fn refused_delete_keeps_row_and_body() {
         before,
         "a refusal with nothing written does not mutate"
     );
+    // Before any reboot. `listed` is the store table; `view` is the RAM session.
+    let rows = dev.sessions_rows();
+    let row = served(&rows, peer);
     assert!(
-        listed(&dev, peer),
-        "the row stays listed when the store did not stop"
+        row.view.is_some(),
+        "the session is still served in RAM: a refused deletion that did not \
+         poison the store does not clear the row"
     );
     assert_eq!(
         dev.held(0).map(|wrapped| wrapped.content),
         Some(BODY.to_vec()),
         "the body stays on the medium"
     );
+    // The refusal is still armed. A cleared RAM row would make this call answer
+    // "no such session" only if the lookup used RAM; it uses the store table,
+    // so the call reaching the store is the table, and `view` above is the RAM.
+    let refused_once = dev.flash.refused();
+    let again = dev.node().delete_session(&peer);
+    assert!(
+        matches!(again, Err(CoreError::Store(_))),
+        "a second deletion reaches the store and is refused, not 'no such session', got {again:?}"
+    );
+    assert!(
+        dev.flash.refused() > refused_once,
+        "the second deletion's key write was refused, so the call reached the store \
+         rather than a store that had already stopped"
+    );
+    assert_eq!(
+        dev.mutations(),
+        before,
+        "the second refusal writes nothing either"
+    );
+    assert!(
+        served(&dev.sessions_rows(), peer).view.is_some(),
+        "the session is still served after the second refusal"
+    );
+    // The refusal is lifted. A poisoned store would refuse this commit too.
     dev.flash.lift();
+    let sent = dev
+        .send(0, b"edge store still takes a commit")
+        .expect("premise: the store is not poisoned; a later commit returns");
+    assert!(
+        sent.mutated,
+        "premise: that commit wrote, so the store had not stopped"
+    );
+    assert_eq!(
+        discarded(&sent.out, peer),
+        0,
+        "the later commit shows no InboxDiscarded, got {:?}",
+        sent.out
+    );
+    assert!(
+        sent.delivered.is_empty(),
+        "the later commit does not Deliver the held body, got {:?}",
+        sent.delivered
+    );
+    assert_eq!(
+        dev.held(0).map(|wrapped| wrapped.content),
+        Some(BODY.to_vec()),
+        "the body is still held after the later commit"
+    );
     boot_matches(&mut dev, BODY, &id, "after the refused deletion");
     assert_eq!(
         dev.held(0).map(|wrapped| wrapped.content),
