@@ -189,6 +189,14 @@ impl Session {
         if self.refuses_all() {
             return Err(CoreError::Halted);
         }
+        // R7-C11 H-05 (draft §8.6.5, IB7, IB8; INB-R-3): a session holding
+        // an unmarked body tries no frame, whatever path reached it. No AEAD
+        // trial, no entry consumed, no commit, nothing released: the body
+        // stays held under its id, and the frame's entry stays held for
+        // after the mark. The node skips such a session before this point.
+        if self.holds_unmarked() {
+            return Ok(Received::default());
+        }
         if frame.len() > self.profile.max_frame || frame.len() < FRAME_OVERHEAD {
             return Ok(Received::default());
         }

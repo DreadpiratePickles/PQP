@@ -441,6 +441,17 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         self.session(self.row_of(peer)?).map(Session::diagnostics)
     }
 
+    /// R7-C11 H-01 (draft §8.6.4, §8.6.5; INB-R-5): how many user bodies
+    /// above the inbox budget the session of `peer` delivered as in v0.3
+    /// since it was loaded (RAM only, 0 at each load and with the inbox
+    /// off). `None` for an unknown peer or a session not loaded. While a
+    /// replacing pairing lists the peer twice, the row [`Node::send`] uses
+    /// (the old, not Pending, one) is read. Read only.
+    pub fn inbox_not_held(&self, peer: &Fingerprint) -> Option<u32> {
+        self.session(self.send_row_of(peer)?)
+            .map(Session::inbox_not_held)
+    }
+
     /// `false` when the RNG startup test of this boot failed or the continuous
     /// test refused a draw since (§6.5).
     pub fn rng_ok(&self) -> bool {

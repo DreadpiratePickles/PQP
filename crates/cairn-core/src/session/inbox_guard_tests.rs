@@ -238,18 +238,15 @@ fn inb_r3_session_refuses_staging_over_unmarked_body() {
         "the committed hot record still holds X"
     );
     // Y is not released: neither held nor delivered.
-    match &result {
-        Ok(shared) => {
-            assert!(!shared.held, "Y is not held");
-            assert!(
-                shared
-                    .released
-                    .as_ref()
-                    .is_none_or(|released| released.deliver.is_none()),
-                "Y is not delivered"
-            );
-        }
-        Err(_) => {}
+    if let Ok(shared) = &result {
+        assert!(!shared.held, "Y is not held");
+        assert!(
+            shared
+                .released
+                .as_ref()
+                .is_none_or(|released| released.deliver.is_none()),
+            "Y is not delivered"
+        );
     }
 
     // Y's entry is still held: once X is marked, Y is received.
