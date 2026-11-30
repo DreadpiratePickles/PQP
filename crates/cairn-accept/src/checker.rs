@@ -202,6 +202,19 @@ pub enum Violation {
     },
 }
 
+/// Whether the runner prints the `VIOLATION seed ...` line of a conversation
+/// with these violations, after `already_printed` such lines in its cell: a
+/// conversation with any violation other than `ArrivedUnread` always (no
+/// limit); one with never-read cases only while fewer than 10 were printed,
+/// since each of its cases has its own `UNREAD` line.
+#[must_use]
+pub fn violation_line_is_printed(already_printed: usize, violations: &[Violation]) -> bool {
+    violations
+        .iter()
+        .any(|violation| !matches!(violation, Violation::ArrivedUnread { .. }))
+        || already_printed < 10
+}
+
 /// The class of a message that reached the peer and was never read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnreadClass {
@@ -287,7 +300,9 @@ fn parse_known(line: &str) -> Option<(u8, bool, UnreadCase)> {
 ///
 /// - 1: another violation; or a case not in the list with every field equal
 ///   (the count included); or a listed case of this cell inside `seeds` that
-///   did not occur; or a list line that does not parse.
+///   did not occur; or a list line that does not parse, or that repeats the
+///   seed, side and class of an earlier line of the same cell (`KNOWN LIST
+///   ERROR` with the later line, whatever the counts).
 /// - 3: the only violations are never-read cases and every one is listed.
 /// - 0: no case, no other violation, nothing listed missing.
 ///
@@ -314,7 +329,16 @@ pub fn unread_outcome(
         match parse_known(line) {
             Some((at_loss, at_bursty, case)) => {
                 if at_loss == loss && at_bursty == bursty {
-                    listed.push((line, case));
+                    // One line per seed, side and class: a repeat is an error.
+                    let twice = listed.iter().any(|(_, entry)| {
+                        (entry.seed, entry.from, entry.class) == (case.seed, case.from, case.class)
+                    });
+                    if twice {
+                        failed = true;
+                        lines.push(format!("KNOWN LIST ERROR: {line}"));
+                    } else {
+                        listed.push((line, case));
+                    }
                 }
             }
             None => {

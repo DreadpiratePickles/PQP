@@ -20,7 +20,8 @@ use std::time::Instant;
 
 use cairn_accept::mailbox::HeldClass;
 use cairn_accept::{
-    generate, run, run_carrier, unread_outcome, Carrier, Cell, UnreadCase, Violation,
+    generate, run, run_carrier, unread_outcome, violation_line_is_printed, Carrier, Cell,
+    UnreadCase, Violation,
 };
 
 /// The known never-read cases (U11-STRICT), one per line.
@@ -131,6 +132,10 @@ struct CellResult {
     unread_conversations: u64,
 }
 
+/// After the OPEN OWNER RULING line of a run that exits 1: the silent loss is
+/// not the reason.
+const NOT_THE_OPEN_RULING: &str = "NOT THE OPEN RULING: exit 1 has another cause; see the VIOLATION, NEW, KNOWN CASE NOT SEEN or KNOWN LIST ERROR lines above";
+
 fn open_ruling(messages: u64, conversations: u64) -> String {
     format!("OPEN OWNER RULING: silent loss, {messages} messages in {conversations} conversations")
 }
@@ -145,12 +150,15 @@ fn main() {
     };
     match command {
         Command::Cell(args) => {
-            let result = run_cell(&args);
+            let result = run_cell(&args, &mut |line| println!("{line}"));
             if result.unread_conversations > 0 {
                 println!(
                     "{}",
                     open_ruling(result.unread_messages, result.unread_conversations)
                 );
+                if result.code == 1 {
+                    println!("{NOT_THE_OPEN_RULING}");
+                }
             }
             std::process::exit(result.code);
         }
@@ -172,8 +180,10 @@ fn main() {
             });
             let (mut any_one, mut any_three) = (false, false);
             let (mut messages, mut conversations) = (0u64, 0u64);
-            for args in &cells {
-                let result = run_cell(args);
+            for (result, lines) in run_cells(&cells) {
+                for line in &lines {
+                    println!("{line}");
+                }
                 any_one |= result.code == 1;
                 any_three |= result.code == 3;
                 messages += result.unread_messages;
@@ -189,20 +199,67 @@ fn main() {
             println!("accept suite {name}: exit {code}");
             if conversations > 0 {
                 println!("{}", open_ruling(messages, conversations));
+                if code == 1 {
+                    println!("{NOT_THE_OPEN_RULING}");
+                }
             }
             std::process::exit(code);
         }
     }
 }
 
-/// Runs one cell and prints its lines, all but the OPEN OWNER RULING line.
-fn run_cell(args: &Args) -> CellResult {
+/// The stack of a cell's thread: room for the node's largest frames.
+const CELL_STACK: usize = 64 * 1024 * 1024;
+
+/// Runs the cells of a suite on one thread each and returns each cell's
+/// result and lines, in the cells' order. The runs share no mutable state.
+/// A cell whose thread cannot be started runs on this thread; a cell that
+/// panics ends the process as it would have in one thread.
+fn run_cells(cells: &[Args]) -> Vec<(CellResult, Vec<String>)> {
+    let run_one = |args: &Args| {
+        let mut lines = Vec::new();
+        let result = run_cell(args, &mut |line| lines.push(line));
+        (result, lines)
+    };
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = cells
+            .iter()
+            .map(|args| {
+                std::thread::Builder::new()
+                    .stack_size(CELL_STACK)
+                    .spawn_scoped(scope, move || run_one(args))
+                    .map_err(|_| args)
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| match handle {
+                Ok(handle) => handle
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                Err(args) => run_one(args),
+            })
+            .collect()
+    })
+}
+
+/// Runs one cell and gives each of its lines to `emit`, all but the OPEN
+/// OWNER RULING line.
+fn run_cell(args: &Args, emit: &mut dyn FnMut(String)) -> CellResult {
+    // Every line of the cell goes to `emit`, in order.
+    macro_rules! out {
+        ($($arg:tt)*) => {
+            emit(format!($($arg)*))
+        };
+    }
     let (n, base, cell) = (args.conversations, args.base_seed, args.cell);
     let mailbox = args.mailbox;
     let Cell { loss_pct, bursty } = cell;
     let (mut sent, mut delivered, mut reboots, mut power, mut refused) =
         (0u64, 0u64, 0u64, 0u64, 0u64);
     let mut failing = 0u64;
+    // `VIOLATION seed ...` lines printed (`violation_line_is_printed`).
+    let mut printed = 0usize;
     let (mut on_link, mut parted, mut k09) = (0u64, 0u64, 0u64);
     let (mut steps, mut stepped, mut long, mut frames) = (0u64, 0u64, 0u64, 0u64);
     // Mailbox carrier: cells held at the end, and in how many conversations.
@@ -273,7 +330,7 @@ fn run_cell(args: &Args) -> CellResult {
                     format!("queue {} seq {} ({how})", h.queue, h.seq)
                 })
                 .collect();
-            println!("HELD seed {seed}: {}", list.join(", "));
+            out!("HELD seed {seed}: {}", list.join(", "));
         }
         reversed += outcome.relay_chaos.pages_reversed;
         held_back += outcome.relay_chaos.pages_held_back;
@@ -293,8 +350,9 @@ fn run_cell(args: &Args) -> CellResult {
         k09 += outcome.stats.k09_refused;
         if !outcome.violations.is_empty() {
             failing += 1;
-            if failing <= 10 {
-                println!(
+            if violation_line_is_printed(printed, &outcome.violations) {
+                printed += 1;
+                out!(
                     "VIOLATION seed {seed} cell loss={loss_pct} bursty={bursty}: {:?}",
                     outcome.violations
                 );
@@ -318,32 +376,32 @@ fn run_cell(args: &Args) -> CellResult {
     } else {
         String::new()
     };
-    println!(
+    out!(
         "cell {name}: {n} conversations (seeds {base}..{}), {sent} messages sent, {delivered} delivered, {reboots} reboots ({power} injected power losses), {refused} sends refused ({k09} of them K-09), {on_link} conversations completed the exchange over the pairing link, {parted} parted early (exchange by carrier), {failing} conversations with violations{held_note}",
         base.wrapping_add(n),
     );
     if mailbox {
-        println!("  arrived unread: not counted on the mailbox carrier");
+        out!("  arrived unread: not counted on the mailbox carrier");
     } else {
-        println!(
+        out!(
             "  arrived unread: {arrived_unread} messages in {unread_in} conversations (send returned Ok, the frame reached the peer, never delivered; a violation)"
         );
     }
     let seconds = start.elapsed().as_secs_f64().max(0.001);
-    println!(
+    out!(
         "  ratchet: {steps} steps in {stepped} conversations; {long} conversations were long enough that they must step. Throughput: {:.1} conversations/s, {:.0} messages/s, {:.0} frames/s ({seconds:.1} s)",
         n as f64 / seconds,
         sent as f64 / seconds,
         frames as f64 / seconds,
     );
     let w = cairn_accept::summarize_waits(&all_stats);
-    println!(
+    out!(
         "  probe wait: longest {} ms; {} conversations over 60 s; {} at the bound; {} did not reach the probe phase",
         w.longest_ms, w.over_minute, w.at_bound, w.not_reached
     );
     let never = long > 0 && stepped == 0;
     if never {
-        println!("VIOLATION cell loss={loss_pct} bursty={bursty}: no conversation stepped");
+        out!("VIOLATION cell loss={loss_pct} bursty={bursty}: no conversation stepped");
     }
     let code = if mailbox {
         i32::from(failing != 0 || never)
@@ -357,7 +415,7 @@ fn run_cell(args: &Args) -> CellResult {
             base..base.wrapping_add(n),
         );
         for line in &lines {
-            println!("{line}");
+            out!("{line}");
         }
         code
     };

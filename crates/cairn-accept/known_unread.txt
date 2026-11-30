@@ -25,13 +25,11 @@ loss=40 model=bursty seed=4127 from=I class=overtaken-resync count=1
 loss=40 model=bursty seed=4158 from=I class=dead-direction count=19
 loss=40 model=bursty seed=4166 from=R class=dead-direction count=24
 loss=40 model=bursty seed=4175 from=I class=dead-direction count=28
-loss=40 model=bursty seed=1056 from=R class=dead-direction count=16
 
 # 20% bursty loss
 loss=20 model=bursty seed=2018 from=R class=dead-direction count=9
 loss=20 model=bursty seed=2027 from=R class=dead-direction count=16
 loss=20 model=bursty seed=2058 from=I class=overtaken-resync count=1
-loss=20 model=bursty seed=5000 from=R class=dead-direction count=7
 
 # 20% independent loss
 loss=20 model=independent seed=1045 from=R class=overtaken-resync count=1
