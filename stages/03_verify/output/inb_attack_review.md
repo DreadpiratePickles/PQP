@@ -7,11 +7,11 @@ What this is: the 23 tests of `conformance/tests/inb_attack.rs` were written by 
 | | Count | Tests |
 |---|---|---|
 | Pins its invariant, confirmed by a source change | 14 | see the table below |
-| Pins its invariant by qa's reading, **not confirmed** | 3 | `atk_budget_empty_content`, `atk_max_sessions_all_hold`, `atk_wrapper_truncated_and_extended` (its truncation half) |
+| Pins its invariant by qa's reading, not confirmed by the named change; settled since (two changes equivalent, one number pinned by the frozen m1 oracle) | 3 | `atk_budget_empty_content`, `atk_max_sessions_all_hold`, `atk_wrapper_truncated_and_extended` (its truncation half) |
 | Weak | 4 | `atk_wrapper_structured_fuzz`, `atk_wrapper_truncated_and_extended`, `atk_cut_next_receipt_removal`, `atk_kept_before_receipt` |
 | Passes for a wrong reason | 2 | `atk_budget_exact_and_one_over`, `atk_budget_smallest_and_largest_figure` |
 
-No test hides a known defect. The weak and wrong-reason tests are being strengthened (card INB-EDGE-3); the three unconfirmed ones are the next card.
+No test hides a known defect, and no behaviour of the real code was found wrong. The six weak and wrong-reason tests were strengthened and re-checked; the three unconfirmed verdicts were settled (section "Open after this review", all four items done). What the review could not reach is listed at the end.
 
 ## qa's verdicts
 
@@ -46,11 +46,12 @@ Fifteen one-line changes, each applied alone in a detached throwaway worktree, t
 
 Not checked: `atk_cut_next_receipt_removal` (no one-line change was named for it).
 
-## Open after this review
+## Open after this review (all settled by 2026-11-30)
 
-1. **C10.** With an empty content admitted to the inbox, all 23 tests pass. Either the change is equivalent (an empty user message never reaches `holds_content_of`), or no test of this target sees an empty body being held. To be settled, and the frozen `inb` oracle and the `inb_edge` tests checked against the same change.
-2. **C15.** A truncated wrapper field accepted short is not noticed by this target.
-3. **C11.** `atk_max_sessions_all_hold` uses the constant it tests; the number itself is pinned elsewhere or not at all. To be found.
+1. **C10, settled 2026-11-30 (card INB-EDGE-4): equivalent.** A user message with empty content never reaches `holds_content_of`: `app_check` classes it `App::EmptyUser` (`session/statement.rs`), the receipt is committed and answered M-06, and the only call of `holds_content_of` is inside the `App::User` branch (`session/receive.rs`), so its length is at least 1. The lead read both places. No test can see the change; none is added.
+2. **C15, settled: equivalent.** The changed `get` in `split` returns a short slice only when the field runs past the buffer; the position still moves to the unclamped end, so the fixed-width fields fail their conversion and a short content is followed by a failing read of the inner record. `split` returns S-02 in every case, as before. By qa's reading of the code; not run, because there is nothing to observe.
+3. **C11, settled: pinned elsewhere.** `atk_max_sessions_all_hold` follows the constant on purpose. The number is pinned by `m1_s13_s_01` of the frozen m1 oracle, which reads "64 sessions per node" from the frozen specification's constants table. Lead's check: with the constant at 63 that unit fails.
+   None of the 41 units of the frozen inbox oracle notices C10 or C15 (qa's reading; consistent with both being equivalent).
 4. Done on 2026-11-30 (card INB-EDGE-3, lane `pqp/inb-edge`, commit `f506ce7`): the six tests of the weak and wrong-reason rows are strengthened, strengthen only, and each now fails under a source change run by the lead:
    - `hot_bound()` plus 1: both budget tests fail (their figure is now the draft's 10,317 bytes, §8.6.4, plus the wrapper's fixed prefix);
    - `split` treating every record as unwrapped: `atk_wrapper_structured_fuzz` fails (each case's outcome is checked, an unplanted fixture fails, a minimum of loaded records is required);
