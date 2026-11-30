@@ -1,10 +1,9 @@
 //! Area 5: the byte budget (draft §8.6.4, H-01) and a node at
-//! `MAX_SESSIONS`. The budget is `record_plaintext_bytes - hot_bound() - 11`,
-//! computed here from the code's `hot_bound` and the draft's fixed wrapper
-//! bytes; the test figures (20 and the draft's `len_min` above the least
-//! figure) are arbitrary test numbers, not cryptographic sizes.
+//! `MAX_SESSIONS`. A figure is draft §8.6.4's 10,317 plus the wrapper's
+//! fixed prefix (draft §8.6.1, read as `Draft::fixed`) plus the content
+//! room. It does not call `codec::hot_bound()`. The rooms (20, and the
+//! draft's `len_min`) are arbitrary test numbers, not cryptographic sizes.
 
-use cairn_core::codec;
 use cairn_core::error::CoreError;
 use cairn_core::node::{Disposition, InstallStatus, NodeConfig, Output, Status};
 use cairn_core::{Dir, Role};
@@ -21,8 +20,14 @@ const ACCEPTED: Option<Disposition> = Some(Disposition::Accepted);
 const KEPT: Option<Disposition> = Some(Disposition::Kept);
 
 /// The figure whose budget is `room` bytes of content.
+///
+/// Draft §8.6.4: a content of `len` bytes is held only if
+/// `11 + len <= record_plaintext_bytes - hot_bound()`, and `hot_bound()` is
+/// 10,317 bytes. `d.fixed` is that 11, summed from the §8.6.1 wrapper table.
 fn figure_for(d: &Draft, room: usize) -> u32 {
-    u32::try_from(codec::hot_bound() + d.fixed + room).expect("figure")
+    // Copied from docs/spec-drafts/v0.4/inbox.md §8.6.4 ("10,317 bytes").
+    const HOT_BOUND: usize = 10_317;
+    u32::try_from(HOT_BOUND + d.fixed + room).expect("figure")
 }
 
 /// A body exactly at the budget is held and its record stays within the

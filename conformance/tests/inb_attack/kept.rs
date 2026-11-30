@@ -190,6 +190,7 @@ pub fn before_receipt() {
     let start = dry.mutations();
     dry.offer(&frame);
     let steps = dry.mutations() - start;
+    assert!(steps > 0, "premise: the receipt mutates");
     for k in 0..steps {
         for torn in [false, true] {
             let what = format!("receipt cut at {k} of {steps} (torn {torn})");

@@ -257,6 +257,7 @@ pub fn next_receipt_removal() {
     let got = dry.offer(&fy);
     assert_eq!(got.disposition, ACCEPTED, "premise: Y uncut");
     let steps = dry.mutations() - start;
+    assert!(steps > 0, "premise: Y's receipt mutates");
     println!("atk_cut_next_receipt_removal: {steps} mutations, each cut plain and torn");
     for k in 0..steps {
         for torn in [false, true] {
