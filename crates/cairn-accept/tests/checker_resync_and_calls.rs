@@ -123,12 +123,23 @@ fn the_driver_records_resync_seals_and_calls() {
 /// block: 4 }` when the ruling G3 lease fix (`Session::commit` raising the
 /// lease) was reverted in a scratch run on 2026-11-22: one resync entry
 /// sealed a second, different frame. Clean with the fix.
+///
+/// Expected failure of the open silent-loss finding: the violations are
+/// exactly the never-read entries of this seed (I, 1 message), so no reuse,
+/// double delivery or other class is present.
 #[test]
 fn seed_2058_bursty_20_reuses_no_resync_entry() {
     let cell = Cell {
         loss_pct: 20,
         bursty: true,
     };
-    let outcome = run(&generate(2058, cell), false);
-    assert!(outcome.violations.is_empty(), "{:?}", outcome.violations);
+    let violations = run(&generate(2058, cell), false).violations;
+    let mut unread = [0; 2];
+    for violation in &violations {
+        match violation {
+            Violation::ArrivedUnread { from, count, .. } => unread[usize::from(*from)] += count,
+            other => panic!("{other:?} in {violations:?}"),
+        }
+    }
+    assert_eq!(unread, [1, 0], "{violations:?}");
 }

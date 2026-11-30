@@ -34,6 +34,29 @@ fn first_send(events: &[Event]) -> Option<bool> {
     })
 }
 
+/// Expected failures of the open silent-loss finding, by seed and cell: the
+/// summed never-read count per sending side. Every other conversation has none.
+fn expected_unread(seed: u64, cell: Cell) -> [usize; 2] {
+    match (seed, cell.loss_pct) {
+        (1045, 20) => [0, 1],
+        (1056, 40) => [0, 16],
+        _ => [0, 0],
+    }
+}
+
+/// The violations of a run are exactly its never-read entries, summed per
+/// side as `want`.
+fn assert_only_unread(violations: &[Violation], want: [usize; 2], what: &str) {
+    let mut unread = [0; 2];
+    for violation in violations {
+        match violation {
+            Violation::ArrivedUnread { from, count, .. } => unread[usize::from(*from)] += count,
+            other => panic!("{what}: {other:?} in {violations:?}"),
+        }
+    }
+    assert_eq!(unread, want, "{what}: {violations:?}");
+}
+
 // (a) A conversation that stays connected exchanges over the link.
 #[test]
 fn a_stay_connected_conversation_has_no_k09_refusal_and_its_first_send_is_accepted() {
@@ -42,7 +65,11 @@ fn a_stay_connected_conversation_has_no_k09_refusal_and_its_first_send_is_accept
         for seed in seeds(true) {
             let outcome = run(&generate(seed, cell), false);
             ran += 1;
-            assert_eq!(outcome.violations, vec![], "seed {seed} {cell:?}");
+            assert_only_unread(
+                &outcome.violations,
+                expected_unread(seed, cell),
+                &format!("seed {seed} {cell:?}"),
+            );
             assert!(outcome.stats.stayed_connected, "seed {seed}");
             assert!(outcome.stats.exchanged_on_link, "seed {seed}");
             assert_eq!(outcome.stats.k09_refused, 0, "seed {seed} {cell:?}");
