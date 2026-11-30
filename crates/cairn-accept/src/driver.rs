@@ -30,6 +30,12 @@ use crate::mailbox::{
 use crate::scenario::{Scenario, Step};
 
 const GAP_MS: u64 = 1_000;
+/// The probe phase's step after its first 60 rounds (U11).
+const PROBE_LATE_STEP_MS: u64 = 10_000;
+/// The node time the probe phase may take before an unsent probe is a
+/// violation: rules (b) and (g) of 7.6 heal a direction whose boot RESYNC
+/// was lost at the statement pace, about 30 minutes (U11 trace).
+const PROBE_BOUND_MS: u64 = 45 * 60_000;
 const STEP_MS: u64 = 400;
 /// Meshtastic header bytes added to every frame on the air.
 const HEADER_LEN: u8 = 16;
@@ -90,6 +96,9 @@ pub struct Stats {
     pub exchanged_on_link: bool,
     /// Sends refused by the exchange gate (K-09), each send counted once.
     pub k09_refused: u64,
+    /// Node time from the start of the drain's probe phase until both probes
+    /// were sent; the phase's bound when a probe was never sent (U11).
+    pub probe_wait_ms: u64,
 }
 
 /// How the drain delivers. The run that is judged uses the default; faults
@@ -857,6 +866,14 @@ impl Driver {
     #[allow(clippy::needless_range_loop)]
     fn drain(&mut self, loss_free_seed: u64) {
         self.say(|| "-- drain: loss off, one probe each way".to_string());
+        // Frames still in flight arrive over the lossy channels; then loss is
+        // switched off, so the boot RESYNCs of the reboots below are not lost.
+        self.pump();
+        self.oversize_old = self.chans[0].oversize() + self.chans[1].oversize();
+        let lossless = LossModel::Independent { loss_ppm: 0 };
+        if !self.mailbox_mode {
+            self.chans = channels(loss_free_seed, lossless, 0, MAX_REORDER);
+        }
         // A medium still armed to fail would break the drain: power it first.
         for side in 0..2 {
             if self.armed[side] {
@@ -864,12 +881,7 @@ impl Driver {
             }
         }
         self.pump();
-        self.oversize_old = self.chans[0].oversize() + self.chans[1].oversize();
         self.draining = true;
-        let lossless = LossModel::Independent { loss_ppm: 0 };
-        if !self.mailbox_mode {
-            self.chans = channels(loss_free_seed, lossless, 0, MAX_REORDER);
-        }
         // Controller's ruling: spec 7.6 recovers a dead direction only through
         // traffic, so with loss off both sides alternate messages until each
         // has delivered one the peer sent after the drain began, or 128 each.
@@ -896,8 +908,18 @@ impl Driver {
             }
         }
         let mut probed = [false; 2];
-        for round in 0..60 {
-            self.now_ms += GAP_MS;
+        let probe_start = self.now_ms;
+        self.stats.probe_wait_ms = PROBE_BOUND_MS;
+        for round in 0u64.. {
+            let step = if round < 60 {
+                GAP_MS
+            } else {
+                PROBE_LATE_STEP_MS
+            };
+            if self.now_ms - probe_start + step > PROBE_BOUND_MS {
+                break;
+            }
+            self.now_ms += step;
             self.tick_both();
             self.pump();
             for side in 0..2 {
@@ -905,24 +927,20 @@ impl Driver {
                     continue;
                 }
                 let body = format!("{}-probe", name(side)).into_bytes();
-                match self.call(side, Op::Send(body.clone())) {
-                    Ok(()) => {
-                        probed[side] = true;
-                        self.events.push(Event::ProbeSent {
-                            from: side as u8,
-                            body,
-                        });
-                        // `call` recorded it as an ordinary send too.
-                    }
-                    Err(_) => {
-                        // Capped: power both nodes so each sends its boot RESYNC.
-                        if round % 3 == 2 {
-                            self.reboot(0);
-                            self.reboot(1);
-                        }
-                    }
+                // A refused send is tried again next round; `tick` polls every
+                // paired session, so no reboot is needed.
+                if self.call(side, Op::Send(body.clone())).is_ok() {
+                    probed[side] = true;
+                    self.events.push(Event::ProbeSent {
+                        from: side as u8,
+                        body,
+                    });
+                    // `call` recorded it as an ordinary send too.
                 }
                 self.pump();
+            }
+            if probed == [true, true] && self.stats.probe_wait_ms == PROBE_BOUND_MS {
+                self.stats.probe_wait_ms = self.now_ms - probe_start;
             }
             if probed == [true, true] && round >= 2 {
                 break;
