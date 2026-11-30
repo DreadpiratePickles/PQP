@@ -1018,7 +1018,7 @@ From `stages/03_verify/output/pr67_68_second_review.md` (qa). The majors are han
 
 **Residuals, each a case where a discarded body is not shown (nothing is delivered, nothing is delivered twice, nothing is reused):**
 
-1. **O6-R3-1 (minor).** A row that owes a discard (its promotion superseded a row holding an unmarked body) is itself superseded by a later replacing pairing's promotion before the owed discard is shown: `clear_row` drops the owed flag. Reached only by three pairings with the same peer in a row, the second's send failing and no call that outputs in between. Reproduced by the probe `stages/03_verify/output/probe_o6r3_1_test.rs.txt`. Fix proposed: carry an owed count onto the kept row, or keep a node-level list of owed discards.
+1. **O6-R3-1 (minor).** A row that owes a discard (its promotion superseded a row holding an unmarked body) is itself superseded by a later replacing pairing's promotion before the owed discard is shown: `clear_row` drops the owed flag. Reached only by three pairings with the same peer (the third a Beside pairing on R), the second's promotion run by a `send` that then fails, and no `tick` or other call that shows the owing row's promotion before the third pairing's promotion (a whole pairing ceremony may output in between; delta review DR-4). Reproduced by the probe `stages/03_verify/output/probe_o6r3_1_test.rs.txt`. Fix proposed: carry an owed count onto the kept row, or keep a node-level list of owed discards.
 2. **O6-R3-2 (minor).** A deletion, replacement or supersede of the owing row on a store that then stops drops the owed discard, although the earlier removal's commit did return.
 3. **O6-R3-3 (nit).** The owed flag is RAM: a reboot before it is shown loses it. Every status after a commit has this window; the flag stretches it to the next call that outputs.
 4. Already recorded under the O-6 ruling: a deletion whose own commit's outcome is unknown, and a row that did not load.
@@ -1026,3 +1026,14 @@ From `stages/03_verify/output/pr67_68_second_review.md` (qa). The majors are han
 **Ruling.** INB-O6 is merged with these residuals listed. They are closed, or accepted by the owner, before receipt-durable delivery is switched on in any build (it is off by default; O-1 unanswered). The fix for 1 to 3 is the same node-level list of owed discards, and a later unit should take it with the probe as its RED.
 
 **Reversal.** Take the node-level list as its own unit now.
+
+## 2026-11-29 (night): dispositions of the round-3 and delta-review nits (maintainer, owner-delegated, reversible)
+
+From `stages/03_verify/output/r3r5_o6r3_review.md` and `stages/03_verify/output/delta_review_5e84aa3.md`.
+
+1. **R3R5-1 and DR-5.** At the session API the INB-R-3 guard answers like M-03 (`NoTag` at a direct caller), not `Kept`. Today every frame reaches a session through the node, which answers `Kept` for such a session first, so nothing sees the difference. **Precondition, recorded:** any future receive path that bypasses the node, and the checker unit I-U3, must map the guard's refusal to `Kept`, or the R67-1 rule would excuse a cut frame as lost at commit. Accepted until then.
+2. **R3R5-2.** A session loaded through the public `Session::load` API with an unmarked body refuses every frame and that API can neither mark nor read the body. It fails closed and only tests use that API. Accepted; documented here.
+3. **DR-1 and DR-6.** README wording corrected the same night (the promotion path and the exceptions in `crates/cairn-core/README.md`; the inbox built and off in `crates/cairn-accept/README.md`). The doc comment of `Status::InboxDiscarded` in `crates/cairn-core/src/node.rs` is corrected by its own small card.
+4. **DR-2.** Nothing tests the driver's call of `note_reoffer` (no run produces a first `Kept`). A driver-level planted fault (first re-offer `Kept`, then `NoTag`, expected `CellNeverAccepted`) is its own unit after the close-out.
+5. **DR-3.** `legacy_commit` still leaves a staged body on its two early returns before the store call; test-hooks only, unreachable; accepted. INB-R-4 was fixed without a failing test first, as its review allowed.
+
