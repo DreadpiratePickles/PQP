@@ -27,6 +27,8 @@ pairing = ["cairn-primitives/pairing-frodo"]
 # conformance test can count tag lookups without a second code path.
 audit = []
 # Conformance only; never enabled by a product crate (plan 2026-11-21, 4.1, N27, Q-7):
-# `Session::test_halt_now` and `Session::test_push_queued_key`. Enabled only by
+# `Session::test_halt_now` and `Session::test_push_queued_key`, and the node hook
+# `Node::hook_fill_owed_discards` (the owed-discard list, findings O6L-3 and O6L-4).
+# Enabled only by
 # `conformance/Cargo.toml`'s dependency on cairn-core (that edit is parked for the owner).
 test-hooks = []

@@ -67,8 +67,8 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// gave before the store call. Called only after the commit returned.
     /// This is the only call that adds an entry, so the list stays within
     /// `MAX_SESSIONS` as long as no other entry is added while the token is
-    /// held: the one caller holds it across its own store call only, which
-    /// adds none.
+    /// held. Its two callers add none meanwhile: `promote` holds it across
+    /// its own store call only, and the test hook spends each token at once.
     pub(super) fn owe_discard(&mut self, room: OwedRoom, peer: Fingerprint) {
         let OwedRoom(()) = room;
         self.owed_discards.push(peer);
