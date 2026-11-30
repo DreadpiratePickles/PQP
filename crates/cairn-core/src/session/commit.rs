@@ -344,12 +344,18 @@ impl Session {
         let hot = self.hot_with_body(codec::encode_hot(&self.state.hot)?)?;
         let cold = self.changed_cold()?;
         let cold = cold.as_ref().map(|bytes| bytes.as_slice());
-        store
-            .commit_session::<E>(self.index, &hot, cold, None)
-            .map_err(|error| match error {
-                StoreError::Medium(_) => CoreError::Reject(on_medium),
-                other => CoreError::Store(other),
-            })?;
+        match store.commit_session::<E>(self.index, &hot, cold, None) {
+            Ok(()) => {}
+            Err(error) => {
+                // R7-C11 (INB-19): a staged body whose commit did not return
+                // is dropped, as on every other commit path.
+                self.drop_incoming();
+                return Err(match error {
+                    StoreError::Medium(_) => CoreError::Reject(on_medium),
+                    other => CoreError::Store(other),
+                });
+            }
+        }
         self.cold_dirty = false;
         self.body_committed();
         Ok(())
