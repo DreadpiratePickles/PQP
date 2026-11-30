@@ -35,7 +35,7 @@ const PROBE_LATE_STEP_MS: u64 = 10_000;
 /// The node time the probe phase may take before an unsent probe is a
 /// violation: rules (b) and (g) of 7.6 heal a direction whose boot RESYNC
 /// was lost at the statement pace, about 30 minutes (U11 trace).
-const PROBE_BOUND_MS: u64 = 45 * 60_000;
+pub const PROBE_BOUND_MS: u64 = 45 * 60_000;
 const STEP_MS: u64 = 400;
 /// Meshtastic header bytes added to every frame on the air.
 const HEADER_LEN: u8 = 16;
@@ -116,6 +116,37 @@ pub struct Stats {
     /// arrival; each message counts at most once. Counted on the sim carrier only: always 0 on the
     /// mailbox carrier. Never a violation of [`run`]; see [`run_strict`].
     pub arrived_unread: usize,
+}
+
+/// How long the conversations of a cell waited, in node time, for the probe
+/// phase to send both probes (see [`summarize_waits`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WaitSummary {
+    /// The largest `Stats::probe_wait_ms` of the cell; 0 for an empty cell.
+    pub longest_ms: u64,
+    /// Conversations whose `probe_wait_ms` is above 60,000 ms (60,000 itself
+    /// is not over a minute).
+    pub over_minute: usize,
+    /// Conversations whose `probe_wait_ms` equals [`PROBE_BOUND_MS`]: a probe
+    /// was never sent within the phase's bound.
+    pub at_bound: usize,
+    /// Conversations whose `probe_wait_ms` is 0: the run never reached the
+    /// probe phase (the pairing or the mailbox failed first), not a quick wait.
+    pub not_reached: usize,
+}
+
+/// Summarises `Stats::probe_wait_ms` over the conversations of a cell. An
+/// empty input gives `WaitSummary::default()`.
+pub fn summarize_waits<'a>(stats: impl IntoIterator<Item = &'a Stats>) -> WaitSummary {
+    let mut out = WaitSummary::default();
+    for s in stats {
+        let w = s.probe_wait_ms;
+        out.longest_ms = out.longest_ms.max(w);
+        out.over_minute += usize::from(w > 60_000);
+        out.at_bound += usize::from(w == PROBE_BOUND_MS);
+        out.not_reached += usize::from(w == 0);
+    }
+    out
 }
 
 /// An accepted user message the harness follows for `Stats::arrived_unread`.

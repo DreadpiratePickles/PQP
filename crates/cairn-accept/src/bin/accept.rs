@@ -105,6 +105,7 @@ fn main() {
     let (mut reversed, mut held_back, mut duplicated) = (0u64, 0u64, 0u64);
     // U11: messages that reached the peer and were never delivered.
     let (mut arrived_unread, mut unread_in) = (0u64, 0u64);
+    let mut all_stats = Vec::new();
     let start = Instant::now();
     for i in 0..n {
         let seed = base.wrapping_add(i);
@@ -159,6 +160,7 @@ fn main() {
         reversed += outcome.relay_chaos.pages_reversed;
         held_back += outcome.relay_chaos.pages_held_back;
         duplicated += outcome.relay_chaos.puts_duplicated;
+        all_stats.push(outcome.stats);
         steps += outcome.stats.steps;
         stepped += u64::from(outcome.stats.steps > 0);
         long += u64::from(outcome.stats.long);
@@ -220,6 +222,11 @@ fn main() {
         n as f64 / seconds,
         sent as f64 / seconds,
         frames as f64 / seconds,
+    );
+    let w = cairn_accept::summarize_waits(&all_stats);
+    println!(
+        "  probe wait: longest {} ms; {} conversations over 60 s; {} at the bound; {} did not reach the probe phase",
+        w.longest_ms, w.over_minute, w.at_bound, w.not_reached
     );
     let never = long > 0 && stepped == 0;
     if never {
