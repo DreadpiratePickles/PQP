@@ -189,6 +189,15 @@ pub enum Violation {
     MailboxFailed {
         reason: String,
     },
+    /// U11: `count` user messages `from` sent (send returned Ok) had their
+    /// frame handed to the peer node while it served the session, and the
+    /// peer never delivered them (`Stats::arrived_unread`, by sender). Only
+    /// [`crate::run_strict`] reports it; [`check`] never does, so `run`,
+    /// `run_with` and `run_faulted` never report this class.
+    ArrivedUnread {
+        from: u8,
+        count: usize,
+    },
 }
 
 /// One entry of one session of one node: (node, session, direction, epoch,

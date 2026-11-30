@@ -102,6 +102,33 @@ pub struct Stats {
     /// run never reached the probe phase (the pairing or the mailbox failed
     /// first), not a quick wait.
     pub probe_wait_ms: u64,
+    /// U11: user messages (drain messages and probes included) for which
+    /// `send` returned Ok, whose message frame the channel handed to the
+    /// peer node at least once, every such handing-over to a node that
+    /// served the session in a call that did not end in a store failure (an
+    /// injected power loss), and that the peer had not delivered when the
+    /// run ended. A message handed over even once in a call that ended in a
+    /// store failure, or to a node that did not serve the session, is never
+    /// counted, whatever arrives later (a later duplicate the core refuses
+    /// included): a frame cut at its receipt's commit is a loss spec 7.4
+    /// allows. A frame lost before or by the channel (channel loss, a
+    /// `Step::Outage`, a drain fault, a lost boot RESYNC's step) is not an
+    /// arrival; each message counts at most once. Counted on the sim carrier only: always 0 on the
+    /// mailbox carrier. Never a violation of [`run`]; see [`run_strict`].
+    pub arrived_unread: usize,
+}
+
+/// An accepted user message the harness follows for `Stats::arrived_unread`.
+struct Tracked {
+    from: u8,
+    body: Vec<u8>,
+    /// A frame of it was handed to the peer node while that node served the
+    /// session, in a call that did not end in a store failure.
+    arrived: bool,
+    /// A frame of it was handed to the peer node in a call that ended in a
+    /// store failure, or while that node did not serve the session: never
+    /// counted.
+    excluded: bool,
 }
 
 /// How the drain delivers. The run that is judged uses the default; faults
@@ -299,6 +326,13 @@ struct Driver {
     /// A one-way outage (`Step::Outage`): every frame this side sends is
     /// lost, until a send of the other side is refused at the send cap.
     lost_from: Option<usize>,
+    /// `Step::Reboot` with `lose_boot_resync`: the next RESYNC frame this
+    /// side transmits is lost before the channel.
+    lose_resync: [bool; 2],
+    /// Every user message `send` accepted (sim carrier only), and the map
+    /// from each of its message frames to its index.
+    tracked: Vec<Tracked>,
+    tracked_frames: std::collections::HashMap<Vec<u8>, usize>,
 }
 
 fn channels(seed: u64, loss: LossModel, dup_ppm: u32, max_reorder: usize) -> [Channel; 2] {
@@ -404,6 +438,11 @@ impl Driver {
         if self.lost_from == Some(side) {
             return;
         }
+        if self.lose_resync[side] && frame.first() == Some(&FrameType::Resync.code()) {
+            self.lose_resync[side] = false;
+            self.say(|| format!("      {}'s boot RESYNC is lost", name(side)));
+            return;
+        }
         if self.draining {
             let resync = frame.first() == Some(&FrameType::Resync.code());
             let dropped = match self.drain.fault {
@@ -426,7 +465,20 @@ impl Driver {
     /// commit failure (power loss) reboots the node from its kept medium.
     fn call(&mut self, side: usize, op: Op) -> Result<(), CoreError> {
         let peer = self.fps[1 - side];
+        // A followed message frame handed to the node, and whether the node
+        // serves the session (read before the call, which may change that).
+        let arriving = match &op {
+            Op::Carrier(frame) if !self.tracked_frames.is_empty() => self
+                .tracked_frames
+                .get(frame)
+                .copied()
+                .map(|index| (index, self.serves(side))),
+            _ => None,
+        };
         let Some(node) = self.nodes[side].as_mut() else {
+            if let Some((index, _)) = arriving {
+                self.tracked[index].excluded = true;
+            }
             return Ok(());
         };
         self.taps[side].borrow_mut().clear();
@@ -469,6 +521,18 @@ impl Driver {
                 });
             }
         }
+        if let (Op::Send(body), Ok(outputs)) = (&op, &result) {
+            if !self.mailbox_mode {
+                self.track(side, body, outputs);
+            }
+        }
+        if let Some((index, serving)) = arriving {
+            if serving && !store_failed {
+                self.tracked[index].arrived = true;
+            } else {
+                self.tracked[index].excluded = true;
+            }
+        }
         if let (Op::Send(_), Err(CoreError::Capability(CapsFailure::K09))) = (&op, &result) {
             self.events.push(Event::SendRefusedK09 { from: side as u8 });
         }
@@ -480,6 +544,58 @@ impl Driver {
         }
         self.watch_epoch(side);
         result.map(|_| ())
+    }
+
+    /// Follow a message `send` accepted: its message frames (DATA, DATA_RK,
+    /// CHUNK) among the call's carrier outputs. A boot RESYNC or block-start
+    /// RESYNC released by the same call is not the message.
+    fn track(&mut self, side: usize, body: &[u8], outputs: &[Output]) {
+        let index = self.tracked.len();
+        self.tracked.push(Tracked {
+            from: side as u8,
+            body: body.to_vec(),
+            arrived: false,
+            excluded: false,
+        });
+        for output in outputs {
+            if let Output::Carrier { frame, .. } = output {
+                let message = frame
+                    .first()
+                    .copied()
+                    .and_then(FrameType::from_code)
+                    .is_some_and(|kind| {
+                        matches!(kind, FrameType::Data | FrameType::DataRk | FrameType::Chunk)
+                    });
+                if message {
+                    self.tracked_frames.insert(frame.clone(), index);
+                }
+            }
+        }
+    }
+
+    /// `Stats::arrived_unread` by sending side: messages that arrived, were
+    /// never handed over in a cut call or to a node not serving, and that the
+    /// peer never delivered.
+    fn arrived_unread(&self) -> [usize; 2] {
+        let delivered: std::collections::HashSet<(u8, &[u8])> = self
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Delivered { to, body } => Some((*to, body.as_slice())),
+                _ => None,
+            })
+            .collect();
+        let mut by = [0usize; 2];
+        for message in &self.tracked {
+            let from = message.from & 1;
+            if message.arrived
+                && !message.excluded
+                && !delivered.contains(&(1 - from, message.body.as_slice()))
+            {
+                by[usize::from(from)] += 1;
+            }
+        }
+        by
     }
 
     /// The session's sending epoch, recorded when it changed.
@@ -888,6 +1004,25 @@ impl Driver {
                         )
                     });
                 }
+                Step::Reboot {
+                    side,
+                    lose_boot_resync,
+                } => {
+                    let side = usize::from(side & 1);
+                    self.lose_resync[side] = lose_boot_resync;
+                    self.say(|| {
+                        format!(
+                            "-- {} is power-cycled{}",
+                            name(side),
+                            if lose_boot_resync {
+                                "; its boot RESYNC will be lost"
+                            } else {
+                                ""
+                            }
+                        )
+                    });
+                    self.reboot(side);
+                }
             }
         }
         // An outage the cap never ended ends with the steps: the drain runs
@@ -895,6 +1030,8 @@ impl Driver {
         if self.lost_from.take().is_some() {
             self.say(|| "-- outage over: the steps ended before the cap".to_string());
         }
+        // A planned RESYNC loss that found no RESYNC ends with the steps too.
+        self.lose_resync = [false; 2];
     }
 
     #[allow(clippy::needless_range_loop)]
@@ -1413,6 +1550,37 @@ pub fn run_faulted(
     run_on(scenario, verbose, drain, link_fault, Carrier::Sim, None)
 }
 
+/// [`run`], judged also on the messages that arrived and were never read
+/// (U11): the same events, stats, log and other violations, and for each
+/// side with `Stats::arrived_unread` messages one
+/// [`Violation::ArrivedUnread`] (side 0 first), appended. The gate (`run`,
+/// `make accept`) does not use it: whether this class is a violation is the
+/// owner's open question.
+#[must_use]
+pub fn run_strict(scenario: &Scenario, verbose: bool) -> Outcome {
+    let (mut outcome, by) = run_counted(
+        scenario,
+        verbose,
+        Drain::default(),
+        None,
+        Carrier::Sim,
+        None,
+    );
+    outcome.violations.extend(arrived_unread_violations(by));
+    outcome
+}
+
+/// One [`Violation::ArrivedUnread`] per sending side with any.
+fn arrived_unread_violations(by: [usize; 2]) -> Vec<Violation> {
+    (0..2u8)
+        .filter(|&from| by[usize::from(from)] > 0)
+        .map(|from| Violation::ArrivedUnread {
+            from,
+            count: by[usize::from(from)],
+        })
+        .collect()
+}
+
 /// [`run`] on another carrier: `Carrier::Sim` is exactly `run`.
 #[must_use]
 pub fn run_carrier(scenario: &Scenario, verbose: bool, carrier: Carrier) -> Outcome {
@@ -1440,6 +1608,18 @@ fn run_on(
     carrier: Carrier,
     mb_fault: Option<MailboxFault>,
 ) -> Outcome {
+    run_counted(scenario, verbose, drain, link_fault, carrier, mb_fault).0
+}
+
+/// The run, and `Stats::arrived_unread` by sending side.
+fn run_counted(
+    scenario: &Scenario,
+    verbose: bool,
+    drain: Drain,
+    link_fault: Option<LinkFault>,
+    carrier: Carrier,
+    mb_fault: Option<MailboxFault>,
+) -> (Outcome, [usize; 2]) {
     let mode = pairing_mode(scenario.seed);
     let mut driver = Driver {
         seed: scenario.seed,
@@ -1482,6 +1662,9 @@ fn run_on(
         cut_at: [None; 2],
         held: Vec::new(),
         lost_from: None,
+        lose_resync: [false; 2],
+        tracked: Vec::new(),
+        tracked_frames: std::collections::HashMap::new(),
     };
     if carrier == Carrier::Mailbox {
         match Mailbox::new(scenario.seed, MESHTASTIC.max_frame) {
@@ -1523,7 +1706,9 @@ fn run_on(
         )
     });
     driver.stats.long = first.count() as u64 > CADENCE_FRAMES;
-    Outcome {
+    let by = driver.arrived_unread();
+    driver.stats.arrived_unread = by[0] + by[1];
+    let outcome = Outcome {
         events: driver.events,
         violations,
         stats: driver.stats,
@@ -1535,5 +1720,6 @@ fn run_on(
             .as_ref()
             .map(Mailbox::chaos_counts)
             .unwrap_or_default(),
-    }
+    };
+    (outcome, by)
 }
