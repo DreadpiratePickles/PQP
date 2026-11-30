@@ -624,3 +624,67 @@ fn sas_rejected_initiator_frees_no_pairing_secret() {
 fn sas_rejected_responder_frees_no_pairing_secret() {
     scan_pairing(Mode::Sas, Ending::SasRejected, Role::R);
 }
+
+// ---- Appended for L3 (INB-R-1): one controller step's outputs, planted at
+// every stack offset. Existing units are unchanged.
+
+const PLANTED_STACK: usize = 32 * 1024;
+
+#[inline(never)]
+fn leave_on_stack_at(secret: &[u8; 32], shift: usize) {
+    let mut frame = [0u8; PLANTED_STACK];
+    for (n, byte) in frame.iter_mut().enumerate() {
+        *byte = secret[(n + 32 - shift % 32) % 32];
+    }
+    std::hint::black_box(&frame);
+}
+
+fn planted_secret() -> [u8; 32] {
+    let mut secret = [0u8; 32];
+    for (n, byte) in secret.iter_mut().enumerate() {
+        *byte = 0xA0 + u8::try_from(n).unwrap();
+    }
+    secret
+}
+
+fn is_wiring_output(outputs: &[Output]) -> bool {
+    outputs.iter().any(|output| {
+        matches!(
+            output,
+            Output::PairingLink(_) | Output::Controller(_) | Output::Status { .. }
+        )
+    })
+}
+
+/// I's PAIR_START: a controller step that returns a pairing-link record.
+#[test]
+fn wiring_outputs_keep_no_stale_stack_at_any_offset() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let secret = planted_secret();
+    let needle: [u8; NEEDLE_LEN] = secret[..NEEDLE_LEN].try_into().unwrap();
+    let mut found = Vec::new();
+    for shift in 0..32 {
+        let mut initiator = party(81, 510_000);
+        initiator.node.set_pairing_role(Role::I);
+        let (start, _) = initiator.phone.pair_start(Mode::Optical.byte(), &OS);
+        let (outputs, during) = freed_blocks_holding(&needle, || {
+            leave_on_stack_at(&secret, shift);
+            let outputs = initiator.node.on_controller(&start);
+            assert!(
+                is_wiring_output(&outputs),
+                "premise: PAIR_START returns a wiring output, shift {shift}: {outputs:?}"
+            );
+            std::hint::black_box(outputs)
+        });
+        let (_, dropped) = freed_blocks_holding(&needle, || drop(outputs));
+        if !during.is_empty() || !dropped.is_empty() {
+            found.push((shift, during, dropped));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "wiring outputs over planted stack (shift, during PAIR_START, dropping): {found:?}"
+    );
+}

@@ -1714,3 +1714,195 @@ fn boot_status_outputs_keep_no_stale_stack_at_any_offset() {
         "boot outputs over planted stack (shift, during boot, dropping the outputs): {found:?}"
     );
 }
+
+// ---- Appended for L3 (INB-R-1): the same planted-stack scan on the output
+// pushes that are not built over wiped stack. Existing units are unchanged.
+
+fn x0_of_run_0() -> [u8; 32] {
+    let [_, _, (_, secret)] = run_secrets(0);
+    secret
+}
+
+fn is_deliver(outputs: &[Output]) -> bool {
+    outputs
+        .iter()
+        .any(|output| matches!(output, Output::Deliver { .. }))
+}
+
+fn is_status(outputs: &[Output]) -> bool {
+    outputs
+        .iter()
+        .any(|output| matches!(output, Output::Status { .. }))
+}
+
+fn is_carrier(outputs: &[Output]) -> bool {
+    outputs
+        .iter()
+        .any(|output| matches!(output, Output::Carrier { .. }))
+}
+
+/// I Paired and R Pending, I's hello not yet delivered.
+fn installed_hello() -> (ScanNode, ScanNode, Vec<u8>) {
+    let mut i = scan_node(MemMedium::new(8, 32), 1 << 20);
+    let mut r = scan_node(MemMedium::new(8, 32), 1 << 24);
+    let hello = i
+        .install_session(run_seed(Role::I, 0), InstallStatus::Paired)
+        .unwrap();
+    r.install_session(run_seed(Role::R, 0), InstallStatus::Pending)
+        .unwrap();
+    let frames = carried(&hello);
+    assert_eq!(frames.len(), 1, "premise: I's hello is one carrier frame");
+    (i, r, frames.into_iter().next().unwrap())
+}
+
+/// Plant, run `call`, then drop what it returned, and record a shift whose
+/// freed blocks held the needle.
+fn measure_shift(
+    needle: &[u8; NEEDLE_LEN],
+    secret: &[u8; 32],
+    shift: usize,
+    call: impl FnOnce() -> Vec<Output>,
+) -> Option<(Vec<usize>, Vec<usize>)> {
+    let (outputs, during) = freed_blocks_holding(needle, || {
+        leave_on_stack_at(secret, shift);
+        std::hint::black_box(call())
+    });
+    let (_, dropped) = freed_blocks_holding(needle, || drop(outputs));
+    if during.is_empty() && dropped.is_empty() {
+        None
+    } else {
+        Some((during, dropped))
+    }
+}
+
+/// `on_carrier` of I's hello (a status: R is promoted) and of one delivered
+/// user frame.
+#[test]
+fn receive_outputs_keep_no_stale_stack_at_any_offset() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let secret = x0_of_run_0();
+    let needle: [u8; NEEDLE_LEN] = secret[..NEEDLE_LEN].try_into().unwrap();
+    let mut found = Vec::new();
+    for shift in 0..32 {
+        let (mut i, mut r, hello) = installed_hello();
+        if let Some((during, dropped)) = measure_shift(&needle, &secret, shift, || {
+            let outputs = r.on_carrier(&hello);
+            assert!(
+                is_status(&outputs),
+                "premise: the hello yields a status, shift {shift}: {outputs:?}"
+            );
+            outputs
+        }) {
+            found.push((shift, "hello status", during, dropped));
+        }
+        exchange_statements(&mut i, &mut r);
+        let sent = i.send(&FP_R, &[0x31, 0x32, 0x33]).unwrap();
+        let data = carried(&sent);
+        assert_eq!(data.len(), 1, "premise: one delivered data frame");
+        if let Some((during, dropped)) = measure_shift(&needle, &secret, shift, || {
+            let outputs = r.on_carrier(&data[0]);
+            assert!(
+                is_deliver(&outputs),
+                "premise: the data frame is delivered, shift {shift}: {outputs:?}"
+            );
+            outputs
+        }) {
+            found.push((shift, "deliver", during, dropped));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "receive outputs over planted stack (shift, call, during, dropping): {found:?}"
+    );
+}
+
+/// `send` of one user message, which returns `Output::Carrier`.
+#[test]
+fn send_outputs_keep_no_stale_stack_at_any_offset() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let secret = x0_of_run_0();
+    let needle: [u8; NEEDLE_LEN] = secret[..NEEDLE_LEN].try_into().unwrap();
+    let mut found = Vec::new();
+    for shift in 0..32 {
+        let mut i = scan_node(MemMedium::new(8, 32), 1 << 20);
+        let mut r = scan_node(MemMedium::new(8, 32), 1 << 24);
+        install_both(&mut i, &mut r, 0, &secret);
+        if let Some((during, dropped)) = measure_shift(&needle, &secret, shift, || {
+            let outputs = i.send(&FP_R, &[0x41, 0x42]).unwrap();
+            assert!(
+                is_carrier(&outputs),
+                "premise: send returns a carrier frame, shift {shift}"
+            );
+            outputs
+        }) {
+            found.push((shift, during, dropped));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "send outputs over planted stack (shift, during send, dropping): {found:?}"
+    );
+}
+
+/// `tick` after the hello, which releases I's capability statement.
+#[test]
+fn tick_outputs_keep_no_stale_stack_at_any_offset() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let secret = x0_of_run_0();
+    let needle: [u8; NEEDLE_LEN] = secret[..NEEDLE_LEN].try_into().unwrap();
+    let mut found = Vec::new();
+    for shift in 0..32 {
+        let (mut i, mut r, hello) = installed_hello();
+        settle(vec![hello], &mut r, &mut i);
+        if let Some((during, dropped)) = measure_shift(&needle, &secret, shift, || {
+            let outputs = i.tick(0);
+            assert!(
+                is_carrier(&outputs) || is_status(&outputs),
+                "premise: tick releases a frame or a status, shift {shift}: {outputs:?}"
+            );
+            outputs
+        }) {
+            found.push((shift, during, dropped));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "tick outputs over planted stack (shift, during tick, dropping): {found:?}"
+    );
+}
+
+/// `install_session` of a Paired I, whose outputs are the status and the hello.
+#[test]
+fn install_outputs_keep_no_stale_stack_at_any_offset() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let secret = x0_of_run_0();
+    let needle: [u8; NEEDLE_LEN] = secret[..NEEDLE_LEN].try_into().unwrap();
+    let mut found = Vec::new();
+    for shift in 0..32 {
+        let mut i = scan_node(MemMedium::new(8, 32), 1 << 20);
+        if let Some((during, dropped)) = measure_shift(&needle, &secret, shift, || {
+            let outputs = i
+                .install_session(run_seed(Role::I, 0), InstallStatus::Paired)
+                .unwrap();
+            assert!(
+                is_status(&outputs),
+                "premise: install returns a status, shift {shift}: {outputs:?}"
+            );
+            outputs
+        }) {
+            found.push((shift, during, dropped));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "install outputs over planted stack (shift, during install, dropping): {found:?}"
+    );
+}
