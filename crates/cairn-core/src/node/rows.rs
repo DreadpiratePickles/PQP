@@ -235,6 +235,15 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             how,
         };
         let profile = self.config.profile;
+        // R7-C11 O-6: a replacing pairing also discards what the old row
+        // held; when that was an unmarked body the install shows it, once its
+        // commit returns. Noted before the store call, as in `delete_session`.
+        let replacing_discard = match how {
+            CreateAs::Replacing(old) => self
+                .session(usize::from(old))
+                .is_some_and(Session::holds_unmarked),
+            _ => false,
+        };
         let made =
             Session::establish_full_as(&mut self.store, create, seed, profile, &mut self.rng);
         let mut session = match made {
@@ -258,7 +267,13 @@ impl<M: Medium, E: Entropy> Node<M, E> {
                 self.clear_row(old);
             }
         }
-        let mut outputs = alloc::vec![shown(peer, show)];
+        let mut outputs = Vec::new();
+        if replacing_discard {
+            // The old row's unmarked body, shown before the new row's status,
+            // over wiped stack as every inbox status is.
+            inbox::push_status(&mut outputs, peer, Status::InboxDiscarded);
+        }
+        outputs.push(shown(peer, show));
         let mut last_frame_ms = None;
         if role == Role::I && stored == SessionStatus::Paired {
             let hello = session.poll_resync::<M, E>(&mut self.store, self.now_ms, &mut *self.audit);
@@ -291,12 +306,22 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// stays, and a second call deletes the remaining row (controller's
     /// ruling of 2026-11-22, `stages/00_design/output/decisions.md`).
     ///
+    /// On Ok the outputs hold `Status::InboxDiscarded` for the peer when the
+    /// deleted row held a body the platform had not signalled, and nothing
+    /// otherwise (R7-C11 O-6, ruling of 2026-11-29,
+    /// `stages/00_design/output/decisions.md`).
+    ///
     /// # Errors
     /// [`FailureId::P14`] when no stored session has this fingerprint, and
-    /// nothing changes; a store error otherwise.
-    pub fn delete_session(&mut self, peer: &Fingerprint) -> Result<(), CoreError> {
+    /// nothing changes; a store error otherwise. A commit that did not return
+    /// shows nothing.
+    pub fn delete_session(&mut self, peer: &Fingerprint) -> Result<Vec<Output>, CoreError> {
         let first = self.row_of(peer).ok_or(CoreError::Reject(FailureId::P14))?;
         let index = self.pending_row_of(peer).unwrap_or(first);
+        // R7-C11 O-6: the deletion goes ahead even with an unmarked body; the
+        // discard is shown once the commit returns. Note it before the store
+        // call; a row that did not load holds nothing.
+        let discards_unmarked = self.session(index).is_some_and(Session::holds_unmarked);
         let s = u8::try_from(index).map_err(|_| CoreError::Reject(FailureId::P14))?;
         let result = self.store.delete_session(s, &mut self.rng);
         // After a poisoned call the outcome is not known; the RAM state goes
@@ -304,7 +329,12 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         if result.is_ok() || self.store.poisoned().is_some() {
             self.clear_row(index);
         }
-        result.map_err(CoreError::Store)
+        result.map_err(CoreError::Store)?;
+        let mut outputs = Vec::new();
+        if discards_unmarked {
+            inbox::push_status(&mut outputs, *peer, Status::InboxDiscarded);
+        }
+        Ok(outputs)
     }
 
     /// The RAM state of row `index` and any boot RESYNC held for it, gone.

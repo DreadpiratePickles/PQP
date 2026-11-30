@@ -490,10 +490,12 @@ impl<M: Medium, E: Entropy> Node<M, E> {
 
     /// DELETE_SESSION (§6.1, §8; P-14 sends RESULT failed). §8 says the node
     /// "sends RESULT" after a deletion and §6.1 defines no RESULT value for
-    /// it, so a deletion that succeeded sends nothing.
+    /// it, so a deletion that succeeded sends nothing; the outputs
+    /// `delete_session` returned (`Status::InboxDiscarded` for a held
+    /// unmarked body, R7-C11 O-6) pass through.
     fn delete_from_phone(&mut self, peer: &Fingerprint) -> Vec<Output> {
         match self.delete_session(peer) {
-            Ok(()) => Vec::new(),
+            Ok(outputs) => outputs,
             Err(CoreError::Reject(FailureId::P14)) => alloc::vec![
                 result(PairResult::Failed),
                 status(Status::Refused(FailureId::P14)),

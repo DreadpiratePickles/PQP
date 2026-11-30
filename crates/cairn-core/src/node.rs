@@ -250,8 +250,10 @@ pub enum Status {
     /// R7-C11 H-01: "message not held": a body above the budget, delivered
     /// as in v0.3 (`Deliver`), lost at a cut as in v0.3.
     NotHeld,
-    /// R7-C11 §8.6.6: a held body discarded with its session. Not output by
-    /// this build: [`Node::delete_session`] returns no outputs.
+    /// R7-C11 §8.6.6 (ruling of 2026-11-29, item O-6): a held body discarded
+    /// with its session, shown for the peer by [`Node::delete_session`] and
+    /// by a replacing pairing when the removed row held a body the platform
+    /// had not signalled.
     InboxDiscarded,
 }
 
