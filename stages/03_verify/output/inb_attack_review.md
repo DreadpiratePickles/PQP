@@ -1,6 +1,6 @@
 # Review of the inbox's edge-case tests by the other model family (2026-11-29)
 
-What this is: the 23 tests of `conformance/tests/inb_attack.rs` were written by a session of the same model family as parts of the build. This page records the read-only review of them by qa (Grok, a different family; card INB-EDGE-2, part 3), and the lead's check of every verdict by one-line source changes. The tests reviewed are the ones in `P=QP` at `9211754`. AI work only; no human review; no security claim.
+What this is: the 23 tests of `conformance/tests/inb_attack.rs` were written by a session of the same model family as parts of the build. This page records the read-only review of them by qa (Grok, a different family; card INB-EDGE-2, part 3), and the lead's check of every verdict by one-line source changes. The tests reviewed are the ones that were in `P=QP` at `9211754`; the strengthened versions and qa's new tests are in the same merge as this page. AI work only; no human review; no security claim.
 
 ## Result
 
@@ -57,7 +57,7 @@ Not checked: `atk_cut_next_receipt_removal` (no one-line change was named for it
    - `split` treating every record as unwrapped: `atk_wrapper_structured_fuzz` fails (each case's outcome is checked, an unplanted fixture fails, a minimum of loaded records is required);
    - the codec's end check accepting trailing bytes: `atk_wrapper_truncated_and_extended` fails (a lengthened record must be lost, draft §8.6.1);
    - `commit_receipt` writing nothing: `atk_cut_next_receipt_removal` and `atk_kept_before_receipt` fail (their cut loops must run at least once).
-   All 23 pass on the real code. These changes are on the lane, not yet in `P=QP`.
+   All 23 pass on the real code. These changes travel with this page (the same merge into `P=QP`).
 
 ## Related new tests by qa (cards INB-EDGE and INB-EDGE-2, lane `pqp/inb-edge`)
 
