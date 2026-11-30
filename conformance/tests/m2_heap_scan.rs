@@ -1906,3 +1906,84 @@ fn install_outputs_keep_no_stale_stack_at_any_offset() {
         "install outputs over planted stack (shift, during install, dropping): {found:?}"
     );
 }
+
+// ---- Appended for T1 (review of PR 68): the boot unit's 16-byte needle cannot
+// see an 8-byte tail, and it only boots Pending rows. Existing units, helpers
+// and constants are unchanged.
+
+/// The allocator hook matches `NEEDLE_LEN` bytes. An 8-byte window of the
+/// planted secret is the first eight of that needle; the other eight stay zero,
+/// which is the short tail `heap_scan_rows_finding.md` section 4 measured
+/// (eight secret bytes, then zeros). `freed_blocks_holding` is not modified.
+fn needle_for_short_window(window: &[u8; 8]) -> [u8; NEEDLE_LEN] {
+    let mut needle = [0u8; NEEDLE_LEN];
+    needle[..8].copy_from_slice(window);
+    needle
+}
+
+fn freed_for_short_window<T>(window: &[u8; 8], work: impl FnOnce() -> T) -> (T, Vec<usize>) {
+    freed_blocks_holding(&needle_for_short_window(window), work)
+}
+
+/// Bytes 2..10 of `x_0`: the eight-byte piece section 4 found in the next row's
+/// status tail, which a 16-byte needle of `x_0` does not contain.
+fn short_window(secret: &[u8; 32]) -> [u8; 8] {
+    secret[2..10].try_into().unwrap()
+}
+
+fn refuse_rng_sample(_: &[u8]) -> bool {
+    false
+}
+
+/// Boot that shows `Status::RngError` (the startup test refuses both draws)
+/// and still loads the stored rows.
+fn boot_showing_rng_error(medium: MemMedium) -> (ScanNode, Vec<Output>) {
+    let mut config = NodeConfig::new(MESHTASTIC);
+    config.rng_startup_test = refuse_rng_sample;
+    ScanNode::boot(medium, SeqEntropy { next: 1 << 30 }, config).unwrap()
+}
+
+/// Same planted-offset loop as `boot_status_outputs_keep_no_stale_stack_at_any_offset`,
+/// scanning with the 8-byte window, on a boot that shows `RngError`.
+#[test]
+fn boot_status_outputs_keep_no_stale_tail_short_window() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let secret = x0_of_run_0();
+    let window = short_window(&secret);
+    let mut found = Vec::new();
+    for shift in 0..32 {
+        let mut r = scan_node(MemMedium::new(8, 32), 1 << 24);
+        for other in [0, 1, 2] {
+            let mut seed = run_seed(Role::R, other);
+            seed.fp_i = [0x61 + other; 32];
+            r.install_session(seed, InstallStatus::Pending).unwrap();
+        }
+        let medium = r.into_medium();
+        let ((node, outputs), sizes) = freed_for_short_window(&window, || {
+            leave_on_stack_at(&secret, shift);
+            let (node, outputs) = boot_showing_rng_error(medium.reboot());
+            (node, std::hint::black_box(outputs))
+        });
+        assert!(
+            outputs.iter().any(|output| matches!(
+                output,
+                Output::Status {
+                    status: cairn_core::node::Status::RngError,
+                    ..
+                }
+            )),
+            "premise: boot shows RngError, shift {shift}: {outputs:?}"
+        );
+        let (_, dropped) = freed_for_short_window(&window, || drop(outputs));
+        drop(node);
+        if !sizes.is_empty() || !dropped.is_empty() {
+            found.push((shift, sizes, dropped));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "boot outputs over planted stack, 8-byte window (shift, during boot, dropping): {found:?}"
+    );
+}

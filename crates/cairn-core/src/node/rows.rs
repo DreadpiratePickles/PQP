@@ -30,12 +30,6 @@ pub(super) struct Row {
     /// (M7FR-1; ruling of 2026-11-26, item 1): RESULT names no peer, so the
     /// phone reads it as the answer to the latest ceremony.
     pub(super) result_owed: bool,
-    /// R7-C11 O-6 (review finding O6-R2-1): this row's promotion commit
-    /// removed the peer's other row while that row held an unmarked body,
-    /// and its `Status::InboxDiscarded` was not output yet. Shown before
-    /// Paired by the next call that shows the promotion; a deletion or a
-    /// replacing pairing of this row shows it in its own outputs.
-    pub(super) discard_owed: bool,
     /// A RESYNC commit refused with nothing written was shown (M-08), and no
     /// poll of this row has succeeded since.
     pub(super) refusal_shown: bool,
@@ -245,18 +239,14 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         // the peer, not only the one named `old`; each removed row that holds
         // an unmarked body is shown, one status per body, once the commit
         // returned. Noted before the store call, as in `delete_session`. A
-        // discard a removed row's promotion still owes (O6-R2-1) is shown
-        // here too, as it goes with the row.
+        // discard an earlier promotion owes the peer (O6-R2-1) is in the
+        // node's owed list, which no removal touches (O6-R3-1).
         let replacing_discards = match how {
             CreateAs::Replacing(_) => listed
                 .iter()
                 .copied()
-                .map(|index| {
-                    let unmarked = self.session(index).is_some_and(Session::holds_unmarked);
-                    let owed = self.rows.get(index).is_some_and(|row| row.discard_owed);
-                    usize::from(unmarked) + usize::from(owed)
-                })
-                .sum(),
+                .filter(|index| self.session(*index).is_some_and(Session::holds_unmarked))
+                .count(),
             _ => 0,
         };
         let made =
@@ -276,8 +266,9 @@ impl<M: Medium, E: Entropy> Node<M, E> {
                 // and a key destruction after it failed) the outcome is not
                 // known; the RAM state of every row the commit may have
                 // removed goes, with any boot RESYNC held for it, as in
-                // `promote` and `delete_session`. Nothing is shown (O-6 call
-                // 3); the next boot takes the store as the truth.
+                // `promote` and `delete_session`. Nothing of these rows is
+                // shown (O-6 call 3); the next boot takes the store as the
+                // truth. A discard owed the peer stays owed (O6-R3-2).
                 if matches!(how, CreateAs::Replacing(_)) && self.store.poisoned().is_some() {
                     for old in listed {
                         self.clear_row(old);
@@ -294,6 +285,9 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             }
         }
         let mut outputs = Vec::new();
+        // R7-C11 O-6 (O6-R3-1): a discard owed the peer is shown by the
+        // first call that outputs for it after its commit returned.
+        self.show_owed_discards(Some(peer), &mut outputs);
         for _ in 0..replacing_discards {
             // The removed rows' unmarked bodies, shown before the new row's
             // status, over wiped stack as every inbox status is.
@@ -348,25 +342,28 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         // discard is shown once the commit returns. Note it before the store
         // call; a row that did not load holds nothing.
         let discards_unmarked = self.session(index).is_some_and(Session::holds_unmarked);
-        // O6-R2-1: a discard this row's promotion owes goes with the row, so
-        // it is shown here rather than lost by `clear_row`.
-        let owed = self.rows.get(index).is_some_and(|row| row.discard_owed);
         let s = u8::try_from(index).map_err(|_| CoreError::Reject(FailureId::P14))?;
         let result = self.store.delete_session(s, &mut self.rng);
         // After a poisoned call the outcome is not known; the RAM state goes
-        // either way, and the next boot takes the store as the truth.
+        // either way, and the next boot takes the store as the truth. A
+        // discard owed the peer by an earlier returned commit is not tied to
+        // the row and stays owed: the next `tick` shows it (O6-R3-2).
         if result.is_ok() || self.store.poisoned().is_some() {
             self.clear_row(index);
         }
         result.map_err(CoreError::Store)?;
         let mut outputs = Vec::new();
-        for _ in 0..usize::from(owed) + usize::from(discards_unmarked) {
+        // O6-R2-1, O6-R3-1: first what an earlier promotion owes the peer,
+        // then this row's own body.
+        self.show_owed_discards(Some(*peer), &mut outputs);
+        if discards_unmarked {
             inbox::push_status(&mut outputs, *peer, Status::InboxDiscarded);
         }
         Ok(outputs)
     }
 
     /// The RAM state of row `index` and any boot RESYNC held for it, gone.
+    /// The node's owed discards are not the row's and stay (O6-R3-1).
     fn clear_row(&mut self, index: usize) {
         if let Some(row) = self.rows.get_mut(index) {
             *row = Row::default();
@@ -440,9 +437,15 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// supersedes another Pending row (S1 review B1; the node no longer
     /// creates two, and this keeps an older one from winning if a table holds
     /// them). On Ok, when the removed row held a body the platform had not
-    /// signalled, `Status::InboxDiscarded` for the peer is owed on this row
-    /// (`Row::discard_owed`) and shown with the promotion (R7-C11 O-6,
-    /// review findings O6-R-2 and O6-R2-1); nothing on an error.
+    /// signalled, `Status::InboxDiscarded` for the peer is owed in the node's
+    /// list and shown by the next call that outputs for the peer, with the
+    /// promotion or at the next `tick` (R7-C11 O-6, review findings O6-R-2,
+    /// O6-R2-1, O6-R3-1, O6-R3-2); nothing on an error.
+    ///
+    /// # Errors
+    /// [`FailureId::P12`], before any store call and with nothing changed,
+    /// when the removed row holds an unmarked body and the owed list is full,
+    /// so no discard goes unshown; a store error otherwise.
     pub(super) fn promote(&mut self, index: usize) -> Result<(), CoreError> {
         let Some((peer, _)) = self.entry(index) else {
             return Ok(());
@@ -460,6 +463,10 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         // R7-C11 O-6: the commit removes the peer's other row with whatever
         // it held; noted before the store call, as in `delete_session`.
         let discards_unmarked = self.session(other).is_some_and(Session::holds_unmarked);
+        // Fail closed: a discard that could not be owed is not made.
+        if discards_unmarked && !self.owed_discard_room() {
+            return Err(CoreError::Reject(FailureId::P12));
+        }
         let result = self
             .store
             .supersede(keep, drop, SessionStatus::Paired, &mut self.rng);
@@ -469,10 +476,9 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         result.map_err(CoreError::Store)?;
         if discards_unmarked {
             // Owed, not pushed: the call that ran this commit may still fail
-            // for a reason of its own (`Node::send`).
-            if let Some(row) = self.rows.get_mut(index) {
-                row.discard_owed = true;
-            }
+            // for a reason of its own (`Node::send`), and this row may be
+            // removed before it is shown (O6-R3-1).
+            self.owe_discard(peer);
         }
         Ok(())
     }

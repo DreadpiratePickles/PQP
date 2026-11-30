@@ -162,6 +162,11 @@ pub enum MailboxFault {
     /// G2 (build review): the sender puts every cell the reader deleted once
     /// more, and the reader's client never keeps its deleted-digest set.
     ReputEveryAndForgetSet,
+    /// R67 plant: at a cut frame's FIRST re-offer after the reboot, the
+    /// harness answers `Kept` instead of offering it to the core, and every
+    /// later offer of that frame is answered `NoTag` without offering it (the
+    /// frame is dropped for good, though the cut consumed nothing).
+    FirstReofferKeptThenDropped,
 }
 
 /// The first medium mutation index at which fault G1 stops offering a frame.
@@ -269,7 +274,8 @@ struct Driver {
     /// offered since (F3, F4) or accepted since (F2).
     fault_offer_pending: [bool; 2],
     fault_accept_pending: [bool; 2],
-    /// F3, F4: frames the core was made to drop (SHA-256).
+    /// F3, F4, and the R67 plant: frames the core was made to drop
+    /// (SHA-256).
     fault_dropped: std::collections::HashSet<[u8; 32]>,
     /// The disposition of the last carrier frame offered to a node.
     last_disposition: Option<Disposition>,
@@ -989,6 +995,16 @@ impl Driver {
                 if taken.contains(&key) {
                     continue;
                 }
+                // R67 plant: a frame it dropped never reaches the core again,
+                // the end audit's offer included.
+                if self.mb_fault == Some(MailboxFault::FirstReofferKeptThenDropped)
+                    && self
+                        .fault_dropped
+                        .contains(&cairn_primitives::hash::sha256(&[frame]))
+                {
+                    last.insert(key, FinalOffer::NoTag);
+                    continue;
+                }
                 let side = usize::from(1 - (cell.queue & 1));
                 self.last_disposition = None;
                 let _ = self.call(side, Op::Carrier(frame.clone()));
@@ -1069,6 +1085,20 @@ impl CoreSink for Sink<'_> {
             return Disposition::NotCommitted;
         }
         let before_digest = cairn_primitives::hash::sha256(&[frame]);
+        if self.fault == Some(MailboxFault::FirstReofferKeptThenDropped) {
+            // R67 plant: a cut frame's first re-offer is answered `Kept`
+            // without the core, and recorded as a real answer would be; the
+            // frame is then dropped for good (answered `NoTag` below).
+            if let Some(record) = self
+                .cut
+                .get_mut(&before_digest)
+                .filter(|record| record.first_reoffer.is_none())
+            {
+                note_reoffer(record, Disposition::Kept);
+                self.driver.fault_dropped.insert(before_digest);
+                return Disposition::Kept;
+            }
+        }
         if self.fault == Some(MailboxFault::NeverReofferCut)
             && self.cut.contains_key(&before_digest)
         {
