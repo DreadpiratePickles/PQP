@@ -328,12 +328,12 @@ fn assert_refusal_keeps_body(
     outputs: &[Output],
     mut side: OSide,
     peer: Fingerprint,
-    id: InboxId,
-    body: &[u8],
+    held: (InboxId, &[u8]),
     rows_expected: usize,
     reboot_at: u128,
     what: &str,
 ) {
+    let (id, body) = held;
     assert!(
         discarded_peers(outputs).is_empty(),
         "{what}: the refusal shows no InboxDiscarded, got {outputs:?}"
@@ -453,8 +453,7 @@ fn edge_refused_supersede_keeps_body() {
         &promoted,
         d,
         p_fp,
-        id,
-        body,
+        (id, body),
         2,
         3_200_000,
         "a refused superseding promotion",
