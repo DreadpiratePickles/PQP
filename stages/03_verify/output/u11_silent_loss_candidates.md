@@ -614,7 +614,7 @@ S is one branch in `session/statement.rs`, `statement_sent` (the RAM after a com
 **The cost in statement frames** (frames of 40 bytes, which on an idle link are the statements and their answers):
 - **Per conversation, idle:** 9.6 and 14.1 frames, against 9.1 and 10.9 for Db+R1D and 2.2 and 2.1 for S0. That is +0.5 and +3.2 frames (+0.2 s and +1.2 s airtime) over Db+R1D, and about 4 to 7 times S0.
 - **With traffic, and at 0% and 20%:** no change from Db+R1D, about 3 to 5 times S0.
-- **The worst one device sent in any one hour,** over all 400 idle conversations, from the traces (`rc2dt_*` with `DT`): 43 under Db+R1D+S (seed 4058, side 1), against 18 under Db+R1D (seed 4079, side 0).
+- **The worst one device sent in any one hour,** over all 400 idle conversations: 43 under Db+R1D+S (seed 4058, side 1), against 18 under Db+R1D (seed 4079, side 0). Read from traces (`rc2dt_*` with `DT`) by a script whose traces and output were not kept: not checkable from the result files.
 - **By the constants** (reasoning): while a boot stays owed, S allows one statement per 60 s, so up to 60 an hour per device plus any answers it owes.
 
 ### Part 2: what the unhealed are at 4 h
@@ -628,10 +628,10 @@ The same classification as for D: each unhealed idle conversation re-run alone w
 | Db+R1D+S | idle 40% independent | 6 | 6 | 0 | 0 |
 | Db+R1D+S | idle 40% bursty | 4 | 4 | 0 | 0 |
 
-**Seen in all 10 unhealed under Db+R1D+S** (from their traces):
+**Seen in all 10 unhealed under Db+R1D+S.** When this was written, only seed 4063's trace was kept, and the other nine figures were read from traces not kept. The next section's probe run kept all ten traces (`dtr/pr_S_*.err`) and its scan covers them; there the stop falls between 66.8 s and 199.4 s after the start, each with no later reboot.
 - The side that owes its boot generation sends its last statement between 0.4 s and about 2 min after its boot, then no statement for the rest of the 4 h.
 - Its RESYNC repeats (R1D) continue, 9 or 10 frames per conversation.
-- For example, seed 4063: side 0 boots at 13.2 s and sends statements until 133.6 s. After that, only RESYNC frames, at 193.6 s and doubling to an hour, and the peer opens them as NoTag.
+- For example, seed 4063: side 0 boots at 13.2 s and sends statements until 133.6 s. The last one, at 133.6 s, was accepted by the peer; its answer was lost. After that, only RESYNC frames, at 193.6 s and doubling to an hour. One of them reaches the peer (at 9,073.6 s) and is opened as NoTag; the others do not arrive.
 - So S cannot reach these: the statement is not resent at all, not slowly.
 - **Not traced:** why the statement poll releases nothing there. It is the next question.
 - **Not checked:** whether the same holds for Db+R1D's unhealed.
@@ -644,10 +644,10 @@ Run after the lead's gates reported "all done" (04:37:18); log kept as `units_m3
 
 ### Reading (reasoning, from the figures above)
 
-1. **S answers most of the open question on an idle link.** The boot wait p99 falls from about 2 to 3 hours to 13 and 32 min, and the unhealed count from 9 and 30 to 6 and 4, with no user frame lost.
+1. **S answers most of the open question on an idle link.** The boot wait p99 falls from about 2 to 3 hours to 13 and 32 min, and the unhealed count from 9 and 30 to 6 and 4, with no user frame lost. The worst waits are still 19 and 42 min, and unreadable message frames rose idle: 0.09 / 3 to 0.19 / 11, and 0.23 / 5 to 0.69 / 21 (mean / worst).
 2. **With traffic S changes nothing,** because refused sends already make the statement due each interval (reasoning, C8O-23).
 3. **The price is statement frames while a boot is owed:** +0.5 and +3.2 per conversation idle, and a worst of 43 in one hour from one device (18 before). It ends with the acknowledgement.
-4. **What remains is not the resend schedule:** in every remaining unhealed conversation the owed side stopped sending statements altogether. Its cause is not traced.
+4. **What remains is not the resend schedule:** in every remaining unhealed conversation the owed side stopped sending statements altogether. When written, this was an inference from one kept trace; the next section traces the cause in all ten (a store error dropped in a combined poll).
 5. **Dead > 10 min rose in idle bursty,** 5 to 9. Not traced; a different scenario after the first changed send is possible, as with seed 3020 under D (reasoning).
 
 ### Not run, and the lock
@@ -685,8 +685,8 @@ Side 0 is the owed side; trace `dtr/pr_S_4063.err`.
 
 **The lines of code that end the resends:**
 - **`session/compose.rs` `poll`** (lines 106 to 116 at `c144b89`; the drop is line 115, not touched by any candidate patch): `Err(_) => Ok(released)`. When the statement's commit fails after `poll_resync` released frames, the error is dropped and only the RESYNC frames are returned.
-- **`node/carrier.rs` `polled`** (lines 491 to 523; the silent arm is line 522): it shows M-08 (`Status::StoreError`) only for `Err(Reject(M08))`, "shown once, by the call that stopped the store". That call returned `Ok`, so M-08 is never shown.
-- **Every later poll** meets the stopped store. That error falls into `Err(_) => {}`, which is silent while the store is poisoned.
+- **`node/carrier.rs` `polled`** (lines 491 to 523 at `c144b89`; the silent arm is line 522 there, 524 at the head of P=QP `8a19b7d`): it shows M-08 (`Status::StoreError`) for `Err(Reject(M08))`, "shown once, by the call that stopped the store", and once for `Err(Store(_))` while the store is not poisoned. That call returned `Ok`, so that tick shows nothing.
+- **Every later poll** that tries a commit meets the stopped store. That error falls into `Err(_) => {}`, which is silent while the store is poisoned, so no later tick shows it either. A send or a received frame still reveals it (see "What it means on a device").
 - **The measuring driver** reboots a node only on a shown `StoreError` or an error result. So side 0 runs on a stopped store until the bound: every statement commit fails, while R1D's repeat (no commit) still goes out.
 
 **The other suspects named on the card are not the cause here:**
@@ -719,7 +719,9 @@ Trace `dtr/pr_S_3002.err`. The owed side is side 1 (gen 2, acked 1).
 | Db+R1D+S | idle 40% independent | 11 of 200 | all 6 unhealed |
 | Db+R1D+S | idle 40% bursty | 14 of 200 | all 4 unhealed |
 
-In 30 S0 traffic conversations, no statement commit failed at all (no why 51).
+In 30 S0 traffic conversations, no statement commit failed at all (no why 51). This count's output was not kept: not checkable from the result files.
+
+**What the counts are:** the S0 rows are of a probe build (S0 plus the read-only probe), not the unpatched binary. They count tick events where that side's statement commit failed with `Reject` (why 51) and no reboot of that side followed at the same instant. Drops in other calls are not counted, and the probe sees only `Reject`.
 
 **Reading (reasoning):**
 - On S0 the drop needs a poll that both releases a RESYNC and attempts a statement whose commit is the one that stops the store.
@@ -730,9 +732,12 @@ In 30 S0 traffic conversations, no statement commit failed at all (no why 51).
 - **So the stop is a property of today's code, which the patches make visible; it is not caused by them.** It is not shown on S0 by any run here. Whether an S0 scenario reaches it is not known.
 - **The patch does create one difference** (reasoning): a byte-identical RESYNC needs no commit, so under R1D the node goes on transmitting on a stopped store. On S0, a fresh RESYNC in the same poll would have met the stopped store first.
 
-**What it means on a device** (reasoning, no claim): a store that stops in a poll that also released a RESYNC is never reported as M-08.
+**What it means on a device** (reasoning, no claim): when the store stops in a poll that also released a RESYNC, the stop is not shown by that tick or by any later tick. A send or a received frame still reveals it:
+- a later send returns the store error with the gate open, or K-09 with the gate shut, which hides the stop;
+- the receive path shows `StoreError` for the next received frame that needs a commit.
+- The traces show neither, because on an idle link the owed side sends nothing afterwards and receives nothing that needs a commit. Seed 3048 receives five byte-identical RESYNC copies: accepted, no output (from the tester's check; not re-read here).
 - A real power cut ends the process anyway.
-- A store that stops for another reason (a commit refused) leaves the node running with nothing shown, and every later call is silently refused.
+- A commit refused with nothing written does not stop the store; `polled` shows it once, on a later poll that returns it. Only a stopped (poisoned) store is silent on ticks.
 
 ### 4. The rise of dead > 10 min, 5 to 9, idle bursty under S
 
@@ -754,3 +759,68 @@ Not traced.
   - the cause of Db+R1D's other unhealed (3 of 9 and 20 of 30 without a dropped M-08; by the earlier classification they have only a gate shut, plausibly the lost acknowledgements that S answers);
   - the rise in dead > 10 min.
 - **Lock holds** on the machine lock, one cell each, 12 to 19 s: eight scans (S0 four, Db+R1D two, Db+R1D+S two; the first Db+R1D+S scan checked the scanner). Builds ran under the team cargo lock. Logs: `scan_*.log` in the result files.
+
+## The swallowed store error on today's build
+
+Card U11-M08-REPRO, 2026-11-30. **Build: `c144b89` as it is (S0), no change to any src file.** Two throwaway probe programs, `m08_repro.rs` and `m08_target.rs`, are linked against the unpatched libraries; they and their logs are in the run's result files. They are external programs, not test files: the guard refused a file in the worktree's test folder. Each uses the existing test medium, which can be told to fail at its Nth mutation (`MemMedium::fail_at`).
+
+**Result of these probes: not shown.** None of the three probe programs below released a frame in a tick whose store stopped without M-08 (`StoreError`) being shown.
+- **The tester reached it** on the unpatched build, at the node level, by a route these probes did not try: the initiator's hello is refused at install with nothing written, so the first tick's poll releases the hello RESYNC and then the statement. A power cut at the statement's commit leaves that tick with the RESYNC released and no status shown.
+- The tester's failing test is `m08_stop_in_a_combined_poll.rs`, in cairn-core's test folder on the local branch `pqp/m08-red`, commit `fd02f66`; this page has not re-run it.
+
+### By reading (reasoning)
+
+At a poll, `poll_resync` can release four things:
+- **the boot rule** (`boot_due`);
+- **the hello** (rule `Hello`);
+- **rule (c)**, the report stale by 64 blocks;
+- **while capped**, rule (e) or F byte-identically.
+
+What each needs:
+- **A fresh RESYNC** is committed before it is released, so a store that stops at that commit returns its error through `poll_resync`'s `?`, and M-08 is shown.
+- **The swallow needs a released RESYNC followed by a statement commit that stops the store.**
+- **Capped:** `poll_statement` returns before any commit while the resync gate says Capped, so a capped F and a statement commit never share a poll.
+- **The hello:** I read it as coming before any statement is owed (`own_generation` 0). That was wrong: when the hello is refused at install with nothing written, it is still owed at the first tick, in the same poll as the statement (the tester's route above).
+- **That left, by this reading, rule (c) and the boot rule;** the hello route was missed.
+
+### Shown
+
+1. **Brute force** (`m08_repro.rs`, `m08_repro.log`, one hold of about 75 s):
+   - **The script:** 150 scripted lossy conversations of 120 steps, with sends, 40% loss, ticks, and reboots that change the profile (so statements and answers are owed on S0).
+   - **The arming:** every tick of every conversation replayed with the store failing at its first, second or third mutation: 22,623 armed ticks.
+   - **Result:** no tick released a frame with the store stopped and no `StoreError`.
+   - **Coverage:** in the unarmed runs, 1,651 ticks released frames, but **none released a RESYNC and a DATA frame together**. The script never reached the coincidence, so this run shows little.
+2. **Targeted at rule (c) with an answer** (`m08_target.rs`, `m08_target.log`):
+   - **The setup:** R sends 100 or 3,000 messages (3,000 is about 94 blocks) to I, which sends nothing. Then R reboots with another profile and states a new generation that wants an answer.
+   - **Unarmed:** I's next tick releases the answer alone (`0x01/40`), no RESYNC.
+   - **Why:** during R's sends, I's receive path itself released the RESYNC for the stale report (`0x05/38`), so the report was never stale at I's poll. Rule (c) did not reach the poll in this scenario.
+   - **Armed** at I's answer tick (first to fourth mutation): every time the answer's commit stopped the store, the tick released nothing and showed `StoreError` once. The next two ticks released nothing and showed nothing.
+
+### What the application is told afterwards (shown, on today's build, in the case where M-08 was shown)
+
+A send after the stopped store returns an error to the caller: `Store(Medium(PowerLoss))`, or `Reject(M08)` when the send's own commit is the one that stops the store. It is not accepted.
+- **Reasoning, not shown on S0:** in the swallowed case under the candidate patches, the same holds for a user send, since its commit meets the stopped store.
+- **What is never told:** the stop is not shown by the tick that swallowed it or by any later tick; a send or a received frame that needs a commit still reveals it.
+
+### Not known
+
+- **The boot rule at a poll** (`boot_due`) together with an owed restatement was not tested. This is the one path the reading leaves open on S0: a boot RESYNC held at load and released at a later poll, while the profile change made a statement owed.
+- **Rule (c) at a poll:** whether some receive pattern lets it reach the poll (for example, frames that move the report without passing the receive path's own rule (c)) is not known.
+
+### Lock holds
+
+- the brute force: two holds of about 75 s (the second for the coverage line);
+- the targeted program: under a second, no hold;
+- builds under the team cargo lock (the store's `test-util` feature added to a release build of the unpatched libraries; no src change).
+
+**The boot rule** (card U11-M08-BOOT-PATH; `m08_boot.rs` and `m08_boot.log` in the result files; unpatched `c144b89`; each tick after the boot replayed with the store failing at its first to fourth mutation):
+- **Shown: not reached, in two cases.**
+  - **Case A**, a plain reboot with a changed profile: the boot RESYNC leaves at the load. The first tick releases the restatement alone (`0x01/40`).
+  - **Case B**, capped at load (I sent 245 blocks that R never reported): the boot RESYNC still leaves at the load, as the capped announcement, with `WaitingForPeer`. Ticks release nothing while capped. After R's report (`CapReleased`, nothing released on that receipt), the next tick releases the restatement alone.
+  - **In both cases**, every armed commit that stopped the store showed `StoreError` in that tick's outputs, with nothing released. A send afterwards returned `Store(Medium(PowerLoss))`, an error the caller sees. No tick released a RESYNC and a DATA frame together.
+- **Reasoning:**
+  - `load` releases the boot RESYNC (`session/load.rs`, `boot_resync`, before any poll) and so clears `boot_due`. A poll meets the boot rule only if the load did not release it: a Pending session at load, or the load's own commit failing.
+  - A Pending session has leased nothing, so `boot_due_at_load` is false.
+  - A failed load commit is returned by `load` itself.
+  - So on today's build the boot rule does not put a fresh RESYNC and a statement commit in one poll.
+- **Not known:** whether some other sequence leaves `boot_due` set into a poll while a statement is owed. Only the two cases above were run. Through rule (c) and the boot rule the swallow stays not shown; through the refused hello at install the tester has shown it on today's build.
