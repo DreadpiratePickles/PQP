@@ -171,6 +171,11 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// [`FailureId::P12`] when a session with this peer exists or the contact
     /// limit is reached; a store error (P-15: the store destroys what it wrote
     /// of the session, §8).
+    ///
+    /// On Ok the outputs may also hold `Status::InboxDiscarded` for the peer:
+    /// every discard still owed it by an earlier returned commit, and, for a
+    /// replacing pairing, one for each removed row that held a body the
+    /// platform had not signalled (R7-C11 O-6, O6L-2).
     pub fn install_session(
         &mut self,
         seed: FullSeed,
@@ -286,7 +291,8 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         }
         let mut outputs = Vec::new();
         // R7-C11 O-6 (O6-R3-1): a discard owed the peer is shown by the
-        // first call that outputs for it after its commit returned.
+        // first call that shows a promotion, installs or deletes for it
+        // after its commit returned, or by the next `tick` (O6L-1).
         self.show_owed_discards(Some(peer), &mut outputs);
         for _ in 0..replacing_discards {
             // The removed rows' unmarked bodies, shown before the new row's
@@ -327,9 +333,11 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// ruling of 2026-11-22, `stages/00_design/output/decisions.md`).
     ///
     /// On Ok the outputs hold `Status::InboxDiscarded` for the peer when the
-    /// deleted row held a body the platform had not signalled, and nothing
-    /// otherwise (R7-C11 O-6, ruling of 2026-11-29,
-    /// `stages/00_design/output/decisions.md`).
+    /// deleted row held a body the platform had not signalled, plus one for
+    /// each discard an earlier returned commit still owes the peer (a row
+    /// holding no body can therefore return one, and an unmarked row two:
+    /// O6-R2-1, O6L-2), and nothing otherwise (R7-C11 O-6, ruling of
+    /// 2026-11-29, `stages/00_design/output/decisions.md`).
     ///
     /// # Errors
     /// [`FailureId::P14`] when no stored session has this fingerprint, and
@@ -438,8 +446,9 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// creates two, and this keeps an older one from winning if a table holds
     /// them). On Ok, when the removed row held a body the platform had not
     /// signalled, `Status::InboxDiscarded` for the peer is owed in the node's
-    /// list and shown by the next call that outputs for the peer, with the
-    /// promotion or at the next `tick` (R7-C11 O-6, review findings O6-R-2,
+    /// list and shown by the next call that shows a promotion, installs or
+    /// deletes for the peer, and at the latest by the next `tick` (R7-C11
+    /// O-6, review findings O6L-1, O6-R-2,
     /// O6-R2-1, O6-R3-1, O6-R3-2); nothing on an error.
     ///
     /// # Errors

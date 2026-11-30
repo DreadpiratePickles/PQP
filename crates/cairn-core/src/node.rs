@@ -251,9 +251,16 @@ pub enum Status {
     /// as in v0.3 (`Deliver`), lost at a cut as in v0.3.
     NotHeld,
     /// R7-C11 §8.6.6 (ruling of 2026-11-29, item O-6): a held body discarded
-    /// with its session, shown for the peer by [`Node::delete_session`] and
-    /// by a replacing pairing when the removed row held a body the platform
-    /// had not signalled.
+    /// with its session, shown for the peer by [`Node::delete_session`], by a
+    /// replacing pairing and, on R, by the promotion that supersedes the old
+    /// row (owed until the next call that shows the promotion, and at the
+    /// latest the next [`Node::tick`]), when the removed row held a body the
+    /// platform had not signalled. It is shown only after the removing commit
+    /// returned. Not shown, and open: a deletion, a replacing pairing or a
+    /// promotion whose commit outcome is unknown (the store stopped), a row
+    /// that did not load, and residual O6-R3-3 recorded in
+    /// `stages/00_design/output/decisions.md` (the list of owed discards is
+    /// RAM, so a reboot before an owed discard is shown loses it).
     InboxDiscarded,
 }
 
@@ -301,8 +308,9 @@ pub struct Node<M: Medium, E: Entropy> {
     /// R7-C11 O-6 (residuals O6-R3-1, O6-R3-2): one peer per unmarked body
     /// a returned promotion commit removed whose `Status::InboxDiscarded` was
     /// not output yet. Tied to no row, so removing a row drops nothing; each
-    /// entry is output once, by the next call that outputs for its peer and
-    /// at the latest by the next [`Node::tick`]. At most `MAX_SESSIONS`.
+    /// entry is output once, by the next call that shows a promotion,
+    /// installs or deletes for its peer, and at the latest by the next
+    /// [`Node::tick`] (O6L-1). At most `MAX_SESSIONS`.
     owed_discards: Vec<Fingerprint>,
     last_release_ms: Option<u64>,
     /// The last value of [`Node::tick`]: rate only (§7.6).
