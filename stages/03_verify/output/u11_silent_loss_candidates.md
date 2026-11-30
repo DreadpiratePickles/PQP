@@ -357,7 +357,95 @@ Every violation is the same row: R7-C8's check that a conversation which complet
 - **What could be wrong with it:**
   - The 45 to 48 existing tests and the 4 c8 and 1 inb units that fail are a real cost. Each needs a ruling, because D changes when a send is allowed after a load.
   - The `LinkFirstSendRefused` row of R7-C8 must be re-ruled for a reboot after the link.
-  - D makes idle healing worse for a reason I have not found.
+  - D makes idle healing worse. Traced since (section "Traces of candidate D", part 2): partly the measure, partly a direction that dies because refused sends no longer carry the position; no RESYNC timer is delayed.
   - The refusal is loud, but an application that does not retry an outbox message still loses it.
   - D does nothing for a direction that dies without a boot, or for the peer.
 - **R1c should not be built as written** (opinion). Measured, it moves the silent loss to the peer through rule (f) replies, and its card exit lets the booted side go too early. R1c-a fixes the second but not the first, and costs about 7 s of RESYNC airtime per conversation at 40%.
+
+## Traces of candidate D
+
+Card U11-D-TRACE, 2026-11-30. Measurement only, single conversations.
+- **What ran.** D's patch (`D-boot-generation-gate.patch`) over `c144b89`, with the read-only probe and a temporary trace in the measuring driver (`measuring-dt-driver.patch`; env `DT`). That driver prints each call with its result and seals, both sides' stated generation, acknowledged generation, peer generation, sending position, A, a and receive position, every frame transmitted, and every reboot.
+- **Runners.** `dt.rs` (one conversation, on the committed drain) and `rc2.rs` (the measuring modes), built as `dt_S0`, `dt_D`, `rc2dt_S0` and `rc2dt_D`. The trace files are `dtr/*.err` and `dtr/*.out` in the run's result files (not in the repository).
+- **The lock.** Taken twice:
+  - for the four release builds: the command waited about 12.5 minutes for the lock and then held it for about 30 s;
+  - for the five frozen tests: held 5 s, 03:28:22 to 03:28:27.
+- Nothing else heavy ran. The tree was restored afterwards: `git diff` empty, only the two untracked pages.
+
+### 1. LinkFirstSendRefused under D: case (a), D doing what it is built to do, in all four seeds
+
+**Seed 4056** (loss 40, bursty), from `dtr/D_4056.err`. Side 1 is R, side 0 is I.
+- **t = 0, the link exchange.**
+  - I's statement (generation 1, counter 32) is opened by R; R's statement (generation 1, counter 0) by I; I's answer (counter 33) by R.
+  - Both sides then hold `gen 1 acked 1 peer_gen 1`, and both gates are open (the harness records `LinkGates { open: [true, true] }`).
+- **t = 800 ms.** R's first lossy send meets the injected power loss: the call returns `Reject(M08)`, and R reboots at the same instant.
+  - R's boot RESYNC (block 1) goes out and I accepts it.
+  - At load, D restates R at `gen 2` while `acked` stays 1.
+  - The harness's retry of the same first send then returns `Capability(K09)`: this is the `LinkFirstSendRefused { from: 1 }`.
+- **t = 1,200 ms.** R's statement of generation 2 (counter 32) is sealed, transmitted and opened by I (`peer_gen 2`).
+- **t = 1,600 ms.** I's statement (counter 34) carries `ack_generation` 2 and is opened by R, giving R `acked 2`. R's next send (t = 1,600) is accepted.
+- **So:**
+  - There was a boot (R's power loss) after the last acknowledged statement, and the gate shut because of it.
+  - The acknowledgement that arrived opened it at once. No acknowledgement arrived and failed to open it.
+  - R's sends were refused for 800 ms.
+  - The harness rule "the first lossy send after the link is accepted" is what would have to change with D: for example, not counting a send whose first attempt ended in a power loss.
+
+**The other three are the same case** (`dtr/D_2075.err`, `dtr/D_2100.err`, `dtr/D_27.err`). S0 has no violation on any of the four.
+- **2075** (loss 20, bursty): R's first lossy send at 800 ms meets the power loss (`M08`); R reboots, restates generation 2, and the retry is K-09.
+- **2100** (loss 20, bursty): the same, at 800 ms, side R.
+- **27** (mailbox cell, no loss): the same with I. I's first send at 800 ms is `M08`; I reboots and restates generation 2; the retry is K-09 (`LinkFirstSendRefused { from: 0 }`).
+
+### 2. Why D heals worse when idle: partly the measure, partly fewer frames to carry the position; no RESYNC is delayed
+
+**The measure.** "Healed" needs both gates open. The measuring driver's gate is `max_user_body(peer).is_some()`, which under D is also shut while a generation is owed. So under D a direction can be readable and still count as unhealed.
+
+**Seed 3018** (independent, idle; S0 healed at 0 s, D unhealed at 4 h), from `dtr/idle_S0_3018.err` and `dtr/idle_D_3018.err`. The last reboot is the same in both runs: I (side 0) at 35.2 s.
+- **S0.** I's boot RESYNC (block 1) is accepted by R. I's user sends in block 1 are accepted at once, and those that arrive are opened by R (R moves to b = 1 at 37.6 s). Both gates are open and both directions readable.
+- **D.** The same boot RESYNC is accepted by R, so both directions are structurally readable from then on. But I restated generation 2, and every user send is refused K-09.
+  - I's statement of generation 2 goes out at 35.6, 96.4, 216.4, 456.4, 936.4, 1,896.4, 3,816.4, 7,416.4 and 11,016.4 s. That is the existing statement resend schedule, doubling to an hour; with no sends in idle mode, C8O-23 does not hasten it.
+  - The copies at 936.4, 1,896.4 and 3,816.4 s reach R. R accepts each (`peer_gen 2`) and answers 1 s later with its statement acknowledging 2.
+  - All three answers are lost on the air. I's gate is still shut at 4 h.
+  - No RESYNC frame differs between the two runs after the boot. Here it is only the measure, plus a real refusal of I's sends for over 3 hours.
+
+**Seed 3020** (independent, idle; S0 healed at 0 s), from `dtr/idle_S0_3020.err` and `dtr/idle_D_3020.err`. Here the two runs diverge.
+- **The divergence.** An armed power loss strikes at a medium mutation index (`driver.rs:284`), and D's refused sends make fewer commits. So the power losses fall elsewhere:
+  - S0: reboots at 9.2, 12.4, 20.4 and 29.2 s;
+  - D: reboots at 13.6, 71.2 and 190.2 s.
+  - The runs are the same seed but not the same scenario after the first refused send.
+- **Under D:**
+  - R's user sends in its block 1 are refused (K-09), so nothing of R's block 1 reaches I, and I stays at b = 0 for R's direction.
+  - R reboots at 71.2 s and leases block 2. Its boot RESYNC is lost, so R's direction is dead (R at block 2, I at b = 0).
+  - R keeps hearing I's statements, so rule (b), "nothing heard", does not fire.
+  - R's answers to I's statements are sealed in block 2 and arrive at I as NoTag. I's gate therefore cannot open either, and at 4 h the direction is still dead.
+- **What D delays** (reasoning from the trace): no RESYNC timer. D removes the user frames whose receipt would have kept I's b current, so the next lost boot RESYNC kills the direction. This is the trace card's class (b), reached more often.
+
+**The count, at 4 h under D**, from the final traced state of each unhealed conversation, re-run one by one (`dunhealed_0_state.txt`, `dunhealed_1_state.txt`). A direction is judged as in the candidates page: the sender's block is at most the peer's b + 1 in the same epoch.
+
+| Cell (idle, 40%) | D unhealed | Both directions readable, only a gate shut | A direction unreadable | An epoch not judged (sender in another epoch than the peer's current chain) |
+|---|---|---|---|---|
+| independent | 14 (S0 healed 12 of them) | **3** (3018, 3120, 3154) | 11 | 0 |
+| bursty | 49 (S0 healed 36 of them) | **15** | 29 | 5 |
+
+In every one of the 63 a gate is shut. Only 3 of 14 and 15 of 49 are the measure alone. In the rest a direction is structurally dead at 4 h.
+- **Traced:** the mechanism of 3020.
+- **Not traced:** the other 39. That they follow 3020's path is a reading, not shown.
+
+### 3. The five frozen units that fail under D, with their assertions
+
+Run alone, D's patch only: `cargo test --manifest-path conformance/Cargo.toml --locked --no-fail-fast --test c8 --test inb -- <the five names>`. Each assertion is quoted from the failure.
+
+| Unit | Failing assertion | Class |
+|---|---|---|
+| `c8_older_statement_is_refused` (`tests/c8/units.rs:937`) | "after the reboot: sending 400 bytes is BodyTooLong": got `Capability(K09)` | (b) a send refused K-09 after a load |
+| `c8_statement_survives_reboot` (`units.rs:754`) | "after a reboot of I: I sending 411 bytes is BodyTooLong": got `Capability(K09)` | (b) |
+| `c8_acknowledged_rollback_moves_own_generation` (`units.rs:937`, from the check at line 2089) | "the authentic fields of that statement are taken: sending 300 bytes is BodyTooLong": got `Capability(K09)` | **(c)** |
+| `c8_store_rollback_is_healed` (`units.rs:937`, from the check at line 2245) | "R's authentic fields are taken: sending 179 bytes is BodyTooLong": got `Capability(K09)` | **(c)** |
+| `inb_off_by_default_is_unchanged` (`tests/inb/config.rs:76`) | "inbox off: byte-identical to the baseline": the transcript digest differs (`9456d9dd…` against the golden `16dec0ce…`) | (a) the stored generation moving at load, by reasoning |
+
+- **What (c) is.** In both rollback units, the refused send follows an acknowledgement above the own generation (draft §7.8.5 step 2, K-06).
+  - That step sets `own_generation := ack + 1` and `acked := ack` (`caps.rs:421-430`), so a generation is owed with no load.
+  - D's gate refuses on any owed generation (`!send_open() || owed()`), not only one restated at a boot. So D also shuts sends after a K-06 rollback until the restated generation is acknowledged.
+  - In `c8_acknowledged_rollback_moves_own_generation` there is no reboot before line 2089. In `c8_store_rollback_is_healed` the K-06 statement at line 2240 follows a reboot.
+  - This is broader than D's design text (a boot's sends wait). Whether it is wanted is a design question: it is the same evidence rule applied to a restatement. A D limited to boots would need a RAM mark set at load.
+- **(a) for inb.** The transcript (`off_transcript`, `config.rs:40-55`) includes two reboots and digests outputs and every stored byte. D restates the generation at each load, which changes the stored statement state and the statements released. That this is the byte that differs is reasoning: the digest does not say.
+- **Which assertion fails is only the first.** Under D, the c8 reboot units would also see the restated generation at load, for example in the statements they expect after a reboot; the first failing assertion hides the later ones. A re-freeze under D would have to change at least these five assertions, and possibly later ones in the same units.
