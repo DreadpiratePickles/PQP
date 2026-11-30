@@ -1,7 +1,7 @@
 //! Smoke runs of the driver, and the failing cases `accept` found.
 #![forbid(unsafe_code)]
 
-use cairn_accept::{generate, run, Cell, Scenario, Step};
+use cairn_accept::{generate, run, Cell, Scenario, Step, Violation};
 use cairn_sim::LossModel;
 
 fn smoke(cell: Cell, base: u64, n: u64) {
@@ -100,9 +100,23 @@ fn probe_not_delivered_seed_5048_loss20_independent() {
     must_be_clean(5048, 20, false);
 }
 
+// Expected failure of the open silent-loss finding: exactly the never-read
+// entries of this seed (R, 7 messages), and no other violation.
 #[test]
 fn probe_not_delivered_seed_5000_loss20_bursty() {
-    must_be_clean(5000, 20, true);
+    let cell = Cell {
+        loss_pct: 20,
+        bursty: true,
+    };
+    let violations = run(&generate(5000, cell), false).violations;
+    let mut unread = [0; 2];
+    for violation in &violations {
+        match violation {
+            Violation::ArrivedUnread { from, count, .. } => unread[usize::from(*from)] += count,
+            other => panic!("{other:?} in {violations:?}"),
+        }
+    }
+    assert_eq!(unread, [0, 7], "{violations:?}");
 }
 
 #[test]

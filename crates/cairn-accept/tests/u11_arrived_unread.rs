@@ -33,7 +33,7 @@ fn arrived_unread_of(violations: &[Violation]) -> Vec<(u8, usize)> {
     violations
         .iter()
         .filter_map(|violation| match violation {
-            Violation::ArrivedUnread { from, count } => Some((*from, *count)),
+            Violation::ArrivedUnread { from, count, .. } => Some((*from, *count)),
             _ => None,
         })
         .collect()
@@ -117,7 +117,7 @@ fn a_conversation_without_loss_has_none() {
 
 /// Pins the planted lost boot RESYNC: at least 20 accepted messages arrived
 /// and were never read, that count is every undelivered message (nothing was
-/// lost on the channel), and `run` does not report the class.
+/// lost on the channel), and `run` reports it once, from side 1.
 #[test]
 fn a_lost_boot_resync_is_counted() {
     for seed in [1u64, 2, 3] {
@@ -135,10 +135,10 @@ fn a_lost_boot_resync_is_counted() {
             outcome.stats.sent,
             outcome.stats.delivered
         );
-        assert!(
-            arrived_unread_of(&outcome.violations).is_empty(),
-            "seed {seed}: run reported {:?}",
-            arrived_unread_of(&outcome.violations)
+        assert_eq!(
+            arrived_unread_of(&outcome.violations),
+            vec![(1, outcome.stats.arrived_unread)],
+            "seed {seed}: run must report the class"
         );
     }
 }
@@ -210,8 +210,9 @@ fn an_outage_is_not_an_arrival() {
 }
 
 /// Pins the bound on the four lossy smoke cells (first 40 seeds of each):
-/// `arrived_unread` never exceeds the undelivered messages, and `run_strict`
-/// adds only `ArrivedUnread` on top of `run`'s violations.
+/// `arrived_unread` never exceeds the undelivered messages, `run` reports
+/// exactly that count as `ArrivedUnread`, and `run_strict` returns the same
+/// violations as `run`.
 #[test]
 fn the_count_never_exceeds_the_undelivered() {
     let mut failures = Vec::new();
@@ -240,22 +241,18 @@ fn the_count_never_exceeds_the_undelivered() {
                     strict.stats.arrived_unread, strict.stats.sent, strict.stats.delivered
                 ));
             }
-            if !arrived_unread_of(&plain.violations).is_empty() {
+            let reported: usize = arrived_unread_of(&plain.violations)
+                .iter()
+                .map(|(_, count)| count)
+                .sum();
+            if reported != plain.stats.arrived_unread {
                 failures.push(format!(
-                    "seed {seed} {cell:?}: run reported {:?}",
-                    arrived_unread_of(&plain.violations)
+                    "seed {seed} {cell:?}: run reported {reported} of {}",
+                    plain.stats.arrived_unread
                 ));
             }
-            let strict_rest: Vec<Violation> = strict
-                .violations
-                .iter()
-                .filter(|violation| !matches!(violation, Violation::ArrivedUnread { .. }))
-                .cloned()
-                .collect();
-            if strict_rest != plain.violations {
-                failures.push(format!(
-                    "seed {seed} {cell:?}: run_strict added more than ArrivedUnread"
-                ));
+            if strict.violations != plain.violations {
+                failures.push(format!("seed {seed} {cell:?}: run_strict differs from run"));
             }
         }
     }

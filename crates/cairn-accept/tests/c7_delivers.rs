@@ -40,6 +40,9 @@ fn seed_4008_delivers_under_strict() {
 /// `make accept-smoke` whose base seed the seed belongs to. Each conversation
 /// delivers with no violation and no class to excuse it.
 ///
+/// Expected failure of the open silent-loss finding: seed 4050 holds exactly
+/// its never-read entries (I, 2 messages); every other seed holds none.
+///
 /// Measured by the oracle writer on 2026-11-26 (see
 /// `stages/02_build/loop/c7/progress.md`): with the C7 window in place, A03
 /// and A16 planted give no violation in any of the 800 `accept-smoke`
@@ -60,11 +63,18 @@ fn seeds_of_faults_a03_and_a16_deliver_under_strict() {
                 (base..base + 200).contains(&seed),
                 "seed {seed} in cell {base}"
             );
-            assert_eq!(
-                violations(seed, loss, bursty),
-                vec![],
-                "seed {seed}, loss {loss} %, bursty {bursty}"
-            );
+            let want: [usize; 2] = if seed == 4050 { [2, 0] } else { [0, 0] };
+            let found = violations(seed, loss, bursty);
+            let mut unread = [0; 2];
+            for violation in &found {
+                match violation {
+                    Violation::ArrivedUnread { from, count, .. } => {
+                        unread[usize::from(*from)] += count;
+                    }
+                    other => panic!("seed {seed}, loss {loss} %, bursty {bursty}: {other:?}"),
+                }
+            }
+            assert_eq!(unread, want, "seed {seed}, loss {loss} %, bursty {bursty}");
         }
     }
 }

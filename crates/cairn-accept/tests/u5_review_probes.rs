@@ -9,7 +9,7 @@
 //! Written by the reviewer; no protocol or harness code is changed.
 #![forbid(unsafe_code)]
 
-use cairn_accept::{generate, run, stays_connected, Cell, Event, Step};
+use cairn_accept::{generate, run, stays_connected, Cell, Event, Step, Violation};
 
 fn is_drain_body(body: &[u8]) -> bool {
     body.starts_with(b"I-d") || body.starts_with(b"R-d")
@@ -44,7 +44,28 @@ fn part_early_conversations_at_40_percent_loss_complete_and_their_k09_cost() {
             }
             let scenario = generate(seed, cell);
             let outcome = run(&scenario, false);
-            assert_eq!(outcome.violations, vec![], "seed {seed} {cell:?}");
+            // Expected failures of the open silent-loss finding: exactly
+            // the never-read entries of these seeds, and nothing elsewhere.
+            let want: [usize; 2] = match (cell.bursty, seed) {
+                (true, 4079) => [43, 32],
+                (true, 4086) => [54, 0],
+                (true, 4095) => [0, 4],
+                (true, 4127) => [1, 0],
+                (true, 4158) => [19, 0],
+                (true, 4166) => [0, 24],
+                (true, 4175) => [28, 0],
+                _ => [0, 0],
+            };
+            let mut unread = [0; 2];
+            for violation in &outcome.violations {
+                match violation {
+                    Violation::ArrivedUnread { from, count, .. } => {
+                        unread[usize::from(*from)] += count;
+                    }
+                    other => panic!("seed {seed} {cell:?}: {other:?}"),
+                }
+            }
+            assert_eq!(unread, want, "seed {seed} {cell:?}");
             convs += 1;
             let k09 = outcome.stats.k09_refused;
             refused_total += k09;

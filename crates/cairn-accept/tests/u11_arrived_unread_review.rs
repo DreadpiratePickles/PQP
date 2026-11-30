@@ -28,7 +28,7 @@ fn unread_violations(violations: &[Violation]) -> Vec<(u8, usize)> {
     violations
         .iter()
         .filter_map(|violation| match violation {
-            Violation::ArrivedUnread { from, count } => Some((*from, *count)),
+            Violation::ArrivedUnread { from, count, .. } => Some((*from, *count)),
             _ => None,
         })
         .collect()
@@ -58,7 +58,14 @@ fn the_published_figures_per_seed() {
     for (seed, cell, want) in cases {
         let outcome = run(&generate(seed, cell), false);
         assert_eq!(outcome.stats.arrived_unread, want, "seed {seed}");
-        assert_eq!(outcome.violations, vec![], "seed {seed}");
+        let reported = unread_violations(&outcome.violations);
+        assert_eq!(
+            reported.iter().map(|v| v.1).sum::<usize>(),
+            want,
+            "seed {seed}"
+        );
+        // Nothing but never-read entries.
+        assert_eq!(outcome.violations.len(), reported.len(), "seed {seed}");
     }
 }
 
@@ -178,8 +185,8 @@ fn run_strict_orders_side_zero_first() {
     assert_eq!(got[0].1 + got[1].1, outcome.stats.arrived_unread);
 }
 
-/// `run_strict` is `run` with the `ArrivedUnread` entries appended: the same
-/// events, log, stats, held cells and other violations.
+/// `run_strict` returns what `run` returns: the same events, log, stats, held
+/// cells and violations.
 #[test]
 fn run_strict_changes_nothing_else() {
     let seeds = (4000..4020).chain([4021]);
@@ -191,16 +198,7 @@ fn run_strict_changes_nothing_else() {
         assert_eq!(plain.log, strict.log, "seed {seed}");
         assert_eq!(plain.stats, strict.stats, "seed {seed}");
         assert_eq!(plain.held, strict.held, "seed {seed}");
-        assert!(
-            strict.violations.starts_with(&plain.violations),
-            "seed {seed}"
-        );
-        assert!(
-            strict.violations[plain.violations.len()..]
-                .iter()
-                .all(|v| matches!(v, Violation::ArrivedUnread { .. })),
-            "seed {seed}"
-        );
+        assert_eq!(plain.violations, strict.violations, "seed {seed}");
     }
 }
 
