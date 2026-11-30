@@ -156,12 +156,17 @@ conformance-list:
 	python3.11 scripts/conformance_done.py --list "$$MILESTONE"
 
 # Simulated two-device conversations (crates/cairn-accept). Not part of
-# `verify`. Each run exits 0 only with zero violations. `accept-smoke` is 200
-# conversations in each of four cells with fixed seeds; `accept` is 2,000.
-# The fifth cell, `internet-basic` (the mailbox carrier, plan unit S1-U1), is 50
-# conversations in `accept-smoke` and the plan's 200 (seeds 1 to 200) in `accept`.
-# Every conversation either delivers or is a violation (ruling R7-C7 removed
-# the class OvertakenResync of M7-F1).
+# `verify`. Each target is one call of the runner, `accept --suite NAME`. It
+# exits 0 only with zero violations; 3 when the only violations are the known
+# never-read cases of crates/cairn-accept/known_unread.txt (the open
+# silent-loss finding: never a pass, and make reports the recipe as failed);
+# 1 for anything else. `accept-smoke` is 200 conversations in each of four
+# lossy cells with fixed seeds; `accept` is 2,000. Two more cells: `capped`
+# (the send cap; 2 conversations in `accept-smoke`, 8 in `accept`, seeds from
+# 1) and `internet-basic` (the mailbox carrier, plan unit S1-U1; 50
+# conversations in `accept-smoke` and the plan's 200, seeds 1 to 200, in
+# `accept`). Every conversation either delivers or is a violation (ruling
+# R7-C7 removed the class OvertakenResync of M7-F1).
 ACCEPT = cargo run --release -p cairn-accept --bin accept --locked --
 
 demo:
