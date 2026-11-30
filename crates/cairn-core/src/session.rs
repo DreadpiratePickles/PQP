@@ -51,6 +51,8 @@ mod epochs;
 #[cfg(feature = "test-hooks")]
 mod hooks;
 pub(crate) mod inbox;
+#[cfg(test)]
+mod inbox_guard_tests;
 #[cfg(feature = "test-hooks")]
 pub use hooks::TEST_REFUSE_AFTER_OPEN;
 #[cfg(feature = "test-hooks")]
