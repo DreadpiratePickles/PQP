@@ -12,7 +12,11 @@
 //! else (`cairn_accept::unread_outcome`). 2 is a usage error. The mailbox
 //! cell exits 0 or 1 as before.
 //!
-//! `accept --suite {smoke,accept}` runs the five cells of the Makefile target
+//! `accept --cell capped --conversations N --base-seed S` runs
+//! `generate_capped` for each seed: a conversation that never reaches the
+//! send cap is a violation of the cell. It exits as a lossy cell (loss 0).
+//!
+//! `accept --suite {smoke,accept}` runs the six cells of the Makefile target
 //! of that name in one process: exit 1 if any cell is 1, else 3 if any is 3,
 //! else 0.
 
@@ -20,31 +24,44 @@ use std::time::Instant;
 
 use cairn_accept::mailbox::HeldClass;
 use cairn_accept::{
-    generate, run, run_carrier, unread_outcome, violation_line_is_printed, Carrier, Cell,
-    UnreadCase, Violation,
+    generate, generate_capped, run, run_carrier, unread_outcome, violation_line_is_printed,
+    Carrier, Cell, UnreadCase, Violation,
 };
 
 /// The known never-read cases (U11-STRICT), one per line.
 const KNOWN_UNREAD: &str = include_str!("../../known_unread.txt");
 
-/// The cell `internet-basic`: no loss, the mailbox carrier (plan unit S1-U1).
-const INTERNET_BASIC: Cell = Cell {
+/// The cells `internet-basic` (the mailbox carrier, plan unit S1-U1) and
+/// `capped`: no loss.
+const NO_LOSS: Cell = Cell {
     loss_pct: 0,
     bursty: false,
 };
+
+/// What a cell runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// `generate(seed, cell)` over the `cairn-sim` channel.
+    Lossy,
+    /// `--cell capped`: `generate_capped(seed)` over the `cairn-sim` channel
+    /// (no loss); every conversation must reach the send cap.
+    Capped,
+    /// `--cell internet-basic`: the conversations run over a relay.
+    Mailbox,
+}
 
 struct Args {
     conversations: u64,
     base_seed: u64,
     cell: Cell,
-    /// `--cell internet-basic`: the conversations run over a relay.
-    mailbox: bool,
+    kind: Kind,
 }
 
 /// The lossy cells of a suite: conversations, base seed, loss, bursty; then
-/// the conversations of the cell `internet-basic` (base seed 1). As the
-/// Makefile's targets `accept-smoke` and `accept` listed them.
-type Suite = ([(u64, u64, u32, bool); 4], u64);
+/// the conversations of the cell `capped` and of the cell `internet-basic`
+/// (base seed 1 each). As the Makefile's targets `accept-smoke` and `accept`
+/// listed them, with the capped cell added.
+type Suite = ([(u64, u64, u32, bool); 4], u64, u64);
 
 const SMOKE: Suite = (
     [
@@ -53,6 +70,7 @@ const SMOKE: Suite = (
         (200, 3000, 40, false),
         (200, 4000, 40, true),
     ],
+    2,
     50,
 );
 const ACCEPT: Suite = (
@@ -62,6 +80,7 @@ const ACCEPT: Suite = (
         (2000, 30000, 40, false),
         (2000, 40000, 40, true),
     ],
+    8,
     200,
 );
 
@@ -84,7 +103,8 @@ fn parse_command(args: &[String]) -> Option<Command> {
 }
 
 /// `None` on anything unknown, repeated or without its value. `--cell
-/// internet-basic` replaces `--loss` and `--model`, which it does not take.
+/// internet-basic` and `--cell capped` replace `--loss` and `--model`, which
+/// they do not take.
 fn parse(args: &[String]) -> Option<Args> {
     let mut values: [Option<&str>; 5] = [None; 5];
     let mut rest = args.iter();
@@ -104,11 +124,16 @@ fn parse(args: &[String]) -> Option<Args> {
     }
     let [conversations, base_seed, loss, model, cell] = values;
     if let Some(cell) = cell {
-        return (cell == "internet-basic" && loss.is_none() && model.is_none()).then_some(Args {
+        let kind = match cell {
+            "internet-basic" => Kind::Mailbox,
+            "capped" => Kind::Capped,
+            _ => return None,
+        };
+        return (loss.is_none() && model.is_none()).then_some(Args {
             conversations: conversations?.parse().ok()?,
             base_seed: base_seed?.parse().ok()?,
-            cell: INTERNET_BASIC,
-            mailbox: true,
+            cell: NO_LOSS,
+            kind,
         });
     }
     let loss_pct: u32 = loss?.parse().ok()?;
@@ -121,7 +146,7 @@ fn parse(args: &[String]) -> Option<Args> {
         conversations: conversations?.parse().ok()?,
         base_seed: base_seed?.parse().ok()?,
         cell: Cell { loss_pct, bursty },
-        mailbox: false,
+        kind: Kind::Lossy,
     })
 }
 
@@ -144,7 +169,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(command) = parse_command(&args) else {
         eprintln!("usage: accept --conversations N --base-seed S --loss {{0,20,40}} --model {{independent,bursty}}");
-        eprintln!("   or: accept --conversations N --base-seed S --cell internet-basic");
+        eprintln!("   or: accept --conversations N --base-seed S --cell {{internet-basic,capped}}");
         eprintln!("   or: accept --suite {{smoke,accept}}");
         std::process::exit(2);
     };
@@ -162,22 +187,24 @@ fn main() {
             }
             std::process::exit(result.code);
         }
-        Command::Suite(name, (lossy, mailbox_n)) => {
+        Command::Suite(name, (lossy, capped_n, mailbox_n)) => {
             let mut cells: Vec<Args> = lossy
                 .iter()
                 .map(|&(conversations, base_seed, loss_pct, bursty)| Args {
                     conversations,
                     base_seed,
                     cell: Cell { loss_pct, bursty },
-                    mailbox: false,
+                    kind: Kind::Lossy,
                 })
                 .collect();
-            cells.push(Args {
-                conversations: mailbox_n,
-                base_seed: 1,
-                cell: INTERNET_BASIC,
-                mailbox: true,
-            });
+            for (conversations, kind) in [(capped_n, Kind::Capped), (mailbox_n, Kind::Mailbox)] {
+                cells.push(Args {
+                    conversations,
+                    base_seed: 1,
+                    cell: NO_LOSS,
+                    kind,
+                });
+            }
             let (mut any_one, mut any_three) = (false, false);
             let (mut messages, mut conversations) = (0u64, 0u64);
             for (result, lines) in run_cells(&cells) {
@@ -253,11 +280,15 @@ fn run_cell(args: &Args, emit: &mut dyn FnMut(String)) -> CellResult {
         };
     }
     let (n, base, cell) = (args.conversations, args.base_seed, args.cell);
-    let mailbox = args.mailbox;
+    let kind = args.kind;
+    let mailbox = kind == Kind::Mailbox;
+    let capped = kind == Kind::Capped;
     let Cell { loss_pct, bursty } = cell;
     let (mut sent, mut delivered, mut reboots, mut power, mut refused) =
         (0u64, 0u64, 0u64, 0u64, 0u64);
     let mut failing = 0u64;
+    // Capped cell: sends refused at the send cap, conversations that reached it.
+    let (mut at_cap, mut reached) = (0u64, 0u64);
     // `VIOLATION seed ...` lines printed (`violation_line_is_printed`).
     let mut printed = 0usize;
     let (mut on_link, mut parted, mut k09) = (0u64, 0u64, 0u64);
@@ -275,7 +306,11 @@ fn run_cell(args: &Args, emit: &mut dyn FnMut(String)) -> CellResult {
     let start = Instant::now();
     for i in 0..n {
         let seed = base.wrapping_add(i);
-        let scenario = generate(seed, cell);
+        let scenario = if capped {
+            generate_capped(seed)
+        } else {
+            generate(seed, cell)
+        };
         let outcome = if mailbox {
             run_carrier(&scenario, false, Carrier::Mailbox)
         } else {
@@ -348,19 +383,38 @@ fn run_cell(args: &Args, emit: &mut dyn FnMut(String)) -> CellResult {
         on_link += u64::from(outcome.stats.exchanged_on_link);
         parted += u64::from(!outcome.stats.stayed_connected);
         k09 += outcome.stats.k09_refused;
-        if !outcome.violations.is_empty() {
+        at_cap += outcome.stats.capped;
+        reached += u64::from(outcome.stats.capped > 0);
+        // The capped cell's own check: the cap was reached, as the crate's
+        // capped tests tell it (sends refused at the cap).
+        let cap_missed = capped && outcome.stats.capped == 0;
+        if !outcome.violations.is_empty() || cap_missed {
             failing += 1;
-            if violation_line_is_printed(printed, &outcome.violations) {
-                printed += 1;
+        }
+        if !outcome.violations.is_empty() && violation_line_is_printed(printed, &outcome.violations)
+        {
+            printed += 1;
+            if capped {
+                out!(
+                    "VIOLATION seed {seed} cell capped: {:?}",
+                    outcome.violations
+                );
+            } else {
                 out!(
                     "VIOLATION seed {seed} cell loss={loss_pct} bursty={bursty}: {:?}",
                     outcome.violations
                 );
             }
         }
+        if cap_missed {
+            other = true;
+            out!("VIOLATION seed {seed}: the send cap was not reached");
+        }
     }
     let name = if mailbox {
         "internet-basic".to_string()
+    } else if capped {
+        "capped".to_string()
     } else {
         format!(
             "loss={loss_pct}% model={}",
@@ -376,10 +430,17 @@ fn run_cell(args: &Args, emit: &mut dyn FnMut(String)) -> CellResult {
     } else {
         String::new()
     };
-    out!(
-        "cell {name}: {n} conversations (seeds {base}..{}), {sent} messages sent, {delivered} delivered, {reboots} reboots ({power} injected power losses), {refused} sends refused ({k09} of them K-09), {on_link} conversations completed the exchange over the pairing link, {parted} parted early (exchange by carrier), {failing} conversations with violations{held_note}",
-        base.wrapping_add(n),
-    );
+    if capped {
+        out!(
+            "cell {name}: {n} conversations (seeds {base}..{}), {sent} messages sent, {delivered} delivered, {at_cap} sends refused at the send cap, {reached} conversations reached the cap, {failing} conversations with violations",
+            base.wrapping_add(n),
+        );
+    } else {
+        out!(
+            "cell {name}: {n} conversations (seeds {base}..{}), {sent} messages sent, {delivered} delivered, {reboots} reboots ({power} injected power losses), {refused} sends refused ({k09} of them K-09), {on_link} conversations completed the exchange over the pairing link, {parted} parted early (exchange by carrier), {failing} conversations with violations{held_note}",
+            base.wrapping_add(n),
+        );
+    }
     if mailbox {
         out!("  arrived unread: not counted on the mailbox carrier");
     } else {
@@ -401,7 +462,11 @@ fn run_cell(args: &Args, emit: &mut dyn FnMut(String)) -> CellResult {
     );
     let never = long > 0 && stepped == 0;
     if never {
-        out!("VIOLATION cell loss={loss_pct} bursty={bursty}: no conversation stepped");
+        if capped {
+            out!("VIOLATION cell capped: no conversation stepped");
+        } else {
+            out!("VIOLATION cell loss={loss_pct} bursty={bursty}: no conversation stepped");
+        }
     }
     let code = if mailbox {
         i32::from(failing != 0 || never)
