@@ -375,8 +375,11 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// first, and the `InboxDiscarded` of the peer's other row it removed
     /// with an unmarked body (R7-C11 O-6), are owed: the promotion is shown
     /// by the next call that shows it (`tick`, `send` or `on_carrier`), the
-    /// discard by the next call that outputs for the peer and at the latest
-    /// by the next `tick`.
+    /// discard by the next call that shows a promotion, installs or deletes
+    /// for the peer, and at the latest by the next `tick` (O6L-1). `send`
+    /// also fails with P-12, before any store call, when the discard could
+    /// not be recorded in the owed list (unreachable while the list bound
+    /// holds; O6L-3).
     pub fn send(&mut self, peer: &Fingerprint, body: &[u8]) -> Result<Vec<Output>, CoreError> {
         let index = self.send_row_of(peer).ok_or(CoreError::UnknownPeer)?;
         let mut outputs = Vec::new();

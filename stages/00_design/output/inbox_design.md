@@ -543,7 +543,7 @@ The mark is **not** stored: it is RAM state, so the wrapper layout is unchanged 
 
 ### 7.5 The v0.3 text the draft amends
 
-As round 2 (lines 579, 613, 624, 676 to 682), plus §7.4 after the tag lookup and K-04: row H-05. Line 687 is not amended at the default figure. Line 688 is not amended: a deletion with an unmarked body discards a body the platform may not have stored. It is shown before the deletion's commit (`Status::InboxDiscarded`), and the deletion is the user's act (O-6).
+As round 2 (lines 579, 613, 624, 676 to 682), plus §7.4 after the tag lookup and K-04: row H-05. Line 687 is not amended at the default figure. Line 688 is not amended: a deletion with an unmarked body discards a body the platform may not have stored. It is shown (`Status::InboxDiscarded`) once the removing commit has returned, and for R's promotion by the next call that shows the promotion (amended 2026-11-29, CTO night review M1; the build and the O-6 ruling show it after the commit, never before). Nothing is shown when the commit outcome is unknown because the store stopped (a deletion, a replacing pairing or a promotion), or for a row that did not load. The deletion is the user's act (O-6).
 
 ## 8. Frozen oracle units whose expectations would change
 
