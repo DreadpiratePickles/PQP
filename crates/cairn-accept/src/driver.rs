@@ -1085,20 +1085,14 @@ impl CoreSink for Sink<'_> {
             return Disposition::NotCommitted;
         }
         let before_digest = cairn_primitives::hash::sha256(&[frame]);
-        if self.fault == Some(MailboxFault::FirstReofferKeptThenDropped) {
-            // R67 plant: a cut frame's first re-offer is answered `Kept`
-            // without the core, and recorded as a real answer would be; the
-            // frame is then dropped for good (answered `NoTag` below).
-            if let Some(record) = self
+        // R67 plant: a cut frame's first re-offer is answered `Kept` without
+        // the core. The answer then goes through the general recording below,
+        // as a real answer would; the frame is dropped for good (`NoTag`).
+        let planted_kept = self.fault == Some(MailboxFault::FirstReofferKeptThenDropped)
+            && self
                 .cut
-                .get_mut(&before_digest)
-                .filter(|record| record.first_reoffer.is_none())
-            {
-                note_reoffer(record, Disposition::Kept);
-                self.driver.fault_dropped.insert(before_digest);
-                return Disposition::Kept;
-            }
-        }
+                .get(&before_digest)
+                .is_some_and(|record| record.first_reoffer.is_none());
         if self.fault == Some(MailboxFault::NeverReofferCut)
             && self.cut.contains_key(&before_digest)
         {
@@ -1127,19 +1121,23 @@ impl CoreSink for Sink<'_> {
         {
             self.driver.fault_dropped.insert(before_digest);
         }
-        if self.driver.fault_dropped.contains(&before_digest) {
+        if !planted_kept && self.driver.fault_dropped.contains(&before_digest) {
             return Disposition::NoTag;
         }
         self.driver.last_disposition = None;
-        self.driver.arrived += 1;
         let mutations_before = self.driver.mutations(self.side);
-        let _ = self.driver.call(self.side, Op::Carrier(frame.to_vec()));
-        // A call that did not run (a node that failed to boot) committed nothing.
-        let disposition = self
-            .driver
-            .last_disposition
-            .take()
-            .unwrap_or(Disposition::NotCommitted);
+        let disposition = if planted_kept {
+            self.driver.fault_dropped.insert(before_digest);
+            Disposition::Kept
+        } else {
+            self.driver.arrived += 1;
+            let _ = self.driver.call(self.side, Op::Carrier(frame.to_vec()));
+            // A call that did not run (a node that failed to boot) committed nothing.
+            self.driver
+                .last_disposition
+                .take()
+                .unwrap_or(Disposition::NotCommitted)
+        };
         let digest = cairn_primitives::hash::sha256(&[frame]);
         if disposition == Disposition::Accepted {
             self.accepted.insert(digest);
