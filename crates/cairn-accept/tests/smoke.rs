@@ -93,8 +93,9 @@ fn must_be_clean(seed: u64, loss_pct: u32, bursty: bool) {
 // Seeds of the finding of 2026-11-22: after a power loss the rebooted node's
 // boot RESYNC can be lost; its frames in the new block then match no tag at
 // the peer until rules (b) and (g) heal the link (ruling G1: `heard` is
-// cleared at block entry, `crates/cairn-core/tests/rule_b.rs`). Each must now
-// be clean.
+// cleared at block entry, `crates/cairn-core/tests/rule_b.rs`). Seeds 5048 and
+// 5201 must now be clean; seed 5000 holds never-read entries and nothing else
+// (see its own comment).
 #[test]
 fn probe_not_delivered_seed_5048_loss20_independent() {
     must_be_clean(5048, 20, false);

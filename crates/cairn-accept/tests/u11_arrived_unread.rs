@@ -1,10 +1,9 @@
 //! U11: the acceptance harness counts a user message that send accepted, that
-//! the channel handed to the peer, and that the peer never delivered. Today
-//! the checker calls that ordinary channel loss.
+//! the channel handed to the peer, and that the peer never delivered. Every
+//! run reports it as a violation of its own class, apart from channel loss.
 //!
-//! Written against names the harness does not have yet:
-//! `Stats::arrived_unread`, `Violation::ArrivedUnread { from, count }`,
-//! `run_strict`, and `generate_lost_boot_resync`.
+//! Pins `Stats::arrived_unread`, `Violation::ArrivedUnread { from, class,
+//! count }`, `run_strict` (the same as `run`) and `generate_lost_boot_resync`.
 #![forbid(unsafe_code)]
 
 use cairn_accept::scenario::Step;

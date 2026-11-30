@@ -1,4 +1,4 @@
-//! U11 (RED): a message that reached the peer and was never read is a
+//! U11: a message that reached the peer and was never read is a
 //! violation of every run, not only of `run_strict`, and the runner never
 //! passes it. Owner's reviewer, 2026-11-30: exit 0 clean; exit 3 when the only
 //! violations are never-read cases that are all on the known list; exit 1 for
@@ -7,8 +7,8 @@
 //!
 //! Library: `run`, `run_with` and `run_faulted` report
 //! `Violation::ArrivedUnread { from, class, count }` after every other
-//! violation, side 0 first, dead direction before overtaken RESYNC. New names
-//! this file asks for: `UnreadClass`, the `class` field,
+//! violation, side 0 first, dead direction before overtaken RESYNC. Also
+//! pinned: `UnreadClass`, the `class` field,
 //! `Stats::arrived_unread_overtaken`, `UnreadCase`, `unread_outcome` and
 //! `DrainFault::LoseBootResync`.
 #![forbid(unsafe_code)]
@@ -62,7 +62,6 @@ fn send(side: u8) -> Step {
 /// none of it overtaken; `run_with`, `run_faulted` and `run_strict` return the
 /// same. Also pins the order: side 0 before side 1, and all after every other
 /// violation.
-/// Fails today: it does not compile (new names), and `run` reports nothing.
 #[test]
 fn run_reports_a_planted_lost_boot_resync() {
     for (seed, count) in [(1u64, 53usize), (2, 51), (3, 47)] {
@@ -187,7 +186,6 @@ fn the_stats_are_the_sums_of_the_entries() {
 
 /// Pins that nothing is reported where the count is 0: two lossless
 /// conversations and three lossy ones.
-/// Today the assertions hold; the file does not compile.
 #[test]
 fn a_clean_conversation_stays_clean() {
     let outcomes = [
@@ -263,7 +261,6 @@ fn unread_line(messages: usize, conversations: usize) -> String {
 /// Pins a known case at the runner: exit 3, each of seed 4011's two cases
 /// (dead direction and overtaken) printed as known, the summary line, and the
 /// open-ruling line last.
-/// Fails today: exit 0 (and the file does not compile).
 #[test]
 fn the_runner_exits_3_on_a_known_case() {
     let output = one_conversation("4011", &[]);
@@ -336,7 +333,6 @@ fn not_seen(listed: &str) -> String {
 /// and empty lines ignored); a listed case of the range that did not occur
 /// fails the run; one outside the range, or of another cell, is ignored; any
 /// other violation is exit 1 whatever the list says; nothing at all is 0.
-/// Fails today: `unread_outcome` does not exist.
 #[test]
 fn the_runner_exits_1_on_an_unknown_case() {
     let all = 4000..4050;
@@ -409,9 +405,8 @@ fn the_runner_exits_1_on_an_unknown_case() {
     assert_eq!(lines, Vec::<String>::new());
 }
 
-/// Pins a clean cell: exit 0, no case line and no open-ruling line.
-/// Today the exit code and the absences hold; the line still ends "counted,
-/// not a violation", and the file does not compile.
+/// Pins a clean cell: exit 0, no case line and no open-ruling line, and the
+/// arrived-unread line at 0.
 #[test]
 fn a_clean_cell_exits_0() {
     let output = one_conversation("4008", &[]);
@@ -425,7 +420,6 @@ fn a_clean_cell_exits_0() {
 
 /// Pins that there is no flag: `--strict-unread` is a usage error, exit 2,
 /// like any unknown argument.
-/// Fails today: the flag is accepted (and the file does not compile).
 #[test]
 fn strict_unread_is_no_longer_a_flag() {
     for seed in ["4008", "4011"] {
@@ -438,8 +432,6 @@ fn strict_unread_is_no_longer_a_flag() {
 }
 
 /// Pins that an unknown suite is a usage error. No real suite runs in a test.
-/// Today the assertions hold (`--suite` is unknown); the file does not
-/// compile.
 #[test]
 fn the_suite_exit_line() {
     let output = accept(&["--suite", "nothing-like-this"]);

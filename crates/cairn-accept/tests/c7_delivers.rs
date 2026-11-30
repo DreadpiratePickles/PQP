@@ -37,11 +37,12 @@ fn seed_4008_delivers_under_strict() {
 /// A03 (rule (g) fires two blocks late) in 2116 and 4050, A16 (look-ahead lost
 /// when entry 0 was overtaken) in 1175, 2022, 3038, 3068, 3069, 3094, 4013 and
 /// 4084 (4008, which both broke, is the unit above). Each cell is the one of
-/// `make accept-smoke` whose base seed the seed belongs to. Each conversation
-/// delivers with no violation and no class to excuse it.
+/// `make accept-smoke` whose base seed the seed belongs to. No class excuses a
+/// failure here.
 ///
 /// Expected failure of the open silent-loss finding: seed 4050 holds exactly
-/// its never-read entries (I, 2 messages); every other seed holds none.
+/// its never-read entries (I, 2 messages) and so does not deliver every
+/// message; every other seed holds no violation.
 ///
 /// Measured by the oracle writer on 2026-11-26 (see
 /// `stages/02_build/loop/c7/progress.md`): with the C7 window in place, A03
