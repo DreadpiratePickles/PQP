@@ -25,20 +25,19 @@ fn probe_wait(outcome: &Outcome) -> u64 {
     outcome.stats.probe_wait_ms
 }
 
-/// 3110 and 4199 send both probes within a minute. 1007, whose boot RESYNC
-/// was lost in the lossy part, waits past a minute and finishes inside the
-/// bound, with no violation. The measured wait was 1,760 s; the range is
-/// what is pinned.
+/// 3110, 4199, 1005047 and 3002023 send both probes within a minute.
+/// 1007, whose boot RESYNC was lost in the lossy part, waits past a minute
+/// and finishes inside the bound, with no violation. The measured wait was
+/// 1,760 s; the range is what is pinned.
 #[test]
 fn probe_phase_wait_is_inside_its_bound() {
-    for (seed, bursty) in [(3110, false), (4199, true)] {
-        let outcome = run_seed(
-            seed,
-            Cell {
-                loss_pct: 40,
-                bursty,
-            },
-        );
+    for (seed, loss_pct, bursty) in [
+        (3110u64, 40u32, false),
+        (4199, 40, true),
+        (1005047, 20, false),
+        (3002023, 40, false),
+    ] {
+        let outcome = run_seed(seed, Cell { loss_pct, bursty });
         let wait = probe_wait(&outcome);
         assert!(
             outcome.violations.is_empty(),

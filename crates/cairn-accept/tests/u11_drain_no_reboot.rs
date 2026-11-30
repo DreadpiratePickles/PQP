@@ -120,3 +120,56 @@ fn lossy_smoke_cells_reboot_only_on_power_loss() {
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+/// Seeds 1005047 (loss 20, independent) and 3002023 (loss 40, independent)
+/// were the two conversations in violation in a run of 10,000 fresh
+/// conversations per cell on the harness before the drain fix, from base
+/// seeds 1000000 and 3000000. Both were `ProbeNotDelivered { from: 1 }`;
+/// with the fix the drain heals them in a few rounds.
+#[test]
+fn open_gate_stalls_heal_in_a_few_drain_rounds() {
+    let runs = [
+        (
+            1005047u64,
+            Cell {
+                loss_pct: 20,
+                bursty: false,
+            },
+            2u64,
+        ),
+        (
+            3002023,
+            Cell {
+                loss_pct: 40,
+                bursty: false,
+            },
+            3,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (seed, cell, rounds_at_most) in runs {
+        let outcome = run_seed(seed, cell);
+        if !outcome.violations.is_empty() {
+            failures.push(format!("seed {seed}: violations {:?}", outcome.violations));
+        }
+        if outcome.stats.delivered != outcome.stats.sent {
+            failures.push(format!(
+                "seed {seed}: delivered {} sent {}",
+                outcome.stats.delivered, outcome.stats.sent
+            ));
+        }
+        if outcome.stats.reboots != outcome.stats.power_losses {
+            failures.push(format!(
+                "seed {seed}: reboots {} power_losses {}",
+                outcome.stats.reboots, outcome.stats.power_losses
+            ));
+        }
+        if outcome.stats.drain_rounds > rounds_at_most {
+            failures.push(format!(
+                "seed {seed}: drain_rounds {} above {rounds_at_most}",
+                outcome.stats.drain_rounds
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
