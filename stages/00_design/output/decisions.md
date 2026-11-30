@@ -999,3 +999,30 @@ Relayed by the CTO agent from the owner's words typed in the CTO pane (19:10 and
 **Ruling.** No code change without a failing proof. The five units are kept as regression guards (they run in `make verify`'s three heap-scan modes). The class is not closed: a pass shows that this scanner sees no planted secret at these calls under this code generation, not that the tails are wiped. It is listed for the U11 whole-branch review and for the G3 packet. A cheap structural option, if a later measurement fails: route every node output through the wipe-then-build helper, or box the large `Received` payload so `Output` shrinks back.
 
 **Reversal.** Apply the wipe-then-build change at every push.
+
+## 2026-11-29 (night): the minor and nit findings of the second review of pull request 67, dispositions (maintainer, owner-delegated, reversible)
+
+From `stages/03_verify/output/pr67_68_second_review.md` (qa). The majors are handled elsewhere (R67-1 ruled and fixed; R68-1 measured, see the L3 entry). The rest:
+
+1. **S1B-7 (the in-process link keeps the last 64 requests, capabilities in the clear, until it is dropped).** Accepted as is. `cairn-relay` is host-only and the link is a test device that is never built into a node image (`crates/cairn-relay/src/link.rs` lines 1 to 6). The frozen `s1` oracle reads its log (`conformance/tests/s1/client_units.rs` line 768), and what it keeps is wiped on eviction and on drop. A product transport must not keep such a log; that is a requirement on the transport, not on this device.
+2. **S1B-8 (no test pins that the receive-verifier scan does not stop at the first match).** Accepted: the loop was read in review (`crates/cairn-relay/src/store.rs` lines 218 to 229) and the relay is host-only. A timing test on a host is not a reliable signal. Revisit when a deployable relay exists.
+3. **S1B-13 (the chaos test does not prove a reversed page was refused).** A regression unit at the client is being added (qa, card T1).
+4. **The HSR-1 boot unit is blind in the default build and covers Pending statuses only.** A short-window unit with a non-Pending boot status is being added (qa, card T1).
+5. **S1B-9 (`k_env` and `k_nonce` stay public) and S1B-11 (no oracle unit for the client's response checks).** Accepted: the frozen oracle units read the two functions, and the response checks are covered by the review's probes.
+
+**Reversal.** Reopen any item as its own unit.
+
+## 2026-11-29 (night): INB-O6 residuals after three review rounds, parked (maintainer, owner-delegated, reversible)
+
+**Context.** INB-O6 (the O-6 ruling: a discarded unmarked body is shown) went through three implementation rounds, each reviewed on the deep tier (`stages/03_verify/output/inb_o6_review.md`, `inb_o6_review_r2.md`, `r3r5_o6r3_review.md`). The third round passed with findings, all minor or nit. The team's stop rule forbids a third fix round on one unit, so the remaining findings are recorded here and parked.
+
+**Residuals, each a case where a discarded body is not shown (nothing is delivered, nothing is delivered twice, nothing is reused):**
+
+1. **O6-R3-1 (minor).** A row that owes a discard (its promotion superseded a row holding an unmarked body) is itself superseded by a later replacing pairing's promotion before the owed discard is shown: `clear_row` drops the owed flag. Reached only by three pairings with the same peer in a row, the second's send failing and no call that outputs in between. Reproduced by the probe `stages/03_verify/output/probe_o6r3_1_test.rs.txt`. Fix proposed: carry an owed count onto the kept row, or keep a node-level list of owed discards.
+2. **O6-R3-2 (minor).** A deletion, replacement or supersede of the owing row on a store that then stops drops the owed discard, although the earlier removal's commit did return.
+3. **O6-R3-3 (nit).** The owed flag is RAM: a reboot before it is shown loses it. Every status after a commit has this window; the flag stretches it to the next call that outputs.
+4. Already recorded under the O-6 ruling: a deletion whose own commit's outcome is unknown, and a row that did not load.
+
+**Ruling.** INB-O6 is merged with these residuals listed. They are closed, or accepted by the owner, before receipt-durable delivery is switched on in any build (it is off by default; O-1 unanswered). The fix for 1 to 3 is the same node-level list of owed discards, and a later unit should take it with the probe as its RED.
+
+**Reversal.** Take the node-level list as its own unit now.
