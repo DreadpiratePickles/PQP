@@ -372,3 +372,26 @@ pub(crate) fn read_records<M: Medium>(
     let (hot, cold) = store.load_session(index).map_err(CoreError::Store)?;
     Ok((Zeroizing::new(hot), Zeroizing::new(cold)))
 }
+
+/// Test fixture only (ruling F0-D1, decisions.md 2026-11-29, second run): the
+/// store's format, for `session/inbox_guard_tests.rs`, which rule D-1 keeps
+/// from calling the store itself. Not in any non-test build.
+#[cfg(test)]
+pub(super) fn test_format_keeping<M: Medium, E: Entropy>(
+    medium: M,
+    rng: &mut CheckedEntropy<E>,
+) -> Result<Store<M>, cairn_store::KeptMedium<M>> {
+    Store::format_keeping(medium, rng)
+}
+
+/// Test fixture only (as above): one commit of slot `index`, as given.
+#[cfg(test)]
+pub(super) fn test_commit_session<M: Medium, E: Entropy>(
+    store: &mut Store<M>,
+    index: u8,
+    hot: &[u8],
+    cold: Option<&[u8]>,
+    reseed: Option<&mut CheckedEntropy<E>>,
+) -> Result<(), StoreError> {
+    store.commit_session::<E>(index, hot, cold, reseed)
+}

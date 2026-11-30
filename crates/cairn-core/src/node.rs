@@ -671,3 +671,12 @@ fn startup_test<E: Entropy>(rng: &mut CheckedEntropy<E>, platform: fn(&[u8]) -> 
     sample.zeroize();
     ok
 }
+
+/// Test fixture only (ruling F0-D1, decisions.md 2026-11-29, second run): a
+/// checked source over a test's own seeded `Entropy`, for
+/// `session/inbox_guard_tests.rs`, which rule D-1 keeps from constructing
+/// one itself. Not in any non-test build.
+#[cfg(test)]
+pub(crate) fn test_checked_entropy<E: Entropy>(entropy: E) -> CheckedEntropy<E> {
+    CheckedEntropy::new(entropy)
+}

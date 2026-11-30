@@ -16,11 +16,13 @@ use cairn_primitives::{x25519, CheckedEntropy, Entropy, PrimError, SecretBytes};
 use cairn_store::mem::MemMedium;
 use cairn_store::Store;
 
+use super::commit;
 use super::inbox::{ID_LEN, WRAPPER_FIXED, WRAPPER_TAG};
 use super::{FullSeed, Session};
 use crate::audit::{Audit, AuditEvent, NoAudit};
 use crate::codec;
 use crate::frame::MAX_CANDIDATES;
+use crate::node::test_checked_entropy;
 use crate::profile::MESHTASTIC;
 use crate::Role;
 
@@ -63,11 +65,11 @@ struct Side {
 
 impl Side {
     fn new(role: Role) -> Self {
-        let mut rng = CheckedEntropy::new(SeqEntropy { next: 1 });
+        let mut rng = test_checked_entropy(SeqEntropy { next: 1 });
         let (x0, x0_public) =
-            x25519::keygen(&mut CheckedEntropy::new(SeqEntropy { next: 50 })).expect("x0");
+            x25519::keygen(&mut test_checked_entropy(SeqEntropy { next: 50 })).expect("x0");
         let mut store =
-            Store::format_keeping(MemMedium::new(8, 16), &mut rng).expect("format the store");
+            commit::test_format_keeping(MemMedium::new(8, 16), &mut rng).expect("format the store");
         let seed = FullSeed {
             role,
             s0: SecretBytes::new([0x31; 32]),
@@ -85,16 +87,21 @@ impl Side {
         Session::establish_full(&mut store, 0, peer, seed, MESHTASTIC, false, &mut rng)
             .expect("establish");
         // R7-C8: the exchange completed before the first user message.
-        let (hot, cold) = store.load_session(0).expect("stored session");
+        let (hot, cold) = commit::read_records(&store, 0).expect("stored session");
         let mut state = codec::decode_state(&hot, &cold).expect("decode");
         let caps = &mut state.hot.counters.caps;
         caps.peer_generation = 1;
         caps.peer = caps.own;
         caps.acked = 1;
         let (hot, cold) = codec::encode_state(&state).expect("encode");
-        store
-            .commit_session::<SeqEntropy>(0, &hot, Some(&cold), None)
-            .expect("commit the exchanged state");
+        commit::test_commit_session::<MemMedium, SeqEntropy>(
+            &mut store,
+            0,
+            &hot,
+            Some(&cold),
+            None,
+        )
+        .expect("commit the exchanged state");
         let (session, released) = Session::load::<MemMedium, SeqEntropy>(
             &mut store,
             0,
@@ -143,7 +150,7 @@ impl Side {
 
     /// The content behind the wrapper of the committed hot record, if any.
     fn stored_body(&self) -> Option<Vec<u8>> {
-        let (hot, _) = self.store.load_session(0).expect("stored session");
+        let (hot, _) = commit::read_records(&self.store, 0).expect("stored session");
         if hot.first() != Some(&WRAPPER_TAG) {
             return None;
         }
