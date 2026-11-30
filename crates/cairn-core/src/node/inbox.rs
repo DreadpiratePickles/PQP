@@ -44,20 +44,50 @@ pub(super) fn push_status(outputs: &mut Vec<Output>, peer: Fingerprint, status: 
     super::rows::push_shown(outputs, Some(peer), status);
 }
 
+/// Proof that the owed-discard list had room for one more entry (R7-C11 O-6,
+/// review finding O6L-3). Only [`Node::owed_discard_room`] builds one (the
+/// field is private to this module), it is neither `Clone` nor `Copy`, and
+/// [`Node::owe_discard`] takes it by value: an entry cannot be added without
+/// the bound check, and one check adds at most one entry.
+#[must_use]
+pub(super) struct OwedRoom(());
+
 impl<M: Medium, E: Entropy> Node<M, E> {
-    /// R7-C11 O-6 (residuals O6-R3-1, O6-R3-2): whether the owed-discard
-    /// list has room for one more entry. A commit that would remove an
-    /// unmarked body is refused before the store call when it has none, so
-    /// a discard is never dropped unshown.
-    pub(super) fn owed_discard_room(&self) -> bool {
-        self.owed_discards.len() < MAX_SESSIONS
+    /// R7-C11 O-6 (residuals O6-R3-1, O6-R3-2, finding O6L-3): an
+    /// [`OwedRoom`] when the owed-discard list holds fewer than
+    /// `MAX_SESSIONS` entries, `None` when it is full. A commit that would
+    /// remove an unmarked body takes the token before the store call and is
+    /// refused when there is none, so a discard is never dropped unshown.
+    pub(super) fn owed_discard_room(&self) -> Option<OwedRoom> {
+        (self.owed_discards.len() < MAX_SESSIONS).then_some(OwedRoom(()))
     }
 
     /// Record that a returned commit removed an unmarked body of `peer`
-    /// (R7-C11 O-6). Called only after the commit returned and only when
-    /// [`Self::owed_discard_room`] held before it.
-    pub(super) fn owe_discard(&mut self, peer: Fingerprint) {
+    /// (R7-C11 O-6), spending the `room` that [`Self::owed_discard_room`]
+    /// gave before the store call. Called only after the commit returned.
+    /// This is the only call that adds an entry, so the list stays within
+    /// `MAX_SESSIONS` as long as no other entry is added while the token is
+    /// held: the one caller holds it across its own store call only, which
+    /// adds none.
+    pub(super) fn owe_discard(&mut self, room: OwedRoom, peer: Fingerprint) {
+        let OwedRoom(()) = room;
         self.owed_discards.push(peer);
+    }
+
+    /// Test hook, compiled only with the feature `test-hooks`; never enabled
+    /// by a product crate. Findings O6L-3 and O6L-4: adds owed
+    /// `Status::InboxDiscarded` entries for `peer`, one at a time, through
+    /// the node's own path ([`Self::owed_discard_room`], then
+    /// [`Self::owe_discard`]), until the list has no room, and returns how
+    /// many entries the list then holds (`MAX_SESSIONS`). A second call adds
+    /// nothing and returns the same number. No public call can fill the
+    /// list otherwise.
+    #[cfg(feature = "test-hooks")]
+    pub fn hook_fill_owed_discards(&mut self, peer: Fingerprint) -> usize {
+        while let Some(room) = self.owed_discard_room() {
+            self.owe_discard(room, peer);
+        }
+        self.owed_discards.len()
     }
 
     /// Output, and forget, every owed `Status::InboxDiscarded` for `peer`, or

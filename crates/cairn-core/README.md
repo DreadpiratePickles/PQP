@@ -123,6 +123,8 @@ cargo test -p cairn-core --features pairing,test-hooks --locked
 cargo clippy -p cairn-core --all-targets --features pairing,test-hooks --locked -- -D warnings
 ```
 
+`Node::hook_fill_owed_discards` (`src/node/inbox.rs`, findings O6L-3 and O6L-4) is a test hook of the same feature: it fills the node's list of owed `InboxDiscarded` statuses to its bound of `MAX_SESSIONS` through the node's own room check, so `tests/inb_discard_owed_bound.rs` can reach the P-12 refusal at a full list, which no public call reaches.
+
 ## Tests outside `make verify`
 
 `conformance/tests/m2_constants.rs` and `conformance/tests/m2_heap_scan.rs` are test files of the conformance package. They run with `cargo test --manifest-path conformance/Cargo.toml --locked`. `make verify` runs `m2_heap_scan` in the test and the release profile (M7S-2); it does not run `m2_constants`. `m2_heap_scan.rs` holds an `unsafe` global allocator; the conformance package is not a member of the `forbid(unsafe_code)` workspace.

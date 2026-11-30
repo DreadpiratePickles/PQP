@@ -472,10 +472,14 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         // R7-C11 O-6: the commit removes the peer's other row with whatever
         // it held; noted before the store call, as in `delete_session`.
         let discards_unmarked = self.session(other).is_some_and(Session::holds_unmarked);
-        // Fail closed: a discard that could not be owed is not made.
-        if discards_unmarked && !self.owed_discard_room() {
-            return Err(CoreError::Reject(FailureId::P12));
-        }
+        // Fail closed: a discard that could not be owed is not made. The room
+        // is taken now and spent after the commit (O6L-3); nothing between
+        // adds an entry to the owed list.
+        let room = match (discards_unmarked, self.owed_discard_room()) {
+            (false, _) => None,
+            (true, Some(room)) => Some(room),
+            (true, None) => return Err(CoreError::Reject(FailureId::P12)),
+        };
         let result = self
             .store
             .supersede(keep, drop, SessionStatus::Paired, &mut self.rng);
@@ -483,11 +487,11 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             self.clear_row(other);
         }
         result.map_err(CoreError::Store)?;
-        if discards_unmarked {
+        if let Some(room) = room {
             // Owed, not pushed: the call that ran this commit may still fail
             // for a reason of its own (`Node::send`), and this row may be
             // removed before it is shown (O6-R3-1).
-            self.owe_discard(peer);
+            self.owe_discard(room, peer);
         }
         Ok(())
     }

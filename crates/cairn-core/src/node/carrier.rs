@@ -377,9 +377,11 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// by the next call that shows it (`tick`, `send` or `on_carrier`), the
     /// discard by the next call that shows a promotion, installs or deletes
     /// for the peer, and at the latest by the next `tick` (O6L-1). `send`
-    /// also fails with P-12, before any store call, when the discard could
-    /// not be recorded in the owed list (unreachable while the list bound
-    /// holds; O6L-3).
+    /// also fails with P-12, before any store call and with nothing changed,
+    /// when that promotion would remove an unmarked body while the owed list
+    /// already holds `MAX_SESSIONS` entries (O6L-3). Only the test hook
+    /// `Node::hook_fill_owed_discards` (feature `test-hooks`) fills the list
+    /// that far today; no public call of a normal build does.
     pub fn send(&mut self, peer: &Fingerprint, body: &[u8]) -> Result<Vec<Output>, CoreError> {
         let index = self.send_row_of(peer).ok_or(CoreError::UnknownPeer)?;
         let mut outputs = Vec::new();
