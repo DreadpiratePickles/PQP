@@ -1,6 +1,6 @@
 # Existing tests changed by the second U11 merge candidate
 
-Written on 2026-11-30 by the team's tester for the range `2dcfa80..54ca828` (`P=QP` as pushed, to the candidate on `pqp/u11-work`). The tester is a session of the same model family as the build, so this is **not a cross-family review**. The tester also **wrote most of the test changes listed here**, so this page is a list, not an independent check of them. By git and reading only; no test was run for this page.
+Written on 2026-11-30 by the team's tester for the range `2dcfa80..54ca828` (`P=QP` as pushed at 03:31, to the candidate on `pqp/u11-work`). The tester is a session of the same model family as the build, so this is **not a cross-family review**. The tester also **wrote most of the test changes listed here**, so this page is a list, not an independent check of them. By git and reading only; no test was run for this page.
 
 ## Existing test files changed
 
