@@ -51,7 +51,12 @@ Not checked: `atk_cut_next_receipt_removal` (no one-line change was named for it
 1. **C10.** With an empty content admitted to the inbox, all 23 tests pass. Either the change is equivalent (an empty user message never reaches `holds_content_of`), or no test of this target sees an empty body being held. To be settled, and the frozen `inb` oracle and the `inb_edge` tests checked against the same change.
 2. **C15.** A truncated wrapper field accepted short is not noticed by this target.
 3. **C11.** `atk_max_sessions_all_hold` uses the constant it tests; the number itself is pinned elsewhere or not at all. To be found.
-4. The six tests of the weak and wrong-reason rows, strengthened under card INB-EDGE-3, then checked again by a source change each.
+4. Done on 2026-11-30 (card INB-EDGE-3, lane `pqp/inb-edge`, commit `f506ce7`): the six tests of the weak and wrong-reason rows are strengthened, strengthen only, and each now fails under a source change run by the lead:
+   - `hot_bound()` plus 1: both budget tests fail (their figure is now the draft's 10,317 bytes, §8.6.4, plus the wrapper's fixed prefix);
+   - `split` treating every record as unwrapped: `atk_wrapper_structured_fuzz` fails (each case's outcome is checked, an unplanted fixture fails, a minimum of loaded records is required);
+   - the codec's end check accepting trailing bytes: `atk_wrapper_truncated_and_extended` fails (a lengthened record must be lost, draft §8.6.1);
+   - `commit_receipt` writing nothing: `atk_cut_next_receipt_removal` and `atk_kept_before_receipt` fail (their cut loops must run at least once).
+   All 23 pass on the real code. These changes are on the lane, not yet in `P=QP`.
 
 ## Related new tests by qa (cards INB-EDGE and INB-EDGE-2, lane `pqp/inb-edge`)
 
