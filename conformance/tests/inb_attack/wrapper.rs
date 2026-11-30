@@ -273,8 +273,9 @@ pub fn len_every_value() {
 
 /// The record cut at every length (inner bytes included: a truncated
 /// version-3 record behind a fitting wrapper), and lengthened by trailing
-/// bytes. Every truncation is S-02; a lengthened record releases nothing but
-/// the stored content.
+/// bytes. Every truncation is S-02. A lengthened record is S-02 too: the
+/// extra bytes sit in the inner slice, and draft §8.6.1 Decoding says inner
+/// bytes the codec does not decode fail the record (the session is lost).
 pub fn truncated_and_extended() {
     let mut b = Bench::new();
     let content = b"wrapper truncation".to_vec();
@@ -297,7 +298,11 @@ pub fn truncated_and_extended() {
         let mut hot = base.clone();
         hot.extend_from_slice(&tail);
         let label = format!("record lengthened by {what}");
-        b.run(&hot, Expect::Any, &label);
+        let outcome = b.run(&hot, Expect::Lost, &label);
+        assert!(
+            outcome != Outcome::Unplanted,
+            "{label}: premise: the fixture plants the lengthened record"
+        );
     }
     println!("atk_wrapper_truncated_and_extended: {:?}", b.tally);
 }
@@ -517,7 +522,31 @@ pub fn structured_fuzz() {
             "seed {FUZZ_SEED:#x} case {n} {kind:?} content {content_len} record {} bytes",
             hot.len()
         );
-        b.run(&hot, Expect::Any, &label);
+        let outcome = b.run(&hot, Expect::Any, &label);
+        assert!(
+            matches!(outcome, Outcome::Loaded(_) | Outcome::Lost | Outcome::Other),
+            "{label}: a record the fixture did not plant is a failure; got {outcome:?}"
+        );
     }
+    // ContentFlip and IdRandom leave a fitting wrapper around the untouched
+    // inner bytes (draft §8.6.1: that record loads). The case count divides
+    // the eight kinds evenly, so those two kinds are 2/8 of the cases.
+    let min_loaded = FUZZ_CASES / KINDS.len() * 2;
+    assert_eq!(
+        b.tally.unplanted, 0,
+        "every generated record was planted; the tally is {:?}",
+        b.tally
+    );
+    assert_eq!(
+        b.tally.loaded + b.tally.lost + b.tally.other,
+        FUZZ_CASES,
+        "every case was judged by the wrapper rules; the tally is {:?}",
+        b.tally
+    );
+    assert!(
+        b.tally.loaded >= min_loaded,
+        "expected at least {min_loaded} well-formed wrappers to load; the tally is {:?}",
+        b.tally
+    );
     println!("atk_wrapper_structured_fuzz: {:?}", b.tally);
 }
