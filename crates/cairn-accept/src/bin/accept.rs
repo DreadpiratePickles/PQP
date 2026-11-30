@@ -4,11 +4,16 @@
 //! conversation was long enough for a ratchet step, at least one step. Every
 //! conversation either delivers or is a violation (ruling R7-C7 removed the
 //! `overtaken` class).
+//!
+//! `--strict-unread` (sim cells only) judges each conversation with
+//! `run_strict`: a message that reached the peer and was never delivered is
+//! then a violation too (`ArrivedUnread`). Without it the exit code is the
+//! gate's. Either way one line reports the cell's `arrived_unread` count.
 
 use std::time::Instant;
 
 use cairn_accept::mailbox::HeldClass;
-use cairn_accept::{generate, run, run_carrier, Carrier, Cell};
+use cairn_accept::{generate, run, run_carrier, run_strict, Carrier, Cell};
 
 /// The cell `internet-basic`: no loss, the mailbox carrier (plan unit S1-U1).
 const INTERNET_BASIC: Cell = Cell {
@@ -22,13 +27,22 @@ struct Args {
     cell: Cell,
     /// `--cell internet-basic`: the conversations run over a relay.
     mailbox: bool,
+    /// `--strict-unread`: each conversation is judged with `run_strict`.
+    strict_unread: bool,
 }
 
 /// `None` on anything unknown, repeated or without its value. `--cell
 /// internet-basic` replaces `--loss` and `--model`, which it does not take.
+/// `--strict-unread` takes no value, at most once, and not with `--cell`
+/// (the mailbox carrier does not count arrivals).
 fn parse(args: &[String]) -> Option<Args> {
+    let flags = args.iter().filter(|arg| *arg == "--strict-unread").count();
+    if flags > 1 {
+        return None;
+    }
+    let strict_unread = flags == 1;
     let mut values: [Option<&str>; 5] = [None; 5];
-    let mut rest = args.iter();
+    let mut rest = args.iter().filter(|arg| *arg != "--strict-unread");
     while let Some(key) = rest.next() {
         let at = [
             "--conversations",
@@ -45,12 +59,14 @@ fn parse(args: &[String]) -> Option<Args> {
     }
     let [conversations, base_seed, loss, model, cell] = values;
     if let Some(cell) = cell {
-        return (cell == "internet-basic" && loss.is_none() && model.is_none()).then_some(Args {
-            conversations: conversations?.parse().ok()?,
-            base_seed: base_seed?.parse().ok()?,
-            cell: INTERNET_BASIC,
-            mailbox: true,
-        });
+        return (cell == "internet-basic" && loss.is_none() && model.is_none() && !strict_unread)
+            .then_some(Args {
+                conversations: conversations?.parse().ok()?,
+                base_seed: base_seed?.parse().ok()?,
+                cell: INTERNET_BASIC,
+                mailbox: true,
+                strict_unread,
+            });
     }
     let loss_pct: u32 = loss?.parse().ok()?;
     let bursty = match model? {
@@ -63,18 +79,20 @@ fn parse(args: &[String]) -> Option<Args> {
         base_seed: base_seed?.parse().ok()?,
         cell: Cell { loss_pct, bursty },
         mailbox: false,
+        strict_unread,
     })
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(args) = parse(&args) else {
-        eprintln!("usage: accept --conversations N --base-seed S --loss {{0,20,40}} --model {{independent,bursty}}");
+        eprintln!("usage: accept --conversations N --base-seed S --loss {{0,20,40}} --model {{independent,bursty}} [--strict-unread]");
         eprintln!("   or: accept --conversations N --base-seed S --cell internet-basic");
         std::process::exit(2);
     };
     let (n, base, cell) = (args.conversations, args.base_seed, args.cell);
     let mailbox = args.mailbox;
+    let strict_unread = args.strict_unread;
     let Cell { loss_pct, bursty } = cell;
     let (mut sent, mut delivered, mut reboots, mut power, mut refused) =
         (0u64, 0u64, 0u64, 0u64, 0u64);
@@ -85,15 +103,21 @@ fn main() {
     let (mut held_reput, mut held_lost, mut held_other, mut held_in) = (0u64, 0u64, 0u64, 0u64);
     let mut held_lost_messages = 0u64;
     let (mut reversed, mut held_back, mut duplicated) = (0u64, 0u64, 0u64);
+    // U11: messages that reached the peer and were never delivered.
+    let (mut arrived_unread, mut unread_in) = (0u64, 0u64);
     let start = Instant::now();
     for i in 0..n {
         let seed = base.wrapping_add(i);
         let scenario = generate(seed, cell);
         let outcome = if mailbox {
             run_carrier(&scenario, false, Carrier::Mailbox)
+        } else if strict_unread {
+            run_strict(&scenario, false)
         } else {
             run(&scenario, false)
         };
+        arrived_unread += outcome.stats.arrived_unread as u64;
+        unread_in += u64::from(outcome.stats.arrived_unread > 0);
         if !outcome.held.is_empty() {
             held_in += 1;
             let list: Vec<String> = outcome
@@ -178,6 +202,18 @@ fn main() {
         "cell {name}: {n} conversations (seeds {base}..{}), {sent} messages sent, {delivered} delivered, {reboots} reboots ({power} injected power losses), {refused} sends refused ({k09} of them K-09), {on_link} conversations completed the exchange over the pairing link, {parted} parted early (exchange by carrier), {failing} conversations with violations{held_note}",
         base.wrapping_add(n),
     );
+    if mailbox {
+        println!("  arrived unread: not counted on the mailbox carrier");
+    } else {
+        println!(
+            "  arrived unread: {arrived_unread} messages in {unread_in} conversations (send returned Ok, the frame reached the peer, never delivered; {})",
+            if strict_unread {
+                "--strict-unread: each such conversation is counted with violations above"
+            } else {
+                "counted, not a violation"
+            }
+        );
+    }
     let seconds = start.elapsed().as_secs_f64().max(0.001);
     println!(
         "  ratchet: {steps} steps in {stepped} conversations; {long} conversations were long enough that they must step. Throughput: {:.1} conversations/s, {:.0} messages/s, {:.0} frames/s ({seconds:.1} s)",

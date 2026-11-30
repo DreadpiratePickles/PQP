@@ -16,6 +16,14 @@ pub enum Step {
     /// from that refusal on both directions carry frames again. Only
     /// [`generate_capped`] plans one.
     Outage { lost_from: u8 },
+    /// `side` reboots from its kept medium (a power cycle with no armed
+    /// fault; it counts in `Stats::reboots`, not in `Stats::power_losses`).
+    /// With `lose_boot_resync`, the first RESYNC frame `side` transmits after
+    /// this reboot, its boot RESYNC (spec 7.6 rule (a); a held boot RESYNC
+    /// goes before any other frame of its session), is lost before the
+    /// channel, as an outage loses a frame. Only
+    /// [`generate_lost_boot_resync`] plans one.
+    Reboot { side: u8, lose_boot_resync: bool },
 }
 
 #[derive(Clone, Debug)]
@@ -123,6 +131,69 @@ pub fn generate_capped(seed: u64) -> Scenario {
         seed,
         loss: LossModel::Independent { loss_ppm: 0 },
         duplicate_ppm: 20_000,
+        steps,
+    }
+}
+
+/// The fewest messages R sends in [`generate_lost_boot_resync`] once I can no
+/// longer read it. R's messages stay below one block of 32 entries, so R
+/// reaches no block start (where a RESYNC of its own could heal I) during
+/// them.
+pub const LOST_RESYNC_SENDS: usize = 20;
+
+/// A conversation in which a lost boot RESYNC leaves I unable to read R
+/// (U11, frozen spec 7.6; `stages/03_verify/output/u11_resync_stall_trace.md`,
+/// section 7). No channel loss, no duplicates, no power loss.
+///
+/// 1. A two-way prelude, the sides alternating, I first: I reads R's
+///    current block b.
+/// 2. R reboots twice, with no step of R's between ([`Step::Reboot`]). A
+///    reboot moves the sender to its leased block, one past its current one.
+///    The first reboot moves R to b + 1, still in I's look-ahead (blocks b
+///    and b + 1); its boot RESYNC at b + 1 is delivered and does not move
+///    I's b (only a RESYNC beyond b + 1 does). The second reboot moves R to
+///    b + 2, and its boot RESYNC, the one frame that would move I there, is
+///    lost. From here every frame R sends finds no tag at I.
+/// 3. R sends [`LOST_RESYNC_SENDS`] to 24 messages: each `send` returns Ok,
+///    each frame reaches I, and I reads none.
+/// 4. A short two-way tail, then the ordinary drain. R hears I throughout,
+///    so R's rule (b) never fires. In seeds 1 to 3 the dead direction ends in
+///    the drain when both sides step to epoch 1 (I, the turn holder of
+///    epoch 0, proposes after 32 message frames); no RESYNC of I's is sealed.
+///
+/// Its own random stream, so no other generator's output changes.
+#[must_use]
+pub fn generate_lost_boot_resync(seed: u64) -> Scenario {
+    let mut rng = ChaCha8Rng::seed_from_u64(seed ^ 0x4C4F_5354_5253_594E);
+    let mut steps = Vec::new();
+    let prelude = 4 + 2 * (rng.next_u64() % 4) as usize;
+    for m in 0..prelude {
+        steps.push(Step::Send {
+            side: (m & 1) as u8,
+            len: 8 + (rng.next_u64() % 90) as usize,
+        });
+    }
+    steps.push(Step::Reboot {
+        side: 1,
+        lose_boot_resync: false,
+    });
+    steps.push(Step::Reboot {
+        side: 1,
+        lose_boot_resync: true,
+    });
+    let burst = LOST_RESYNC_SENDS + (rng.next_u64() % 5) as usize;
+    for _ in 0..burst {
+        steps.push(Step::Send {
+            side: 1,
+            len: 8 + (rng.next_u64() % 90) as usize,
+        });
+    }
+    let tail = 4 + (rng.next_u64() % 5) as usize;
+    two_way(&mut rng, &mut steps, tail);
+    Scenario {
+        seed,
+        loss: LossModel::Independent { loss_ppm: 0 },
+        duplicate_ppm: 0,
         steps,
     }
 }
