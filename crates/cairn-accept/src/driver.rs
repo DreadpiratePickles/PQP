@@ -24,8 +24,8 @@ pub use cairn_core::controller::Mode;
 
 use crate::checker::{check, Event, Violation, CADENCE_FRAMES};
 use crate::mailbox::{
-    classify, ChaosLink, CutRecord, DeleteBeforeCommitLink, FinalOffer, HeldCell, HeldClass,
-    Mailbox, PutStep, RelayChaos,
+    classify, note_reoffer, ChaosLink, CutRecord, DeleteBeforeCommitLink, FinalOffer, HeldCell,
+    HeldClass, Mailbox, PutStep, RelayChaos,
 };
 use crate::scenario::{Scenario, Step};
 
@@ -1127,13 +1127,7 @@ impl CoreSink for Sink<'_> {
                 },
             );
         } else if let Some(record) = self.cut.get_mut(&digest) {
-            if record.first_reoffer.is_none() {
-                record.first_reoffer = match disposition {
-                    Disposition::Accepted => Some(FinalOffer::Accepted),
-                    Disposition::NoTag => Some(FinalOffer::NoTag),
-                    Disposition::Kept | Disposition::NotCommitted => None,
-                };
-            }
+            note_reoffer(record, disposition);
         }
         if self.fault == Some(MailboxFault::KeepFirstAcceptedAfterReboot)
             && disposition == Disposition::Accepted

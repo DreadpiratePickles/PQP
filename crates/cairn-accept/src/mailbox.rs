@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use cairn_core::node::Disposition;
 use cairn_mailbox::wire::{self, CreateFields, Response};
 use cairn_mailbox::{
     cell_digest, open_cell, put_frame, recv_verifier, seal_cell, send_verifier, CellKeys, PutError,
@@ -102,8 +103,27 @@ pub struct CutRecord {
     /// read it.
     pub index: u64,
     /// What the core said at the frame's first offer after the reboot that
-    /// followed the cut (`Accepted` or `NoTag`; other answers leave it open).
+    /// followed the cut: `Accepted` or `NoTag`, or `Kept` recorded as
+    /// [`FinalOffer::Other`] (ruling R67-1); `NotCommitted` leaves it open.
     pub first_reoffer: Option<FinalOffer>,
+}
+
+/// Record the core's answer at a frame's first re-offer after the reboot
+/// (ruling R67-1 of 2026-11-29, `stages/00_design/output/decisions.md`): the
+/// first answer other than `NotCommitted` is kept. `Kept` is recorded as
+/// [`FinalOffer::Other`], never left open and never excused, so a first
+/// `Kept` and a later `NoTag` fall to `HeldClass::NeverAccepted`. A record
+/// already filled, and `NotCommitted`, change nothing.
+pub fn note_reoffer(record: &mut CutRecord, disposition: Disposition) {
+    if record.first_reoffer.is_some() {
+        return;
+    }
+    record.first_reoffer = match disposition {
+        Disposition::Accepted => Some(FinalOffer::Accepted),
+        Disposition::NoTag => Some(FinalOffer::NoTag),
+        Disposition::Kept => Some(FinalOffer::Other),
+        Disposition::NotCommitted => None,
+    };
 }
 
 /// What the core said when the end audit offered a held frame once more.
@@ -116,11 +136,14 @@ pub enum FinalOffer {
 }
 
 /// The rule of the end audit for one held cell (plan S1-U1 pass rule, with
-/// review findings S1B-1, S1B-4, S1B-5 and S1B-6).
+/// review findings S1B-1, S1B-4, S1B-5 and S1B-6, and ruling R67-1).
 ///
 /// The class of a frame that met a power cut comes from the core's answer at
 /// the frame's first re-offer after the reboot, which is exact: `NoTag` means
-/// the cut left the entry consumed. No commit length is assumed.
+/// the cut left the entry consumed. No commit length is assumed. A first
+/// `Kept` is recorded (as `FinalOffer::Other`, [`note_reoffer`]) and never
+/// excused: with an end `NoTag` the cell is `HeldClass::NeverAccepted`, not
+/// `LostAtCommit`.
 #[must_use]
 pub fn classify(held: &HeldFrame, final_offer: Option<FinalOffer>) -> HeldClass {
     if held.accepted {
