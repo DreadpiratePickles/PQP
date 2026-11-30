@@ -1,0 +1,107 @@
+   Compiling cairn-core v0.0.0 (/Users/bobbymeher/Documents/PQP/.claude/worktrees/agent-ab92d08456e1ed0dd/crates/cairn-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.00s
+     Running unittests src/lib.rs (target/debug/deps/cairn_airtime-7976aa291548b534)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/reference.rs (target/debug/deps/reference-129e9802c1c6fc0c)
+
+running 4 tests
+test matches_semtech_reference_values ... ok
+test rejects_unsupported_parameters ... ok
+test packets_per_hour_respects_duty_cycle ... ok
+test low_data_rate_optimisation_threshold ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/sweep.rs (target/debug/deps/sweep-4707c4690a40ae64)
+
+running 3 tests
+test duty_cycle_above_one_million_ppm_is_rejected ... ok
+test every_valid_setting_is_ok ... ok
+test crc_off_and_implicit_header_match_formula ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running unittests src/lib.rs (target/debug/deps/cairn_chunk-4275bdddbd4d5104)
+
+running 1 test
+test tests::rebuild_failure_is_internal_not_inconsistent_header ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/completion.rs (target/debug/deps/completion-05761076e88abe9f)
+
+running 4 tests
+test burst_loss_needs_more_than_20 ... ok
+test completes_under_burst_loss ... ok
+test completes_at_20_percent_loss ... ok
+test completes_at_40_percent_loss ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 23.66s
+
+     Running tests/hostile.rs (target/debug/deps/hostile-b130e738921eded4)
+
+running 17 tests
+test index_255 ... ok
+test chunks_of_discarded_id_start_a_fresh_object ... ok
+test header_changes_mid_object ... ok
+test discard_frees_slot_and_memory ... ok
+test k_zero_or_above_max ... ok
+test object_len_zero_or_inconsistent ... ok
+test duplicate_chunk_is_ignored ... ok
+test receive_payload_floor ... ok
+test short_chunk ... ok
+test malformed_chunk_for_completed_id_is_bad_header ... ok
+test late_chunk_after_completion ... ok
+test zero_capacity_is_always_full ... ok
+test buffer_full ... ok
+test completed_ids_are_remembered_for_sixteen_objects ... ok
+test arbitrary_headers_with_long_streams_never_panic ... ok
+test arbitrary_bytes_never_panic ... ok
+test held_memory_is_bounded_by_k_chunks_per_object ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.70s
+
+     Running tests/phase1.rs (target/debug/deps/phase1-cac0fd1d80e11273)
+
+running 4 tests
+test chunk_at_invalid_index_is_error ... ok
+test chunk_at_after_last_index_restarts_identically ... ok
+test header_property_test_reaches_validation ... ok
+test chunk_at_matches_next_chunk_for_every_index ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.38s
+
+     Running tests/roundtrip.rs (target/debug/deps/roundtrip-3ea89ba0d73ceec8)
+
+running 9 tests
+test empty_object ... ok
+test payload_len_bounds ... ok
+test object_too_large ... ok
+test k_matches_design ... ok
+test emits_exactly_255_then_none ... ok
+test data_chunks_alone_rebuild ... ok
+test parity_alone_rebuilds ... ok
+test fewer_than_k_never_rebuild ... ok
+test any_k_chunks_rebuild ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.32s
+
+     Running unittests src/lib.rs (target/debug/deps/cairn_core-c46efa180a7cab28)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/braid.rs (target/debug/deps/braid-65bbbb410639c907)
+
+running 2 tests
+test m5_lossless_epoch_keys_match_and_a_bad_header_mac_is_b02 ... ok
+test m5_chunked_epoch_confirms_the_same_key_on_both_queues ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/decode_fuzz.rs (target/debug/deps/decode_fuzz-1cdcee21c5bc2ab0)
