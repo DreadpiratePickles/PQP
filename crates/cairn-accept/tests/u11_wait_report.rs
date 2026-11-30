@@ -1,11 +1,10 @@
-//! U11 (RED): every run of the runner reports the probe wait.
+//! U11: every run of the runner reports the probe wait.
 //!
 //! The drain gives the probe phase up to 45 minutes of node time
-//! (`Stats::probe_wait_ms`), and no acceptance run prints it, so a
-//! conversation that needed most of that time shows as clean. This unit adds
-//! `summarize_waits`, `WaitSummary` and one line in the summary of every cell
-//! of `src/bin/accept.rs`. The library also has to export the driver's
-//! `PROBE_BOUND_MS`, private today.
+//! (`Stats::probe_wait_ms`), so a conversation that needed most of that time
+//! would otherwise show as clean. Pins `summarize_waits`, `WaitSummary`, the
+//! exported `PROBE_BOUND_MS` and the one line in the summary of every cell of
+//! `src/bin/accept.rs`.
 #![forbid(unsafe_code)]
 
 use std::process::{Command, Output};

@@ -4,8 +4,9 @@
 //! bursty). For each such conversation it counts the sends refused by the
 //! exchange gate (K-09) and whether any refusal still happened once the
 //! drain had begun (the exchange not complete by the end of the lossy part).
-//! It asserts only what the harness already requires (no violation); the
-//! numbers are printed with `--nocapture` and copied into the review.
+//! It asserts only the violations each conversation must hold (none, except the
+//! listed never-read entries of the open silent-loss finding); the numbers are
+//! printed with `--nocapture` and copied into the review.
 //! Written by the reviewer; no protocol or harness code is changed.
 #![forbid(unsafe_code)]
 
