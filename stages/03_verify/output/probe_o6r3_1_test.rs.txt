@@ -1,0 +1,32 @@
+fn probe_o6r3_1_owed_discard_lost_when_owing_row_is_superseded() {
+    let (promoted, mut d, p_fp, mut p) = o6r3_state(false, (111, 112), 700_000);
+    let sent = d.node.send(&p_fp, b"");
+    assert_eq!(sent, Err(CoreError::BodyEmpty), "premise");
+    assert_eq!(orows(&d.node), vec![(p_fp, SessionStatus::Paired)], "premise: B alone, owes the discard");
+    let mut since = promoted;
+    // No tick. A third pairing, R beside B, I's hello lost.
+    p.replace = true;
+    d.replace = true;
+    let before = d.log.len();
+    let mut hello = Vec::new();
+    opair(&mut p, &mut d, &mut |to, bytes| {
+        if is_hello_to_r(to, bytes) {
+            hello.push(bytes.to_vec());
+            return false;
+        }
+        true
+    });
+    since.extend(d.log[before..].iter().cloned());
+    assert_eq!(hello.len(), 1, "premise: hello withheld");
+    eprintln!("rows after third pairing: {:?}", orows(&d.node));
+    let got = d.node.on_carrier(&hello[0][2..]);
+    since.extend(got.iter().cloned());
+    eprintln!("rows after hello: {:?}", orows(&d.node));
+    let ticked = d.node.tick(1_000);
+    since.extend(ticked.iter().cloned());
+    assert_eq!(
+        discarded_peers(&since),
+        vec![Some(p_fp); 1],
+        "A's discard, owed on B, must show once although Z superseded B: {since:?}"
+    );
+}

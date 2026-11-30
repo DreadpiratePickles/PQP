@@ -238,7 +238,7 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             }
             // While the table still says Pending the reply is withheld (a lost
             // RESYNC): a Pending session sends no frame.
-            if self.finish_promotion(index, outputs).is_err() {
+            if self.finish_promotion(index).is_err() {
                 may_send = false;
                 outputs.push(shown(peer, Status::StoreError));
             }
@@ -253,18 +253,16 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// do when the table agrees with the session. A session whose table commit
     /// failed sends nothing until a later call's commit succeeds. What the
     /// promotion shows is owed from then on ([`Self::show_promotion`]): the
-    /// call that committed it may still fail for a reason of its own.
-    fn finish_promotion(
-        &mut self,
-        index: usize,
-        outputs: &mut Vec<Output>,
-    ) -> Result<(), CoreError> {
+    /// call that committed it may still fail for a reason of its own. So is
+    /// the `InboxDiscarded` of a peer's other row it removed (R7-C11 O-6,
+    /// review finding O6-R2-1).
+    fn finish_promotion(&mut self, index: usize) -> Result<(), CoreError> {
         let listed = self.entry(index).map(|(_, status)| status);
         let session = self.session(index).map(Session::status);
         if listed != Some(SessionStatus::Pending) || session != Some(SessionStatus::Paired) {
             return Ok(());
         }
-        self.promote(index, outputs)?;
+        self.promote(index)?;
         if let Some(row) = self.rows.get_mut(index) {
             row.promotion_owed = true;
             row.result_owed = true;
@@ -278,12 +276,20 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// not held, while a pairing runs, as at PAIR_START and when a later
     /// pairing saves a session (M7FR-1, `Node::forget_owed_results`; ruling of
     /// 2026-11-26, item 1): it names no peer, and R's phone takes it for the
-    /// answer to the ceremony in hand (lines 424, 428).
+    /// answer to the ceremony in hand (lines 424, 428). Before Paired, the
+    /// `InboxDiscarded` the promotion owes (R7-C11 O-6, O6-R2-1): the only
+    /// place it is output, so no path shows it twice; a deletion or a
+    /// replacing pairing of the row shows it instead.
     fn show_promotion(&mut self, index: usize, peer: Fingerprint, outputs: &mut Vec<Output>) {
         let dropped = self.pairing_runs();
         let Some(row) = self.rows.get_mut(index) else {
             return;
         };
+        // R7-C11 O-6 (O6-R2-1): the removed row's unmarked body, once,
+        // before Paired, over wiped stack as every inbox status is.
+        if core::mem::take(&mut row.discard_owed) {
+            super::inbox::push_status(outputs, peer, Status::InboxDiscarded);
+        }
         if core::mem::take(&mut row.promotion_owed) {
             outputs.push(shown(peer, Status::Paired));
         }
@@ -366,11 +372,13 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// when the message could only go out as a proposal and the RNG test
     /// failed; M-08 when a commit fails. In each case the node keeps no copy
     /// of the body (Q-1) and outputs nothing; a promotion this call committed
-    /// first is shown by the next `tick` or `send` that outputs.
+    /// first, and the `InboxDiscarded` of the peer's other row it removed
+    /// with an unmarked body (R7-C11 O-6), are owed and shown by the next
+    /// call that shows the promotion (`tick`, `send` or `on_carrier`).
     pub fn send(&mut self, peer: &Fingerprint, body: &[u8]) -> Result<Vec<Output>, CoreError> {
         let index = self.send_row_of(peer).ok_or(CoreError::UnknownPeer)?;
         let mut outputs = Vec::new();
-        self.finish_promotion(index, &mut outputs)?;
+        self.finish_promotion(index)?;
         let session = self
             .rows
             .get_mut(index)
@@ -452,7 +460,7 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             return;
         }
         let peer = session.peer();
-        if self.finish_promotion(index, outputs).is_err() {
+        if self.finish_promotion(index).is_err() {
             return;
         }
         self.show_promotion(index, peer, outputs);
