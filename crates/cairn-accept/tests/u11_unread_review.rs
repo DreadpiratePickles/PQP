@@ -128,6 +128,57 @@ fn a_second_class_not_listed_is_new() {
     assert_eq!(verdicts(&lines), ["known", "NEW"]);
 }
 
+/// The list is exact: two lines of one cell with the same seed, side and
+/// class are a list error naming the later one, whether their counts are
+/// equal or not, and the cell exits 1. The same seed, side and class in
+/// another cell is not a duplicate.
+#[test]
+fn a_line_listed_twice_is_a_list_error() {
+    let error = |line: &str| format!("KNOWN LIST ERROR: {line}");
+
+    // The identical line twice, with and without the case in the run, and
+    // when the seed is outside the range.
+    let twice = format!("{LINE}\n{LINE}\n");
+    for cases in [vec![listed()], Vec::new()] {
+        let (code, lines) = decide(&cases, false, &twice);
+        assert_eq!(code, 1, "{lines:?}");
+        assert!(lines.contains(&error(LINE)), "{lines:?}");
+    }
+    let (code, lines) = unread_outcome(&[], false, &twice, 40, true, 90..91);
+    assert_eq!(code, 1, "{lines:?}");
+    assert_eq!(lines, [error(LINE)]);
+
+    // Another count: the later line is the error, in either order.
+    let six = "loss=40 model=bursty seed=10 from=I class=dead-direction count=6";
+    for (first, later) in [(LINE, six), (six, LINE)] {
+        let (code, lines) = decide(&[listed()], false, &format!("{first}\n{later}\n"));
+        assert_eq!(code, 1, "{lines:?}");
+        assert!(lines.contains(&error(later)), "{lines:?}");
+        assert!(!lines.contains(&error(first)), "{lines:?}");
+    }
+
+    // Controls: the same seed, side and class in another cell, and the same
+    // seed with another side or class in this cell.
+    for other in [
+        "loss=20 model=bursty seed=10 from=I class=dead-direction count=5",
+        "loss=40 model=independent seed=10 from=I class=dead-direction count=5",
+    ] {
+        let (code, lines) = decide(&[listed()], false, &format!("{LINE}\n{other}\n"));
+        assert_eq!(code, 3, "{lines:?}");
+    }
+    let two_classes = format!(
+        "{LINE}\nloss=40 model=bursty seed=10 from=I class=overtaken-resync count=1\n\
+         loss=40 model=bursty seed=10 from=R class=dead-direction count=5\n"
+    );
+    let cases = [
+        listed(),
+        case(10, 0, UnreadClass::OvertakenResync, 1),
+        case(10, 1, UnreadClass::DeadDirection, 5),
+    ];
+    let (code, lines) = decide(&cases, false, &two_classes);
+    assert_eq!(code, 3, "{lines:?}");
+}
+
 /// Any other violation is exit 1 even with every case known, and with no case.
 #[test]
 fn another_violation_beats_a_known_list() {
