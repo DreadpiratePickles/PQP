@@ -238,7 +238,7 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             }
             // While the table still says Pending the reply is withheld (a lost
             // RESYNC): a Pending session sends no frame.
-            if self.finish_promotion(index).is_err() {
+            if self.finish_promotion(index, outputs).is_err() {
                 may_send = false;
                 outputs.push(shown(peer, Status::StoreError));
             }
@@ -254,13 +254,17 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// failed sends nothing until a later call's commit succeeds. What the
     /// promotion shows is owed from then on ([`Self::show_promotion`]): the
     /// call that committed it may still fail for a reason of its own.
-    fn finish_promotion(&mut self, index: usize) -> Result<(), CoreError> {
+    fn finish_promotion(
+        &mut self,
+        index: usize,
+        outputs: &mut Vec<Output>,
+    ) -> Result<(), CoreError> {
         let listed = self.entry(index).map(|(_, status)| status);
         let session = self.session(index).map(Session::status);
         if listed != Some(SessionStatus::Pending) || session != Some(SessionStatus::Paired) {
             return Ok(());
         }
-        self.promote(index)?;
+        self.promote(index, outputs)?;
         if let Some(row) = self.rows.get_mut(index) {
             row.promotion_owed = true;
             row.result_owed = true;
@@ -365,7 +369,8 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// first is shown by the next `tick` or `send` that outputs.
     pub fn send(&mut self, peer: &Fingerprint, body: &[u8]) -> Result<Vec<Output>, CoreError> {
         let index = self.send_row_of(peer).ok_or(CoreError::UnknownPeer)?;
-        self.finish_promotion(index)?;
+        let mut outputs = Vec::new();
+        self.finish_promotion(index, &mut outputs)?;
         let session = self
             .rows
             .get_mut(index)
@@ -392,7 +397,6 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             // sealed, so the message was not taken.
             return Err(CoreError::Reject(FailureId::R04));
         }
-        let mut outputs = Vec::new();
         self.show_promotion(index, *peer, &mut outputs);
         outputs.append(&mut notices);
         self.release(index, *peer, released.frames, &mut outputs);
@@ -448,7 +452,7 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             return;
         }
         let peer = session.peer();
-        if self.finish_promotion(index).is_err() {
+        if self.finish_promotion(index, outputs).is_err() {
             return;
         }
         self.show_promotion(index, peer, outputs);

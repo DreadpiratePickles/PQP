@@ -235,14 +235,17 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             how,
         };
         let profile = self.config.profile;
-        // R7-C11 O-6: a replacing pairing also discards what the old row
-        // held; when that was an unmarked body the install shows it, once its
-        // commit returns. Noted before the store call, as in `delete_session`.
-        let replacing_discard = match how {
-            CreateAs::Replacing(old) => self
-                .session(usize::from(old))
-                .is_some_and(Session::holds_unmarked),
-            _ => false,
+        // R7-C11 O-6 (review finding O6-R-1): the commit removes every row of
+        // the peer, not only the one named `old`; each removed row that holds
+        // an unmarked body is shown, one status per body, once the commit
+        // returned. Noted before the store call, as in `delete_session`.
+        let replacing_discards = match how {
+            CreateAs::Replacing(_) => listed
+                .iter()
+                .copied()
+                .filter(|index| self.session(*index).is_some_and(Session::holds_unmarked))
+                .count(),
+            _ => 0,
         };
         let made =
             Session::establish_full_as(&mut self.store, create, seed, profile, &mut self.rng);
@@ -268,12 +271,12 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             }
         }
         let mut outputs = Vec::new();
-        if replacing_discard {
-            // The old row's unmarked body, shown before the new row's status,
-            // over wiped stack as every inbox status is.
+        for _ in 0..replacing_discards {
+            // The removed rows' unmarked bodies, shown before the new row's
+            // status, over wiped stack as every inbox status is.
             inbox::push_status(&mut outputs, peer, Status::InboxDiscarded);
         }
-        outputs.push(shown(peer, show));
+        push_shown(&mut outputs, Some(peer), show);
         let mut last_frame_ms = None;
         if role == Role::I && stored == SessionStatus::Paired {
             let hello = session.poll_resync::<M, E>(&mut self.store, self.now_ms, &mut *self.audit);
@@ -410,8 +413,14 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// removed only when it is not Pending itself: a Pending row never
     /// supersedes another Pending row (S1 review B1; the node no longer
     /// creates two, and this keeps an older one from winning if a table holds
-    /// them).
-    pub(super) fn promote(&mut self, index: usize) -> Result<(), CoreError> {
+    /// them). On Ok the outputs hold `Status::InboxDiscarded` for the peer
+    /// when the removed row held a body the platform had not signalled
+    /// (R7-C11 O-6, review finding O6-R-2); nothing on an error.
+    pub(super) fn promote(
+        &mut self,
+        index: usize,
+        outputs: &mut Vec<Output>,
+    ) -> Result<(), CoreError> {
         let Some((peer, _)) = self.entry(index) else {
             return Ok(());
         };
@@ -425,13 +434,20 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         };
         let keep = u8::try_from(index).map_err(|_| CoreError::Reject(FailureId::P12))?;
         let drop = u8::try_from(other).map_err(|_| CoreError::Reject(FailureId::P12))?;
+        // R7-C11 O-6: the commit removes the peer's other row with whatever
+        // it held; noted before the store call, as in `delete_session`.
+        let discards_unmarked = self.session(other).is_some_and(Session::holds_unmarked);
         let result = self
             .store
             .supersede(keep, drop, SessionStatus::Paired, &mut self.rng);
         if result.is_ok() || self.store.poisoned().is_some() {
             self.clear_row(other);
         }
-        result.map_err(CoreError::Store)
+        result.map_err(CoreError::Store)?;
+        if discards_unmarked {
+            inbox::push_status(outputs, peer, Status::InboxDiscarded);
+        }
+        Ok(())
     }
 
     /// Commit the table with row `index` at `status`. Nothing to do when the
