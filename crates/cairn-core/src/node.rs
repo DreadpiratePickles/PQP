@@ -298,6 +298,12 @@ pub struct Node<M: Medium, E: Entropy> {
     rows: Vec<Row>,
     /// Boot RESYNCs sealed and committed at boot, not yet released (Q-3).
     held: VecDeque<Held>,
+    /// R7-C11 O-6 (residuals O6-R3-1, O6-R3-2): one peer per unmarked body
+    /// a returned promotion commit removed whose `Status::InboxDiscarded` was
+    /// not output yet. Tied to no row, so removing a row drops nothing; each
+    /// entry is output once, by the next call that outputs for its peer and
+    /// at the latest by the next [`Node::tick`]. At most `MAX_SESSIONS`.
+    owed_discards: Vec<Fingerprint>,
     last_release_ms: Option<u64>,
     /// The last value of [`Node::tick`]: rate only (§7.6).
     now_ms: u64,
@@ -374,6 +380,7 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             rng_ok,
             rows: (0..MAX_SESSIONS).map(|_| Row::default()).collect(),
             held: VecDeque::new(),
+            owed_discards: Vec::with_capacity(MAX_SESSIONS),
             last_release_ms: None,
             now_ms: 0,
             audit,

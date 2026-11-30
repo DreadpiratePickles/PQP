@@ -276,20 +276,20 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// not held, while a pairing runs, as at PAIR_START and when a later
     /// pairing saves a session (M7FR-1, `Node::forget_owed_results`; ruling of
     /// 2026-11-26, item 1): it names no peer, and R's phone takes it for the
-    /// answer to the ceremony in hand (lines 424, 428). Before Paired, the
-    /// `InboxDiscarded` the promotion owes (R7-C11 O-6, O6-R2-1): the only
-    /// place it is output, so no path shows it twice; a deletion or a
-    /// replacing pairing of the row shows it instead.
+    /// answer to the ceremony in hand (lines 424, 428). Before Paired, every
+    /// `InboxDiscarded` owed the peer (R7-C11 O-6, O6-R2-1, O6-R3-1): taken
+    /// from the node's owed list as it is output, so no path shows one twice.
     fn show_promotion(&mut self, index: usize, peer: Fingerprint, outputs: &mut Vec<Output>) {
         let dropped = self.pairing_runs();
+        if self.rows.get(index).is_none() {
+            return;
+        }
+        // R7-C11 O-6: each removed unmarked body, once, before Paired, over
+        // wiped stack as every inbox status is.
+        self.show_owed_discards(Some(peer), outputs);
         let Some(row) = self.rows.get_mut(index) else {
             return;
         };
-        // R7-C11 O-6 (O6-R2-1): the removed row's unmarked body, once,
-        // before Paired, over wiped stack as every inbox status is.
-        if core::mem::take(&mut row.discard_owed) {
-            super::inbox::push_status(outputs, peer, Status::InboxDiscarded);
-        }
         if core::mem::take(&mut row.promotion_owed) {
             outputs.push(shown(peer, Status::Paired));
         }
@@ -373,8 +373,10 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// failed; M-08 when a commit fails. In each case the node keeps no copy
     /// of the body (Q-1) and outputs nothing; a promotion this call committed
     /// first, and the `InboxDiscarded` of the peer's other row it removed
-    /// with an unmarked body (R7-C11 O-6), are owed and shown by the next
-    /// call that shows the promotion (`tick`, `send` or `on_carrier`).
+    /// with an unmarked body (R7-C11 O-6), are owed: the promotion is shown
+    /// by the next call that shows it (`tick`, `send` or `on_carrier`), the
+    /// discard by the next call that outputs for the peer and at the latest
+    /// by the next `tick`.
     pub fn send(&mut self, peer: &Fingerprint, body: &[u8]) -> Result<Vec<Output>, CoreError> {
         let index = self.send_row_of(peer).ok_or(CoreError::UnknownPeer)?;
         let mut outputs = Vec::new();
@@ -416,7 +418,9 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// each Paired session owes (§7.6; `Session::poll`). A capped session is
     /// asked only when `capped_resync_gap_ms` passed since its last frame, so
     /// its byte-identical retransmission keeps that pace. Never a security
-    /// decision.
+    /// decision. Every `Status::InboxDiscarded` still owed (R7-C11 O-6) is
+    /// output, for a peer whose row has gone and on a stopped store too
+    /// (O6-R3-1, O6-R3-2).
     pub fn tick(&mut self, monotonic_ms: u64) -> Vec<Output> {
         self.now_ms = monotonic_ms;
         let mut outputs = Vec::new();
@@ -431,6 +435,8 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         for index in 0..MAX_SESSIONS {
             self.poll_row(index, &mut outputs);
         }
+        // R7-C11 O-6: what no row's promotion showed above; needs no store.
+        self.show_owed_discards(None, &mut outputs);
         #[cfg(feature = "pairing")]
         let outputs = self.mirror_on_link(outputs);
         outputs

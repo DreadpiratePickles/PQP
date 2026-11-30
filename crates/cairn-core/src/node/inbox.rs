@@ -45,6 +45,38 @@ pub(super) fn push_status(outputs: &mut Vec<Output>, peer: Fingerprint, status: 
 }
 
 impl<M: Medium, E: Entropy> Node<M, E> {
+    /// R7-C11 O-6 (residuals O6-R3-1, O6-R3-2): whether the owed-discard
+    /// list has room for one more entry. A commit that would remove an
+    /// unmarked body is refused before the store call when it has none, so
+    /// a discard is never dropped unshown.
+    pub(super) fn owed_discard_room(&self) -> bool {
+        self.owed_discards.len() < MAX_SESSIONS
+    }
+
+    /// Record that a returned commit removed an unmarked body of `peer`
+    /// (R7-C11 O-6). Called only after the commit returned and only when
+    /// [`Self::owed_discard_room`] held before it.
+    pub(super) fn owe_discard(&mut self, peer: Fingerprint) {
+        self.owed_discards.push(peer);
+    }
+
+    /// Output, and forget, every owed `Status::InboxDiscarded` for `peer`, or
+    /// for every peer when `None`, in the order owed: each entry once, over
+    /// wiped stack. Needs no store, so a stopped store still shows them.
+    pub(super) fn show_owed_discards(
+        &mut self,
+        peer: Option<Fingerprint>,
+        outputs: &mut Vec<Output>,
+    ) {
+        self.owed_discards.retain(|owed| {
+            if peer.is_some_and(|peer| peer != *owed) {
+                return true;
+            }
+            push_status(outputs, *owed, Status::InboxDiscarded);
+            false
+        });
+    }
+
     /// Draft §8.6.3 item 6: at each `tick`, before any other tick work, a
     /// hot commit of its own for every loaded session holding a marked body,
     /// whatever its state (Pending, Paired, holding a boot RESYNC, halted by
