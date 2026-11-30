@@ -1037,3 +1037,7 @@ From `stages/03_verify/output/r3r5_o6r3_review.md` and `stages/03_verify/output/
 4. **DR-2.** Nothing tests the driver's call of `note_reoffer` (no run produces a first `Kept`). A driver-level planted fault (first re-offer `Kept`, then `NoTag`, expected `CellNeverAccepted`) is its own unit after the close-out.
 5. **DR-3.** `legacy_commit` still leaves a staged body on its two early returns before the store call; test-hooks only, unreachable; accepted. INB-R-4 was fixed without a failing test first, as its review allowed.
 
+
+## 2026-11-29 (night): never wait on a block (Bobby via CTO, 2026-11-29)
+
+Owner's words relayed by the CTO: "anything that gets blocked just keep the agents working so that the projects can get done so i can get to testing already." Standing rule: when something blocks (a guard refusal, a stuck dialog, a failed fix round, a question for the owner), the orchestrator takes the safe default, records it, reports it, and moves every idle worker to the next unit at once; both workers hold a card at all times. A route the guard refuses is replaced only by a route the guard allows and the repository's rules permit; the guard is never defeated. The goal is the project ready for the owner's own testing: that work goes first, and the final ready-to-push carries how to run it, what is done and what is open.
