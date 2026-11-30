@@ -51,7 +51,7 @@ Upgrading to the build with capability statements (R7-C8) changes the session st
 
 ## Receipt-durable delivery, the inbox (ruling R7-C11; off by default)
 
-With `NodeConfig::inbox = Some(InboxConfig { .. })` a full session puts each received user message (application type 0x00) whose content fits the byte budget into the same commit that consumes its entry (draft `docs/spec-drafts/v0.4/inbox.md` §8.6). A power loss or a store failure anywhere in that commit then leaves, after the next boot, either the frame still acceptable or the body still held and released again; without the inbox a cut at the commit's last step loses the message (S1A-1). With `inbox = None`, the default, every output and every stored byte is as before this change. Built on branch `pqp/inbox-build` against the `inb` oracle; **not reviewed** by anyone yet, and nothing here is a security statement.
+With `NodeConfig::inbox = Some(InboxConfig { .. })` a full session puts each received user message (application type 0x00) whose content fits the byte budget into the same commit that consumes its entry (draft `docs/spec-drafts/v0.4/inbox.md` §8.6). A power loss or a store failure anywhere in that commit then leaves, after the next boot, either the frame still acceptable or the body still held and released again; without the inbox a cut at the commit's last step loses the message (S1A-1). With `inbox = None`, the default, every output and every stored byte is as before this change. Built against the `inb` oracle and merged into `P=QP` on 2026-11-29; reviewed by separate AI sessions only, never by a human, and nothing here is a security statement.
 
 The calls:
 
