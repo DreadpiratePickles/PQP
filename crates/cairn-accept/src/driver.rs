@@ -357,8 +357,10 @@ struct Driver {
     /// A one-way outage (`Step::Outage`): every frame this side sends is
     /// lost, until a send of the other side is refused at the send cap.
     lost_from: Option<usize>,
-    /// `Step::Reboot` with `lose_boot_resync`: the next RESYNC frame this
-    /// side transmits is lost before the channel.
+    /// `Step::Reboot` with `lose_boot_resync`, set only while that reboot
+    /// runs: the first RESYNC frame the boot itself releases (its boot
+    /// RESYNC) is lost before the channel. A boot that releases none drops
+    /// nothing, later or ever.
     lose_resync: [bool; 2],
     /// Every user message `send` accepted (sim carrier only), and the map
     /// from each of its message frames to its index.
@@ -1053,6 +1055,8 @@ impl Driver {
                         )
                     });
                     self.reboot(side);
+                    // The boot's own outputs went out inside `reboot`.
+                    self.lose_resync[side] = false;
                 }
             }
         }
@@ -1061,8 +1065,6 @@ impl Driver {
         if self.lost_from.take().is_some() {
             self.say(|| "-- outage over: the steps ended before the cap".to_string());
         }
-        // A planned RESYNC loss that found no RESYNC ends with the steps too.
-        self.lose_resync = [false; 2];
     }
 
     #[allow(clippy::needless_range_loop)]

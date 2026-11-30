@@ -18,10 +18,10 @@ pub enum Step {
     Outage { lost_from: u8 },
     /// `side` reboots from its kept medium (a power cycle with no armed
     /// fault; it counts in `Stats::reboots`, not in `Stats::power_losses`).
-    /// With `lose_boot_resync`, the first RESYNC frame `side` transmits after
-    /// this reboot, its boot RESYNC (spec 7.6 rule (a); a held boot RESYNC
-    /// goes before any other frame of its session), is lost before the
-    /// channel, as an outage loses a frame. Only
+    /// With `lose_boot_resync`, the RESYNC frame the boot itself releases,
+    /// its boot RESYNC (spec 7.6 rule (a)), is lost before the channel, as an
+    /// outage loses a frame. A boot that releases no RESYNC drops nothing:
+    /// no later frame is lost for this step. Only
     /// [`generate_lost_boot_resync`] plans one.
     Reboot { side: u8, lose_boot_resync: bool },
 }
