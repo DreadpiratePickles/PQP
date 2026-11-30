@@ -2,48 +2,59 @@
 
 When the owner opens Claude in this folder and says **"resume"**, this file is the whole brief. Act on it without asking questions first.
 
-## Handoff 2026-11-29 night (orch-pqp auto run): read this first
+## Handoff 2026-11-29 night (orch-pqp auto runs; rewritten after the `P=QP` merge): read this first
 
-This section supersedes the status-block pointer in step 2 below for where the work stands. The full log is `docs/sessions/2026-11-29-orch-auto-r7c11.md`; every ruling of the night is at the end of `stages/00_design/output/decisions.md` (entries dated 2026-11-29 and "2026-11-29 (night)"). Nothing here is a security claim: AI-written and AI-checked only, no human cryptographer, nothing audited, nothing run on a network or a radio.
+This section supersedes the status-block pointer in step 2 below for where the work stands. The logs are `docs/sessions/2026-11-29-orch-auto-r7c11.md` (first run) and `docs/sessions/2026-11-29-orch-auto-run2.md` (second run, the merge). Every ruling is at the end of `stages/00_design/output/decisions.md` (entries dated 2026-11-29, "2026-11-29 (night)" and "2026-11-29 (night, second run)"). Nothing here is a security claim: AI-written and AI-checked only, no human cryptographer, nothing audited, nothing run on a network or a radio.
 
-### Branches (all cut from `P=QP` at `26d5e92`; `P=QP` itself did not move tonight)
+### Where the work stands
+
+- **`P=QP` is at `37461a7`** on GitHub, on the `wiki` mirror and in this clone. It was fast-forwarded from `26d5e92` on 2026-11-29 at 23:06 EST, after the CTO's check and an independent review (`stages/03_verify/output/2026-11-29-cto-merge-review.md`: 0 blocker, 0 major, 1 minor, 2 nits). It holds the merge of `pqp/inbox-followups` (`8b28b57`): receipt-durable delivery (R7-C11), built and **off by default**. `main` did not move (`8662305`); nothing goes into `main` outside a stage exit gate.
+- **Gates on exactly `37461a7`:** `make verify` 0, `make conformance-done` 0 (every milestone's done units, the frozen F0 unit included), `make accept-smoke` 0 (five cells, 0 conversations with violations).
+- **Done in the second run and merged; do not reopen:**
+  - **F0-D1.** The frozen F0 unit `f0_store_touched_only_in_commit_and_node` passes again. The INB-R-3 test's fixture calls `#[cfg(test)]` helpers in `node.rs` and `session/commit.rs`; the oracle is unchanged and no assertion line changed (`f7c27fa`; ruling in decisions.md).
+  - **DR-2.** The planted fault `FirstReofferKeptThenDropped` reaches the driver's general `note_reoffer` call (`1166953`); the count is pinned, 151 of 200 seeds, in `crates/cairn-accept/tests/r67_planted_count.rs`.
+  - **The night review's doc nits:** M1's design-note half, N1, N2, N5, O6L-1 to O6L-3 (the doc parts), DR-1. N3 and M1's draft half are errata (below).
+  - **ATK-INB:** 23 edge-case and invariant tests of the inbox, `conformance/tests/inb_attack.rs`, all passing, no defect. Written by a same-family session; `stages/03_verify/output/inb_attack_wip.rs.txt` is superseded.
+
+### Branches
 
 | Branch | Tip | State |
 |---|---|---|
-| `pqp/inbox-build` | see the ready-to-push / git | R7-C11 receipt-durable delivery, built, off by default. Oracle round 2 (B1) merged; INB-O6 rounds 1 to 3; INB-R-3, R-4, R-5; R67-1; L3 heap guards; seed 900007 trace; status pages; all reviews. Gates at `5e84aa3`: `make verify` 0, `make accept-smoke` 0 (0 violations, 5 cells), **`make conformance-done` 2**: one frozen F0 unit fails (below). **Not merged into `P=QP`.** |
-| `pqp/inbox-followups` | see git | On top of `pqp/inbox-build`: T1 guards (S1B-13 client refusal, short-window HSR-1 boot unit), O6L (node-level owed-discard list: RED, GREEN, deep-tier review PASS WITH FINDINGS, nits), DR-2 RED and a partial GREEN, ATK-INB attack tests (if committed), this handoff. Targeted gates only (workspace and cairn-core tests, conformance inb, inb_discard, m2_heap_scan, clippy, fmt); no full `make verify`. |
+| `P=QP` | `37461a7` | The integration branch. Pushed. |
+| `pqp/inbox-followups`, `pqp/merge-trial`, `pqp/inbox-build` | `8b28b57`, `37461a7`, `10de0bc` | Merged into `P=QP`. Pushed. Nothing more lands on them. |
+| `pqp/u11-work` | see git | The lead's working branch after the merge: session log, this page, the CTO's merge review. Docs only. |
+| `pqp/u11-drain` | `70bc6ab` | Lane, from `5868a6f`: the drain trace with its section 6 (`4d890d6`) and qa's two failing tests for the drain fix (`70bc6ab`). No fix yet. |
+| `pqp/u11-cap` | `22b675e` | Lane: qa's failing test for a cell whose sender reaches the send cap. No generator yet. |
+| `pqp/u11-c8b1`, `pqp/inb-edge` | `37461a7` | Lanes cut for a measurement and a review that were running at the time of writing; nothing committed on them yet. |
+| `pqp/dr2-driver`, `pqp/atk-inb`, `pqp/doc-nits` | see git | Finished lanes; their commits are in `P=QP` by cherry-pick. Local only. |
 | `archive/wt-agent-a4a491047eda7d68c`, `archive/wt-agent-ab92d08456e1ed0dd` | `c12a270`, `9627dbc` | Pushed: unsaved worktree content. Do not merge. |
 | `archive/wt-agent-a3574e730cda9a218` | `d9b3952` | **Local only**: old scratch JSON; gitleaks reports 2 false positives (a test name containing "key"), so it is never pushed and `make push-check` reports 2 leaks repo-wide while this local branch exists. Scan the pushed range with `gitleaks detect --log-opts="<old>..<new>"` instead. |
 
+The lanes' worktrees live in the second run's session scratchpad, which a reboot can clear. Their commits are in this clone; check `git branch -r` for which lanes are also on GitHub.
+
 ### Next units, in order
 
-1. **F0 scan vs the INB-R-3 test (blocks the `P=QP` merge).** `conformance/tests/f0/scan.rs` (`f0_store_touched_only_in_commit_and_node`, frozen oracle, rule D-1) reads every `.rs` file under `crates/cairn-core/src` whole and flags `session/inbox_guard_tests.rs` (test-only, `#[cfg(test)]`) for `.commit_session(`, `.load_session(`, `Store::format`, `CheckedEntropy::new(`. Do not game the scan (no aliasing). Options: (a) a deep-tier oracle writer rules and makes a narrow exception in F0 for files declared only under `#[cfg(test)]`, re-hashing F0's `oracle.sha256` (the oracle writer's job, recorded in `stages/02_build/loop/f0/progress.md`); or (b) move the fixture's store calls into test-only helpers in `session/commit.rs` and `node.rs` (the two files D-1 allows) and have the test call those. Prefer (b) if it stays small; it changes no oracle. Then `make conformance-done` must exit 0.
-2. **Gate and merge.** On `pqp/inbox-followups` (or `pqp/inbox-build` plus the follow-ups): `lockf -k /tmp/agent-team-gate.lock make verify`, `make conformance-done`, `make accept-smoke`, all 0; then a CTO-checked merge into `P=QP` (locally, `--no-ff`; no GitHub PR merges in auto mode), push, wiki mirror. The merge notes must list as open whatever is still open (below).
-3. **DR-2 completion.** The planted fault `FirstReofferKeptThenDropped` calls `note_reoffer` itself and returns early, so the driver's general call site is still untested. Make the plant set the disposition to `Kept` and fall through to the Sink's general recording path; measure "caught N of 200" and put the figure in `crates/cairn-accept/README.md`.
-4. **Doc nits** O6L-1 to O6L-3 (`stages/03_verify/output/o6l_review.md`) and DR-1's `Status::InboxDiscarded` doc comment in `crates/cairn-core/src/node.rs`: one small coder card; ruling call 2's "if and only if" in decisions.md gets a one-line note (a deletion may also show an earlier owed discard).
-5. **ATK-INB (the relay's attack step on R7-C11)**: qa's file was unfinished at the hand-off (it does not compile: one borrow error, E0502 on `stale`; not fmt-clean). Saved as `stages/03_verify/output/inb_attack_wip.rs.txt`. Next: qa fixes it into `conformance/tests/inb_attack.rs` (structured 0x83 wrapper fuzz per INB-R-6, held-tag frames, delivered-twice across cuts, `kept` misuse, budget edges), runs it, and any failing attack becomes its own unit.
-5b. **The CTO's independent night review** (`stages/03_verify/output/2026-11-29-cto-night-review.md`: 0 blocker, 0 major, 1 minor, 5 nits). Each is a small unit, before the inbox is switched on:
-   - **M1 (minor):** `docs/spec-drafts/v0.4/inbox.md:115` (§8.6.6) and `stages/00_design/output/inbox_design.md:546` still say `InboxDiscarded` is shown *before* the deletion's commit; the ruling and the code show it after the removing commit returned (for R's promotion, at a later call). Amend both texts and list the unknown-outcome exceptions there.
-   - **N1:** extend O-6 ruling call 3 and the cairn-core README exception sentence to "a deletion, a replacing pairing or a promotion whose commit outcome is unknown (the store stopped)".
-   - **N2:** the `delete_session` doc comment (`node/rows.rs`, "and nothing otherwise") understates what it outputs (it also shows an owed discard); same class as DR-1 and O6L-2.
-   - **N3:** the frozen oracle's comments (`conformance/tests/inb/config.rs:185-187`, `inb/api.rs:126-127`) describe the old `delete_session` API. Agents may not edit the oracle: write an erratum line in decisions.md or `stages/02_build/loop/inb/progress.md` pointing to `conformance/tests/inb_discard.rs`, and fold it in at the next oracle re-freeze.
-   - **N4 (process):** a clippy-only reshape of a protected test went in the GREEN commit `f52b200` (behaviour-identical, disclosed). Next time commit such a reshape separately with its one-line reason.
-   - **N5:** `docs/status.md:145`, the HSR-1 row, says "Cause found, fix not merged" and then "Fix merged with pull request 68": change the bold verdict to "Boot fix merged (PR 68); other output pushes measured, not reproduced, class open".
-   - Test gaps it lists (informational): a store-refused, non-poisoned deletion / Replacing install / supersede with an unmarked body keeps row and body and shows nothing; a poisoned deletion shows nothing (call 3).
-   - Its P=QP merge conditions: the local commits pushed first (done with this hand-off if approved), the gate rerun on the exact merge commit, M1 and the O6-R3 residuals kept on the list.
-6. **U11, the Stage 0 exit gate** (plan `docs/superpowers/plans/2026-11-25-p-eq-qp.md` line 50): `make accept` (2,000 per cell), the 10,000-per-cell run, held-out seeds, the planted-fault run, §16 vectors, a whole-branch deep-tier review (it must cover the HSR-1 class at the other `Output` pushes, measured not reproduced, and the R3R5-1/DR-5 precondition), the acceptance drain's reboot, a cell that reaches the cap, a measurement of C8B-1. Then `P=QP` into `main` under the CTO check.
-7. **G3 packet refresh** after the merge (question 7, the hashes in `docs/g3/ARTIFACTS.md`, questions C1 to C8 and C-1 to C-4).
-8. The checker unit I-U3 (an acceptance cell with the inbox on); it must map the INB-R-3 session guard's refusal to `Kept` (precondition recorded in decisions.md).
+1. **U11-DRAIN-FIX (test first; the failing tests exist).** The acceptance drain reboots both nodes when a probe send is refused. With that removed, seeds 3110, 4199 and 1007 (loss 40%) end `ProbeUnsent`: harness timing, traced in `stages/03_verify/output/u11_drain_stall_trace.md` (sections 1 to 5 in `P=QP`, section 6 on `pqp/u11-drain`). The fix, measured as candidate V2: install the lossless channels before the drain's first reboot, remove the every-third-round reboot, give the probe phase up to 45 minutes of node time, report the wait as `Stats.probe_wait_ms`. qa's tests: `crates/cairn-accept/tests/u11_drain_no_reboot.rs` and `u11_drain_probe_wait.rs` on `pqp/u11-drain`. Ruled: no `drain_reboots` field; `reboots == power_losses` is the pin. The coder edits `driver.rs` only, no test file; then qa's review, the lead's gates, a CTO-checked merge.
+2. **The capped cell** (after unit 1, because its test forbids the drain's reboot): `cairn_accept::scenario::generate_capped(seed)`, failing test `crates/cairn-accept/tests/u11_capped_cell.rs` on `pqp/u11-cap`.
+3. **C8B-1 measurement:** the time for the capability gate to open over the lossy cells and its cost in statement frames and airtime, under the committed resend schedule and two candidates. Measurement only. The schedule is then ruled from the numbers, or parked for the owner if it would change the draft's §7.8.3 values.
+4. **INB-EDGE:** the other model family's edge-case and invariant review of the inbox (new test files only; a failing test is a finding and becomes its own unit). It covers the CTO night review's test gaps and O6L-4's two gaps. Word such cards plainly, as an edge-case and invariant review; if the provider still refuses, use a deep-tier test author and do not reword a third time.
+5. **O6L-3:** the bound check inside `owe_discard` (finding O6L-3 in `stages/03_verify/output/o6l_review.md`), with its test first.
+6. **The rest of U11, the Stage 0 exit gate** (plan `docs/superpowers/plans/2026-11-25-p-eq-qp.md` line 50): `make accept` (2,000 per cell), the 10,000-per-cell run, held-out seeds, the planted-fault run, §16 vectors, a whole-branch deep-tier review (it must cover the HSR-1 class at the other `Output` pushes, measured not reproduced, and the R3R5-1/DR-5 precondition). `P=QP` into `main` is the owner's decision at that gate.
+7. **G3 packet refresh**, now due (question 7, the hashes in `docs/g3/ARTIFACTS.md`, questions C1 to C8 and C-1 to C-4). Add: the reading of §7.6 rule (g) ("at the next block start"; moving at once would heal a lost boot RESYNC in under a minute but changes the resync machine and its frozen oracle), and the R7-C8 resend-schedule question with the measured half-hour wait.
+8. The checker unit **I-U3** (an acceptance cell with the inbox on); it must map the INB-R-3 session guard's refusal to `Kept` (precondition recorded in decisions.md).
 
 ### Open and parked
 
-- **O-6:** answered (Bobby via CTO), built, **not closed**. Residual O6-R3-3 (an owed discard is RAM; a reboot before it is shown loses it) is accepted. O6-R3-1 and O6-R3-2 are closed by O6L on `pqp/inbox-followups` once it merges; until then they are open on `pqp/inbox-build` and in `docs/status.md`. Also recorded: a deletion whose commit outcome is unknown, and a row that did not load, show nothing.
+- **O-6:** answered (Bobby via CTO), built, **not closed**. O6-R3-1 and O6-R3-2 are handled by the node-level list of owed discards (O6L, in `P=QP`). **O6-R3-3 is OPEN, not accepted:** the list is RAM, so a reboot before an owed discard is shown loses it. Also open, shown nowhere: a deletion, a replacing pairing or a promotion whose commit outcome is unknown (the store stopped); a row that did not load. All of these are to be closed, or accepted by the owner on the record, before the inbox is switched on.
+- **Receipt-durable delivery is off by default** (O-1 unanswered). It must not be switched on before the items of this list are closed and I-U3 exists.
+- **Kept open until the inbox is switched on** (the CTO's merge conditions): O6-R3-3; the unknown-outcome cases; a row that did not load; O6L-3 and O6L-4; the draft §8.6.6 erratum; the drain's reboot (unit 1); a different-family review of the inbox's edge-case tests (unit 4).
+- **Errata waiting for the next oracle re-freeze** (`stages/02_build/loop/inb/progress.md`): `docs/spec-drafts/v0.4/inbox.md` §8.6.6 still says the discard is shown before the deletion's commit (M1's draft half); the frozen oracle's comments describe the old `delete_session` API (N3).
 - **INB-R-1 / R68-1 (HSR-1 at the other `Output` pushes):** measured with five planted-stack units in three build modes, not reproduced; class open for U11 and G3.
-- **Receipt-durable delivery is off by default** (O-1 unanswered). It must not be switched on before the O-6 residuals are closed and I-U3 exists.
-- **Worktrees:** 47 removable worktrees were listed for the owner (`docs/sessions/2026-11-29-worktrees-report.md`); the guard refuses the lead's removal; the owner runs his own script. The scratch worktree `wt-red` lived in the session scratchpad and is gone with it.
-- Owner items unchanged from `docs/sessions/2026-11-29-sync-and-pause.md`, plus the guard notes sent tonight.
+- **Merge review NIT-1:** the short-window heap unit in `conformance/tests/m2_heap_scan.rs` matches "8 secret bytes then 8 zero bytes" only; scan for the 8-byte window itself or name the unit for its pattern.
+- **Worktrees:** 47 removable worktrees were listed for the owner (`docs/sessions/2026-11-29-worktrees-report.md`); the guard refuses the lead's removal; the owner runs his own script. The second run's lane worktrees are in its session scratchpad.
+- Owner items unchanged from `docs/sessions/2026-11-29-sync-and-pause.md`, plus the guard notes sent on 2026-11-29.
 
-### Decisions taken tonight (Bobby via CTO, 2026-11-29), all in decisions.md
+### Decisions taken on 2026-11-29 (Bobby via CTO), all in decisions.md
 
 1. This Mac owns R7-C11 (safety check passed; neither inbox branch had moved).
 2. Keep going past the first lane table until only owner items remain; deploys need the owner; the run cap holds.
@@ -54,13 +65,13 @@ This section supersedes the status-block pointer in step 2 below for where the w
 7. Commit logs, decisions and reviews as you go; nothing important left uncommitted or unpushed.
 8. Never wait on a block: take the safe default, record, `team-msg`, move idle workers on; both workers hold a card at all times; a guard-refused route is replaced only by a route the guard allows inside the repo's rules.
 
-Maintainer rulings of the night (owner-delegated, reversible): R67-1 (a first `Kept` re-offer is recorded, never excused); L3 not reproduced (guards kept, class open); S1B minors accepted; INB-O6 residuals parked by the stop rule; nit dispositions (R3R5-1/DR-5 precondition, R3R5-2, DR-3).
+Maintainer rulings of the night (owner-delegated, reversible): R67-1 (a first `Kept` re-offer is recorded, never excused); L3 not reproduced (guards kept, class open); S1B minors accepted; INB-O6 residuals parked by the stop rule (O6-R3-1 and O6-R3-2 since handled by O6L, O6-R3-3 open); nit dispositions (R3R5-1/DR-5 precondition, R3R5-2, DR-3).
 
 ### For the owner's own testing (what runs today)
 
-- **Gate:** `make verify` (fmt, clippy, tests, `riscv32imac` builds, licence and protected-file checks). `make conformance-done` (frozen oracles), `make accept-smoke` (acceptance harness, 50 conversations per cell, five cells), `make accept` (2,000 per cell, long). Run heavy targets one at a time.
-- **Done and tested on `pqp/inbox-build` / `pqp/inbox-followups`:** the core (pairing, ratchet, resync, commit-before-release), the mailbox and relay over an in-process link, the acceptance harness with planted faults, receipt-durable delivery (R7-C11) built but **off by default**.
-- **Not ready:** no radio code, no network transport, no hardware run; the inbox may not be switched on yet (O-6 residuals, M1, I-U3); `make conformance-done` fails on one frozen F0 unit until next unit 1 lands; no security claim (no human cryptographer, nothing audited).
+- **Gate:** `make verify` (fmt, clippy, tests, `riscv32imac` builds, licence and protected-file checks). `make conformance-done` (frozen oracles), `make accept-smoke` (acceptance harness, five cells: 200 conversations on each of the four lossy cells, 50 on `internet-basic`), `make accept` (2,000 per cell, long). Run heavy targets one at a time.
+- **Done and tested on `P=QP`:** the core (pairing, ratchet, resync, commit-before-release), the mailbox and relay over an in-process link, the acceptance harness with planted faults, receipt-durable delivery (R7-C11) built but **off by default**.
+- **Not ready:** no radio code, no network transport, no hardware run; the inbox may not be switched on yet (O6-R3-3 and the other open O-6 cases, the draft's §8.6.6 erratum, I-U3); no security claim (no human cryptographer, nothing audited).
 
 ### Standing rules for the team (auto mode)
 
