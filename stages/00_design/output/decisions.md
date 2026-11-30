@@ -958,3 +958,26 @@ The owner pasted an outside AI review (Devin) and the instruction below in chat,
 2. **This Mac owns the R7-C11 build** (`pqp/inbox-build`, `pqp/inbox-oracle-r2`). No session on another machine starts a builder on it.
 
 **Reversal.** (1) Remove the ignore line and accept a red gate until a fixed release. (2) The owner names another machine.
+
+## 2026-11-29 (night): R7-C11 O-6, a deletion with an unmarked body is shown, never refused (Bobby via CTO, 2026-11-29)
+
+**Context.** The deep-tier slice review of the inbox build (`stages/03_verify/output/inbox_build_review.md`, INB-R-2) found that build decision 11 (`stages/02_build/loop/inb/progress.md`) cites a "controller's ruling on F1" recorded nowhere. The build discards an unmarked body silently when its session is deleted or replaced by a pairing; `Status::InboxDiscarded` is defined and never output. Draft line 688 (inbox design, lines 546 and 727) says the discard is shown before the deletion's commit.
+
+**Ruling (Bobby via CTO, 2026-11-29; owner item O-6 answered).** Show it, do not refuse. The deletion, and the replacing pairing, go ahead and report `Status::InboxDiscarded` for that peer. Refusing a deletion is rejected: a user must always be able to delete a session, for example after a compromise. A silent discard is rejected: it loses data without telling anyone. It lands before receipt-durable delivery is switched on in any build. It replaces the departure recorded earlier the same night, which was never committed.
+
+**The maintainer's calls inside it (owner-delegated, reversible).**
+
+1. **No count.** The frozen oracle (`conformance/tests/inb/api.rs` line 128) pins `Status::InboxDiscarded` as a unit variant, and this build holds at most one body per session (O-13, holding several, is not ruled). The status therefore means exactly one body discarded; a count is added only with O-13.
+2. **Where it is shown.** `Node::delete_session` returns `Result<Vec<Output>, CoreError>`. When the deletion's commit returns, the outputs hold `Status::InboxDiscarded` for the peer if and only if the deleted row held an unmarked body, and nothing otherwise. The controller's DELETE_SESSION path (`node/wiring.rs`) and the replacing pairing put the same status in their outputs. The status is built over wiped stack as the other inbox statuses are.
+3. **When the commit does not return.** A refused deletion changes nothing: the body is still held and released again, so nothing is shown. A store that stops during the deletion returns `CoreError::Store` as today; the outcome is unknown until the next boot, which either loads the row (the body is released again) or does not. That one case is not separately shown; the platform already knows the deletion's outcome is unknown. Recorded as a residual for the slice review.
+
+**Reversal.** Return `Result<(), CoreError>` and drop the status outputs.
+
+## 2026-11-29 (night): auto-run instructions (Bobby via CTO, 2026-11-29)
+
+Relayed by the CTO agent from the owner's words typed in the CTO pane (19:10 and 19:15).
+
+1. **R7-C11 builder: this Mac owns it** (Bobby via CTO, 2026-11-29). Safety check run: after `git fetch --prune`, `origin/pqp/inbox-build` is `5bc0b37` (2026-11-28 08:33) and `origin/pqp/inbox-oracle-r2` is `ee5965d` (2026-11-28 08:39); neither moved, so the close-out proceeds through the relay.
+2. **Keep going past the first lane table** (Bobby via CTO, 2026-11-29): every remaining unit in the team's project file and the repository's open-task list that needs no human, one after another, both workers carded, until only owner items are left. Deploys still need the owner; the run's 8-hour cap holds.
+3. **Push and merge windows** (Bobby via CTO, 2026-11-29): push or merge only after the CTO checks the work. The orchestrator sends `team-msg ready-to-push "<branch> <commit> <gates + exit codes> <what merges into what>"`, waits for the CTO's "APPROVED <commit>", runs the secret scan, then pushes or merges exactly that commit. No pull requests merged on GitHub, no deploys, never a branch whose push triggers a deploy. `P=QP` into `main` follows the same rule, CTO check first.
+4. **Worktrees and content** (Bobby via CTO, 2026-11-29). A worktree is removed only when it is old and useless: clean (no changes, no untracked files) and every commit on it already on a remote branch or merged. Removal uses git's plain worktree removal, never forced; locked worktrees and any worktree another session may be using are left alone; no branch is deleted. Anything unsaved in a worktree is first committed to its own branch and pushed under the CTO-checked push rule. When in doubt, keep it. Session logs, decision records, reviews and resume notes are committed as the work goes and included in each ready-to-push; nothing important is left uncommitted or unpushed at the end of a run. Removals are listed in the session log.
