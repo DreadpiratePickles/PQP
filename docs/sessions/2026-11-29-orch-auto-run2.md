@@ -107,3 +107,14 @@ Lane worktrees are in the orchestrator's scratch folder (three, cut from `7cfa70
 - **Hand-off:** an interim update at the top of `docs/RESUME.md` (00:30) carries the finding and where the night's work is, in case this session is lost before the full refresh.
 - **Working branch:** the drain's failing tests and its fix cherry-picked as two commits (`6d89e5c`, `790cabd`; the lane's trace commit is already here with identical content, and `5868a6f` is in `P=QP`). The harness README's drain paragraph now names the open finding its old reboot hid. `cargo test -p cairn-accept --locked` on the working branch: 78 passed, 0 failed, 1 ignored. `python3.11 scripts/run_py_tests.py` exit 0.
 - The coder's candidate builds wait on the machine lock (its pane says so); the fourth cell of the 10,000 run holds it since 00:24.
+- **The 10,000-per-cell run is finished** (00:40; the committed harness, the old drain; all four cells ran the same binary, because the commits made on the working branch while it ran changed no input of that binary before the last cell started at 00:24):
+
+  | Cell | Base seed | Exit | Conversations in violation | Reboots (injected power losses) |
+  |---|---|---|---|---|
+  | loss 20%, independent | 1000000 | 1 | 1 of 10,000 (seed 1005047, `ProbeNotDelivered`) | 24,108 (24,084) |
+  | loss 20%, bursty | 2000000 | 0 | 0 | 24,225 (24,057) |
+  | loss 40%, independent | 3000000 | 1 | 1 of 10,000 (seed 3002023, `ProbeNotDelivered`) | 23,858 (23,590) |
+  | loss 40%, bursty | 4000000 | 0 | 0 | 24,255 (23,783) |
+
+  So 2 of 40,000, both the silent open-gate case, both gone under the fixed drain. The stage exit gate's 10,000-per-cell run is therefore **not passed** on the committed harness; it has to be run again on the fixed drain, where the same class can show up from a RESYNC lost in the scripted part. Logs in the scratchpad under `gates-c144b89/` (not durable).
+- A deep-tier agent builds the capped cell's generator (`generate_capped`) on the lane `pqp/u11-cap`, which now carries the drain's tests and fix as well (`a39d531`, `3a3a5cb`), because its test forbids the old drain's reboot. Started 00:39.
