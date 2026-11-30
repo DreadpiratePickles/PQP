@@ -7,7 +7,7 @@
 //! function the node uses, until the list has no room, and returns how many
 //! the list then holds. Helpers are copied from `inb_discard_owed_list.rs`.
 //! That file is not edited.
-#![cfg(feature = "pairing")]
+#![cfg(all(feature = "pairing", feature = "test-hooks"))]
 #![forbid(unsafe_code)]
 
 mod wiring_support;
