@@ -97,7 +97,10 @@ pub struct Stats {
     /// Sends refused by the exchange gate (K-09), each send counted once.
     pub k09_refused: u64,
     /// Node time from the start of the drain's probe phase until both probes
-    /// were sent; the phase's bound when a probe was never sent (U11).
+    /// were sent; the phase's bound when a probe was never sent (U11). The
+    /// smallest wait the phase records is one step, 1,000 ms; 0 means the
+    /// run never reached the probe phase (the pairing or the mailbox failed
+    /// first), not a quick wait.
     pub probe_wait_ms: u64,
 }
 
