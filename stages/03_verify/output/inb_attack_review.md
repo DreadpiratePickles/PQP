@@ -1,0 +1,58 @@
+# Review of the inbox's edge-case tests by the other model family (2026-11-29)
+
+What this is: the 23 tests of `conformance/tests/inb_attack.rs` were written by a session of the same model family as parts of the build. This page records the read-only review of them by qa (Grok, a different family; card INB-EDGE-2, part 3), and the lead's check of every verdict by one-line source changes. The tests reviewed are the ones in `P=QP` at `9211754`. AI work only; no human review; no security claim.
+
+## Result
+
+| | Count | Tests |
+|---|---|---|
+| Pins its invariant, confirmed by a source change | 14 | see the table below |
+| Pins its invariant by qa's reading, **not confirmed** | 3 | `atk_budget_empty_content`, `atk_max_sessions_all_hold`, `atk_wrapper_truncated_and_extended` (its truncation half) |
+| Weak | 4 | `atk_wrapper_structured_fuzz`, `atk_wrapper_truncated_and_extended`, `atk_cut_next_receipt_removal`, `atk_kept_before_receipt` |
+| Passes for a wrong reason | 2 | `atk_budget_exact_and_one_over`, `atk_budget_smallest_and_largest_figure` |
+
+No test hides a known defect. The weak and wrong-reason tests are being strengthened (card INB-EDGE-3); the three unconfirmed ones are the next card.
+
+## qa's verdicts
+
+- **Wrong reason.** The two budget tests take their expected figures from `codec::hot_bound()`, which `InboxConfig::budget` subtracts again, so the exact and one-over figures move with the code under test.
+- **Weak.**
+  - `atk_wrapper_structured_fuzz` ignores the result of `run()` (`Expect::Any`), so a fixture that never plants a record passes; its ceiling runs only when a record is planted.
+  - `atk_wrapper_truncated_and_extended`: the lengthened records ignore the outcome.
+  - `atk_cut_next_receipt_removal` and `atk_kept_before_receipt`: a cut loop with no assertion that it ran at least once.
+- **Pins:** the other 17, each with a source line named.
+
+## The lead's checks
+
+Fifteen one-line changes, each applied alone in a detached throwaway worktree, the target `inb_attack` run, the file restored (a standard-tier agent ran the checklist; baseline 23 of 23 before and after; tree clean at the end).
+
+| Change | Tests that failed | qa's prediction |
+|---|---|---|
+| C1 `rows.rs` boot loop: the release `inbox::push_held(...)` made a no-op | 17 of 23 | held (the six named tests fail) |
+| C2 the same release duplicated | 16 of 23 | held (`atk_wrapper_structured_fuzz` fails) |
+| C3 `inbox.rs` `split`: the length check removed | `atk_wrapper_len_every_value` | held |
+| C4 `split`: the wrapper-tag test inverted | 17 of 23 | held |
+| C5 `carrier.rs`: the held-and-unmarked refusal disabled | 8 of 23 | held |
+| C6 `mark_kept`: `held.marked = true` removed | 14 of 23 | held |
+| C7 `delete_session`: the discard never shown | `atk_held_tag_after_discard`, `atk_kept_after_delete`, `atk_max_sessions_delete_all_unmarked` | held |
+| C8 `delete_session`: the discard always shown | `atk_kept_after_delete` | held |
+| C9 `mark_kept`: the id comparison removed | 5 of 23 | held |
+| C10 `holds_content_of`: the range starts at 0, not 1 | **none** | **did not hold:** `atk_budget_empty_content` stays green |
+| C11 `medium.rs`: `MAX_SESSIONS` 64 made 63 | **none** | **did not hold:** `atk_max_sessions_all_hold` follows the constant |
+| C12 `codec.rs`: `hot_bound()` plus 1 | **none** | held: the two budget tests stay green, the wrong-reason claim is confirmed |
+| C13 `holds_content_of`: always false | 17 of 23 | held (both budget tests fail) |
+| C14 `mark_kept`: "nothing held" answers true | `atk_cut_receipt_then_chain`, `atk_kept_before_receipt`, `atk_kept_twice_and_stale` | held |
+| C15 `split`: a truncated field taken short instead of refused | **none** | **did not hold:** the truncation half of `atk_wrapper_truncated_and_extended` stays green |
+
+Not checked: `atk_cut_next_receipt_removal` (no one-line change was named for it).
+
+## Open after this review
+
+1. **C10.** With an empty content admitted to the inbox, all 23 tests pass. Either the change is equivalent (an empty user message never reaches `holds_content_of`), or no test of this target sees an empty body being held. To be settled, and the frozen `inb` oracle and the `inb_edge` tests checked against the same change.
+2. **C15.** A truncated wrapper field accepted short is not noticed by this target.
+3. **C11.** `atk_max_sessions_all_hold` uses the constant it tests; the number itself is pinned elsewhere or not at all. To be found.
+4. The six tests of the weak and wrong-reason rows, strengthened under card INB-EDGE-3, then checked again by a source change each.
+
+## Related new tests by qa (cards INB-EDGE and INB-EDGE-2, lane `pqp/inb-edge`)
+
+Eight tests, all passing, no defect found: `conformance/tests/inb_edge.rs` (5), `crates/cairn-core/tests/inb_edge_paths.rs` (2), `crates/cairn-core/tests/inb_edge_once.rs` (1). The lead's four one-line changes of `node/rows.rs`: each test fails under at least one; the one change that first survived all of them (a deletion the store refused, without being poisoned, still clearing the row in RAM) now fails `edge_refused_delete_keeps_row_and_body`. Not reachable without a seam in the source: a non-poisoned refusal of a replacing install; the capacity bound of the list of owed discards and O6L-4's two cases; a protocol halt while a marked body is held.
