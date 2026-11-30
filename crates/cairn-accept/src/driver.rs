@@ -395,6 +395,15 @@ struct Driver {
     tracked_frames: std::collections::HashMap<Vec<u8>, usize>,
     /// Per side: every distinct RESYNC frame it put on the channel (sim
     /// carrier), in order, and whether it was handed to the peer since.
+    ///
+    /// The stated limit of the class rule: a RESYNC frame is numbered once,
+    /// by its bytes, when it first goes on the sim channel (a copy dropped
+    /// before the channel, by an outage, a drain fault or a lose-boot step,
+    /// is not numbered), and a later byte-identical copy counts as that same
+    /// RESYNC. So a message sent after a copy that the channel lost, and
+    /// handed to the peer before a later identical copy arrives, is classed
+    /// `OvertakenResync` although every copy the peer received was sent after
+    /// the message. No run is known to show it.
     resyncs: [Vec<bool>; 2],
     resync_frames: std::collections::HashMap<Vec<u8>, (usize, usize)>,
 }
