@@ -164,3 +164,20 @@ What the user sees during that time:
 - **The sends mode is my construction:** one send per side per minute, on whole minutes. A different send rate changes the times in proportion to the block rate.
 - **The block-gate reading in section 4** is a question, not a finding of class (c).
 - **4070 and 4135** are class (a) only under the per-frame burst model. On a channel whose bursts end with time, they would not occur in this form.
+
+## 7. The open-gate case, measured by the lead on 2026-11-30 (seed 1005047)
+
+Section 6 and the status page said the state was not measured once the sender's gate is open. A run of 10,000 fresh conversations per lossy cell on the committed harness (base seed 1000000, loss 20%, independent; the code of `P=QP` at `9211754`) ended with one conversation in violation: seed 1005047, `ProbeNotDelivered { from: 1 }`. Run alone, from the harness's own event list:
+
+- R loses power right after promotion; that boot RESYNC (block 1) arrives. The capability exchange does not complete in the scripted part: 24 sends are refused with K-09.
+- The drain begins. R's medium is still armed, so the drain reboots R **before** it installs the lossless channels (the committed order). R's boot RESYNC (block 2) is lost. From here I reads nothing R sends.
+- I's next capability statement reaches R, so **R's gate opens**. R cannot know that I does not read it.
+- R's sends are now accepted: 77 drain messages and R's probe, 78 in all. Each is sealed and put on a lossless channel. **I opens none of them.** Nothing is returned to R's caller but success. On I's side every send is refused with K-09, because I never read R's statement.
+- R sends no RESYNC under rule (b) at its block starts 3 and 4: it hears I's statements, so "nothing heard" is false. I is at entry 36 of its block and sends only statements, so its own block start, where rule (b) would act, is far away.
+- It ends only because the committed drain reboots both nodes on a refused probe: both boot RESYNCs arrive over the lossless channels, I's gate opens, I's probe is delivered. R's probe is already lost. Totals for the conversation: 79 sent, 1 delivered, 4 reboots for 2 injected power losses.
+
+With the drain fix (`c2a1926` on `pqp/u11-drain`, applied as a temporary patch) the same seed has no violation: the lossless channels are in place before R's reboot, the boot RESYNC arrives, and the conversation heals in 2 drain rounds with 5 of 5 messages delivered and 2 reboots for 2 power losses. So the fix removes the harness's own part in this seed. It does not remove the state: a boot RESYNC lost on the air in the scripted part leaves the same thing, and the harness then sees it only in the drain.
+
+What this adds to the finding: in the open-gate case the loss is **silent at the sender**. A direct `Node::send` returns success for every message while the peer can read none of them, on a link that loses nothing, and no rule of §7.6 ends it while the sender still hears the peer's statements. How long that lasts on a real link was not measured here (the old drain's reboot cut it short at 78 messages); the candidates measurement (card U11-RESYNC-CANDIDATES) counts the user frames lost this way per candidate.
+
+Files (scratch, not durable): the throwaway program and the three logs under `scratchpad/seed1005047/`. Nothing was committed in the throwaway worktree.
