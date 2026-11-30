@@ -1,8 +1,8 @@
 # U11: the open-gate silent loss: which candidates remove it, and can the sender be told (card U11-SILENT-DETECT)
 
-Status: measurement only, 2026-11-30. Written by the coder (Claude) in the detached throwaway worktree `wt-rcand` at `c144b89`, which has the committed (old) drain. Every candidate is a temporary patch in the coder's scratch folder. Nothing is committed, no branch exists, and `resync/` and every frozen oracle are unchanged in every real checkout. The figures come from the acceptance harness's `cairn-sim` channel. Nothing here is a security claim.
+Status: measurement only, 2026-11-30. Written by the coder (Claude) in the detached throwaway worktree `wt-rcand` at `c144b89`, which has the committed (old) drain. Every candidate is a temporary patch in the coder's scratch folder (`` below). Nothing is committed, no branch exists, and `resync/` and every frozen oracle are unchanged in every real checkout. The figures come from the acceptance harness's `cairn-sim` channel. Nothing here is a security claim.
 
-The patches, programs and raw results are the run's result files, in the coder's scratch folder (not in the repository); below they are named by bare file name. The maintainer copied the text files among them (patches, result files, scripts, logs; no binaries) to the git-ignored folder `stages/03_verify/output/experiments/private/u11_resync_candidates/` of the clone they were made in; they exist nowhere else. Patches are named `*.patch`. The candidates R1L, R1F, R2, R3 and the measuring definitions are in `stages/03_verify/output/u11_resync_candidates.md` (written alongside this).
+The patches, programs and raw results are the run's result files, in the coder's scratch folder (not in the repository, not durable); below they are named by bare file name. Patches are named `*.patch`. The candidates R1L, R1F, R2, R3 and the measuring definitions are in `stages/03_verify/output/u11_resync_candidates.md` (written alongside this, untracked).
 
 **The case.**
 - A side boots: its chain jumps to the leased block, two or more past the peer's b.
@@ -475,7 +475,7 @@ Card U11-DR1-MEASURE, 2026-11-30. Measurement only. These are temporary patches 
 
 ### 1. Db alone: the tests
 
-**The five frozen units that fail under D, run alone under Db** (one hold, 3 s). All five still fail. The log of this run was not kept (only its output in the session); the figures below are as read then, and a re-run with a kept log is reported with card U11-DR1S-MEASURE:
+**The five frozen units that fail under D, run alone under Db** (one hold, 3 s). All five still fail. The log of this first run was not kept. A re-run under Db alone (card U11-DR1S-MEASURE, one hold, 04:41:34 to 04:41:36) kept its log as `units_Db.log` in the result files; it shows the same five failures, at the same lines (937, 754, 2112 and 2259, and `config.rs:76`), stating 7 and 5, with the same digest:
 
 | Unit | Under D | Under Db |
 |---|---|---|
@@ -568,3 +568,189 @@ Card U11-DR1-MEASURE, 2026-11-30. Measurement only. These are temporary patches 
 All 76 m3 units pass (`test result: ok. 76 passed; 0 failed`). R1 was expected to fail where it touches the resync machine, but R1D does not touch it.
 - R1D adds no state to the resync machine and changes none of its rules. It resends an already-committed RESYNC frame, byte-identical, from a poll that would otherwise release nothing.
 - That a resend happens in no m3 unit is reasoning, not checked: their sessions do not hold a boot generation unacknowledged across a poll after the 60 s timer.
+
+## A statement resent without doubling while a boot is owed (Db+R1D+S)
+
+Card U11-DR1S-MEASURE, 2026-11-30. Measurement only. A temporary patch over `c144b89` in a scratch worktree; nothing is committed, and the resync machine and every frozen file are untouched. The patch is kept in the run's result files as `DbR1DS-combined.patch` (Db, R1D and S).
+
+### What the patch changes
+
+S is one branch in `session/statement.rs`, `statement_sent` (the RAM after a committed statement frame). No constant changed.
+- **Before:** a timer-driven resend doubled `gap_ms` up to `RESEND_CEILING_MS` (one hour).
+- **Now:** while `boot_owed()` (Db's mark: this boot's generation not yet acknowledged), such a resend sets `gap_ms` back to `base_gap_ms`. That is `RESEND_GAP_MS`, 60 s, the first gap of the existing schedule, or the configured base.
+- Once the boot's generation is acknowledged, the existing doubling branch applies again.
+- This is the C8B-1 page's S1 (no doubling), limited to an owed boot.
+
+### The measure
+
+- **What ran.** The same modes as the previous section, 200 conversations per cell, 4 h after the script:
+  - idle and traffic at loss 40 independent (seeds 3000 to 3200) and bursty (4000 to 4200);
+  - traffic at 0% and 20% independent (seeds 3000 to 3200);
+  - six cells, one hold each, 10 to 22 s.
+- **The Db+R1D and S0 rows** are from the previous section and table 2.
+
+| Candidate | Mode | Cell | Dead > 10 min | Heal median / p99 / worst | Unhealed at bound | Unreadable msg frames mean / worst | User frames lost (convs) | RESYNC repeats (retx total) | Sends ok / refused K-09 | Statement frames mean, airtime mean | Boot wait median / p99 / worst (acknowledged boots) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| S0 | idle | 40% independent | 3 | 0 s / unhealed / unhealed | 3 | 0.13 / 14 | 20 (5) | 0 | - | 2.2, 0.8 s | not a send wait under S0 |
+| Db+R1D | idle | 40% independent | 1 | 59 s / unhealed / unhealed | 9 | 0.09 / 3 | 0 (0) | 405 | - | 9.1, 3.2 s | 3 s / 125.0 min / 183.0 min (359) |
+| **Db+R1D+S** | idle | 40% independent | 1 | 59 s / unhealed / unhealed | **6** | 0.19 / 11 | 0 (0) | 282 | - | 9.6, 3.4 s | **3 s / 13.0 min / 19.0 min** (360) |
+| S0 | idle | 40% bursty | 15 | 0 s / unhealed / unhealed | 19 | 0.58 / 21 | 102 (22) | 0 | - | 2.1, 0.7 s | not a send wait under S0 |
+| Db+R1D | idle | 40% bursty | 5 | 63 s / unhealed / unhealed | 30 | 0.23 / 5 | 0 (0) | 636 | - | 10.9, 3.9 s | 2 s / 168.1 min / 183.1 min (351) |
+| **Db+R1D+S** | idle | 40% bursty | 9 | 63 s / unhealed / unhealed | **4** | 0.69 / 21 | 0 (0) | 419 | - | 14.1, 5.1 s | **3 s / 32.2 min / 42.1 min** (379) |
+| S0 | traffic | 40% independent | 3 | 0 s / 60.0 min / unhealed | 1 | 1.75 / 169 | 217 (6) | 0 | 96138 / 306 | 3.9, 1.5 s | not a send wait under S0 |
+| Db+R1D | traffic | 40% independent | 3 | 59 s / 16.0 min / 19.0 min | 0 | 0.41 / 16 | 0 (0) | 224 | 96202 / 471 | 10.1, 3.6 s | 3 s / 15.4 min / 18.0 min (373) |
+| **Db+R1D+S** | traffic | 40% independent | 3 | 59 s / 16.0 min / 19.0 min | 0 | 0.41 / 16 | 0 (0) | 224 | 96202 / 471 | 10.1, 3.6 s | 3 s / 15.4 min / 18.0 min (373) |
+| S0 | traffic | 40% bursty | 17 | 0 s / 2.9 h / 3.6 h | 0 | 4.57 / 129 | 869 (25) | 0 | 98459 / 121 | 2.5, 0.9 s | not a send wait under S0 |
+| Db+R1D | traffic | 40% bursty | 5 | 62 s / 20.0 min / 34.0 min | 0 | 0.64 / 15 | 0 (0) | 332 | 96340 / 844 | 12.8, 4.6 s | 3 s / 17.7 min / 33.0 min (387) |
+| **Db+R1D+S** | traffic | 40% bursty | 5 | 62 s / 20.0 min / 34.0 min | 0 | 0.64 / 15 | 0 (0) | 332 | 96340 / 844 | 12.8, 4.6 s | 3 s / 17.7 min / 33.0 min (387) |
+| S0 | traffic | 0% independent | 0 | 0 s / 0 s / 0 s | 0 | 0.01 / 1 | 1 (1) | 0 | 95995 / 0 | 1.5, 0.5 s | not a send wait under S0 |
+| Db+R1D, and Db+R1D+S the same | traffic | 0% independent | 0 | 0 s / 2 s / 3 s | 0 | 0.00 / 0 | 0 (0) | 0 | 95993 / 2 | 7.3, 2.6 s | 1 s / 2 s / 3 s (460) |
+| S0 | traffic | 20% independent | 0 | 0 s / 62 s / 540 s | 0 | 0.11 / 10 | 22 (6) | 0 | 96014 / 2 | 1.6, 0.5 s | not a send wait under S0 |
+| Db+R1D, and Db+R1D+S the same | traffic | 20% independent | 0 | 0 s / 122 s / 182 s | 0 | 0.01 / 1 | 0 (0) | 76 | 96032 / 62 | 7.7, 2.7 s | 1 s / 124 s / 182 s (428) |
+
+**The four traffic cells are identical to Db+R1D, figure for figure.**
+- Reasoning, not traced: with traffic, every K-09-refused send makes the owed statement due at most once per base interval (C8O-23). That already resends it about every 60 s, so the doubling that S removes never governs there.
+
+**The cost in statement frames** (frames of 40 bytes, which on an idle link are the statements and their answers):
+- **Per conversation, idle:** 9.6 and 14.1 frames, against 9.1 and 10.9 for Db+R1D and 2.2 and 2.1 for S0. That is +0.5 and +3.2 frames (+0.2 s and +1.2 s airtime) over Db+R1D, and about 4 to 7 times S0.
+- **With traffic, and at 0% and 20%:** no change from Db+R1D, about 3 to 5 times S0.
+- **The worst one device sent in any one hour,** over all 400 idle conversations, from the traces (`rc2dt_*` with `DT`): 43 under Db+R1D+S (seed 4058, side 1), against 18 under Db+R1D (seed 4079, side 0).
+- **By the constants** (reasoning): while a boot stays owed, S allows one statement per 60 s, so up to 60 an hour per device plus any answers it owes.
+
+### Part 2: what the unhealed are at 4 h
+
+The same classification as for D: each unhealed idle conversation re-run alone with the trace, its final state read.
+
+| Candidate | Cell | Unhealed | Both directions readable, only a gate shut | A direction unreadable | Not judged (different epochs) |
+|---|---|---|---|---|---|
+| Db+R1D | idle 40% independent | 9 | 8 | 0 | 1 |
+| Db+R1D | idle 40% bursty | 30 | 22 | 0 | 8 |
+| Db+R1D+S | idle 40% independent | 6 | 6 | 0 | 0 |
+| Db+R1D+S | idle 40% bursty | 4 | 4 | 0 | 0 |
+
+**Seen in all 10 unhealed under Db+R1D+S** (from their traces):
+- The side that owes its boot generation sends its last statement between 0.4 s and about 2 min after its boot, then no statement for the rest of the 4 h.
+- Its RESYNC repeats (R1D) continue, 9 or 10 frames per conversation.
+- For example, seed 4063: side 0 boots at 13.2 s and sends statements until 133.6 s. After that, only RESYNC frames, at 193.6 s and doubling to an hour, and the peer opens them as NoTag.
+- So S cannot reach these: the statement is not resent at all, not slowly.
+- **Not traced:** why the statement poll releases nothing there. It is the next question.
+- **Not checked:** whether the same holds for Db+R1D's unhealed.
+
+### Part 3: the five units and m3 under Db+R1D+S
+
+Run after the lead's gates reported "all done" (04:37:18); log kept as `units_m3_DbR1DS.log` in the result files.
+- **The five units** (one hold, 04:45:02 to 04:45:03): the same five failures as under Db, at the same lines (937, 754, 2112, 2259 and `config.rs:76`), stating 7 and 5, with the same digest. S changes none of them.
+- **m3** (one hold, 04:45:03 to 04:48:29, 206 s): all 76 pass.
+
+### Reading (reasoning, from the figures above)
+
+1. **S answers most of the open question on an idle link.** The boot wait p99 falls from about 2 to 3 hours to 13 and 32 min, and the unhealed count from 9 and 30 to 6 and 4, with no user frame lost.
+2. **With traffic S changes nothing,** because refused sends already make the statement due each interval (reasoning, C8O-23).
+3. **The price is statement frames while a boot is owed:** +0.5 and +3.2 per conversation idle, and a worst of 43 in one hour from one device (18 before). It ends with the acknowledgement.
+4. **What remains is not the resend schedule:** in every remaining unhealed conversation the owed side stopped sending statements altogether. Its cause is not traced.
+5. **Dead > 10 min rose in idle bursty,** 5 to 9. Not traced; a different scenario after the first changed send is possible, as with seed 3020 under D (reasoning).
+
+### Not run, and the lock
+
+- **Not traced:** why the owed side's statement stops (Part 2), and the 5 to 9 rise in dead > 10 min.
+- **Lock holds** on the machine lock, one unit each:
+  - six cells, 10 to 22 s each; the first two waited about 5 and 12.5 min behind the lead's gates;
+  - the re-run of the five units under Db (section 1 of the previous section), 2 s, log kept as `units_Db.log` in the result files;
+  - the five units under Db+R1D+S, 1 s; m3, 206 s.
+- **Builds** ran under the team cargo lock, two jobs.
+
+## Why the statement stops (trace)
+
+Card U11-DR1S-TRACE, 2026-11-30. Measurement only, with a temporary probe; nothing is committed, and the tree was restored.
+
+**The probe** (`probe-why-DbR1DS.patch` and `probe-why-S0.patch` in the run's result files). It is read-only apart from one RAM field:
+- `CapsView::u11_probe` widened to 14 slots: the statement resend gap, the last statement time, this boot's generation (`boot_gen`), and why the last `poll_statement` released nothing.
+- The reason codes: 2 not due; 3 or 4 held by the resync gate; 51 to 59 the statement's commit failed (51 `Reject`, 52 `Store`); 6 sent.
+- The trace driver prints these beside each side's state.
+
+### 1. One conversation, event by event: seed 4063 (idle, 40% bursty, Db+R1D+S)
+
+Side 0 is the owed side; trace `dtr/pr_S_4063.err`.
+
+| t | Event | Side 0 after it |
+|---|---|---|
+| 13.2 s | Side 0 reboots (injected power loss); boot RESYNC (block 3) sent | gen 3, acked 2, `boot_gen` 3, no statement sent yet |
+| 13.6 s | Statement of generation 3 sent (why 6) | gap 60 s, last 13.6 s |
+| 73.6 s | Statement sent again (why 6), with R1D's RESYNC repeat in the same poll. Side 1 opens both: `peer_gen` 3, acked 2 | gap 60 s (S: not doubled), last 73.6 s |
+| 74.6 s | Side 1's answer, acknowledging 3, is sent and lost on the channel | acked still 2 |
+| 133.6 s | Statement sent (why 6), opened by side 1 | gap 60 s, last 133.6 s |
+| 134.6 s | Side 1's answer, acknowledging 3, is lost | acked still 2 |
+| 193.6 s | The statement is due (60 s after 133.6) and `poll_statement` builds it. Its commit fails with `Reject` (why 51): the injected power loss struck that commit, and the store is stopped. R1D's byte-identical RESYNC repeat, which needs no commit, was released in the same poll | `boot_owed()` true, gap 60 s, a resend due every 60 s |
+| 193.6 s to 4 h | No statement again, and no reboot of side 0. Only R1D's RESYNC repeats (433.6, 913.6, 1,873.6, 5,473.6, 9,073.6 and 12,673.6 s); side 1 opens one as NoTag | unchanged: gen 3, acked 2 |
+
+**The lines of code that end the resends:**
+- **`session/compose.rs` `poll`** (lines 106 to 116 at `c144b89`; the drop is line 115, not touched by any candidate patch): `Err(_) => Ok(released)`. When the statement's commit fails after `poll_resync` released frames, the error is dropped and only the RESYNC frames are returned.
+- **`node/carrier.rs` `polled`** (lines 491 to 523; the silent arm is line 522): it shows M-08 (`Status::StoreError`) only for `Err(Reject(M08))`, "shown once, by the call that stopped the store". That call returned `Ok`, so M-08 is never shown.
+- **Every later poll** meets the stopped store. That error falls into `Err(_) => {}`, which is silent while the store is poisoned.
+- **The measuring driver** reboots a node only on a shown `StoreError` or an error result. So side 0 runs on a stopped store until the bound: every statement commit fails, while R1D's repeat (no commit) still goes out.
+
+**The other suspects named on the card are not the cause here:**
+- no count limit;
+- no timer left un-armed: the gap stays 60 s and the resend is due;
+- no "held as delivered" state;
+- no acknowledgement of an older generation.
+
+### 2. Second conversation, the other loss model: seed 3002 (idle, 40% independent)
+
+Trace `dtr/pr_S_3002.err`. The owed side is side 1 (gen 2, acked 1).
+- At 76.4 s its statement's commit fails with `Reject` (why 51) in a poll that released a frame.
+- No reboot follows, and no statement for the rest of the 4 h.
+- **The same cause.** All 10 unhealed under Db+R1D+S show it, each on its owed side, between 66.8 s and 199.4 s (`dtr/pr_S_*.err`).
+
+### 3. Today's build (S0)
+
+**The code that drops the M-08 is today's**, unchanged by D, R1D or S: `poll`'s `Err(_) => Ok(released)` and `polled`'s silent `Err(_)`.
+
+**Measured** with the same probe on S0, no candidate patch. Each cell was traced conversation by conversation, one hold per cell:
+
+| Build | Cell | Conversations with an M-08 dropped and no reboot | Unhealed among them |
+|---|---|---|---|
+| S0 | idle 40% independent | 0 of 200 | 0 |
+| S0 | idle 40% bursty | 0 of 200 | 0 |
+| S0 | traffic 40% independent | 0 of 200 | 0 |
+| S0 | traffic 40% bursty | 0 of 200 | 0 |
+| Db+R1D | idle 40% independent | 12 of 200 | 6 of the 9 unhealed |
+| Db+R1D | idle 40% bursty | 18 of 200 | 10 of the 30 unhealed |
+| Db+R1D+S | idle 40% independent | 11 of 200 | all 6 unhealed |
+| Db+R1D+S | idle 40% bursty | 14 of 200 | all 4 unhealed |
+
+In 30 S0 traffic conversations, no statement commit failed at all (no why 51).
+
+**Reading (reasoning):**
+- On S0 the drop needs a poll that both releases a RESYNC and attempts a statement whose commit is the one that stops the store.
+- S0 owes a statement only at the link and for answers, so the coincidence is rare. It was not met in 800 measured conversations.
+- The candidates make it common:
+  - D and Db owe a statement after every boot;
+  - R1D releases a commit-free RESYNC in the polls where that statement is due.
+- **So the stop is a property of today's code, which the patches make visible; it is not caused by them.** It is not shown on S0 by any run here. Whether an S0 scenario reaches it is not known.
+- **The patch does create one difference** (reasoning): a byte-identical RESYNC needs no commit, so under R1D the node goes on transmitting on a stopped store. On S0, a fresh RESYNC in the same poll would have met the stopped store first.
+
+**What it means on a device** (reasoning, no claim): a store that stops in a poll that also released a RESYNC is never reported as M-08.
+- A real power cut ends the process anyway.
+- A store that stops for another reason (a commit refused) leaves the node running with nothing shown, and every later call is silently refused.
+
+### 4. The rise of dead > 10 min, 5 to 9, idle bursty under S
+
+Not traced.
+
+### What is traced, what is reasoning, what is not known
+
+- **Traced:**
+  - 4063 event by event;
+  - 3002 by its key events;
+  - the swallowed `Reject` with no reboot in all 10 unhealed under Db+R1D+S;
+  - the counts in the table above.
+- **Reasoning:**
+  - that the `Reject` is M-08 from the injected power loss (the probe records the error kind `Reject`, not its row; the driver's power loss is the only `Reject` seen on these commits);
+  - why S0 does not meet it;
+  - what it means on a device.
+- **Not known:**
+  - whether an S0 scenario can reach it;
+  - the cause of Db+R1D's other unhealed (3 of 9 and 20 of 30 without a dropped M-08; by the earlier classification they have only a gate shut, plausibly the lost acknowledgements that S answers);
+  - the rise in dead > 10 min.
+- **Lock holds** on the machine lock, one cell each, 12 to 19 s: eight scans (S0 four, Db+R1D two, Db+R1D+S two; the first Db+R1D+S scan checked the scanner). Builds ran under the team cargo lock. Logs: `scan_*.log` in the result files.
