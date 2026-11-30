@@ -10,7 +10,7 @@
 use cairn_accept::scenario::Step;
 use cairn_accept::{
     generate, generate_capped, generate_lost_boot_resync, run, run_strict, Cell, Scenario,
-    Violation,
+    UnreadClass, Violation,
 };
 
 /// Loss and duplicate rate of [`generate_capped`] (no channel loss), with the
@@ -136,8 +136,12 @@ fn a_lost_boot_resync_is_counted() {
             outcome.stats.delivered
         );
         assert_eq!(
-            arrived_unread_of(&outcome.violations),
-            vec![(1, outcome.stats.arrived_unread)],
+            outcome.violations,
+            vec![Violation::ArrivedUnread {
+                from: 1,
+                class: UnreadClass::DeadDirection,
+                count: outcome.stats.arrived_unread,
+            }],
             "seed {seed}: run must report the class"
         );
     }
@@ -249,6 +253,24 @@ fn the_count_never_exceeds_the_undelivered() {
                 failures.push(format!(
                     "seed {seed} {cell:?}: run reported {reported} of {}",
                     plain.stats.arrived_unread
+                ));
+            }
+            let overtaken: usize = plain
+                .violations
+                .iter()
+                .map(|violation| match violation {
+                    Violation::ArrivedUnread {
+                        class: UnreadClass::OvertakenResync,
+                        count,
+                        ..
+                    } => *count,
+                    _ => 0,
+                })
+                .sum();
+            if overtaken != plain.stats.arrived_unread_overtaken {
+                failures.push(format!(
+                    "seed {seed} {cell:?}: overtaken {overtaken} of {}",
+                    plain.stats.arrived_unread_overtaken
                 ));
             }
             if strict.violations != plain.violations {

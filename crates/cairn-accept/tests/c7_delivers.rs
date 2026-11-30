@@ -7,7 +7,7 @@
 //! frame is overtaken is a violation here (M7FR-3).
 #![forbid(unsafe_code)]
 
-use cairn_accept::{generate, run, Cell, Violation};
+use cairn_accept::{generate, run, Cell, UnreadClass, Violation};
 
 fn violations(seed: u64, loss_pct: u32, bursty: bool) -> Vec<Violation> {
     run(&generate(seed, Cell { loss_pct, bursty }), false).violations
@@ -63,18 +63,20 @@ fn seeds_of_faults_a03_and_a16_deliver_under_strict() {
                 (base..base + 200).contains(&seed),
                 "seed {seed} in cell {base}"
             );
-            let want: [usize; 2] = if seed == 4050 { [2, 0] } else { [0, 0] };
-            let found = violations(seed, loss, bursty);
-            let mut unread = [0; 2];
-            for violation in &found {
-                match violation {
-                    Violation::ArrivedUnread { from, count, .. } => {
-                        unread[usize::from(*from)] += count;
-                    }
-                    other => panic!("seed {seed}, loss {loss} %, bursty {bursty}: {other:?}"),
-                }
-            }
-            assert_eq!(unread, want, "seed {seed}, loss {loss} %, bursty {bursty}");
+            let want = if seed == 4050 {
+                vec![Violation::ArrivedUnread {
+                    from: 0,
+                    class: UnreadClass::DeadDirection,
+                    count: 2,
+                }]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(
+                violations(seed, loss, bursty),
+                want,
+                "seed {seed}, loss {loss} %, bursty {bursty}"
+            );
         }
     }
 }

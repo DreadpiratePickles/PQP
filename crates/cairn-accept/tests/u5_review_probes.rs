@@ -9,7 +9,7 @@
 //! Written by the reviewer; no protocol or harness code is changed.
 #![forbid(unsafe_code)]
 
-use cairn_accept::{generate, run, stays_connected, Cell, Event, Step, Violation};
+use cairn_accept::{generate, run, stays_connected, Cell, Event, Step, UnreadClass, Violation};
 
 fn is_drain_body(body: &[u8]) -> bool {
     body.starts_with(b"I-d") || body.starts_with(b"R-d")
@@ -45,27 +45,28 @@ fn part_early_conversations_at_40_percent_loss_complete_and_their_k09_cost() {
             let scenario = generate(seed, cell);
             let outcome = run(&scenario, false);
             // Expected failures of the open silent-loss finding: exactly
-            // the never-read entries of these seeds, and nothing elsewhere.
-            let want: [usize; 2] = match (cell.bursty, seed) {
-                (true, 4079) => [43, 32],
-                (true, 4086) => [54, 0],
-                (true, 4095) => [0, 4],
-                (true, 4127) => [1, 0],
-                (true, 4158) => [19, 0],
-                (true, 4166) => [0, 24],
-                (true, 4175) => [28, 0],
-                _ => [0, 0],
+            // these entries, and nothing elsewhere.
+            let dead = |from, count| Violation::ArrivedUnread {
+                from,
+                class: UnreadClass::DeadDirection,
+                count,
             };
-            let mut unread = [0; 2];
-            for violation in &outcome.violations {
-                match violation {
-                    Violation::ArrivedUnread { from, count, .. } => {
-                        unread[usize::from(*from)] += count;
-                    }
-                    other => panic!("seed {seed} {cell:?}: {other:?}"),
-                }
-            }
-            assert_eq!(unread, want, "seed {seed} {cell:?}");
+            let over = |from| Violation::ArrivedUnread {
+                from,
+                class: UnreadClass::OvertakenResync,
+                count: 1,
+            };
+            let want = match (cell.bursty, seed) {
+                (true, 4079) => vec![dead(0, 42), over(0), dead(1, 31), over(1)],
+                (true, 4086) => vec![dead(0, 54)],
+                (true, 4095) => vec![dead(1, 4)],
+                (true, 4127) => vec![over(0)],
+                (true, 4158) => vec![dead(0, 19)],
+                (true, 4166) => vec![dead(1, 24)],
+                (true, 4175) => vec![dead(0, 28)],
+                _ => Vec::new(),
+            };
+            assert_eq!(outcome.violations, want, "seed {seed} {cell:?}");
             convs += 1;
             let k09 = outcome.stats.k09_refused;
             refused_total += k09;

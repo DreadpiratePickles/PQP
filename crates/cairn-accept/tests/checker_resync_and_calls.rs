@@ -4,7 +4,7 @@
 //! node call is reported even when an earlier call left an `Opened` over.
 #![forbid(unsafe_code)]
 
-use cairn_accept::{check, generate, run, Cell, Event, Violation};
+use cairn_accept::{check, generate, run, Cell, Event, UnreadClass, Violation};
 use cairn_core::Dir;
 
 const S: [u8; 32] = [7; 32];
@@ -133,13 +133,12 @@ fn seed_2058_bursty_20_reuses_no_resync_entry() {
         loss_pct: 20,
         bursty: true,
     };
-    let violations = run(&generate(2058, cell), false).violations;
-    let mut unread = [0; 2];
-    for violation in &violations {
-        match violation {
-            Violation::ArrivedUnread { from, count, .. } => unread[usize::from(*from)] += count,
-            other => panic!("{other:?} in {violations:?}"),
-        }
-    }
-    assert_eq!(unread, [1, 0], "{violations:?}");
+    assert_eq!(
+        run(&generate(2058, cell), false).violations,
+        vec![Violation::ArrivedUnread {
+            from: 0,
+            class: UnreadClass::OvertakenResync,
+            count: 1,
+        }]
+    );
 }
