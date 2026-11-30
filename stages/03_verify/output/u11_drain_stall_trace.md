@@ -102,3 +102,46 @@ For the lead:
 2. **A reading to rule on.** Rule (g) says "at the next block start". "Sending a RESYNC" lets a sender in the middle of block j0 move to j0 + 1 at once. If (g) were read as "move to the next block now", 1007 would heal at t ≈ 41 s and 3110/4199 at R's first rule (b) RESYNC. Rule (b) itself still waits for R's block start. The core takes the literal reading. This is a specification question, not a code defect.
 
 Not settled by this evidence: whether other 40%-loss seeds stall for a different reason. Only the three seeds above were traced.
+
+## 6. The two harness changes, measured
+
+Card U11-DRAIN-MEASURE2, same worktree and base (`5868a6f`). Both variants were temporary edits of `fn drain`. `driver.rs` is restored (`git diff -- crates/` is empty).
+
+- **V1 (order only).** `drain()` first pumps the frames still in flight over the lossy channels and reads `oversize_old`. It then installs the lossless channels, and only then reboots the armed nodes and pumps. The every-third-round reboot stays.
+- **V2.** V1, plus the every-third-round reboot removed (a refused probe is simply tried again next round), plus a longer probe phase. Its first 60 rounds step 1 s, as before; later rounds step 10 s (`PROBE_LATE_STEP_MS`); the phase stops at 45 minutes of node time from its start (`PROBE_BOUND_MS`). Both nodes tick every round. A probe still unsent at the bound is `ProbeUnsent`, as before.
+
+The figures not in `Stats` come from a temporary counter in `drain()` (an `eprintln!` per conversation: how often the every-third-round reboot fired, and the node time from the start of the probe phase until both probes were sent). The seeds were run with the throwaway program `scratchpad/u11-probe/m2.rs` (`run(&generate(seed, Cell { loss_pct: 40, bursty }), false)`), built as in the Method section.
+
+**`cargo test -p cairn-accept --locked`:** committed code 74 passed, 0 failed, 1 ignored. V1: the same. V2: the same; no test fails under V2. With the clean V2 patch applied, `cargo clippy -p cairn-accept --all-targets --locked -- -D warnings` and `cargo fmt --check` also exit 0.
+
+**The three seeds** (loss 40). "Crutch" counts how often the every-third-round reboot fired; each firing reboots both nodes.
+
+| Seed | Variant | Violations | Reboots | Power losses | Drain rounds | Crutch | Probe wait |
+|---|---|---|---|---|---|---|---|
+| 3110 | committed | 0 | 5 | 1 | 128 | 2 | (healed by the crutch) |
+| 3110 | V1 | 0 | 1 | 1 | 2 | 0 | 1 s |
+| 3110 | V2 | 0 | 1 | 1 | 2 | none (removed) | 1 s |
+| 4199 | committed | 0 | 6 | 2 | 128 | 2 | (healed by the crutch) |
+| 4199 | V1 | 0 | 2 | 2 | 2 | 0 | 1 s |
+| 4199 | V2 | 0 | 2 | 2 | 2 | none (removed) | 1 s |
+| 1007 | committed | 0 | 6 | 4 | 128 | 1 | (healed by the crutch) |
+| 1007 | V1 | 0 | 6 | 4 | 128 | 1 | 5 s (after the crutch) |
+| 1007 | V2 | 0 | 4 | 4 | 128 | none (removed) | 1,760 s (29.3 min) |
+
+V1 alone clears 3110 and 4199: the drain heals in 2 rounds and the crutch never fires. 1007 lost its boot RESYNC in the lossy part, so V1 does not help it. Under V2, 1007 heals by rules (b) and (g) after 1,760 s of node time, inside the 45-minute bound.
+
+**The five accept-smoke cells under V2.** Each cell ran as its own command, `lockf -k /tmp/agent-team-gate.lock cargo run --release -p cairn-accept --bin accept --locked -- <the cell's Makefile arguments>`, after one locked release build. Wall time is from the shell and includes any wait for the lock; the run time is the binary's own figure.
+
+| Cell | Conversations | Violations | Exit | Wall / run | Waited > 60 s in the probe phase | Longest wait |
+|---|---|---|---|---|---|---|
+| 1000, loss 20, independent | 200 | 0 | 0 | 6.3 s / 5.8 s | 0 | 1 s |
+| 2000, loss 20, bursty | 200 | 0 | 0 | 6.3 s / 5.9 s | 0 | 1 s |
+| 3000, loss 40, independent | 200 | 0 | 0 | 5.9 s / 5.6 s | 0 | 1 s |
+| 4000, loss 40, bursty | 200 | 0 | 0 | 6.0 s / 5.7 s | 0 | 1 s |
+| internet-basic, seeds 1 to 51 | 50 | 0 | 0 | 2.0 s / 1.6 s | 0 | 1 s |
+
+Every conversation in the five cells sent both probes in the first probe round. Under U11-DRAIN (the crutch removed, committed order), seeds 3110 and 4199 failed. Under V2 their cells are clean, because V1's order heals them in the drain rounds. 1007 (the `link_exchange` test seed) is the only measured case that needs the long probe phase, and it is not in a smoke cell. The cells' totals differ slightly from the U11-DRAIN run, because the drain differs: cell 3000 sent 14,014 messages (14,009 under U11-DRAIN), cell 4000 sent 14,999 (15,140). The smoke cells were not rerun on the committed code for this card.
+
+**Patch.** `scratchpad/u11-drain-v2.patch` is the clean V2 (V1 included), without the temporary counters, formatted with rustfmt, 97 lines. It applies with `git apply` at `5868a6f`. The variant with counters, before rustfmt, is `scratchpad/u11-v2-with-counters.patch`.
+
+**What a test could assert to pin V2.** Use the existing fields `Stats.reboots` and `Stats.power_losses`. "No reboot was needed" is `reboots == power_losses`: every reboot was an injected power loss. Today seed 3110 (loss 40, independent) gives 5 against 1, so the assertion is RED on the committed code and green under V1 and V2. `Stats.drain_rounds == 2` on 3110 and 4199 pins V1's order. Caveat: `call()` also reboots on `CoreError::Reject` and `Halted`, without a power loss. So this equality also forbids those, which is right for a clean conversation but is a stronger claim than "the drain did not reboot". An exact pin needs a new field: for example `Stats.probe_wait_ms: Option<u64>`, the node time from the start of the probe phase until both probes were sent (`None` if not), and optionally `Stats.drain_reboots: u64`, which stays 0 once the crutch is gone. With them a test can assert on seed 1007 (loss 40, bursty): no violation, `drain_reboots == 0`, and `60_000 < probe_wait_ms <= 45 * 60_000`. That pins "the long phase was needed and was enough". On 3110 and 4199 it can assert `probe_wait_ms == Some(1_000)`. The bound itself could be pinned by a planted fault that drops the peer's rule (b) RESYNCs: the probe must then be `ProbeUnsent` at 45 minutes, not wait forever.
