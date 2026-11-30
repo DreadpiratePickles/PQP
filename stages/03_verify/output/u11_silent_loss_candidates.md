@@ -357,7 +357,7 @@ Every violation is the same row: R7-C8's check that a conversation which complet
 - **What could be wrong with it:**
   - The 45 to 48 existing tests and the 4 c8 and 1 inb units that fail are a real cost. Each needs a ruling, because D changes when a send is allowed after a load.
   - The `LinkFirstSendRefused` row of R7-C8 must be re-ruled for a reboot after the link.
-  - D makes idle healing worse. Traced since (section "Traces of candidate D", part 2): partly the measure, partly a direction that dies because refused sends no longer carry the position; no RESYNC timer is delayed.
+  - D makes idle healing worse, for two traced reasons (section "Traces of candidate D", item 2). First, the measure: under D, "healed" also needs this boot's generation acknowledged, and on a quiet link the statement resend doubles towards an hour, so an answer lost a few times keeps the gate shut (seed 3018; 3 of 14 and 15 of 49 unhealed conversations had both directions readable). Second, D refuses the booted side's user sends, so fewer frames carry its block to the peer, and the next lost boot RESYNC leaves a direction dead (seed 3020). No RESYNC timer is delayed.
   - The refusal is loud, but an application that does not retry an outbox message still loses it.
   - D does nothing for a direction that dies without a boot, or for the peer.
 - **R1c should not be built as written** (opinion). Measured, it moves the silent loss to the peer through rule (f) replies, and its card exit lets the booted side go too early. R1c-a fixes the second but not the first, and costs about 7 s of RESYNC airtime per conversation at 40%.
@@ -449,3 +449,122 @@ Run alone, D's patch only: `cargo test --manifest-path conformance/Cargo.toml --
   - This is broader than D's design text (a boot's sends wait). Whether it is wanted is a design question: it is the same evidence rule applied to a restatement. A D limited to boots would need a RAM mark set at load.
 - **(a) for inb.** The transcript (`off_transcript`, `config.rs:40-55`) includes two reboots and digests outputs and every stored byte. D restates the generation at each load, which changes the stored statement state and the statements released. That this is the byte that differs is reasoning: the digest does not say.
 - **Which assertion fails is only the first.** Under D, the c8 reboot units would also see the restated generation at load, for example in the statements they expect after a reboot; the first failing assertion hides the later ones. A re-freeze under D would have to change at least these five assertions, and possibly later ones in the same units.
+
+## The recommended combination, measured (Db and R1D)
+
+Card U11-DR1-MEASURE, 2026-11-30. Measurement only. These are temporary patches over `c144b89` in a scratch worktree; nothing is committed, and the resync machine and every frozen file are untouched. The patches are kept in the run's result files, not in the repository: `Db-boot-generation-gate-boot-only.patch`, and `DbR1D-combined.patch` (Db with R1D).
+
+### What each patch changes
+
+**Db, "D at a boot only"** (`session/statement.rs` only, six hunks):
+1. `CapsRam` gains `boot_gen: u32`, RAM only, 0 at session construction.
+2. Its default.
+3. A new `boot_owed()`: `boot_gen != 0 && acked < boot_gen`.
+4. `max_user_body` is shut while `boot_owed()`, in place of D's `owed()`.
+5. `caps_send_check` refuses K-09 while `!send_open() || boot_owed()`, in place of D's `owed()`.
+6. `restate_at_load` states generation + 1 at every load, as D does, and sets `boot_gen` to the new generation.
+- A K-06 heal (draft §7.8.5 step 2) moves `own_generation` and `acked` but never `boot_gen`. Its `acked` is above `boot_gen`, so it opens a boot's gate and never shuts one.
+
+**R1D, the repeat of the boot RESYNC with the proposed stop** (`session/statement.rs` and `session/compose.rs`; nothing outside `session/*.rs` was needed):
+- **compose.rs:** R1L's two hunks, unchanged. A poll that releases nothing, when not capped, calls `r1_again()`.
+- **statement.rs:**
+  - three timer fields in `CapsRam`, R1L's pacing constants (60 s doubling to one hour, the 960 s gap followed by an hour), and `r1_again()`;
+  - `r1_again()` sends `send_resync.last` again, byte-identical, while `boot_owed()`. The timer restarts when the announced block changes.
+- **The stop:** the repeats end when the peer's acknowledgement of this boot's generation arrives, the event that opens Db's gate. R1L stopped on the peer's RESYNC report (`A + 1 >= a`) instead.
+- **Reasoning:** what is repeated is the last RESYNC, which is the boot RESYNC unless the booted side moved to a new block before the acknowledgement arrived. A statement can start a block, so this happens.
+
+### 1. Db alone: the tests
+
+**The five frozen units that fail under D, run alone under Db** (one hold, 3 s). All five still fail. The log of this run was not kept (only its output in the session); the figures below are as read then, and a re-run with a kept log is reported with card U11-DR1S-MEASURE:
+
+| Unit | Under D | Under Db |
+|---|---|---|
+| `c8_older_statement_is_refused` | send after the reboot: K-09, not BodyTooLong | the same (`units.rs:937`) |
+| `c8_statement_survives_reboot` | send after I's reboot: K-09 | the same (`units.rs:754`) |
+| `c8_acknowledged_rollback_moves_own_generation` | send after the K-06 statement: K-09 (class c) | **that check now passes**; it fails later at line 2112: "after a reboot I states generation 6 again, neither 1 nor 7", stating 7 |
+| `c8_store_rollback_is_healed` | send after the K-06 statement: K-09 (class c) | **that check now passes**; it fails later at line 2259: "generation 4 survives a reboot", stating 5 |
+| `inb_off_by_default_is_unchanged` | digest `9456d9dd…` against `16dec0ce…` | the same digest |
+
+- **The expectation, against what is so:** the two (c) units do not pass. Db removes their K-09, which shows the K-06 point is closed. The assertion hidden behind it, found by the previous traces, is the restatement at every load: a reboot after the heal states one generation more than the frozen expectation. That is class (a), which Db keeps on purpose.
+- **The rest is as expected:** the two (b) units and the inbox unit fail as before.
+- **The five smoke cells** (one hold each: 7, 6, 8, 7 and 2 s) are the same as D: 0, 2, 0, 1 and 1 conversations with violations. All four are `LinkFirstSendRefused`, on seeds 2075 (from 1), 2100 (from 1), 4056 (from 1) and 27 (from 0).
+
+### 2 to 4. The measure
+
+- **What ran.** The measuring modes as in table 2, 200 conversations per cell, 4 h after the script. Each cell was one hold of 9 to 22 s.
+  - Db: four cells, loss 40 independent (seeds 3000 to 3200) and bursty (4000 to 4200), with traffic and idle; and the five smoke cells of section 1.
+  - Db+R1D: the same four cells, and traffic at loss 0 and 20 independent (seeds 3000 to 3200): six cells.
+- **User frames lost under Db at 40% with traffic** is 0 (0) / 0 (0), so the run went on. The unreadable message frames there are 3.17 / 136 and 7.54 / 207 (mean / worst), as under D.
+- **Db's four measuring cells are identical to D's four at 40%**, figure for figure. Reasoning: the measuring scenarios never reach a K-06 heal, so Db and D gate the same sends there. Db was not run at 0% or 20%.
+- **The one violation in each bursty Db+R1D row** (and D's) is seed 4056. Its kind is not in the measuring output; that it is the `LinkFirstSendRefused` of section 1 (the same seed) is reasoning, not checked.
+- **Rows compared.** The S0, D and D+R1L rows are table 2's.
+
+| Candidate | Mode | Cell | Dead > 10 min | Heal median / p99 / worst | Unhealed at bound | Unreadable msg frames mean / worst | User frames lost (convs) | RESYNC frames until healed, mean / worst | Their airtime, mean / worst | Retx frames total | After heal: RESYNC per conversation-hour, mean / worst | Violations | Sends ok / refused K-09 | Statement frames mean, airtime mean |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| S0 | traffic | 40% independent | 3 | 0 s / 60.0 min / unhealed | 1 | 1.75 / 169 | 217 (6) | 2.27 / 14 | 0.79 / 4.9 s | 0 | 0.01 / 0.50 | 0 | 96138 / 306 | 3.9, 1.5 s |
+| S0 | traffic | 40% bursty | 17 | 0 s / 2.9 h / 3.6 h | 0 | 4.57 / 129 | 869 (25) | 2.65 / 13 | 0.93 / 4.5 s | 0 | 0.01 / 0.50 | 0 | 98459 / 121 | 2.5, 0.9 s |
+| D = Db | traffic | 40% independent | 9 | 57 s / 2.3 h / unhealed | 1 | 3.17 / 136 | 0 (0) | 2.31 / 12 | 0.81 / 4.2 s | 0 | 0.01 / 0.25 | 0 | 95969 / 1465 | 16.4, 6.4 s |
+| D = Db | traffic | 40% bursty | 26 | 62 s / 3.9 h / unhealed | 2 | 7.54 / 207 | 0 (0) | 2.79 / 15 | 0.98 / 5.2 s | 0 | 0.01 / 0.25 | 1 | 96424 / 3552 | 28.7, 11.6 s |
+| D+R1L | traffic | 40% independent | 2 | 57 s / 10.0 min / 32.0 min | 0 | 0.43 / 33 | 0 (0) | 2.79 / 14 | 0.97 / 4.9 s | 377 | 0.33 / 1.75 | 0 | 96169 / 424 | 9.9, 3.5 s |
+| D+R1L | traffic | 40% bursty | 0 | 62 s / 15.0 min / 29.0 min | 0 | 0.39 / 14 | 0 (0) | 3.42 / 11 | 1.20 / 3.8 s | 426 | 0.28 / 1.25 | 1 | 96367 / 749 | 12.7, 4.5 s |
+| **Db+R1D** | traffic | 40% independent | 3 | 59 s / 16.0 min / 19.0 min | 0 | 0.41 / 16 | 0 (0) | 3.27 / 15 | 1.14 / 5.2 s | 224 | **0.01 / 1.00** | 0 | 96202 / 471 | 10.1, 3.6 s |
+| **Db+R1D** | traffic | 40% bursty | 5 | 62 s / 20.0 min / 34.0 min | 0 | 0.64 / 15 | 0 (0) | 4.01 / 18 | 1.40 / 6.3 s | 332 | **0.02 / 1.00** | 1 | 96340 / 844 | 12.8, 4.6 s |
+| S0 | idle | 40% independent | 3 | 0 s / unhealed / unhealed | 3 | 0.13 / 14 | 20 (5) | 2.18 / 4 | 0.76 / 1.4 s | 0 | 0.00 / 0.00 | 0 | - | 2.2, 0.8 s |
+| S0 | idle | 40% bursty | 15 | 0 s / unhealed / unhealed | 19 | 0.58 / 21 | 102 (22) | 2.37 / 4 | 0.83 / 1.4 s | 0 | 0.00 / 0.00 | 0 | - | 2.1, 0.7 s |
+| D = Db | idle | 40% independent | 11 | 57 s / unhealed / unhealed | 14 | 0.38 / 10 | 0 (0) | 2.17 / 4 | 0.76 / 1.4 s | 0 | 0.00 / 0.00 | 0 | - | 9.4, 3.3 s |
+| D = Db | idle | 40% bursty | 29 | 111 s / unhealed / unhealed | 49 | 1.07 / 15 | 0 (0) | 2.38 / 4 | 0.83 / 1.4 s | 0 | 0.00 / 0.00 | 1 | - | 12.2, 4.3 s |
+| D+R1L | idle | 40% independent | 1 | 57 s / unhealed / unhealed | 6 | 0.12 / 3 | 0 (0) | 3.22 / 13 | 1.12 / 4.5 s | 824 | 0.79 / 2.50 | 0 | - | 9.1, 3.2 s |
+| D+R1L | idle | 40% bursty | 3 | 87 s / unhealed / unhealed | 27 | 0.23 / 4 | 0 (0) | 4.50 / 20 | 1.57 / 7.0 s | 993 | 0.82 / 3.00 | 1 | - | 11.1, 3.9 s |
+| **Db+R1D** | idle | 40% independent | 1 | 59 s / unhealed / unhealed | 9 | 0.09 / 3 | 0 (0) | 4.17 / 21 | 1.45 / 7.3 s | 405 | **0.00 / 0.00** | 0 | - | 9.1, 3.2 s |
+| **Db+R1D** | idle | 40% bursty | 5 | 63 s / unhealed / unhealed | 30 | 0.23 / 5 | 0 (0) | 5.53 / 24 | 1.93 / 8.4 s | 636 | **0.00 / 0.00** | 1 | - | 10.9, 3.9 s |
+| **Db+R1D** | traffic | 0% independent | 0 | 0 s / 2 s / 3 s | 0 | 0.00 / 0 | 0 (0) | 2.28 / 4 | 0.80 / 1.4 s | 0 | 0.01 / 0.25 | 0 | 95993 / 2 | 7.3, 2.6 s |
+| **Db+R1D** | traffic | 20% independent | 0 | 0 s / 122 s / 182 s | 0 | 0.01 / 1 | 0 (0) | 2.59 / 7 | 0.90 / 2.4 s | 76 | 0.01 / 0.50 | 0 | 96032 / 62 | 7.7, 2.7 s |
+
+**The wait after a boot until sends are accepted** (until the boot's generation is acknowledged; median / p99 / worst over the boots acknowledged within the run, not over every boot). The number of acknowledged boots per cell is 318 to 460 (for example 373 and 387 for Db+R1D at 40% with traffic, 359 and 351 idle, 460 at 0%, 428 at 20%). The column "D = Db" has Db data only in the four 40% rows; its 0% and 20% rows are D alone:
+
+| Cell | D = Db | D+R1L | Db+R1D |
+|---|---|---|---|
+| traffic 0% (D alone) | 1 s / 2 s / 3 s | 1 s / 2 s / 3 s | 1 s / 2 s / 3 s |
+| traffic 20% independent (D alone) | 1 s / 184 s / 25.7 min | 1 s / 163 s / 241 s | 1 s / 124 s / 182 s |
+| traffic 40% independent | 3 s / 135.3 min / 141.6 min | 3 s / 15.0 min / 32.4 min | 3 s / 15.4 min / 18.0 min |
+| traffic 40% bursty | 3 s / 129.1 min / 235.2 min | 3 s / 15.0 min / 29.2 min | 3 s / 17.7 min / 33.0 min |
+| idle 40% independent | 2 s / 124.0 min / 184.1 min | 3 s / 183.0 min / 216.1 min | 3 s / 125.0 min / 183.0 min |
+| idle 40% bursty | 1 s / 183.0 min / 215.0 min | 2 s / 183.0 min / 184.9 min | 2 s / 168.1 min / 183.1 min |
+
+**The repeats after the heal.**
+- R1L repeated on a quiet link without end: 0.79 / 2.50 and 0.82 / 3.00 RESYNC frames per conversation-hour after the heal, idle. Under R1D the figure is 0.00 / 0.00 idle. With traffic it is 0.01 and 0.02 / 1.00 (mean / worst), against 0.01 / 0.50 for S0 and 0.01 / 0.25 for D: the mean is the same, the worst is higher.
+- So the acknowledgement stop ends the repeats once the conversation has healed.
+- Before the heal they go on: in the conversations still unhealed at 4 h idle, 72 repeated frames in 8 of the 9 (independent) and 282 in 28 of the 30 (bursty). That their pace reaches one an hour is from R1L's constants, not measured per conversation.
+
+**The two seeds** (one conversation each, the default mode as in the earlier tables):
+
+| Seed | S0 | D = Db | D+R1L | Db+R1D |
+|---|---|---|---|---|
+| 1005047 | 82 unreadable, 78 lost, dead 130 s | 6 unreadable, 0 lost, dead 130 s | 3 unreadable, 0 lost, dead 60 s | 3 unreadable, 0 lost, dead 60 s |
+| 3002023 | 87 unreadable, 83 lost, dead 130 s | 6 unreadable, 0 lost, dead 130 s | 3 unreadable, 0 lost, dead 60 s | 3 unreadable, 0 lost, dead 60 s |
+
+### Reading (reasoning, from the figures above)
+
+1. **Db closes the K-06 point and nothing else.** It costs exactly what D costs in the four cells where both ran (40%), and the frozen units still need a ruling for the restatement at every load. Db removes no failing unit; it moves two failures to their next assertion.
+2. **Db+R1D keeps D's zero loss** (0 user frames lost in every cell). With traffic at 40% it heals more slowly than D+R1L at p99 (16 and 20 min, against 10 and 15), with fewer repeated frames (224 and 332, against 377 and 426).
+3. **R1D leaves slightly more dead than D+R1L:** dead > 10 min 3 and 5 against 2 and 0 with traffic; unhealed idle 9 and 30 against 6 and 27.
+   - Likely cause (reasoning, not traced): R1D repeats only until the boot is acknowledged. A block-start RESYNC lost later, with no boot, is not repeated, which R1L's report-based stop did cover.
+4. **The stop does end the repeats on a quiet link** once healed. The boot wait p99 is still about two to three hours idle.
+   - Likely cause (reasoning, not traced under Db+R1D; seen under D with seed 3018): what remains is the statement's own doubling resend, since R1D repeats the RESYNC, not the statement.
+5. **The user-visible price is small on a healthy pair** (0% loss): 1 s / 2 s / 3 s. On a lossy link (20%) it is 1 s / 124 s / 182 s, below D (184 s / 25.7 min) and D+R1L (163 s / 241 s); 62 sends were refused K-09 at 20%, against 2 for S0.
+
+### Not run, and the lock
+
+- **Not traced:** any single conversation under Db+R1D.
+- **Lock holds** on the machine lock, one unit each:
+  - the five units, 3 s;
+  - five smoke cells, 2 to 8 s each;
+  - ten measuring cells, 9 to 22 s each (one waited 551 s for another holder);
+  - m3: held 197 s (04:12:00 to 04:15:17), after waiting 891 s for another team's check.
+- **Builds** ran outside the machine lock under the team cargo lock, two jobs.
+
+### 5. m3 under Db and R1D
+
+All 76 m3 units pass (`test result: ok. 76 passed; 0 failed`). R1 was expected to fail where it touches the resync machine, but R1D does not touch it.
+- R1D adds no state to the resync machine and changes none of its rules. It resends an already-committed RESYNC frame, byte-identical, from a poll that would otherwise release nothing.
+- That a resend happens in no m3 unit is reasoning, not checked: their sessions do not hold a boot generation unacknowledged across a poll after the 60 s timer.
