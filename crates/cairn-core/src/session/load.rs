@@ -5,7 +5,7 @@
 use cairn_primitives::{CheckedEntropy, Entropy};
 use cairn_store::{Medium, SessionStatus, Store, StoreError};
 
-use super::{commit, place, ColdState, Notice, Released, Session, SessionState};
+use super::{commit, inbox, place, ColdState, Notice, Released, Session, SessionState};
 use crate::audit::Audit;
 use crate::codec;
 use crate::error::{CoreError, FailureId};
@@ -68,7 +68,11 @@ impl Session {
         served: impl FnOnce(&ColdState) -> bool,
     ) -> Result<(Session, Released), CoreError> {
         let (hot, cold) = commit::read_records(store, index)?;
-        let state = place::boxed(codec::decode_state(&hot, &cold)?);
+        // R7-C11 (draft §8.6.1): a held body's wrapper is split off before
+        // the unchanged codec decodes the version-3 bytes behind it. The
+        // split reads no configuration; a bad wrapper is S-02.
+        let (held, inner) = inbox::split(&hot)?;
+        let state = place::boxed(codec::decode_state(inner, &cold)?);
         drop((hot, cold));
         let status = stored_status(store, index, &state);
         if status == SessionStatus::Lost {
@@ -79,6 +83,9 @@ impl Session {
         }
         let peer = peer_of(&state.cold);
         let mut session = Self::from_state(state, profile, index, status, peer);
+        // Before any commit of this load, so the boot RESYNC's commit carries
+        // the body (draft §8.6.3 item 3).
+        session.put_loaded_body(held);
         session.boot()?;
         // R7-C8: a changed profile is stated as the next generation.
         session.restate_at_load();

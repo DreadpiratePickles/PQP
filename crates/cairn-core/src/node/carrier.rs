@@ -99,6 +99,17 @@ impl<M: Medium, E: Entropy> Node<M, E> {
                 continue;
             };
             let peer = session.peer();
+            // R7-C11 H-05 (draft §8.6.5), after the tag lookup and K-04: a
+            // session holding an unmarked body is not tried for the frame;
+            // nothing of it changes. Other sessions holding the tag are tried
+            // as usual; `Kept` if none takes it.
+            if session.holds_unmarked() {
+                if session.note_unkept() {
+                    super::inbox::push_status(&mut outputs, peer, Status::Unkept);
+                }
+                disposition = Disposition::Kept;
+                continue;
+            }
             session.tick(self.now_ms);
             let (result, reached) =
                 session.on_frame_traced::<M, E>(&mut self.store, frame, &mut *self.audit, budget);
@@ -114,7 +125,17 @@ impl<M: Medium, E: Entropy> Node<M, E> {
                         continue;
                     };
                     disposition = Disposition::Accepted;
+                    if shared.held {
+                        // Draft §8.6.3 item 2: after the receipt commit that
+                        // holds it, in the place of `Deliver`.
+                        if let Some(session) = self.session(index) {
+                            super::inbox::push_held(&mut outputs, usize::MAX, session);
+                        }
+                    }
                     self.accepted(index, peer, released, &mut outputs);
+                    if shared.not_held_shown {
+                        super::inbox::push_status(&mut outputs, peer, Status::NotHeld);
+                    }
                 }
                 // M-09, or a store already stopped: nothing was released.
                 Err(CoreError::Reject(FailureId::M09) | CoreError::Store(_)) => {
@@ -232,7 +253,9 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// do when the table agrees with the session. A session whose table commit
     /// failed sends nothing until a later call's commit succeeds. What the
     /// promotion shows is owed from then on ([`Self::show_promotion`]): the
-    /// call that committed it may still fail for a reason of its own.
+    /// call that committed it may still fail for a reason of its own. So is
+    /// the `InboxDiscarded` of a peer's other row it removed (R7-C11 O-6,
+    /// review finding O6-R2-1).
     fn finish_promotion(&mut self, index: usize) -> Result<(), CoreError> {
         let listed = self.entry(index).map(|(_, status)| status);
         let session = self.session(index).map(Session::status);
@@ -253,9 +276,17 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// not held, while a pairing runs, as at PAIR_START and when a later
     /// pairing saves a session (M7FR-1, `Node::forget_owed_results`; ruling of
     /// 2026-11-26, item 1): it names no peer, and R's phone takes it for the
-    /// answer to the ceremony in hand (lines 424, 428).
+    /// answer to the ceremony in hand (lines 424, 428). Before Paired, every
+    /// `InboxDiscarded` owed the peer (R7-C11 O-6, O6-R2-1, O6-R3-1): taken
+    /// from the node's owed list as it is output, so no path shows one twice.
     fn show_promotion(&mut self, index: usize, peer: Fingerprint, outputs: &mut Vec<Output>) {
         let dropped = self.pairing_runs();
+        if self.rows.get(index).is_none() {
+            return;
+        }
+        // R7-C11 O-6: each removed unmarked body, once, before Paired, over
+        // wiped stack as every inbox status is.
+        self.show_owed_discards(Some(peer), outputs);
         let Some(row) = self.rows.get_mut(index) else {
             return;
         };
@@ -341,9 +372,17 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// when the message could only go out as a proposal and the RNG test
     /// failed; M-08 when a commit fails. In each case the node keeps no copy
     /// of the body (Q-1) and outputs nothing; a promotion this call committed
-    /// first is shown by the next `tick` or `send` that outputs.
+    /// first, and the `InboxDiscarded` of the peer's other row it removed
+    /// with an unmarked body (R7-C11 O-6), are owed: the promotion is shown
+    /// by the next call that shows it (`tick`, `send` or `on_carrier`), the
+    /// discard by the next call that shows a promotion, installs or deletes
+    /// for the peer, and at the latest by the next `tick` (O6L-1). `send`
+    /// also fails with P-12, before any store call, when the discard could
+    /// not be recorded in the owed list (unreachable while the list bound
+    /// holds; O6L-3).
     pub fn send(&mut self, peer: &Fingerprint, body: &[u8]) -> Result<Vec<Output>, CoreError> {
         let index = self.send_row_of(peer).ok_or(CoreError::UnknownPeer)?;
+        let mut outputs = Vec::new();
         self.finish_promotion(index)?;
         let session = self
             .rows
@@ -371,7 +410,6 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             // sealed, so the message was not taken.
             return Err(CoreError::Reject(FailureId::R04));
         }
-        let mut outputs = Vec::new();
         self.show_promotion(index, *peer, &mut outputs);
         outputs.append(&mut notices);
         self.release(index, *peer, released.frames, &mut outputs);
@@ -383,10 +421,15 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// each Paired session owes (§7.6; `Session::poll`). A capped session is
     /// asked only when `capped_resync_gap_ms` passed since its last frame, so
     /// its byte-identical retransmission keeps that pace. Never a security
-    /// decision.
+    /// decision. Every `Status::InboxDiscarded` still owed (R7-C11 O-6) is
+    /// output, for a peer whose row has gone and on a stopped store too
+    /// (O6-R3-1, O6-R3-2).
     pub fn tick(&mut self, monotonic_ms: u64) -> Vec<Output> {
         self.now_ms = monotonic_ms;
         let mut outputs = Vec::new();
+        // R7-C11 (draft §8.6.3 item 6): the removals come before the held
+        // boot RESYNCs and before every other tick work of each session.
+        self.remove_marked(&mut outputs);
         let gap = self.config.boot_resync_gap_ms;
         if !self.held.is_empty() && gap_passed(monotonic_ms, self.last_release_ms, gap) {
             self.release_next_held(&mut outputs);
@@ -395,6 +438,8 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         for index in 0..MAX_SESSIONS {
             self.poll_row(index, &mut outputs);
         }
+        // R7-C11 O-6: what no row's promotion showed above; needs no store.
+        self.show_owed_discards(None, &mut outputs);
         #[cfg(feature = "pairing")]
         let outputs = self.mirror_on_link(outputs);
         outputs

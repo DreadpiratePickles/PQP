@@ -1714,3 +1714,276 @@ fn boot_status_outputs_keep_no_stale_stack_at_any_offset() {
         "boot outputs over planted stack (shift, during boot, dropping the outputs): {found:?}"
     );
 }
+
+// ---- Appended for L3 (INB-R-1): the same planted-stack scan on the output
+// pushes that are not built over wiped stack. Existing units are unchanged.
+
+fn x0_of_run_0() -> [u8; 32] {
+    let [_, _, (_, secret)] = run_secrets(0);
+    secret
+}
+
+fn is_deliver(outputs: &[Output]) -> bool {
+    outputs
+        .iter()
+        .any(|output| matches!(output, Output::Deliver { .. }))
+}
+
+fn is_status(outputs: &[Output]) -> bool {
+    outputs
+        .iter()
+        .any(|output| matches!(output, Output::Status { .. }))
+}
+
+fn is_carrier(outputs: &[Output]) -> bool {
+    outputs
+        .iter()
+        .any(|output| matches!(output, Output::Carrier { .. }))
+}
+
+/// I Paired and R Pending, I's hello not yet delivered.
+fn installed_hello() -> (ScanNode, ScanNode, Vec<u8>) {
+    let mut i = scan_node(MemMedium::new(8, 32), 1 << 20);
+    let mut r = scan_node(MemMedium::new(8, 32), 1 << 24);
+    let hello = i
+        .install_session(run_seed(Role::I, 0), InstallStatus::Paired)
+        .unwrap();
+    r.install_session(run_seed(Role::R, 0), InstallStatus::Pending)
+        .unwrap();
+    let frames = carried(&hello);
+    assert_eq!(frames.len(), 1, "premise: I's hello is one carrier frame");
+    (i, r, frames.into_iter().next().unwrap())
+}
+
+/// Plant, run `call`, then drop what it returned, and record a shift whose
+/// freed blocks held the needle.
+fn measure_shift(
+    needle: &[u8; NEEDLE_LEN],
+    secret: &[u8; 32],
+    shift: usize,
+    call: impl FnOnce() -> Vec<Output>,
+) -> Option<(Vec<usize>, Vec<usize>)> {
+    let (outputs, during) = freed_blocks_holding(needle, || {
+        leave_on_stack_at(secret, shift);
+        std::hint::black_box(call())
+    });
+    let (_, dropped) = freed_blocks_holding(needle, || drop(outputs));
+    if during.is_empty() && dropped.is_empty() {
+        None
+    } else {
+        Some((during, dropped))
+    }
+}
+
+/// `on_carrier` of I's hello (a status: R is promoted) and of one delivered
+/// user frame.
+#[test]
+fn receive_outputs_keep_no_stale_stack_at_any_offset() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let secret = x0_of_run_0();
+    let needle: [u8; NEEDLE_LEN] = secret[..NEEDLE_LEN].try_into().unwrap();
+    let mut found = Vec::new();
+    for shift in 0..32 {
+        let (mut i, mut r, hello) = installed_hello();
+        if let Some((during, dropped)) = measure_shift(&needle, &secret, shift, || {
+            let outputs = r.on_carrier(&hello);
+            assert!(
+                is_status(&outputs),
+                "premise: the hello yields a status, shift {shift}: {outputs:?}"
+            );
+            outputs
+        }) {
+            found.push((shift, "hello status", during, dropped));
+        }
+        exchange_statements(&mut i, &mut r);
+        let sent = i.send(&FP_R, &[0x31, 0x32, 0x33]).unwrap();
+        let data = carried(&sent);
+        assert_eq!(data.len(), 1, "premise: one delivered data frame");
+        if let Some((during, dropped)) = measure_shift(&needle, &secret, shift, || {
+            let outputs = r.on_carrier(&data[0]);
+            assert!(
+                is_deliver(&outputs),
+                "premise: the data frame is delivered, shift {shift}: {outputs:?}"
+            );
+            outputs
+        }) {
+            found.push((shift, "deliver", during, dropped));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "receive outputs over planted stack (shift, call, during, dropping): {found:?}"
+    );
+}
+
+/// `send` of one user message, which returns `Output::Carrier`.
+#[test]
+fn send_outputs_keep_no_stale_stack_at_any_offset() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let secret = x0_of_run_0();
+    let needle: [u8; NEEDLE_LEN] = secret[..NEEDLE_LEN].try_into().unwrap();
+    let mut found = Vec::new();
+    for shift in 0..32 {
+        let mut i = scan_node(MemMedium::new(8, 32), 1 << 20);
+        let mut r = scan_node(MemMedium::new(8, 32), 1 << 24);
+        install_both(&mut i, &mut r, 0, &secret);
+        if let Some((during, dropped)) = measure_shift(&needle, &secret, shift, || {
+            let outputs = i.send(&FP_R, &[0x41, 0x42]).unwrap();
+            assert!(
+                is_carrier(&outputs),
+                "premise: send returns a carrier frame, shift {shift}"
+            );
+            outputs
+        }) {
+            found.push((shift, during, dropped));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "send outputs over planted stack (shift, during send, dropping): {found:?}"
+    );
+}
+
+/// `tick` after the hello, which releases I's capability statement.
+#[test]
+fn tick_outputs_keep_no_stale_stack_at_any_offset() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let secret = x0_of_run_0();
+    let needle: [u8; NEEDLE_LEN] = secret[..NEEDLE_LEN].try_into().unwrap();
+    let mut found = Vec::new();
+    for shift in 0..32 {
+        let (mut i, mut r, hello) = installed_hello();
+        settle(vec![hello], &mut r, &mut i);
+        if let Some((during, dropped)) = measure_shift(&needle, &secret, shift, || {
+            let outputs = i.tick(0);
+            assert!(
+                is_carrier(&outputs) || is_status(&outputs),
+                "premise: tick releases a frame or a status, shift {shift}: {outputs:?}"
+            );
+            outputs
+        }) {
+            found.push((shift, during, dropped));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "tick outputs over planted stack (shift, during tick, dropping): {found:?}"
+    );
+}
+
+/// `install_session` of a Paired I, whose outputs are the status and the hello.
+#[test]
+fn install_outputs_keep_no_stale_stack_at_any_offset() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let secret = x0_of_run_0();
+    let needle: [u8; NEEDLE_LEN] = secret[..NEEDLE_LEN].try_into().unwrap();
+    let mut found = Vec::new();
+    for shift in 0..32 {
+        let mut i = scan_node(MemMedium::new(8, 32), 1 << 20);
+        if let Some((during, dropped)) = measure_shift(&needle, &secret, shift, || {
+            let outputs = i
+                .install_session(run_seed(Role::I, 0), InstallStatus::Paired)
+                .unwrap();
+            assert!(
+                is_status(&outputs),
+                "premise: install returns a status, shift {shift}: {outputs:?}"
+            );
+            outputs
+        }) {
+            found.push((shift, during, dropped));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "install outputs over planted stack (shift, during install, dropping): {found:?}"
+    );
+}
+
+// ---- Appended for T1 (review of PR 68): the boot unit's 16-byte needle cannot
+// see an 8-byte tail, and it only boots Pending rows. Existing units, helpers
+// and constants are unchanged.
+
+/// The allocator hook matches `NEEDLE_LEN` bytes. An 8-byte window of the
+/// planted secret is the first eight of that needle; the other eight stay zero,
+/// which is the short tail `heap_scan_rows_finding.md` section 4 measured
+/// (eight secret bytes, then zeros). `freed_blocks_holding` is not modified.
+fn needle_for_short_window(window: &[u8; 8]) -> [u8; NEEDLE_LEN] {
+    let mut needle = [0u8; NEEDLE_LEN];
+    needle[..8].copy_from_slice(window);
+    needle
+}
+
+fn freed_for_short_window<T>(window: &[u8; 8], work: impl FnOnce() -> T) -> (T, Vec<usize>) {
+    freed_blocks_holding(&needle_for_short_window(window), work)
+}
+
+/// Bytes 2..10 of `x_0`: the eight-byte piece section 4 found in the next row's
+/// status tail, which a 16-byte needle of `x_0` does not contain.
+fn short_window(secret: &[u8; 32]) -> [u8; 8] {
+    secret[2..10].try_into().unwrap()
+}
+
+fn refuse_rng_sample(_: &[u8]) -> bool {
+    false
+}
+
+/// Boot that shows `Status::RngError` (the startup test refuses both draws)
+/// and still loads the stored rows.
+fn boot_showing_rng_error(medium: MemMedium) -> (ScanNode, Vec<Output>) {
+    let mut config = NodeConfig::new(MESHTASTIC);
+    config.rng_startup_test = refuse_rng_sample;
+    ScanNode::boot(medium, SeqEntropy { next: 1 << 30 }, config).unwrap()
+}
+
+/// Same planted-offset loop as `boot_status_outputs_keep_no_stale_stack_at_any_offset`,
+/// scanning with the 8-byte window, on a boot that shows `RngError`.
+#[test]
+fn boot_status_outputs_keep_no_stale_tail_short_window() {
+    let _serial = SCAN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let secret = x0_of_run_0();
+    let window = short_window(&secret);
+    let mut found = Vec::new();
+    for shift in 0..32 {
+        let mut r = scan_node(MemMedium::new(8, 32), 1 << 24);
+        for other in [0, 1, 2] {
+            let mut seed = run_seed(Role::R, other);
+            seed.fp_i = [0x61 + other; 32];
+            r.install_session(seed, InstallStatus::Pending).unwrap();
+        }
+        let medium = r.into_medium();
+        let ((node, outputs), sizes) = freed_for_short_window(&window, || {
+            leave_on_stack_at(&secret, shift);
+            let (node, outputs) = boot_showing_rng_error(medium.reboot());
+            (node, std::hint::black_box(outputs))
+        });
+        assert!(
+            outputs.iter().any(|output| matches!(
+                output,
+                Output::Status {
+                    status: cairn_core::node::Status::RngError,
+                    ..
+                }
+            )),
+            "premise: boot shows RngError, shift {shift}: {outputs:?}"
+        );
+        let (_, dropped) = freed_for_short_window(&window, || drop(outputs));
+        drop(node);
+        if !sizes.is_empty() || !dropped.is_empty() {
+            found.push((shift, sizes, dropped));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "boot outputs over planted stack, 8-byte window (shift, during boot, dropping): {found:?}"
+    );
+}

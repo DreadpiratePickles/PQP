@@ -1,0 +1,46 @@
+# I-U1 units: the core of receipt-durable delivery (ruling R7-C11), draft
+# docs/spec-drafts/v0.4/inbox.md §8.6, design note stages/00_design/output/inbox_design.md
+# section 11.1 (the note's unit names are mapped in progress.md). Decisions:
+# stages/02_build/loop/inb/progress.md.
+# id<TAB>spec reference<TAB>deps (comma separated). Tests: conformance/tests/inb.rs.
+inb-api-shape	draft §8.6.2 Total; §8.6.4 default; note 5.1 to 5.5
+inb-off-by-default-is-unchanged	note §8 (off by default); i-off-by-default-is-unchanged
+inb-h04-config-refused-before-store-access	draft §8.6.5 H-04	inb-api-shape
+inb-received-after-commit	draft §8.6.3 items 1 to 3; §8.6.1; §8.6.2; i-received-after-commit	inb-api-shape
+inb-record-bound-per-profile	draft §8.6.4 table; v0.3 line 687	inb-api-shape
+inb-budget-refuses-before-commit	draft §8.6.4; §8.6.5 H-01; i-budget-refuses-before-commit	inb-received-after-commit,inb-record-bound-per-profile
+inb-only-user-bodies-enter	draft §8.6.3 item 1; i-only-user-bodies-enter	inb-received-after-commit
+inb-unkept-refuses-before-trial	draft §8.6.5 H-05; i-unkept-refuses-before-trial	inb-received-after-commit
+inb-kept-commits-nothing	draft §8.6.3 item 4	inb-received-after-commit
+inb-kept-then-tick-removes	draft §8.6.3 item 6 (tick); i-kept-then-tick-removes	inb-kept-commits-nothing
+inb-kept-then-next-commit-removes	draft §8.6.3 item 6; i-kept-then-next-commit-removes	inb-kept-commits-nothing
+inb-kept-wrong-or-stale-id	draft §8.6.3 item 4; i-kept-wrong-or-stale-id	inb-kept-then-tick-removes
+inb-second-body-never-overwrites	draft §8.6.3 (at most one body per session)	inb-unkept-refuses-before-trial
+inb-unkept-moves-nothing	draft §8.6.5 after the table; i-unkept-moves-nothing	inb-unkept-refuses-before-trial,inb-kept-then-tick-removes
+inb-unkept-collision-tries-others	draft §8.6.5 H-05 (other sessions); i-unkept-collision-tries-others	inb-unkept-refuses-before-trial
+inb-unkept-not-removed-by-commits	draft §8.6.3 item 5; i-unkept-not-removed-by-commits	inb-unkept-refuses-before-trial
+inb-cut-between-kept-and-removal	draft §8.6.3 item 8; i-cut-between-kept-and-removal	inb-kept-then-tick-removes
+inb-never-kept-two-boots	draft §8.6.3 items 3, 5, 7; i-never-kept-two-boots	inb-unkept-not-removed-by-commits
+inb-boot-then-carrier-without-tick	draft §8.6.3 items 3, 6; i-boot-then-carrier-without-tick	inb-kept-then-next-commit-removes
+inb-cut-every-receipt-step	draft §8.6.3 items 1 to 3; S1A-1; i-cut-every-receipt-step	inb-received-after-commit,inb-unkept-refuses-before-trial
+inb-destroy-io-releases-after-reboot	S1A-1; i-destroy-io-releases-after-reboot	inb-cut-every-receipt-step
+inb-refused-receipt-leaves-no-body	draft §8.6.3 item 1 (undo point); INB-19; i-refused-receipt-leaves-no-body	inb-kept-then-tick-removes
+inb-two-receipts-in-a-row	draft §8.6.3 item 6 (receipt removes); i-two-receipts-in-a-row	inb-kept-then-next-commit-removes,inb-cut-every-receipt-step
+inb-cut-every-removal-step	draft §8.6.3 item 8; i-cut-every-removal-step	inb-kept-then-tick-removes,inb-kept-then-next-commit-removes
+inb-send-removal-poisons	draft §8.6.5 H-03; i-send-removal-poisons	inb-cut-every-removal-step
+inb-boot-second-power-loss	draft §8.6.3 item 3; i-boot-second-power-loss	inb-never-kept-two-boots
+inb-tick-removal-every-state	draft §8.6.3 item 6 (every state); INB-22; i-tick-removal-every-state	inb-kept-then-tick-removes
+inb-ram-halt-keeps-body	draft §8.6.3 item 6 (halted in RAM); INB-22; D-14; i-ram-halt-keeps-body	inb-kept-then-tick-removes
+inb-erase-refused-retried	draft §8.6.5 H-02; i-erase-refused-retried	inb-kept-then-tick-removes
+inb-ids-unique	draft §8.6.2; i-ids-unique	inb-kept-then-next-commit-removes
+inb-config-change-keeps-the-body	draft §8.6.5 after the table; D-13; i-config-change-keeps-the-body	inb-never-kept-two-boots
+inb-inbox-off-releases-held-record	draft §8.6.5 after the table	inb-config-change-keeps-the-body
+inb-wrapper-strict	draft §8.6.1 decoding; i-wrapper-strict	inb-received-after-commit
+inb-old-build-reads-0x83	draft §8.6.1 (S-02 on a build without it); i-old-build-reads-0x83	inb-wrapper-strict
+inb-session-deleted	draft §8.6.6 (effects only)	inb-received-after-commit
+inb-platform-store-cut	draft §8.6.3 item 7; INB-20; i-platform-store-cut	inb-never-kept-two-boots
+inb-mailbox-keep-between-offers	draft §8.6.3 item 7 (mailbox client); INB-8; i-mailbox-keep-between-offers (core part)	inb-unkept-refuses-before-trial
+inb-residue-cell-core	draft §8.6.5 after the table (kept cells); i-residue-cell-reported (core part)	inb-unkept-refuses-before-trial
+inb-removed-body-is-gone	draft §8.6.6; P11; i-removed-body-is-gone (core part)	inb-kept-then-tick-removes
+inb-accept-no-loss	draft §8.6.3; i-accept-no-loss (core part)	inb-platform-store-cut,inb-cut-every-receipt-step
+inb-fuzz-no-panic	R9; draft §8.6.1 decoding	inb-wrapper-strict

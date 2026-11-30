@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use cairn_primitives::{CheckedEntropy, Entropy};
 use cairn_store::{Medium, SessionStatus, StoreError, MAX_SESSIONS};
 
-use super::{InstallStatus, Node, Output, Status};
+use super::{inbox, InstallStatus, Node, Output, Status};
 use crate::error::{CoreError, FailureId};
 use crate::session::{scrub_stack, CreateAs, CreateHow, FullSeed, Notice, Session};
 use crate::{Fingerprint, Role};
@@ -33,6 +33,9 @@ pub(super) struct Row {
     /// A RESYNC commit refused with nothing written was shown (M-08), and no
     /// poll of this row has succeeded since.
     pub(super) refusal_shown: bool,
+    /// R7-C11 H-02: the tick's removal was refused with nothing written and
+    /// shown, and no removal of this row has succeeded since.
+    pub(super) removal_refusal_shown: bool,
 }
 
 /// A boot RESYNC, sealed and committed at boot, not yet released (Q-3).
@@ -71,6 +74,10 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// Load every listed session (§8 boot). A row that does not load stops
     /// alone (R7-22) and nothing of it is written or destroyed.
     pub(super) fn load_rows(&mut self, outputs: &mut Vec<Output>) {
+        // R7-C11 (draft §8.6.3 item 3): where each loaded session's outputs
+        // begin, so its held body is released before any other output for
+        // it, once every commit of this boot returned.
+        let mut releases: Vec<(usize, usize)> = Vec::new();
         for index in 0..MAX_SESSIONS {
             let Some((peer, status)) = self.entry(index) else {
                 continue;
@@ -92,6 +99,8 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             match loaded {
                 Ok((mut session, released)) => {
                     session.set_caps_resend_gap(self.config.caps_resend_gap_ms);
+                    session.set_inbox_budget(self.inbox_budget());
+                    releases.push((index, outputs.len()));
                     if let Some(row) = session.take_caps_shown() {
                         push_shown(outputs, Some(peer), Status::Capability(row));
                     }
@@ -133,6 +142,12 @@ impl<M: Medium, E: Entropy> Node<M, E> {
                 Err(_) => push_shown(outputs, Some(peer), Status::StoreError),
             }
         }
+        // In reverse, so that each insertion leaves the earlier positions.
+        for (index, at) in releases.into_iter().rev() {
+            if let Some(session) = self.session(index) {
+                inbox::push_held(outputs, at, session);
+            }
+        }
     }
 
     fn refuse_row(&mut self, index: usize, peer: Fingerprint, outputs: &mut Vec<Output>) {
@@ -156,6 +171,11 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// [`FailureId::P12`] when a session with this peer exists or the contact
     /// limit is reached; a store error (P-15: the store destroys what it wrote
     /// of the session, §8).
+    ///
+    /// On Ok the outputs may also hold `Status::InboxDiscarded` for the peer:
+    /// every discard still owed it by an earlier returned commit, and, for a
+    /// replacing pairing, one for each removed row that held a body the
+    /// platform had not signalled (R7-C11 O-6, O6L-2).
     pub fn install_session(
         &mut self,
         seed: FullSeed,
@@ -220,17 +240,44 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             how,
         };
         let profile = self.config.profile;
+        // R7-C11 O-6 (review finding O6-R-1): the commit removes every row of
+        // the peer, not only the one named `old`; each removed row that holds
+        // an unmarked body is shown, one status per body, once the commit
+        // returned. Noted before the store call, as in `delete_session`. A
+        // discard an earlier promotion owes the peer (O6-R2-1) is in the
+        // node's owed list, which no removal touches (O6-R3-1).
+        let replacing_discards = match how {
+            CreateAs::Replacing(_) => listed
+                .iter()
+                .copied()
+                .filter(|index| self.session(*index).is_some_and(Session::holds_unmarked))
+                .count(),
+            _ => 0,
+        };
         let made =
             Session::establish_full_as(&mut self.store, create, seed, profile, &mut self.rng);
         let mut session = match made {
             Ok(mut session) => {
                 session.set_caps_resend_gap(self.config.caps_resend_gap_ms);
+                session.set_inbox_budget(self.inbox_budget());
                 session
             }
             Err(error) => {
                 if error == CoreError::Store(StoreError::Entropy) {
                     // The continuous test refused the draw (§6.5).
                     self.rng_ok = false;
+                }
+                // O6-R2-2: after a poisoned call (the commit may have landed,
+                // and a key destruction after it failed) the outcome is not
+                // known; the RAM state of every row the commit may have
+                // removed goes, with any boot RESYNC held for it, as in
+                // `promote` and `delete_session`. Nothing of these rows is
+                // shown (O-6 call 3); the next boot takes the store as the
+                // truth. A discard owed the peer stays owed (O6-R3-2).
+                if matches!(how, CreateAs::Replacing(_)) && self.store.poisoned().is_some() {
+                    for old in listed {
+                        self.clear_row(old);
+                    }
                 }
                 return Err(error);
             }
@@ -242,7 +289,17 @@ impl<M: Medium, E: Entropy> Node<M, E> {
                 self.clear_row(old);
             }
         }
-        let mut outputs = alloc::vec![shown(peer, show)];
+        let mut outputs = Vec::new();
+        // R7-C11 O-6 (O6-R3-1): a discard owed the peer is shown by the
+        // first call that shows a promotion, installs or deletes for it
+        // after its commit returned, or by the next `tick` (O6L-1).
+        self.show_owed_discards(Some(peer), &mut outputs);
+        for _ in 0..replacing_discards {
+            // The removed rows' unmarked bodies, shown before the new row's
+            // status, over wiped stack as every inbox status is.
+            inbox::push_status(&mut outputs, peer, Status::InboxDiscarded);
+        }
+        push_shown(&mut outputs, Some(peer), show);
         let mut last_frame_ms = None;
         if role == Role::I && stored == SessionStatus::Paired {
             let hello = session.poll_resync::<M, E>(&mut self.store, self.now_ms, &mut *self.audit);
@@ -275,23 +332,46 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// stays, and a second call deletes the remaining row (controller's
     /// ruling of 2026-11-22, `stages/00_design/output/decisions.md`).
     ///
+    /// On Ok the outputs hold `Status::InboxDiscarded` for the peer when the
+    /// deleted row held a body the platform had not signalled, plus one for
+    /// each discard an earlier returned commit still owes the peer (a row
+    /// holding no body can therefore return one, and an unmarked row two:
+    /// O6-R2-1, O6L-2), and nothing otherwise (R7-C11 O-6, ruling of
+    /// 2026-11-29, `stages/00_design/output/decisions.md`).
+    ///
     /// # Errors
     /// [`FailureId::P14`] when no stored session has this fingerprint, and
-    /// nothing changes; a store error otherwise.
-    pub fn delete_session(&mut self, peer: &Fingerprint) -> Result<(), CoreError> {
+    /// nothing changes; a store error otherwise. A commit that did not return
+    /// shows nothing.
+    pub fn delete_session(&mut self, peer: &Fingerprint) -> Result<Vec<Output>, CoreError> {
         let first = self.row_of(peer).ok_or(CoreError::Reject(FailureId::P14))?;
         let index = self.pending_row_of(peer).unwrap_or(first);
+        // R7-C11 O-6: the deletion goes ahead even with an unmarked body; the
+        // discard is shown once the commit returns. Note it before the store
+        // call; a row that did not load holds nothing.
+        let discards_unmarked = self.session(index).is_some_and(Session::holds_unmarked);
         let s = u8::try_from(index).map_err(|_| CoreError::Reject(FailureId::P14))?;
         let result = self.store.delete_session(s, &mut self.rng);
         // After a poisoned call the outcome is not known; the RAM state goes
-        // either way, and the next boot takes the store as the truth.
+        // either way, and the next boot takes the store as the truth. A
+        // discard owed the peer by an earlier returned commit is not tied to
+        // the row and stays owed: the next `tick` shows it (O6-R3-2).
         if result.is_ok() || self.store.poisoned().is_some() {
             self.clear_row(index);
         }
-        result.map_err(CoreError::Store)
+        result.map_err(CoreError::Store)?;
+        let mut outputs = Vec::new();
+        // O6-R2-1, O6-R3-1: first what an earlier promotion owes the peer,
+        // then this row's own body.
+        self.show_owed_discards(Some(*peer), &mut outputs);
+        if discards_unmarked {
+            inbox::push_status(&mut outputs, *peer, Status::InboxDiscarded);
+        }
+        Ok(outputs)
     }
 
     /// The RAM state of row `index` and any boot RESYNC held for it, gone.
+    /// The node's owed discards are not the row's and stay (O6-R3-1).
     fn clear_row(&mut self, index: usize) {
         if let Some(row) = self.rows.get_mut(index) {
             *row = Row::default();
@@ -364,7 +444,17 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// removed only when it is not Pending itself: a Pending row never
     /// supersedes another Pending row (S1 review B1; the node no longer
     /// creates two, and this keeps an older one from winning if a table holds
-    /// them).
+    /// them). On Ok, when the removed row held a body the platform had not
+    /// signalled, `Status::InboxDiscarded` for the peer is owed in the node's
+    /// list and shown by the next call that shows a promotion, installs or
+    /// deletes for the peer, and at the latest by the next `tick` (R7-C11
+    /// O-6, review findings O6L-1, O6-R-2,
+    /// O6-R2-1, O6-R3-1, O6-R3-2); nothing on an error.
+    ///
+    /// # Errors
+    /// [`FailureId::P12`], before any store call and with nothing changed,
+    /// when the removed row holds an unmarked body and the owed list is full,
+    /// so no discard goes unshown; a store error otherwise.
     pub(super) fn promote(&mut self, index: usize) -> Result<(), CoreError> {
         let Some((peer, _)) = self.entry(index) else {
             return Ok(());
@@ -379,13 +469,27 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         };
         let keep = u8::try_from(index).map_err(|_| CoreError::Reject(FailureId::P12))?;
         let drop = u8::try_from(other).map_err(|_| CoreError::Reject(FailureId::P12))?;
+        // R7-C11 O-6: the commit removes the peer's other row with whatever
+        // it held; noted before the store call, as in `delete_session`.
+        let discards_unmarked = self.session(other).is_some_and(Session::holds_unmarked);
+        // Fail closed: a discard that could not be owed is not made.
+        if discards_unmarked && !self.owed_discard_room() {
+            return Err(CoreError::Reject(FailureId::P12));
+        }
         let result = self
             .store
             .supersede(keep, drop, SessionStatus::Paired, &mut self.rng);
         if result.is_ok() || self.store.poisoned().is_some() {
             self.clear_row(other);
         }
-        result.map_err(CoreError::Store)
+        result.map_err(CoreError::Store)?;
+        if discards_unmarked {
+            // Owed, not pushed: the call that ran this commit may still fail
+            // for a reason of its own (`Node::send`), and this row may be
+            // removed before it is shown (O6-R3-1).
+            self.owe_discard(peer);
+        }
+        Ok(())
     }
 
     /// Commit the table with row `index` at `status`. Nothing to do when the

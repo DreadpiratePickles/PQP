@@ -191,6 +191,10 @@ pub enum CoreError {
     /// trial with nothing changed (K-04); from a send refused by the exchange
     /// gate (K-09), before any change.
     Capability(CapsFailure),
+    /// R7-C11 H-04 (draft `docs/spec-drafts/v0.4/inbox.md` §8.6.5): the
+    /// platform's `NodeConfig::inbox` can hold no body. `Node::boot` refuses
+    /// it before any store access.
+    InboxConfig,
 }
 
 /// Ruled failure rows that the frozen §13 table does not hold (plan

@@ -1,0 +1,500 @@
+{
+  "baseline": "10dc804c9c0c83798eae22b172216221f35068fa",
+  "milestone": "inb",
+  "units": [
+    {
+      "deps": [],
+      "id": "inb-api-shape",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.2 Total; \u00a78.6.4 default; note 5.1 to 5.5",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_api_shape"
+    },
+    {
+      "deps": [],
+      "id": "inb-off-by-default-is-unchanged",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "note \u00a78 (off by default); i-off-by-default-is-unchanged",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_off_by_default_is_unchanged"
+    },
+    {
+      "deps": [
+        "inb-api-shape"
+      ],
+      "id": "inb-h04-config-refused-before-store-access",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.5 H-04",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_h04_config_refused_before_store_access"
+    },
+    {
+      "deps": [
+        "inb-api-shape"
+      ],
+      "id": "inb-received-after-commit",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.3 items 1 to 3; \u00a78.6.1; \u00a78.6.2; i-received-after-commit",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_received_after_commit"
+    },
+    {
+      "deps": [
+        "inb-api-shape"
+      ],
+      "id": "inb-record-bound-per-profile",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.4 table; v0.3 line 687",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_record_bound_per_profile"
+    },
+    {
+      "deps": [
+        "inb-received-after-commit",
+        "inb-record-bound-per-profile"
+      ],
+      "id": "inb-budget-refuses-before-commit",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.4; \u00a78.6.5 H-01; i-budget-refuses-before-commit",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_budget_refuses_before_commit"
+    },
+    {
+      "deps": [
+        "inb-received-after-commit"
+      ],
+      "id": "inb-only-user-bodies-enter",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.3 item 1; i-only-user-bodies-enter",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_only_user_bodies_enter"
+    },
+    {
+      "deps": [
+        "inb-received-after-commit"
+      ],
+      "id": "inb-unkept-refuses-before-trial",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.5 H-05; i-unkept-refuses-before-trial",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_unkept_refuses_before_trial"
+    },
+    {
+      "deps": [
+        "inb-received-after-commit"
+      ],
+      "id": "inb-kept-commits-nothing",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.3 item 4",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_kept_commits_nothing"
+    },
+    {
+      "deps": [
+        "inb-kept-commits-nothing"
+      ],
+      "id": "inb-kept-then-tick-removes",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.3 item 6 (tick); i-kept-then-tick-removes",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_kept_then_tick_removes"
+    },
+    {
+      "deps": [
+        "inb-kept-commits-nothing"
+      ],
+      "id": "inb-kept-then-next-commit-removes",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.3 item 6; i-kept-then-next-commit-removes",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_kept_then_next_commit_removes"
+    },
+    {
+      "deps": [
+        "inb-kept-then-tick-removes"
+      ],
+      "id": "inb-kept-wrong-or-stale-id",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.3 item 4; i-kept-wrong-or-stale-id",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_kept_wrong_or_stale_id"
+    },
+    {
+      "deps": [
+        "inb-unkept-refuses-before-trial"
+      ],
+      "id": "inb-second-body-never-overwrites",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.3 (at most one body per session)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_second_body_never_overwrites"
+    },
+    {
+      "deps": [
+        "inb-unkept-refuses-before-trial",
+        "inb-kept-then-tick-removes"
+      ],
+      "id": "inb-unkept-moves-nothing",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.5 after the table; i-unkept-moves-nothing",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_unkept_moves_nothing"
+    },
+    {
+      "deps": [
+        "inb-unkept-refuses-before-trial"
+      ],
+      "id": "inb-unkept-collision-tries-others",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.5 H-05 (other sessions); i-unkept-collision-tries-others",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_unkept_collision_tries_others"
+    },
+    {
+      "deps": [
+        "inb-unkept-refuses-before-trial"
+      ],
+      "id": "inb-unkept-not-removed-by-commits",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.3 item 5; i-unkept-not-removed-by-commits",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_unkept_not_removed_by_commits"
+    },
+    {
+      "deps": [
+        "inb-kept-then-tick-removes"
+      ],
+      "id": "inb-cut-between-kept-and-removal",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.3 item 8; i-cut-between-kept-and-removal",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_cut_between_kept_and_removal"
+    },
+    {
+      "deps": [
+        "inb-unkept-not-removed-by-commits"
+      ],
+      "id": "inb-never-kept-two-boots",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.3 items 3, 5, 7; i-never-kept-two-boots",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_never_kept_two_boots"
+    },
+    {
+      "deps": [
+        "inb-kept-then-next-commit-removes"
+      ],
+      "id": "inb-boot-then-carrier-without-tick",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.3 items 3, 6; i-boot-then-carrier-without-tick",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_boot_then_carrier_without_tick"
+    },
+    {
+      "deps": [
+        "inb-received-after-commit",
+        "inb-unkept-refuses-before-trial"
+      ],
+      "id": "inb-cut-every-receipt-step",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.3 items 1 to 3; S1A-1; i-cut-every-receipt-step",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_cut_every_receipt_step"
+    },
+    {
+      "deps": [
+        "inb-cut-every-receipt-step"
+      ],
+      "id": "inb-destroy-io-releases-after-reboot",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "S1A-1; i-destroy-io-releases-after-reboot",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_destroy_io_releases_after_reboot"
+    },
+    {
+      "deps": [
+        "inb-kept-then-tick-removes"
+      ],
+      "id": "inb-refused-receipt-leaves-no-body",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.3 item 1 (undo point); INB-19; i-refused-receipt-leaves-no-body",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_refused_receipt_leaves_no_body"
+    },
+    {
+      "deps": [
+        "inb-kept-then-next-commit-removes",
+        "inb-cut-every-receipt-step"
+      ],
+      "id": "inb-two-receipts-in-a-row",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.3 item 6 (receipt removes); i-two-receipts-in-a-row",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_two_receipts_in_a_row"
+    },
+    {
+      "deps": [
+        "inb-kept-then-tick-removes",
+        "inb-kept-then-next-commit-removes"
+      ],
+      "id": "inb-cut-every-removal-step",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.3 item 8; i-cut-every-removal-step",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_cut_every_removal_step"
+    },
+    {
+      "deps": [
+        "inb-cut-every-removal-step"
+      ],
+      "id": "inb-send-removal-poisons",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.5 H-03; i-send-removal-poisons",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_send_removal_poisons"
+    },
+    {
+      "deps": [
+        "inb-never-kept-two-boots"
+      ],
+      "id": "inb-boot-second-power-loss",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.3 item 3; i-boot-second-power-loss",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_boot_second_power_loss"
+    },
+    {
+      "deps": [
+        "inb-kept-then-tick-removes"
+      ],
+      "id": "inb-tick-removal-every-state",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.3 item 6 (every state); INB-22; i-tick-removal-every-state",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_tick_removal_every_state"
+    },
+    {
+      "deps": [
+        "inb-kept-then-tick-removes"
+      ],
+      "id": "inb-ram-halt-keeps-body",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.3 item 6 (halted in RAM); INB-22; D-14; i-ram-halt-keeps-body",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_ram_halt_keeps_body"
+    },
+    {
+      "deps": [
+        "inb-kept-then-tick-removes"
+      ],
+      "id": "inb-erase-refused-retried",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.5 H-02; i-erase-refused-retried",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_erase_refused_retried"
+    },
+    {
+      "deps": [
+        "inb-kept-then-next-commit-removes"
+      ],
+      "id": "inb-ids-unique",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.2; i-ids-unique",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_ids_unique"
+    },
+    {
+      "deps": [
+        "inb-never-kept-two-boots"
+      ],
+      "id": "inb-config-change-keeps-the-body",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.5 after the table; D-13; i-config-change-keeps-the-body",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_config_change_keeps_the_body"
+    },
+    {
+      "deps": [
+        "inb-config-change-keeps-the-body"
+      ],
+      "id": "inb-inbox-off-releases-held-record",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.5 after the table",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_inbox_off_releases_held_record"
+    },
+    {
+      "deps": [
+        "inb-received-after-commit"
+      ],
+      "id": "inb-wrapper-strict",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.1 decoding; i-wrapper-strict",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_wrapper_strict"
+    },
+    {
+      "deps": [
+        "inb-wrapper-strict"
+      ],
+      "id": "inb-old-build-reads-0x83",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.1 (S-02 on a build without it); i-old-build-reads-0x83",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_old_build_reads_0x83"
+    },
+    {
+      "deps": [
+        "inb-received-after-commit"
+      ],
+      "id": "inb-session-deleted",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.6 (effects only)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_session_deleted"
+    },
+    {
+      "deps": [
+        "inb-never-kept-two-boots"
+      ],
+      "id": "inb-platform-store-cut",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.3 item 7; INB-20; i-platform-store-cut",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_platform_store_cut"
+    },
+    {
+      "deps": [
+        "inb-unkept-refuses-before-trial"
+      ],
+      "id": "inb-mailbox-keep-between-offers",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.3 item 7 (mailbox client); INB-8; i-mailbox-keep-between-offers (core part)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_mailbox_keep_between_offers"
+    },
+    {
+      "deps": [
+        "inb-unkept-refuses-before-trial"
+      ],
+      "id": "inb-residue-cell-core",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.5 after the table (kept cells); i-residue-cell-reported (core part)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_residue_cell_core"
+    },
+    {
+      "deps": [
+        "inb-kept-then-tick-removes"
+      ],
+      "id": "inb-removed-body-is-gone",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.6; P11; i-removed-body-is-gone (core part)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_removed_body_is_gone"
+    },
+    {
+      "deps": [
+        "inb-platform-store-cut",
+        "inb-cut-every-receipt-step"
+      ],
+      "id": "inb-accept-no-loss",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "draft \u00a78.6.3; i-accept-no-loss (core part)",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_accept_no_loss"
+    },
+    {
+      "deps": [
+        "inb-wrapper-strict"
+      ],
+      "id": "inb-fuzz-no-panic",
+      "iterations": 0,
+      "kept_commit": null,
+      "spec": "R9; draft \u00a78.6.1 decoding",
+      "spec_line": 0,
+      "status": "done",
+      "test": "inb_fuzz_no_panic"
+    }
+  ]
+}

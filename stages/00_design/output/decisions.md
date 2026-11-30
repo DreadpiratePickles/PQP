@@ -945,3 +945,124 @@ The owner pasted an outside AI review (Devin) and the instruction below in chat,
 **Not decided here, the owner's:** O-1 to O-13 of the note (among them: on in the product build; accepting the new limitation beside P10; a maximum tick interval; the fast-link budget; what deleting a session with an unsignalled body does). Questions C-1 to C-4 are for the human cryptographer.
 
 **Reversal.** Drop R7-C11 and the two documents; nothing is built against them yet.
+
+## 2026-11-29: RUSTSEC-2026-0620 ignored; this Mac owns R7-C11 (owner's decisions, chat)
+
+**Context.** CI went red on every pull request into `P=QP` because `cargo deny` reports RUSTSEC-2026-0620, an arithmetic bug in the AVX-512 backend of `curve25519-dalek` 5.0.0 (pulled in by `ed25519-dalek` 3.0.0 and `x25519-dalek` 3.0.0). No fixed version is named. The repository never selects that backend: no `curve25519_dalek_backend` cfg and no AVX-512 target features in `.cargo`, the `Makefile` or `.github`, and the product target riscv32imac has no AVX-512. The maintainer put the choice to the owner, because an ignore weakens the gate.
+
+**Owner's answers (chat, 2026-11-29):** "this mac owns it, keep going and ignore".
+
+**Rulings.**
+
+1. **RUSTSEC-2026-0620 is ignored in `deny.toml`,** with its reason on the line. The ignore is the owner's decision, not a security claim by the maintainer. It is revisited as soon as a fixed `curve25519-dalek` release exists: then the dependency is bumped and the ignore removed. Any change that turns on the AVX-512 backend (a backend cfg, `target-cpu=native`, `+avx512ifma`) must first remove the ignore.
+2. **This Mac owns the R7-C11 build** (`pqp/inbox-build`, `pqp/inbox-oracle-r2`). No session on another machine starts a builder on it.
+
+**Reversal.** (1) Remove the ignore line and accept a red gate until a fixed release. (2) The owner names another machine.
+
+## 2026-11-29 (night): R7-C11 O-6, a deletion with an unmarked body is shown, never refused (Bobby via CTO, 2026-11-29)
+
+**Context.** The deep-tier slice review of the inbox build (`stages/03_verify/output/inbox_build_review.md`, INB-R-2) found that build decision 11 (`stages/02_build/loop/inb/progress.md`) cites a "controller's ruling on F1" recorded nowhere. The build discards an unmarked body silently when its session is deleted or replaced by a pairing; `Status::InboxDiscarded` is defined and never output. Draft line 688 (inbox design, lines 546 and 727) says the discard is shown before the deletion's commit.
+
+**Ruling (Bobby via CTO, 2026-11-29; owner item O-6 answered).** Show it, do not refuse. The deletion, and the replacing pairing, go ahead and report `Status::InboxDiscarded` for that peer. Refusing a deletion is rejected: a user must always be able to delete a session, for example after a compromise. A silent discard is rejected: it loses data without telling anyone. It lands before receipt-durable delivery is switched on in any build. It replaces the departure recorded earlier the same night, which was never committed.
+
+**The maintainer's calls inside it (owner-delegated, reversible).**
+
+1. **No count.** The frozen oracle (`conformance/tests/inb/api.rs` line 128) pins `Status::InboxDiscarded` as a unit variant, and this build holds at most one body per session (O-13, holding several, is not ruled). The status therefore means exactly one body discarded; a count is added only with O-13.
+2. **Where it is shown.** `Node::delete_session` returns `Result<Vec<Output>, CoreError>`. When the deletion's commit returns, the outputs hold `Status::InboxDiscarded` for the peer if and only if the deleted row held an unmarked body, and nothing otherwise. The controller's DELETE_SESSION path (`node/wiring.rs`) and the replacing pairing put the same status in their outputs. The status is built over wiped stack as the other inbox statuses are.
+
+   *Note of 2026-11-29: a deletion may also show an earlier owed discard (see O6L, `stages/03_verify/output/o6l_review.md`, O6L-2).*
+3. **When the commit does not return.** A refused deletion changes nothing: the body is still held and released again, so nothing is shown. A store that stops during the deletion returns `CoreError::Store` as today; the outcome is unknown until the next boot, which either loads the row (the body is released again) or does not. That one case is not separately shown; the platform already knows the deletion's outcome is unknown. *Addition of 2026-11-29 (CTO night review N1): the same holds for a deletion, a replacing pairing or a promotion whose commit outcome is unknown (the store stopped); nothing is shown for it.* Recorded as a residual for the slice review. A second residual (review O6-R-3): a row that did not load at boot holds no body in RAM, so its deletion shows nothing even if its record on the flash holds a body; the node would have to parse a record it could not load. Both residuals are documented, not fixed.
+
+**Reversal.** Return `Result<(), CoreError>` and drop the status outputs.
+
+## 2026-11-29 (night): auto-run instructions (Bobby via CTO, 2026-11-29)
+
+Relayed by the CTO agent from the owner's words typed in the CTO pane (19:10 and 19:15).
+
+1. **R7-C11 builder: this Mac owns it** (Bobby via CTO, 2026-11-29). Safety check run: after `git fetch --prune`, `origin/pqp/inbox-build` is `5bc0b37` (2026-11-28 08:33) and `origin/pqp/inbox-oracle-r2` is `ee5965d` (2026-11-28 08:39); neither moved, so the close-out proceeds through the relay.
+2. **Keep going past the first lane table** (Bobby via CTO, 2026-11-29): every remaining unit in the team's project file and the repository's open-task list that needs no human, one after another, both workers carded, until only owner items are left. Deploys still need the owner; the run's 8-hour cap holds.
+3. **Push and merge windows** (Bobby via CTO, 2026-11-29): push or merge only after the CTO checks the work. The orchestrator sends `team-msg ready-to-push "<branch> <commit> <gates + exit codes> <what merges into what>"`, waits for the CTO's "APPROVED <commit>", runs the secret scan, then pushes or merges exactly that commit. No pull requests merged on GitHub, no deploys, never a branch whose push triggers a deploy. `P=QP` into `main` follows the same rule, CTO check first.
+4. **Worktrees and content** (Bobby via CTO, 2026-11-29). A worktree is removed only when it is old and useless: clean (no changes, no untracked files) and every commit on it already on a remote branch or merged. Removal uses git's plain worktree removal, never forced; locked worktrees and any worktree another session may be using are left alone; no branch is deleted. Anything unsaved in a worktree is first committed to its own branch and pushed under the CTO-checked push rule. When in doubt, keep it. Session logs, decision records, reviews and resume notes are committed as the work goes and included in each ready-to-push; nothing important is left uncommitted or unpushed at the end of a run. Removals are listed in the session log.
+
+## 2026-11-29 (night): R67-1, the acceptance audit records a `Kept` first re-offer (maintainer, owner-delegated, reversible)
+
+**Context.** qa's second-session review of pull request 67 (`stages/03_verify/output/pr67_68_second_review.md`, major R67-1). `crates/cairn-accept/src/driver.rs` (about lines 1121 to 1126) fills `CutRecord.first_reoffer` only when the core answers `Accepted` or `NoTag` at a cut frame's re-offer; `Kept` leaves it open, so a later answer fills it. `Kept` says the tag is still held: the cut did not consume the entry (whether the entries were tried and none opened, M-04, or the session holds an unmarked body, R7-C11 H-05). A `Kept` first answer followed by a later `NoTag` was then classed `LostAtCommit`, an allowed loss, although the cut consumed nothing: a loss with another cause was excused.
+
+**Ruling.** The first re-offer after the reboot is the first call on that frame that ran to an answer other than `NotCommitted`. `Kept` is recorded as `FinalOffer::Other`. `classify` is unchanged in its rule: `LostAtCommit` only when that first answer was `NoTag` and the end answer is `NoTag`. A first `Kept` and an end `NoTag` therefore fall to `NeverAccepted`, a violation. This is fail-closed: it can only turn an excused cell into a violation. Any violation it exposes in `make accept-smoke` or held-out runs is a finding to trace, not a reason to relax the rule.
+
+**Reversal.** Leave `Kept` open again.
+
+## 2026-11-29 (night): INB-R-1 / R68-1, the HSR-1 pattern at the other `Output` pushes, measured and not reproduced (maintainer, owner-delegated, reversible)
+
+**Context.** The slice review of the inbox build (INB-R-1, major) and qa's second review of pull request 68 (R68-1, major) both list every `Output` push outside `push_shown`: `on_carrier`, `send`, `tick`, `install_session`'s outputs and the pairing wiring. A value moved into the outputs vector copies its unused tail from the stack slot it was built in; the inbox build made `Output` larger (`Output::Received`), so that tail grew. The rule of this repository is measure first, then fix.
+
+**Measurement** (qa, `stages/03_verify/output/l3_output_push_measure.md`). Five planted-stack units, the same shape as the boot unit of HSR-1 (a 32-byte secret planted at all 32 offsets in the dead stack, the call run and its outputs dropped inside the freed-block scan): `receive_`, `send_`, `tick_`, `install_outputs_keep_no_stale_stack_at_any_offset` in `conformance/tests/m2_heap_scan.rs` and `wiring_outputs_keep_no_stale_stack_at_any_offset` in `conformance-pairing/tests/pairing_heap_scan.rs`. All five pass in the default, `--release` and `CARGO_INCREMENTAL=0` builds: **not reproduced**. Not reached: the K-04 and capability-refusal statuses, and the later `carry_one` arms of the wiring.
+
+**Ruling.** No code change without a failing proof. The five units are kept as regression guards (they run in `make verify`'s three heap-scan modes). The class is not closed: a pass shows that this scanner sees no planted secret at these calls under this code generation, not that the tails are wiped. It is listed for the U11 whole-branch review and for the G3 packet. A cheap structural option, if a later measurement fails: route every node output through the wipe-then-build helper, or box the large `Received` payload so `Output` shrinks back.
+
+**Reversal.** Apply the wipe-then-build change at every push.
+
+## 2026-11-29 (night): the minor and nit findings of the second review of pull request 67, dispositions (maintainer, owner-delegated, reversible)
+
+From `stages/03_verify/output/pr67_68_second_review.md` (qa). The majors are handled elsewhere (R67-1 ruled and fixed; R68-1 measured, see the L3 entry). The rest:
+
+1. **S1B-7 (the in-process link keeps the last 64 requests, capabilities in the clear, until it is dropped).** Accepted as is. `cairn-relay` is host-only and the link is a test device that is never built into a node image (`crates/cairn-relay/src/link.rs` lines 1 to 6). The frozen `s1` oracle reads its log (`conformance/tests/s1/client_units.rs` line 768), and what it keeps is wiped on eviction and on drop. A product transport must not keep such a log; that is a requirement on the transport, not on this device.
+2. **S1B-8 (no test pins that the receive-verifier scan does not stop at the first match).** Accepted: the loop was read in review (`crates/cairn-relay/src/store.rs` lines 218 to 229) and the relay is host-only. A timing test on a host is not a reliable signal. Revisit when a deployable relay exists.
+3. **S1B-13 (the chaos test does not prove a reversed page was refused).** A regression unit at the client is being added (qa, card T1).
+4. **The HSR-1 boot unit is blind in the default build and covers Pending statuses only.** A short-window unit with a non-Pending boot status is being added (qa, card T1).
+5. **S1B-9 (`k_env` and `k_nonce` stay public) and S1B-11 (no oracle unit for the client's response checks).** Accepted: the frozen oracle units read the two functions, and the response checks are covered by the review's probes.
+
+**Reversal.** Reopen any item as its own unit.
+
+## 2026-11-29 (night): INB-O6 residuals after three review rounds, parked (maintainer, owner-delegated, reversible)
+
+**Context.** INB-O6 (the O-6 ruling: a discarded unmarked body is shown) went through three implementation rounds, each reviewed on the deep tier (`stages/03_verify/output/inb_o6_review.md`, `inb_o6_review_r2.md`, `r3r5_o6r3_review.md`). The third round passed with findings, all minor or nit. The team's stop rule forbids a third fix round on one unit, so the remaining findings are recorded here and parked.
+
+**Residuals, each a case where a discarded body is not shown (nothing is delivered, nothing is delivered twice, nothing is reused):**
+
+1. **O6-R3-1 (minor).** A row that owes a discard (its promotion superseded a row holding an unmarked body) is itself superseded by a later replacing pairing's promotion before the owed discard is shown: `clear_row` drops the owed flag. Reached only by three pairings with the same peer (the third a Beside pairing on R), the second's promotion run by a `send` that then fails, and no `tick` or other call that shows the owing row's promotion before the third pairing's promotion (a whole pairing ceremony may output in between; delta review DR-4). Reproduced by the probe `stages/03_verify/output/probe_o6r3_1_test.rs.txt`. Fix proposed: carry an owed count onto the kept row, or keep a node-level list of owed discards.
+2. **O6-R3-2 (minor).** A deletion, replacement or supersede of the owing row on a store that then stops drops the owed discard, although the earlier removal's commit did return.
+3. **O6-R3-3 (nit).** The owed flag is RAM: a reboot before it is shown loses it. Every status after a commit has this window; the flag stretches it to the next call that outputs.
+4. Already recorded under the O-6 ruling: a deletion whose own commit's outcome is unknown, and a row that did not load.
+
+**Ruling.** INB-O6 is merged with these residuals listed. They are closed, or accepted by the owner, before receipt-durable delivery is switched on in any build (it is off by default; O-1 unanswered). The fix for 1 to 3 is the same node-level list of owed discards, and a later unit should take it with the probe as its RED.
+
+**Reversal.** Take the node-level list as its own unit now.
+
+## 2026-11-29 (night): dispositions of the round-3 and delta-review nits (maintainer, owner-delegated, reversible)
+
+From `stages/03_verify/output/r3r5_o6r3_review.md` and `stages/03_verify/output/delta_review_5e84aa3.md`.
+
+1. **R3R5-1 and DR-5.** At the session API the INB-R-3 guard answers like M-03 (`NoTag` at a direct caller), not `Kept`. Today every frame reaches a session through the node, which answers `Kept` for such a session first, so nothing sees the difference. **Precondition, recorded:** any future receive path that bypasses the node, and the checker unit I-U3, must map the guard's refusal to `Kept`, or the R67-1 rule would excuse a cut frame as lost at commit. Accepted until then.
+2. **R3R5-2.** A session loaded through the public `Session::load` API with an unmarked body refuses every frame and that API can neither mark nor read the body. It fails closed and only tests use that API. Accepted; documented here.
+3. **DR-1 and DR-6.** README wording corrected the same night (the promotion path and the exceptions in `crates/cairn-core/README.md`; the inbox built and off in `crates/cairn-accept/README.md`). The doc comment of `Status::InboxDiscarded` in `crates/cairn-core/src/node.rs` is corrected by its own small card.
+4. **DR-2.** Nothing tests the driver's call of `note_reoffer` (no run produces a first `Kept`). A driver-level planted fault (first re-offer `Kept`, then `NoTag`, expected `CellNeverAccepted`) is its own unit after the close-out.
+5. **DR-3.** `legacy_commit` still leaves a staged body on its two early returns before the store call; test-hooks only, unreachable; accepted. INB-R-4 was fixed without a failing test first, as its review allowed.
+
+
+## 2026-11-29 (night): never wait on a block (Bobby via CTO, 2026-11-29)
+
+Owner's words relayed by the CTO: "anything that gets blocked just keep the agents working so that the projects can get done so i can get to testing already." Standing rule: when something blocks (a guard refusal, a stuck dialog, a failed fix round, a question for the owner), the orchestrator takes the safe default, records it, reports it, and moves every idle worker to the next unit at once; both workers hold a card at all times. A route the guard refuses is replaced only by a route the guard allows and the repository's rules permit; the guard is never defeated. The goal is the project ready for the owner's own testing: that work goes first, and the final ready-to-push carries how to run it, what is done and what is open.
+
+
+## 2026-11-29 (night, second run): F0 rule D-1 and the INB-R-3 test fixture; the coder's cards while Kimi is out (maintainer, owner-delegated, reversible)
+
+1. **F0 rule D-1 against `session/inbox_guard_tests.rs`.** The frozen F0 unit `f0_store_touched_only_in_commit_and_node` reads every file under `crates/cairn-core/src` whole and flags the test-only module of INB-R-3 for its fixture's store and entropy calls, so `make conformance-done` exits 2. Ruling: the oracle stays as it is and is not re-hashed. The fixture's store and entropy calls move into helpers compiled only under `#[cfg(test)]` in the two files D-1 names (`session/commit.rs` for store calls, `node.rs` for store and entropy calls), and the test calls them. Conditions: no test name, premise or assertion of `inbox_guard_tests.rs` changes; no production line changes; nothing hides a call from the scan (no alias, macro, `include!` or string trick: the calls stand in plain text in the allowed files); the test must still fail when the INB-R-3 guard is taken out (a second party checks this). If the move cannot stay small or needs a production change, the unit stops and the other route is taken: a deep-tier oracle writer rules on a narrow exception in F0. Reason for the test edit, as the standing grant of 2026-11-22 requires: a fixture relocation forced by D-1; expected behaviour unchanged.
+2. **Coder cards while Kimi is out of usage** (5-hour window, the second time tonight). Per the team strategy, section 6: a deep-tier Claude implementer for `cairn-core`, `cairn-primitives` and `cairn-store`; a standard-tier Claude implementer for leaf crates, scripts and documents. qa (Grok) still attacks every code change, so the implementer and the verifier stay different model families. Kimi gets no card in this run.
+3. **O6L recorded.** The node-level list of owed discards (unit O6L, `a68a852` on `pqp/inbox-followups`; failing test first `3d1fd9d`; deep-tier review `stages/03_verify/output/o6l_review.md`, PASS WITH FINDINGS, nits only) handles residuals O6-R3-1 and O6-R3-2 of the entry "INB-O6 residuals after three review rounds, parked". O6-R3-3 is unchanged: the list is RAM, so a reboot before an owed discard is shown loses it. O-6 stays answered and built, not closed: O6-R3-3, the unknown-outcome cases (a deletion, a replacing pairing or a promotion on a store that stopped) and a row that did not load are to be closed or accepted by the owner before the inbox is switched on.
+4. **M1, the draft's half.** `docs/spec-drafts/v0.4/inbox.md` is listed in the inb oracle's hash file, so its §8.6.6 line ("shown before the deletion's commit") is not amended by an agent outside an oracle round. The design note is amended; an erratum for the next oracle re-freeze is in `stages/02_build/loop/inb/progress.md`. Not a merge blocker (the inbox is off by default); it is listed as open in the merge notes.
+5. **Wording of qa cards (the CTO under Bobby's delegation, 2026-11-29 night).** Grok's provider refused the card for the relay's review step when it was worded as an attack. The orchestrator did not reword it to get past the refusal; that was right. Standing rule from now on: a card for that step says plainly what it asks, an edge-case and invariant review of our own code (for example: write failing tests for edge cases where the inbox might deliver twice, lose a body silently, or show the wrong status), with no attack or exploit wording, and hides nothing of what it asks. If Grok refuses a plainly worded card, the deep-tier test-author fallback is kept and the card is not reworded again. ATK-INB stays with the deep-tier test author that had started it.
+
+
+## 2026-11-29 (night, second run): the acceptance drain's reboot, measured and traced (maintainer, owner-delegated, reversible)
+
+**Context.** The U4 entry above carried to U11: "the `cairn-accept` drain reboots both nodes when a probe send is refused, which could hide a stall; U11 removes the reboot from the drain, or justifies it." Measured and traced on 2026-11-29 by the coder; write-up `stages/03_verify/output/u11_drain_stall_trace.md`.
+
+**Finding.** With that reboot removed, three conversations that part early at 40% loss end with `ProbeUnsent` (seeds 3110, 4199, 1007): every probe send is refused by the exchange gate (K-09, R7-C8 item 2) for the whole drain. In each, I's last boot RESYNC (§7.6 rule (a)) was lost, so I sends in a block R does not look at (§7.5), and with the gate shut only statements move, about one a minute per side. Rules (b) and (g) act at a block start, which at that pace is about 28 to 30 minutes of node time away; the drain gives about 3. With 100 minutes of node time and no reboot all three end with 0 violations. So the verdict is harness timing: no rule is broken and no frame the specification requires goes unsent. On 3110 and 4199 the harness causes the loss itself: the drain's first reboot sends its boot RESYNC before the drain switches to lossless channels.
+
+**What this means for the figures.** The 0 violations of the two 40%-loss smoke cells rest on that reboot for at least these seeds. The reboot stays until the unit below lands; the status page says so.
+
+**Rulings.**
+1. **The drain is to judge the node on its own recovery.** A unit, test first (U11-DRAIN-FIX): the drain installs the lossless channels before its first reboot; the every-third-round reboot goes; the probe phase gives node time instead (bounded; the bound is set from the coder's second measurement) and a probe still unsent at the bound is a violation, as today; the run reports how long each conversation waited, so the cost below shows in every run and is not hidden by a long drain. **Reversal:** keep the reboot and record why.
+2. **The cost is recorded, not ruled.** Two devices that part early at heavy loss and lose one boot RESYNC wait about half an hour, on the default pacing, before a user message moves; rebooting the silent device clears it at once. This is C8B-1 seen from the other side, and the question R7-C8 left open for U11 (whether to change the resend schedule while the gate is shut, against the airtime budget) now has this measurement. Open for U11.
+3. **A reading of §7.6 rule (g), not ruled.** "At the next block start" is taken literally by the core (`session/send.rs`, `block_start_rules`). Read as "move to the next block now", seed 1007 would heal in about 41 s. That is a change to the resync machine, its frozen oracle and the model, on a point of the frozen specification, so the maintainer does not take it under the delegation: it goes into the G3 packet as a question for the human reviewer and to the owner. Nothing changes until then.

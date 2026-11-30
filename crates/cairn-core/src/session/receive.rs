@@ -58,6 +58,10 @@ pub(crate) struct Received {
     pub(super) cap_released: bool,
     /// R7-C8: an accepted statement showed K-06 (draft §7.8.6).
     pub(crate) k06: bool,
+    /// R7-C11: the receipt commit held the body (draft §8.6.3 item 1).
+    pub(crate) held: bool,
+    /// R7-C11 H-01: a body above the budget, shown the first time.
+    pub(crate) not_held_shown: bool,
 }
 
 /// How one receipt commits: M2's commit, or the staged commit of 1.5. A
@@ -114,6 +118,15 @@ impl Receipt {
     #[cfg(not(feature = "test-hooks"))]
     pub(super) fn is_legacy(&self) -> bool {
         false
+    }
+}
+
+/// The content of a user message (§7.8.1): the body after its application
+/// type byte.
+fn user_content(plain: &Plain) -> Option<&[u8]> {
+    match plain {
+        Plain::Data { body } | Plain::DataRk { body, .. } => body.get(APP_TYPE_LEN..),
+        _ => None,
     }
 }
 
@@ -175,6 +188,14 @@ impl Session {
     ) -> Result<Received, CoreError> {
         if self.refuses_all() {
             return Err(CoreError::Halted);
+        }
+        // R7-C11 H-05 (draft §8.6.5, IB7, IB8; INB-R-3): a session holding
+        // an unmarked body tries no frame, whatever path reached it. No AEAD
+        // trial, no entry consumed, no commit, nothing released: the body
+        // stays held under its id, and the frame's entry stays held for
+        // after the mark. The node skips such a session before this point.
+        if self.holds_unmarked() {
+            return Ok(Received::default());
         }
         if frame.len() > self.profile.max_frame || frame.len() < FRAME_OVERHEAD {
             return Ok(Received::default());
@@ -314,6 +335,18 @@ impl Session {
         if let App::Statement { judged, .. } = &app {
             self.state.hot.counters.caps = judged.next;
         }
+        // R7-C11 (draft §8.6.3 item 1): every decision row has passed; a user
+        // content within the budget goes into this receipt commit. A
+        // refused or failed commit drops it (`roll_back`).
+        let mut held_body = false;
+        if matches!(app, App::User) {
+            if let Some(content) = user_content(&plain) {
+                if self.holds_content_of(content.len()) {
+                    self.stage_incoming(epoch, counter, content);
+                    held_body = true;
+                }
+            }
+        }
         self.commit_receipt::<M, E>(store, receipt, false, audit)?;
         if let App::Statement { judged, wants_ack } = &app {
             self.after_statement(judged, *wants_ack);
@@ -340,6 +373,16 @@ impl Session {
         outcome.cap_released = capped_before && !self.capped_now();
         outcome.accepted = true;
         outcome.promoted = self.promote();
+        if held_body {
+            // Released by the node from the session's held body, with its
+            // identifier; nothing is delivered (draft §8.6.3 item 2).
+            outcome.held = true;
+            return Ok(outcome);
+        }
+        if matches!(app, App::User) && self.inbox_on() {
+            // H-01: above the budget, delivered as in v0.3.
+            outcome.not_held_shown = self.note_not_held();
+        }
         outcome.body = match app {
             App::Legacy => plain.take_body(),
             // The content of a user message (§7.8.1); a statement, or an

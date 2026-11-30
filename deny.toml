@@ -31,6 +31,7 @@ allow = ["ISC"]
 [advisories]
 ignore = [
     { id = "RUSTSEC-2026-0173", reason = "build-time proc-macro helper of libcrux-ml-kem 0.0.11 (via hax-lib-macros); unmaintained, not a vulnerability; ruled 2026-11-18" },
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 5.0.0 AVX-512 backend bug; Cairn never selects that backend (no curve25519_dalek_backend cfg, no avx512 target features, riscv32imac product target); owner's instruction 2026-11-29, revisit when a fixed release exists" },
 ]
 
 # Unknown registries and git sources are refused: every dependency comes from

@@ -40,6 +40,7 @@ use crate::Fingerprint;
 use rows::{Held, Row};
 
 mod carrier;
+mod inbox;
 mod rows;
 #[cfg(feature = "pairing")]
 mod wiring;
@@ -72,6 +73,63 @@ pub struct NodeConfig {
     /// draws taken through the checked source. Its parameters are a Phase 3
     /// choice; the continuous test of `CheckedEntropy` runs on every draw.
     pub rng_startup_test: fn(&[u8]) -> bool,
+    /// R7-C11 (draft `docs/spec-drafts/v0.4/inbox.md` §8.6): receipt-durable
+    /// delivery. `None` (the default) keeps v0.3's delivery; a body already
+    /// held in a record is still released and removed (§8.6.5).
+    pub inbox: Option<InboxConfig>,
+}
+
+/// The inbox's one setting (draft §8.6.4).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct InboxConfig {
+    /// The largest core hot bytes a hot record slot of this platform holds,
+    /// excluding the 27-byte record frame and the 46-byte hot envelope: a
+    /// slot holds this plus 73 bytes. The platform's word; the node cannot
+    /// measure it.
+    pub record_plaintext_bytes: u32,
+}
+
+impl Default for InboxConfig {
+    /// v0.3 §8 line 687, "Record size bound": "at most 11,932 bytes of
+    /// plaintext (2 x 1,700 + 3 x 1,616 + 3,584 + 100)" (draft §8.6.4,
+    /// "default 11,932").
+    fn default() -> Self {
+        Self {
+            record_plaintext_bytes: 2 * 1_700 + 3 * 1_616 + 3_584 + 100,
+        }
+    }
+}
+
+impl InboxConfig {
+    /// The largest content a new body may have (draft §8.6.4: `11 + len <=
+    /// record_plaintext_bytes - hot_bound()`), or `None` when no body could
+    /// be held (H-04).
+    fn budget(self) -> Option<usize> {
+        let figure = usize::try_from(self.record_plaintext_bytes).ok()?;
+        let room = figure.checked_sub(crate::codec::hot_bound())?;
+        if room < crate::session::inbox::LEAST_HELD {
+            return None;
+        }
+        room.checked_sub(crate::session::inbox::WRAPPER_FIXED)
+    }
+}
+
+/// Draft §8.6.2 "Identifier", Total: `th || dir || epoch || counter`.
+pub const INBOX_ID_LEN: usize = crate::session::inbox::ID_LEN;
+
+/// The identifier of a held body (draft §8.6.2): `th` (32) `|| dir` (1)
+/// `|| epoch` (u32 big-endian) `|| counter` (u32 big-endian) of the entry
+/// that opened it. Computed by the receiver; never carried by any frame.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct InboxId(pub [u8; INBOX_ID_LEN]);
+
+/// What [`Node::kept`] did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum KeptReport {
+    /// A loaded session holds a body under exactly that id; it is marked.
+    Marked,
+    /// Nothing is held under that id; nothing changed.
+    NotHeld,
 }
 
 impl NodeConfig {
@@ -87,6 +145,7 @@ impl NodeConfig {
             capped_resync_gap_ms: 60_000,
             caps_resend_gap_ms: 60_000,
             rng_startup_test: no_extra_test,
+            inbox: None,
         }
     }
 }
@@ -118,6 +177,16 @@ pub enum Output {
     /// One controller message for this node's phone (§6.1), `msg_type ||
     /// body`; the controller link's own framing delimits it.
     Controller(Vec<u8>),
+    /// R7-C11 (draft §8.6.3): a user message the session holds, output after
+    /// the receipt commit that holds it returned and again at every boot
+    /// that loads it, always under the same `id`. The platform stores `body`
+    /// durably, then calls [`Node::kept`]; until then the session accepts
+    /// no frame (H-05). `body` is the content without its type byte.
+    Received {
+        peer: Fingerprint,
+        id: InboxId,
+        body: Vec<u8>,
+    },
 }
 
 /// What the node did with one carrier frame (draft §1.3), computed from the
@@ -175,6 +244,24 @@ pub enum Status {
     /// K-04 is not authenticated: its text must not blame the peer. K-09 says
     /// that the exchange with this contact is not complete.
     Capability(CapsFailure),
+    /// R7-C11 H-05 (draft §8.6.5): "waiting for the platform to store a
+    /// message". Not authenticated: its text must not blame the peer.
+    Unkept,
+    /// R7-C11 H-01: "message not held": a body above the budget, delivered
+    /// as in v0.3 (`Deliver`), lost at a cut as in v0.3.
+    NotHeld,
+    /// R7-C11 §8.6.6 (ruling of 2026-11-29, item O-6): a held body discarded
+    /// with its session, shown for the peer by [`Node::delete_session`], by a
+    /// replacing pairing and, on R, by the promotion that supersedes the old
+    /// row (owed until the next call that shows the promotion, and at the
+    /// latest the next [`Node::tick`]), when the removed row held a body the
+    /// platform had not signalled. It is shown only after the removing commit
+    /// returned. Not shown, and open: a deletion, a replacing pairing or a
+    /// promotion whose commit outcome is unknown (the store stopped), a row
+    /// that did not load, and residual O6-R3-3 recorded in
+    /// `stages/00_design/output/decisions.md` (the list of owed discards is
+    /// RAM, so a reboot before an owed discard is shown loses it).
+    InboxDiscarded,
 }
 
 /// The status a new session is saved with (§6.4: R Pending, I Paired).
@@ -218,6 +305,13 @@ pub struct Node<M: Medium, E: Entropy> {
     rows: Vec<Row>,
     /// Boot RESYNCs sealed and committed at boot, not yet released (Q-3).
     held: VecDeque<Held>,
+    /// R7-C11 O-6 (residuals O6-R3-1, O6-R3-2): one peer per unmarked body
+    /// a returned promotion commit removed whose `Status::InboxDiscarded` was
+    /// not output yet. Tied to no row, so removing a row drops nothing; each
+    /// entry is output once, by the next call that shows a promotion,
+    /// installs or deletes for its peer, and at the latest by the next
+    /// [`Node::tick`] (O6L-1). At most `MAX_SESSIONS`.
+    owed_discards: Vec<Fingerprint>,
     last_release_ms: Option<u64>,
     /// The last value of [`Node::tick`]: rate only (§7.6).
     now_ms: u64,
@@ -258,6 +352,11 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         config: NodeConfig,
         audit: Box<dyn Audit>,
     ) -> Result<(Self, Vec<Output>), CoreError> {
+        // R7-C11 H-04: a configuration that can hold no body, refused before
+        // any store access.
+        if config.inbox.is_some_and(|inbox| inbox.budget().is_none()) {
+            return Err(CoreError::InboxConfig);
+        }
         let mut rng = CheckedEntropy::new(entropy);
         let rng_ok = startup_test(&mut rng, config.rng_startup_test);
         let mut outputs = Vec::new();
@@ -289,6 +388,7 @@ impl<M: Medium, E: Entropy> Node<M, E> {
             rng_ok,
             rows: (0..MAX_SESSIONS).map(|_| Row::default()).collect(),
             held: VecDeque::new(),
+            owed_discards: Vec::with_capacity(MAX_SESSIONS),
             last_release_ms: None,
             now_ms: 0,
             audit,
@@ -356,6 +456,17 @@ impl<M: Medium, E: Entropy> Node<M, E> {
         self.session(self.row_of(peer)?).map(Session::diagnostics)
     }
 
+    /// R7-C11 H-01 (draft §8.6.4, §8.6.5; INB-R-5): how many user bodies
+    /// above the inbox budget the session of `peer` delivered as in v0.3
+    /// since it was loaded (RAM only, 0 at each load and with the inbox
+    /// off). `None` for an unknown peer or a session not loaded. While a
+    /// replacing pairing lists the peer twice, the row [`Node::send`] uses
+    /// (the old, not Pending, one) is read. Read only.
+    pub fn inbox_not_held(&self, peer: &Fingerprint) -> Option<u32> {
+        self.session(self.send_row_of(peer)?)
+            .map(Session::inbox_not_held)
+    }
+
     /// `false` when the RNG startup test of this boot failed or the continuous
     /// test refused a draw since (§6.5).
     pub fn rng_ok(&self) -> bool {
@@ -365,6 +476,28 @@ impl<M: Medium, E: Entropy> Node<M, E> {
     /// The audit hook of plan Task 17. Events carry digests, never keys.
     pub fn set_audit(&mut self, audit: Box<dyn Audit>) {
         self.audit = audit;
+    }
+
+    /// R7-C11 (draft §8.6.3 item 4): the platform has stored the body it was
+    /// given under `id` durably. Commits nothing. When a loaded session
+    /// holds a body under exactly that id, its RAM mark is set (again, if it
+    /// was set) and the body is removed by that session's next commit, at
+    /// the latest by the next [`Node::tick`]; otherwise nothing changes. The
+    /// mark is lost at a reboot, whose boot releases the body again.
+    pub fn kept(&mut self, id: InboxId) -> KeptReport {
+        for row in &mut self.rows {
+            if let Some(session) = row.session.as_mut() {
+                if session.mark_kept(&id.0) {
+                    return KeptReport::Marked;
+                }
+            }
+        }
+        KeptReport::NotHeld
+    }
+
+    /// The inbox budget of this configuration (`None` with the inbox off).
+    fn inbox_budget(&self) -> Option<usize> {
+        self.config.inbox.and_then(InboxConfig::budget)
     }
 
     /// The medium, for a test that counts mutations.
@@ -545,4 +678,13 @@ fn startup_test<E: Entropy>(rng: &mut CheckedEntropy<E>, platform: fn(&[u8]) -> 
     }
     sample.zeroize();
     ok
+}
+
+/// Test fixture only (ruling F0-D1, decisions.md 2026-11-29, second run): a
+/// checked source over a test's own seeded `Entropy`, for
+/// `session/inbox_guard_tests.rs`, which rule D-1 keeps from constructing
+/// one itself. Not in any non-test build.
+#[cfg(test)]
+pub(crate) fn test_checked_entropy<E: Entropy>(entropy: E) -> CheckedEntropy<E> {
+    CheckedEntropy::new(entropy)
 }

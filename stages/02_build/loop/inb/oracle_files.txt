@@ -1,0 +1,14 @@
+conformance/tests/inb.rs
+conformance/tests/inb/api.rs
+conformance/tests/inb/support.rs
+conformance/tests/inb/receipt.rs
+conformance/tests/inb/signal.rs
+conformance/tests/inb/config.rs
+stages/02_build/loop/inb/rules.tsv
+docs/spec-drafts/v0.4/inbox.md
+docs/spec-drafts/v0.4/capabilities.md
+crates/cairn-store/README.md
+conformance/tests/f0/support.rs
+conformance/tests/m3/support.rs
+conformance/tests/m4a/support.rs
+conformance/tests/s1a/support.rs

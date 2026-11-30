@@ -50,6 +50,9 @@ mod create;
 mod epochs;
 #[cfg(feature = "test-hooks")]
 mod hooks;
+pub(crate) mod inbox;
+#[cfg(test)]
+mod inbox_guard_tests;
 #[cfg(feature = "test-hooks")]
 pub use hooks::TEST_REFUSE_AFTER_OPEN;
 #[cfg(feature = "test-hooks")]
@@ -136,6 +139,8 @@ pub struct Session {
     cold_dirty: bool,
     /// R7-C8: the RAM half of the capability state (`session/statement.rs`).
     caps: statement::CapsRam,
+    /// R7-C11: the held body and its mark (`session/inbox.rs`).
+    inbox: inbox::Inbox,
 }
 
 /// What one session did with a frame whose trials the node shares.
@@ -147,6 +152,12 @@ pub(crate) struct Shared {
     /// R7-C8: the frame was an accepted K-06 statement (draft §7.8.6), which
     /// `on_frame` reports as `Capability(K06)` after its commit.
     pub(crate) k06: bool,
+    /// R7-C11: the receipt commit holds the frame's body; the node releases
+    /// it as `Output::Received` (draft §8.6.3 item 2).
+    pub(crate) held: bool,
+    /// R7-C11 H-01: the body was above the budget and is delivered as in
+    /// v0.3; `true` the first time for this session.
+    pub(crate) not_held_shown: bool,
 }
 
 /// The counters of a new session (N13: only constructors and the decoder
@@ -186,6 +197,7 @@ impl Session {
             now_ms: 0,
             cold_dirty: false,
             caps: statement::CapsRam::default(),
+            inbox: inbox::Inbox::default(),
         };
         session.ensure_window();
         session
@@ -199,6 +211,13 @@ impl Session {
     /// ratchet (R7-26, §10.3).
     pub(crate) fn halted(&self) -> bool {
         self.ram_halt || self.state.hot.counters.halted || self.status == SessionStatus::Halted
+    }
+
+    /// Halted in RAM after a failed restore or a failed halting commit: its
+    /// state is no longer trusted, so it makes no commit, not even the
+    /// inbox's removal (draft §8.6.3 item 6, D-14).
+    pub(crate) fn ram_halted(&self) -> bool {
+        self.ram_halt
     }
 
     /// Halted or lost: no frame is sent or accepted (§10.3).
@@ -476,6 +495,8 @@ impl Session {
                 trials: received.trials,
                 released: None,
                 k06: false,
+                held: false,
+                not_held_shown: false,
             });
         }
         if received.accepted {
@@ -498,6 +519,8 @@ impl Session {
             trials: received.trials,
             released: Some(released),
             k06: received.k06,
+            held: received.held,
+            not_held_shown: received.not_held_shown,
         })
     }
 
