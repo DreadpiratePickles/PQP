@@ -6,6 +6,13 @@ When the owner opens Claude in this folder and says **"resume"**, this file is t
 
 This section supersedes the status-block pointer in step 2 below for where the work stands. The logs are `docs/sessions/2026-11-29-orch-auto-r7c11.md` (first run) and `docs/sessions/2026-11-29-orch-auto-run2.md` (second run, the merge). Every ruling is at the end of `stages/00_design/output/decisions.md` (entries dated 2026-11-29, "2026-11-29 (night)" and "2026-11-29 (night, second run)"). Nothing here is a security claim: AI-written and AI-checked only, no human cryptographer, nothing audited, nothing run on a network or a radio.
 
+### Update of 2026-11-30, 00:35 EST (the run is still going; the sections below are the state at the merge and are refreshed at the end of the run)
+
+- **Top item, for the owner: a lost boot RESYNC can make direct sends report success while the peer reads none, until a later resync.** Silent loss; the frozen specification allows it. Measured in two simulated conversations (seeds 1005047 and 3002023: 78 and 83 sends in a row accepted, none read). Status page row, `stages/03_verify/output/u11_resync_stall_trace.md` (section 7), decisions entry "a lost boot RESYNC leaves one direction dead for hours" (items 6 to 8). Nothing in the resync machine or the frozen m3 oracle is changed; candidates are measured in a throwaway worktree only, and the design note with the numbers goes to the owner. Re-freezing an oracle is the owner's decision.
+- `P=QP` is at `9211754` (docs after the merge). The working branch `pqp/u11-work` holds, not yet pushed: the write-ups of the night, the review of the inbox's edge-case tests by the other model family with its 8 new tests and 6 strengthened ones, and the pages on the finding above.
+- The drain fix exists (`c2a1926` on `pqp/u11-drain`), in review; it is not merged. With it, both seeds above end with no violation, because the fixed drain no longer loses a boot RESYNC itself. The state stays reachable from a RESYNC lost on the air.
+- Read the end of `docs/sessions/2026-11-29-orch-auto-run2.md` for the cards in flight.
+
 ### Where the work stands
 
 - **`P=QP` is at `37461a7`** on GitHub, on the `wiki` mirror and in this clone. It was fast-forwarded from `26d5e92` on 2026-11-29 at 23:06 EST, after the CTO's check and an independent review (`stages/03_verify/output/2026-11-29-cto-merge-review.md`: 0 blocker, 0 major, 1 minor, 2 nits). It holds the merge of `pqp/inbox-followups` (`8b28b57`): receipt-durable delivery (R7-C11), built and **off by default**. `main` did not move (`8662305`); nothing goes into `main` outside a stage exit gate.
