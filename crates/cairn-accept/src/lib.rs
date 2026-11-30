@@ -7,7 +7,7 @@ pub mod driver;
 pub mod mailbox;
 pub mod scenario;
 
-pub use checker::{check, Event, Violation};
+pub use checker::{check, unread_outcome, Event, UnreadCase, UnreadClass, Violation};
 pub use driver::{
     pairing_mode, run, run_carrier, run_faulted, run_mailbox_faulted, run_strict, run_with,
     stays_connected, summarize_waits, Carrier, Drain, DrainFault, LinkFault, MailboxFault, Mode,

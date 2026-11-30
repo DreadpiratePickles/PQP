@@ -191,13 +191,165 @@ pub enum Violation {
     },
     /// U11: `count` user messages `from` sent (send returned Ok) had their
     /// frame handed to the peer node while it served the session, and the
-    /// peer never delivered them (`Stats::arrived_unread`, by sender). Only
-    /// [`crate::run_strict`] reports it; [`check`] never does, so `run`,
-    /// `run_with` and `run_faulted` never report this class.
+    /// peer never delivered them (`Stats::arrived_unread`, by sender and
+    /// class). The driver adds it after every other violation (side 0
+    /// first, dead direction before overtaken RESYNC); [`check`] itself
+    /// never does, since the class needs the driver's frame tracking.
     ArrivedUnread {
         from: u8,
+        class: UnreadClass,
         count: usize,
     },
+}
+
+/// The class of a message that reached the peer and was never read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnreadClass {
+    /// No RESYNC of the sender overtaken: the peer could not read the
+    /// sender's frames (for example after a lost boot RESYNC).
+    DeadDirection,
+    /// When the message's frame was handed to the peer, a RESYNC frame its
+    /// sender had put on the channel earlier had not yet been handed to the
+    /// peer, and was handed to it later: the message overtook it.
+    OvertakenResync,
+}
+
+impl UnreadClass {
+    /// The name in the known list and in the runner's `UNREAD` lines.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            UnreadClass::DeadDirection => "dead-direction",
+            UnreadClass::OvertakenResync => "overtaken-resync",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "dead-direction" => Some(UnreadClass::DeadDirection),
+            "overtaken-resync" => Some(UnreadClass::OvertakenResync),
+            _ => None,
+        }
+    }
+}
+
+/// One never-read case of one conversation: an `ArrivedUnread` entry with
+/// its seed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnreadCase {
+    pub seed: u64,
+    pub from: u8,
+    pub class: UnreadClass,
+    pub count: usize,
+}
+
+/// One case line of the known list, parsed: `loss=40 model=bursty
+/// seed=4011 from=I class=dead-direction count=65` (every key once, any
+/// order). `None` for anything else.
+fn parse_known(line: &str) -> Option<(u8, bool, UnreadCase)> {
+    let mut fields: [Option<&str>; 6] = [None; 6];
+    for token in line.split_whitespace() {
+        let (key, value) = token.split_once('=')?;
+        let at = ["loss", "model", "seed", "from", "class", "count"]
+            .iter()
+            .position(|known| *known == key)?;
+        if fields[at].replace(value).is_some() {
+            return None;
+        }
+    }
+    let [loss, model, seed, from, class, count] = fields;
+    let bursty = match model? {
+        "bursty" => true,
+        "independent" => false,
+        _ => return None,
+    };
+    let from = match from? {
+        "I" => 0,
+        "R" => 1,
+        _ => return None,
+    };
+    Some((
+        loss?.parse().ok()?,
+        bursty,
+        UnreadCase {
+            seed: seed?.parse().ok()?,
+            from,
+            class: UnreadClass::from_name(class?)?,
+            count: count?.parse().ok()?,
+        },
+    ))
+}
+
+/// The runner's decision on one cell (U11-STRICT): its exit code and the
+/// lines to print. `cases` are the cell's never-read cases, `other` whether
+/// the cell had any other violation, `known` the known list, `loss` and
+/// `bursty` the cell, `seeds` its seed range.
+///
+/// - 1: another violation; or a case not in the list with every field equal
+///   (the count included); or a listed case of this cell inside `seeds` that
+///   did not occur; or a list line that does not parse.
+/// - 3: the only violations are never-read cases and every one is listed.
+/// - 0: no case, no other violation, nothing listed missing.
+///
+/// Lines: `UNREAD loss=40% model=bursty seed=4011 from=I
+/// class=dead-direction count=65 known` (`NEW` for a case not listed), then
+/// `KNOWN CASE NOT SEEN: <the list's line>` for each listed case missing,
+/// and `KNOWN LIST ERROR: <line>` for a line that does not parse.
+#[must_use]
+pub fn unread_outcome(
+    cases: &[UnreadCase],
+    other_violations: bool,
+    known: &str,
+    loss: u8,
+    bursty: bool,
+    seeds: std::ops::Range<u64>,
+) -> (i32, Vec<String>) {
+    let mut listed: Vec<(&str, UnreadCase)> = Vec::new();
+    let mut lines = Vec::new();
+    let mut failed = other_violations;
+    for line in known.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        match parse_known(line) {
+            Some((at_loss, at_bursty, case)) => {
+                if at_loss == loss && at_bursty == bursty {
+                    listed.push((line, case));
+                }
+            }
+            None => {
+                failed = true;
+                lines.push(format!("KNOWN LIST ERROR: {line}"));
+            }
+        }
+    }
+    let model = if bursty { "bursty" } else { "independent" };
+    for case in cases {
+        let known = listed.iter().any(|(_, entry)| entry == case);
+        failed |= !known;
+        lines.push(format!(
+            "UNREAD loss={loss}% model={model} seed={} from={} class={} count={} {}",
+            case.seed,
+            if case.from & 1 == 0 { "I" } else { "R" },
+            case.class.name(),
+            case.count,
+            if known { "known" } else { "NEW" },
+        ));
+    }
+    for (line, entry) in &listed {
+        if seeds.contains(&entry.seed) && !cases.contains(entry) {
+            failed = true;
+            lines.push(format!("KNOWN CASE NOT SEEN: {line}"));
+        }
+    }
+    let code = if failed {
+        1
+    } else if cases.is_empty() {
+        0
+    } else {
+        3
+    };
+    (code, lines)
 }
 
 /// One entry of one session of one node: (node, session, direction, epoch,

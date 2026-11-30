@@ -22,7 +22,7 @@ use rand_chacha::ChaCha8Rng;
 
 pub use cairn_core::controller::Mode;
 
-use crate::checker::{check, Event, Violation, CADENCE_FRAMES};
+use crate::checker::{check, Event, UnreadClass, Violation, CADENCE_FRAMES};
 use crate::mailbox::{
     classify, note_reoffer, ChaosLink, CutRecord, DeleteBeforeCommitLink, FinalOffer, HeldCell,
     HeldClass, Mailbox, PutStep, RelayChaos,
@@ -97,7 +97,10 @@ pub struct Stats {
     /// Sends refused by the exchange gate (K-09), each send counted once.
     pub k09_refused: u64,
     /// Node time from the start of the drain's probe phase until both probes
-    /// were sent; the phase's bound when a probe was never sent (U11). The
+    /// were sent, or the phase's bound when a probe was never sent (U11). A
+    /// wait at the bound means the wait reached the bound: the second probe
+    /// may still have gone out in the last round; it comes with a violation
+    /// when a probe was not sent or not delivered. The
     /// smallest wait the phase records is one step, 1,000 ms; 0 means the
     /// run never reached the probe phase (the pairing or the mailbox failed
     /// first), not a quick wait.
@@ -113,9 +116,15 @@ pub struct Stats {
     /// included): a frame cut at its receipt's commit is a loss spec 7.4
     /// allows. A frame lost before or by the channel (channel loss, a
     /// `Step::Outage`, a drain fault, a lost boot RESYNC's step) is not an
-    /// arrival; each message counts at most once. Counted on the sim carrier only: always 0 on the
-    /// mailbox carrier. Never a violation of [`run`]; see [`run_strict`].
+    /// arrival; each message counts at most once. Counted on the sim carrier
+    /// only: always 0 on the mailbox carrier. Every run reports it as
+    /// [`Violation::ArrivedUnread`] (U11-STRICT).
     pub arrived_unread: usize,
+    /// U11-STRICT: the part of `arrived_unread` in the class
+    /// `UnreadClass::OvertakenResync`: when the message's frame was handed to
+    /// the peer, a RESYNC frame its sender had put on the channel earlier had
+    /// not yet been handed to the peer, and was handed to it later.
+    pub arrived_unread_overtaken: usize,
 }
 
 /// How long the conversations of a cell waited, in node time, for the probe
@@ -127,8 +136,10 @@ pub struct WaitSummary {
     /// Conversations whose `probe_wait_ms` is above 60,000 ms (60,000 itself
     /// is not over a minute).
     pub over_minute: usize,
-    /// Conversations whose `probe_wait_ms` equals [`PROBE_BOUND_MS`]: a probe
-    /// was never sent within the phase's bound.
+    /// Conversations whose `probe_wait_ms` equals [`PROBE_BOUND_MS`]: the
+    /// wait reached the bound. That comes with a violation when a probe was
+    /// not sent or not delivered; a second probe sent in the last round also
+    /// waits exactly the bound, with no violation.
     pub at_bound: usize,
     /// Conversations whose `probe_wait_ms` is 0: the run never reached the
     /// probe phase (the pairing or the mailbox failed first), not a quick wait.
@@ -160,6 +171,14 @@ struct Tracked {
     /// store failure, or while that node did not serve the session: never
     /// counted.
     excluded: bool,
+    /// How many RESYNC frames its sender had put on the channel when this
+    /// message's frame went on it: the sender's RESYNCs `0..resync_before`
+    /// were transmitted earlier.
+    resync_before: usize,
+    /// At its arrival: the sender's earlier RESYNCs not yet handed to the
+    /// peer. If one of them is handed over later, the message overtook it
+    /// (`UnreadClass::OvertakenResync`).
+    overtook: Vec<usize>,
 }
 
 /// How the drain delivers. The run that is judged uses the default; faults
@@ -176,6 +195,11 @@ pub enum DrainFault {
     DropFrom(u8),
     /// Every RESYNC frame this side sends is lost, silently.
     DropResyncsFrom(u8),
+    /// The RESYNC frames released by the drain's own reboot of a node whose
+    /// medium is still armed are lost before the channel; nothing else is
+    /// dropped (what the drain before U11-DRAIN-FIX did to seeds 1005047 and
+    /// 3002023).
+    LoseBootResync,
 }
 
 pub struct Outcome {
@@ -353,6 +377,9 @@ struct Driver {
     client_reset: [bool; 2],
     /// Per node: the medium mutation index the armed power loss strikes at.
     cut_at: [Option<u64>; 2],
+    /// Per node: whether the armed power loss tears its mutation (kept so a
+    /// `Step::Reboot` can re-arm the fault on the rebooted medium).
+    cut_torn: [bool; 2],
     held: Vec<HeldCell>,
     /// A one-way outage (`Step::Outage`): every frame this side sends is
     /// lost, until a send of the other side is refused at the send cap.
@@ -366,6 +393,10 @@ struct Driver {
     /// from each of its message frames to its index.
     tracked: Vec<Tracked>,
     tracked_frames: std::collections::HashMap<Vec<u8>, usize>,
+    /// Per side: every distinct RESYNC frame it put on the channel (sim
+    /// carrier), in order, and whether it was handed to the peer since.
+    resyncs: [Vec<bool>; 2],
+    resync_frames: std::collections::HashMap<Vec<u8>, (usize, usize)>,
 }
 
 fn channels(seed: u64, loss: LossModel, dup_ppm: u32, max_reorder: usize) -> [Channel; 2] {
@@ -472,7 +503,6 @@ impl Driver {
             return;
         }
         if self.lose_resync[side] && frame.first() == Some(&FrameType::Resync.code()) {
-            self.lose_resync[side] = false;
             self.say(|| format!("      {}'s boot RESYNC is lost", name(side)));
             return;
         }
@@ -481,7 +511,7 @@ impl Driver {
             let dropped = match self.drain.fault {
                 Some(DrainFault::DropFrom(from)) => usize::from(from & 1) == side,
                 Some(DrainFault::DropResyncsFrom(from)) => usize::from(from & 1) == side && resync,
-                None => false,
+                Some(DrainFault::LoseBootResync) | None => false,
             };
             if dropped {
                 return;
@@ -491,7 +521,22 @@ impl Driver {
             self.outbox[side].push_back(frame);
             return;
         }
+        self.note_transmitted(side, &frame);
         let _ = self.chans[side].send_checked(frame);
+    }
+
+    /// A frame goes on `side`'s channel: a RESYNC is numbered, a followed
+    /// message notes how many RESYNCs of its sender went before it.
+    fn note_transmitted(&mut self, side: usize, frame: &[u8]) {
+        if frame.first() == Some(&FrameType::Resync.code()) {
+            if !self.resync_frames.contains_key(frame) {
+                let id = self.resyncs[side].len();
+                self.resyncs[side].push(false);
+                self.resync_frames.insert(frame.to_vec(), (side, id));
+            }
+        } else if let Some(&index) = self.tracked_frames.get(frame) {
+            self.tracked[index].resync_before = self.resyncs[side].len();
+        }
     }
 
     /// One call into a node, its audit events and outputs recorded. A
@@ -508,6 +553,13 @@ impl Driver {
                 .map(|index| (index, self.serves(side))),
             _ => None,
         };
+        if let Op::Carrier(frame) = &op {
+            if let Some(&(from, id)) = self.resync_frames.get(frame) {
+                if from == 1 - side {
+                    self.resyncs[from][id] = true;
+                }
+            }
+        }
         let Some(node) = self.nodes[side].as_mut() else {
             if let Some((index, _)) = arriving {
                 self.tracked[index].excluded = true;
@@ -561,6 +613,13 @@ impl Driver {
         }
         if let Some((index, serving)) = arriving {
             if serving && !store_failed {
+                if !self.tracked[index].arrived {
+                    let from = usize::from(self.tracked[index].from & 1);
+                    let before = self.tracked[index].resync_before;
+                    let pending: Vec<usize> =
+                        (0..before).filter(|&id| !self.resyncs[from][id]).collect();
+                    self.tracked[index].overtook = pending;
+                }
                 self.tracked[index].arrived = true;
             } else {
                 self.tracked[index].excluded = true;
@@ -589,6 +648,8 @@ impl Driver {
             body: body.to_vec(),
             arrived: false,
             excluded: false,
+            resync_before: 0,
+            overtook: Vec::new(),
         });
         for output in outputs {
             if let Output::Carrier { frame, .. } = output {
@@ -606,10 +667,11 @@ impl Driver {
         }
     }
 
-    /// `Stats::arrived_unread` by sending side: messages that arrived, were
-    /// never handed over in a cut call or to a node not serving, and that the
-    /// peer never delivered.
-    fn arrived_unread(&self) -> [usize; 2] {
+    /// `Stats::arrived_unread` by sending side and class (dead direction,
+    /// then overtaken RESYNC): messages that arrived, were never handed over
+    /// in a cut call or to a node not serving, and that the peer never
+    /// delivered.
+    fn arrived_unread(&self) -> [[usize; 2]; 2] {
         let delivered: std::collections::HashSet<(u8, &[u8])> = self
             .events
             .iter()
@@ -618,14 +680,16 @@ impl Driver {
                 _ => None,
             })
             .collect();
-        let mut by = [0usize; 2];
+        let mut by = [[0usize; 2]; 2];
         for message in &self.tracked {
             let from = message.from & 1;
             if message.arrived
                 && !message.excluded
                 && !delivered.contains(&(1 - from, message.body.as_slice()))
             {
-                by[usize::from(from)] += 1;
+                let side = usize::from(from);
+                let overtaken = message.overtook.iter().any(|&id| self.resyncs[side][id]);
+                by[side][usize::from(overtaken)] += 1;
             }
         }
         by
@@ -1022,6 +1086,7 @@ impl Driver {
                     if let Some(node) = self.nodes[side].as_mut() {
                         let at = node.medium().mutations() + after;
                         self.cut_at[side] = Some(at);
+                        self.cut_torn[side] = torn;
                         node.medium_mut().fail_at(at, torn);
                         self.armed[side] = true;
                     }
@@ -1054,9 +1119,24 @@ impl Driver {
                             }
                         )
                     });
+                    // A clean power cycle: not a power loss, and a fault a
+                    // `Step::PowerLoss` armed stays armed on the rebooted medium.
+                    let armed = std::mem::take(&mut self.armed[side]);
                     self.reboot(side);
                     // The boot's own outputs went out inside `reboot`.
                     self.lose_resync[side] = false;
+                    if armed {
+                        if let (Some(at), Some(node)) =
+                            (self.cut_at[side], self.nodes[side].as_mut())
+                        {
+                            // The boot's own writes may have passed it: then
+                            // it strikes at the next one.
+                            let at = at.max(node.medium().mutations());
+                            self.cut_at[side] = Some(at);
+                            node.medium_mut().fail_at(at, self.cut_torn[side]);
+                            self.armed[side] = true;
+                        }
+                    }
                 }
             }
         }
@@ -1081,7 +1161,9 @@ impl Driver {
         // A medium still armed to fail would break the drain: power it first.
         for side in 0..2 {
             if self.armed[side] {
+                self.lose_resync[side] = self.drain.fault == Some(DrainFault::LoseBootResync);
                 self.reboot(side);
+                self.lose_resync[side] = false;
             }
         }
         self.pump();
@@ -1583,35 +1665,28 @@ pub fn run_faulted(
     run_on(scenario, verbose, drain, link_fault, Carrier::Sim, None)
 }
 
-/// [`run`], judged also on the messages that arrived and were never read
-/// (U11): the same events, stats, log and other violations, and for each
-/// side with `Stats::arrived_unread` messages one
-/// [`Violation::ArrivedUnread`] (side 0 first), appended. The gate (`run`,
-/// `make accept`) does not use it: whether this class is a violation is the
-/// owner's open question.
+/// The same as [`run`]: since U11-STRICT every run reports the never-read
+/// class. The name stays for its callers.
 #[must_use]
 pub fn run_strict(scenario: &Scenario, verbose: bool) -> Outcome {
-    let (mut outcome, by) = run_counted(
-        scenario,
-        verbose,
-        Drain::default(),
-        None,
-        Carrier::Sim,
-        None,
-    );
-    outcome.violations.extend(arrived_unread_violations(by));
-    outcome
+    run(scenario, verbose)
 }
 
-/// One [`Violation::ArrivedUnread`] per sending side with any.
-fn arrived_unread_violations(by: [usize; 2]) -> Vec<Violation> {
-    (0..2u8)
-        .filter(|&from| by[usize::from(from)] > 0)
-        .map(|from| Violation::ArrivedUnread {
-            from,
-            count: by[usize::from(from)],
-        })
-        .collect()
+/// One [`Violation::ArrivedUnread`] per sending side and class with a count
+/// above 0: side 0 first, dead direction before overtaken RESYNC.
+fn arrived_unread_violations(by: [[usize; 2]; 2]) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for from in 0..2u8 {
+        for (class, count) in [UnreadClass::DeadDirection, UnreadClass::OvertakenResync]
+            .into_iter()
+            .zip(by[usize::from(from)])
+        {
+            if count > 0 {
+                out.push(Violation::ArrivedUnread { from, class, count });
+            }
+        }
+    }
+    out
 }
 
 /// [`run`] on another carrier: `Carrier::Sim` is exactly `run`.
@@ -1641,18 +1716,6 @@ fn run_on(
     carrier: Carrier,
     mb_fault: Option<MailboxFault>,
 ) -> Outcome {
-    run_counted(scenario, verbose, drain, link_fault, carrier, mb_fault).0
-}
-
-/// The run, and `Stats::arrived_unread` by sending side.
-fn run_counted(
-    scenario: &Scenario,
-    verbose: bool,
-    drain: Drain,
-    link_fault: Option<LinkFault>,
-    carrier: Carrier,
-    mb_fault: Option<MailboxFault>,
-) -> (Outcome, [usize; 2]) {
     let mode = pairing_mode(scenario.seed);
     let mut driver = Driver {
         seed: scenario.seed,
@@ -1693,11 +1756,14 @@ fn run_counted(
         last_disposition: None,
         client_reset: [false; 2],
         cut_at: [None; 2],
+        cut_torn: [false; 2],
         held: Vec::new(),
         lost_from: None,
         lose_resync: [false; 2],
         tracked: Vec::new(),
         tracked_frames: std::collections::HashMap::new(),
+        resyncs: [Vec::new(), Vec::new()],
+        resync_frames: std::collections::HashMap::new(),
     };
     if carrier == Carrier::Mailbox {
         match Mailbox::new(scenario.seed, MESHTASTIC.max_frame) {
@@ -1726,7 +1792,7 @@ fn run_counted(
         driver.run_steps(&scenario.steps);
         driver.drain(scenario.seed ^ 0xD4A1_4E00);
     }
-    let violations = check(&driver.events);
+    let mut violations = check(&driver.events);
     driver.stats.steps = u64::from(driver.epochs[0].min(driver.epochs[1]));
     let first = driver.events.iter().filter(|event| {
         matches!(
@@ -1739,9 +1805,12 @@ fn run_counted(
         )
     });
     driver.stats.long = first.count() as u64 > CADENCE_FRAMES;
+    // U11-STRICT: the never-read class, after every other violation.
     let by = driver.arrived_unread();
-    driver.stats.arrived_unread = by[0] + by[1];
-    let outcome = Outcome {
+    driver.stats.arrived_unread = by[0][0] + by[0][1] + by[1][0] + by[1][1];
+    driver.stats.arrived_unread_overtaken = by[0][1] + by[1][1];
+    violations.extend(arrived_unread_violations(by));
+    Outcome {
         events: driver.events,
         violations,
         stats: driver.stats,
@@ -1753,6 +1822,5 @@ fn run_counted(
             .as_ref()
             .map(Mailbox::chaos_counts)
             .unwrap_or_default(),
-    };
-    (outcome, by)
+    }
 }

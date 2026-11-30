@@ -1,0 +1,37 @@
+# Known never-read cases (U11-STRICT), compiled into the `accept` runner.
+# One case per line: loss, model, seed, sending side (I or R), class
+# (dead-direction or overtaken-resync) and count; every field must match a
+# run's case exactly. A run's case not listed fails the cell (exit 1), and so
+# does a listed case of the cell's seed range that did not occur. A cell whose
+# only violations are listed cases exits 3, which is never a pass.
+# First entries (2026-11-30): the seeds the tests name, with the classes the
+# U11-STRICT build gives. To be regenerated from the suites' UNREAD lines.
+
+# 40% bursty loss
+loss=40 model=bursty seed=4011 from=I class=dead-direction count=64
+loss=40 model=bursty seed=4011 from=I class=overtaken-resync count=1
+loss=40 model=bursty seed=4016 from=I class=dead-direction count=29
+loss=40 model=bursty seed=4020 from=I class=dead-direction count=56
+loss=40 model=bursty seed=4020 from=I class=overtaken-resync count=1
+loss=40 model=bursty seed=4021 from=R class=dead-direction count=14
+loss=40 model=bursty seed=4050 from=I class=dead-direction count=2
+loss=40 model=bursty seed=4079 from=I class=dead-direction count=42
+loss=40 model=bursty seed=4079 from=I class=overtaken-resync count=1
+loss=40 model=bursty seed=4079 from=R class=dead-direction count=31
+loss=40 model=bursty seed=4079 from=R class=overtaken-resync count=1
+loss=40 model=bursty seed=4086 from=I class=dead-direction count=54
+loss=40 model=bursty seed=4095 from=R class=dead-direction count=4
+loss=40 model=bursty seed=4127 from=I class=overtaken-resync count=1
+loss=40 model=bursty seed=4158 from=I class=dead-direction count=19
+loss=40 model=bursty seed=4166 from=R class=dead-direction count=24
+loss=40 model=bursty seed=4175 from=I class=dead-direction count=28
+loss=40 model=bursty seed=1056 from=R class=dead-direction count=16
+
+# 20% bursty loss
+loss=20 model=bursty seed=2018 from=R class=dead-direction count=9
+loss=20 model=bursty seed=2027 from=R class=dead-direction count=16
+loss=20 model=bursty seed=2058 from=I class=overtaken-resync count=1
+loss=20 model=bursty seed=5000 from=R class=dead-direction count=7
+
+# 20% independent loss
+loss=20 model=independent seed=1045 from=R class=overtaken-resync count=1

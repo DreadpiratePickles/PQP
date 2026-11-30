@@ -16,8 +16,14 @@ pub enum Step {
     /// from that refusal on both directions carry frames again. Only
     /// [`generate_capped`] plans one.
     Outage { lost_from: u8 },
-    /// `side` reboots from its kept medium (a power cycle with no armed
-    /// fault; it counts in `Stats::reboots`, not in `Stats::power_losses`).
+    /// `side` reboots from its kept medium: a clean power cycle. It counts in
+    /// `Stats::reboots` and never in `Stats::power_losses`, and it does not
+    /// consume or drop a fault a [`Step::PowerLoss`] armed: that fault stays
+    /// armed for the store operation it was planned for: it is re-armed at its
+    /// planned mutation index, and if the boot's own writes passed that index
+    /// it strikes at the next write. If it has not struck when the
+    /// steps end, the drain reboots that node and counts that power loss, as
+    /// for any medium still armed.
     /// With `lose_boot_resync`, the RESYNC frame the boot itself releases,
     /// its boot RESYNC (spec 7.6 rule (a)), is lost before the channel, as an
     /// outage loses a frame. A boot that releases no RESYNC drops nothing:
