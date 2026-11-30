@@ -13,4 +13,4 @@ pub use driver::{
     Carrier, Drain, DrainFault, LinkFault, MailboxFault, Mode, Outcome, Stats,
 };
 pub use mailbox::{HeldCell, RelayChaos};
-pub use scenario::{generate, Cell, Scenario, Step};
+pub use scenario::{generate, generate_capped, Cell, Scenario, Step};

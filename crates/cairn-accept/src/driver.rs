@@ -293,6 +293,9 @@ struct Driver {
     /// Per node: the medium mutation index the armed power loss strikes at.
     cut_at: [Option<u64>; 2],
     held: Vec<HeldCell>,
+    /// A one-way outage (`Step::Outage`): every frame this side sends is
+    /// lost, until a send of the other side is refused at the send cap.
+    lost_from: Option<usize>,
 }
 
 fn channels(seed: u64, loss: LossModel, dup_ppm: u32, max_reorder: usize) -> [Channel; 2] {
@@ -395,6 +398,9 @@ impl Driver {
     fn transmit(&mut self, side: usize, frame: Vec<u8>) {
         self.stats.frames += 1;
         self.events.push(Event::Frame { checked: true });
+        if self.lost_from == Some(side) {
+            return;
+        }
         if self.draining {
             let resync = frame.first() == Some(&FrameType::Resync.code());
             let dropped = match self.drain.fault {
@@ -818,6 +824,15 @@ impl Driver {
                             name(side)
                         )
                     });
+                    if self.lost_from == Some(1 - side) {
+                        self.lost_from = None;
+                        self.say(|| {
+                            format!(
+                                "-- outage over: {}'s frames are carried again",
+                                name(1 - side)
+                            )
+                        });
+                    }
                     break;
                 }
                 Err(error) => {
@@ -859,7 +874,23 @@ impl Driver {
                         self.armed[side] = true;
                     }
                 }
+                Step::Outage { lost_from } => {
+                    let side = usize::from(lost_from & 1);
+                    self.lost_from = Some(side);
+                    self.say(|| {
+                        format!(
+                            "-- outage: every frame {} sends is lost until {} is capped",
+                            name(side),
+                            name(1 - side)
+                        )
+                    });
+                }
             }
+        }
+        // An outage the cap never ended ends with the steps: the drain runs
+        // on links that carry both ways.
+        if self.lost_from.take().is_some() {
+            self.say(|| "-- outage over: the steps ended before the cap".to_string());
         }
     }
 
@@ -1447,6 +1478,7 @@ fn run_on(
         client_reset: [false; 2],
         cut_at: [None; 2],
         held: Vec::new(),
+        lost_from: None,
     };
     if carrier == Carrier::Mailbox {
         match Mailbox::new(scenario.seed, MESHTASTIC.max_frame) {
