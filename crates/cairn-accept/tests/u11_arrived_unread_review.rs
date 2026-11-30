@@ -5,7 +5,7 @@
 use cairn_accept::scenario::Step;
 use cairn_accept::{
     generate, generate_capped, generate_lost_boot_resync, run, run_strict, Cell, Event, Scenario,
-    Violation,
+    UnreadClass, Violation,
 };
 
 fn cell(loss_pct: u32, bursty: bool) -> Cell {
@@ -41,31 +41,31 @@ fn text(body: &[u8]) -> String {
         .to_string()
 }
 
-/// Pins the figures on the status page, one conversation at a time: the four
-/// conversations at 40% bursty loss (165 in all), the two at 20% bursty (25)
-/// and the one at 20% independent.
+/// Pins the figures on the status page, one conversation at a time, by side
+/// and class: the four conversations at 40% bursty loss (165 in all), the two
+/// at 20% bursty (25) and the one at 20% independent.
 #[test]
 fn the_published_figures_per_seed() {
+    let dead = |from, count| (from, UnreadClass::DeadDirection, count);
+    let over = |from| (from, UnreadClass::OvertakenResync, 1);
     let cases = [
-        (4011, cell(40, true), 65),
-        (4016, cell(40, true), 29),
-        (4020, cell(40, true), 57),
-        (4021, cell(40, true), 14),
-        (2018, cell(20, true), 9),
-        (2027, cell(20, true), 16),
-        (1045, cell(20, false), 1),
+        (4011, cell(40, true), vec![dead(0, 64), over(0)]),
+        (4016, cell(40, true), vec![dead(0, 29)]),
+        (4020, cell(40, true), vec![dead(0, 56), over(0)]),
+        (4021, cell(40, true), vec![dead(1, 14)]),
+        (2018, cell(20, true), vec![dead(1, 9)]),
+        (2027, cell(20, true), vec![dead(1, 16)]),
+        (1045, cell(20, false), vec![over(1)]),
     ];
     for (seed, cell, want) in cases {
         let outcome = run(&generate(seed, cell), false);
-        assert_eq!(outcome.stats.arrived_unread, want, "seed {seed}");
-        let reported = unread_violations(&outcome.violations);
-        assert_eq!(
-            reported.iter().map(|v| v.1).sum::<usize>(),
-            want,
-            "seed {seed}"
-        );
-        // Nothing but never-read entries.
-        assert_eq!(outcome.violations.len(), reported.len(), "seed {seed}");
+        let want: Vec<Violation> = want
+            .into_iter()
+            .map(|(from, class, count)| Violation::ArrivedUnread { from, class, count })
+            .collect();
+        assert_eq!(outcome.violations, want, "seed {seed}");
+        let total: usize = unread_violations(&want).iter().map(|v| v.1).sum();
+        assert_eq!(outcome.stats.arrived_unread, total, "seed {seed}");
     }
 }
 
@@ -230,12 +230,29 @@ fn only_the_planted_scenario_loses_a_resync() {
     }
 }
 
-/// `Step::Reboot` is a power cycle with no armed fault and "does not count in
-/// `Stats::power_losses`" (`scenario.rs`). Here a fault is armed far in the
-/// future and has not struck when the step runs.
+/// Ruling on finding 2 of U11-SEE-REVIEW: a `Step::Reboot` is a clean power
+/// cycle. It is never counted in `Stats::power_losses`, and it leaves a fault
+/// armed by a `Step::PowerLoss` armed.
+///
+/// First the step alone: one reboot, no power loss. Then with a fault armed
+/// far in the future, which has not struck when the step runs: the step adds
+/// no power loss, the fault stays armed, and the drain reboots that node and
+/// counts it. So two reboots (the step's, then the drain's) and exactly one
+/// power loss: the armed fault is counted once, not zero times.
 #[test]
 fn a_step_reboot_is_not_a_power_loss_while_a_fault_is_armed() {
-    let scenario = lossless(
+    let reboot = || Step::Reboot {
+        side: 1,
+        lose_boot_resync: false,
+    };
+    let alone = run(
+        &lossless(34, vec![send(0), send(1), reboot(), send(0)]),
+        false,
+    );
+    assert_eq!(alone.stats.reboots, 1, "the step alone");
+    assert_eq!(alone.stats.power_losses, 0, "the step alone");
+
+    let armed = lossless(
         34,
         vec![
             send(0),
@@ -245,14 +262,43 @@ fn a_step_reboot_is_not_a_power_loss_while_a_fault_is_armed() {
                 after: 10_000,
                 torn: false,
             },
-            Step::Reboot {
-                side: 1,
-                lose_boot_resync: false,
-            },
+            reboot(),
             send(0),
         ],
     );
-    let outcome = run(&scenario, false);
-    assert_eq!(outcome.stats.reboots, 1, "premise: only the step rebooted");
-    assert_eq!(outcome.stats.power_losses, 0);
+    let outcome = run(&armed, false);
+    assert_eq!(outcome.stats.reboots, 2, "the step's, then the drain's");
+    assert_eq!(outcome.stats.power_losses, 1, "the armed fault, once");
+    assert_eq!(
+        outcome.stats.delivered, outcome.stats.sent,
+        "it struck only in the drain: nothing was cut"
+    );
+
+    // The boot's own writes pass the planned index: the fault stays armed and
+    // strikes at the next write, inside the steps, cutting one receipt. It is
+    // not the step itself that is counted.
+    let near = lossless(
+        34,
+        vec![
+            send(0),
+            send(1),
+            Step::PowerLoss {
+                side: 1,
+                after: 0,
+                torn: false,
+            },
+            reboot(),
+            send(0),
+            send(0),
+            send(0),
+        ],
+    );
+    let outcome = run(&near, false);
+    assert_eq!(outcome.stats.reboots, 2, "the step's, then the strike");
+    assert_eq!(outcome.stats.power_losses, 1);
+    assert_eq!(
+        outcome.stats.delivered + 1,
+        outcome.stats.sent,
+        "the strike cut one receipt inside the steps"
+    );
 }

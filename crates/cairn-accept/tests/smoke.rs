@@ -1,7 +1,7 @@
 //! Smoke runs of the driver, and the failing cases `accept` found.
 #![forbid(unsafe_code)]
 
-use cairn_accept::{generate, run, Cell, Scenario, Step, Violation};
+use cairn_accept::{generate, run, Cell, Scenario, Step, UnreadClass, Violation};
 use cairn_sim::LossModel;
 
 fn smoke(cell: Cell, base: u64, n: u64) {
@@ -108,15 +108,14 @@ fn probe_not_delivered_seed_5000_loss20_bursty() {
         loss_pct: 20,
         bursty: true,
     };
-    let violations = run(&generate(5000, cell), false).violations;
-    let mut unread = [0; 2];
-    for violation in &violations {
-        match violation {
-            Violation::ArrivedUnread { from, count, .. } => unread[usize::from(*from)] += count,
-            other => panic!("{other:?} in {violations:?}"),
-        }
-    }
-    assert_eq!(unread, [0, 7], "{violations:?}");
+    assert_eq!(
+        run(&generate(5000, cell), false).violations,
+        vec![Violation::ArrivedUnread {
+            from: 1,
+            class: UnreadClass::DeadDirection,
+            count: 7,
+        }]
+    );
 }
 
 #[test]

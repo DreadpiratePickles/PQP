@@ -45,19 +45,6 @@ fn overtaken(from: u8, count: usize) -> Violation {
     }
 }
 
-/// The summed never-read count per sending side, `None` if any entry is of
-/// another kind.
-fn unread_by_side(violations: &[Violation]) -> Option<[usize; 2]> {
-    let mut by = [0usize; 2];
-    for violation in violations {
-        match violation {
-            Violation::ArrivedUnread { from, count, .. } => by[usize::from(*from & 1)] += count,
-            _ => return None,
-        }
-    }
-    Some(by)
-}
-
 /// No channel loss, no duplicates, no power loss, with these steps.
 fn lossless(seed: u64, steps: Vec<Step>) -> Scenario {
     let mut scenario = generate_capped(seed);
@@ -117,61 +104,84 @@ fn run_reports_a_planted_lost_boot_resync() {
         .collect();
     assert_eq!(sides, vec![0, 1], "{:?}", outcome.violations);
 
-    // Another violation first: a drain fault on a seed with a count.
+    // Another violation first: a drain fault on a seed with a count. The
+    // dropped RESYNCs are never handed over, so nothing is overtaken.
     let drain = Drain {
         fault: Some(DrainFault::DropResyncsFrom(1)),
     };
     let faulted = run_with(&generate(4086, cell(40, true)), false, drain);
-    let first_unread = faulted
-        .violations
-        .iter()
-        .position(|v| matches!(v, Violation::ArrivedUnread { .. }))
-        .unwrap_or_else(|| panic!("no ArrivedUnread: {:?}", faulted.violations));
-    assert!(
-        faulted.violations[..first_unread].contains(&Violation::ProbeNotDelivered { from: 0 }),
-        "{:?}",
-        faulted.violations
+    assert_eq!(
+        faulted.violations,
+        vec![Violation::ProbeNotDelivered { from: 0 }, dead(0, 134)]
     );
-    let tail = unread_by_side(&faulted.violations[first_unread..])
-        .unwrap_or_else(|| panic!("another kind after it: {:?}", faulted.violations));
-    assert_eq!(tail[0] + tail[1], faulted.stats.arrived_unread);
+    assert_eq!(faulted.stats.arrived_unread_overtaken, 0);
 }
 
 /// The expected failures of the first 50 conversations of each lossy smoke
-/// cell (base seeds 1000, 2000, 3000, 4000). 4011, 4016, 4020 and 4021 are at
-/// 40% bursty loss, 2018 and 2027 at 20% bursty, 1045 at 20% independent; the
-/// cell at 40% independent has none. 4011 is a dead direction. 1045 is the
-/// other class: its one message overtook its own boot RESYNC on the
-/// reordering channel and the direction was never dead. For 4016, 4020,
-/// 4021, 2018 and 2027 only the side and the total are pinned: the split by
-/// class gets pinned once the implementer's classes exist. This test runs
-/// only these seeds; the runner's own output over the cells is what shows
-/// there are no others.
-/// Fails today: it does not compile, and `run` reports nothing.
+/// cell (base seeds 1000, 2000, 3000, 4000), each entry by side and class.
+/// 4011, 4016, 4020 and 4021 are at 40% bursty loss, 2018 and 2027 at 20%
+/// bursty, 1045 at 20% independent; the cell at 40% independent has none.
+/// The class rule is mechanical: 4011's one overtaken message went out right
+/// after the RESYNC that ends its dead period and was handed over first. This
+/// test runs only these seeds; the runner's own output over the cells is what
+/// shows there are no others.
 #[test]
 fn the_known_failures_of_the_smoke_cells() {
-    assert_eq!(run_seed(4011, 40, true).violations, vec![dead(0, 65)]);
-    let race = run_seed(1045, 20, false);
-    assert_eq!(race.violations, vec![overtaken(1, 1)]);
-    assert_eq!(race.stats.arrived_unread_overtaken, 1);
-    assert_eq!(race.stats.arrived_unread, 1);
+    let cases = [
+        (4011u64, 40u32, true, vec![dead(0, 64), overtaken(0, 1)]),
+        (4016, 40, true, vec![dead(0, 29)]),
+        (4020, 40, true, vec![dead(0, 56), overtaken(0, 1)]),
+        (4021, 40, true, vec![dead(1, 14)]),
+        (2018, 20, true, vec![dead(1, 9)]),
+        (2027, 20, true, vec![dead(1, 16)]),
+        (1045, 20, false, vec![overtaken(1, 1)]),
+    ];
+    for (seed, loss_pct, bursty, want) in cases {
+        assert_eq!(
+            run_seed(seed, loss_pct, bursty).violations,
+            want,
+            "seed {seed}"
+        );
+    }
+}
 
-    for (seed, loss_pct, bursty, from, count) in [
-        (4016u64, 40u32, true, 0usize, 29usize),
-        (4020, 40, true, 0, 57),
-        (4021, 40, true, 1, 14),
-        (2018, 20, true, 1, 9),
-        (2027, 20, true, 1, 16),
+/// Pins the order of the entries where one seed has both sides and both
+/// classes: side 0 before side 1, dead direction before overtaken.
+#[test]
+fn entries_are_ordered_by_side_then_class() {
+    assert_eq!(
+        run_seed(4079, 40, true).violations,
+        vec![dead(0, 42), overtaken(0, 1), dead(1, 31), overtaken(1, 1)]
+    );
+}
+
+/// Pins the two stats fields against the entries: `arrived_unread` is the sum
+/// of all of them and `arrived_unread_overtaken` of the overtaken ones.
+#[test]
+fn the_stats_are_the_sums_of_the_entries() {
+    for (seed, loss_pct, bursty, total, over) in [
+        (4011u64, 40u32, true, 65usize, 1usize),
+        (4020, 40, true, 57, 1),
+        (4079, 40, true, 75, 2),
+        (4086, 40, true, 54, 0),
+        (4127, 40, true, 1, 1),
+        (2058, 20, true, 1, 1),
+        (1045, 20, false, 1, 1),
+        (2018, 20, true, 9, 0),
     ] {
         let outcome = run_seed(seed, loss_pct, bursty);
-        let mut want = [0; 2];
-        want[from] = count;
-        assert_eq!(
-            unread_by_side(&outcome.violations),
-            Some(want),
-            "seed {seed}: {:?}",
-            outcome.violations
-        );
+        let mut sums = [0usize; 2];
+        for violation in &outcome.violations {
+            match violation {
+                Violation::ArrivedUnread { class, count, .. } => {
+                    sums[usize::from(*class == UnreadClass::OvertakenResync)] += count;
+                }
+                other => panic!("seed {seed}: {other:?}"),
+            }
+        }
+        assert_eq!(outcome.stats.arrived_unread, total, "seed {seed}");
+        assert_eq!(outcome.stats.arrived_unread_overtaken, over, "seed {seed}");
+        assert_eq!(sums, [total - over, over], "seed {seed}");
     }
 }
 
@@ -200,40 +210,24 @@ fn a_clean_conversation_stays_clean() {
 /// Pins the two conversations of the 10,000-per-cell run, 1005047 (loss 20,
 /// independent) and 3002023 (loss 40, independent), as expected failures: the
 /// old drain lost the boot RESYNC of its own reboot of an armed node.
-/// `DrainFault::LoseBootResync` loses exactly those frames. Each run holds a
-/// dead-direction entry with a count above 0 and nothing but `ArrivedUnread`
-/// and `ProbeNotDelivered`. The exact counts get pinned in the review.
-/// Fails today: the fault does not exist.
+/// `DrainFault::LoseBootResync` loses exactly those frames: R's probe is not
+/// delivered, and every unread message is a dead direction (the lost RESYNC
+/// is never handed over, so nothing overtakes it). Without the fault both are
+/// clean.
 #[test]
 fn the_two_seeds_of_the_10_000_run_are_reported() {
-    for (seed, loss_pct) in [(1005047u64, 20u32), (3002023, 40)] {
+    for (seed, loss_pct, count) in [(1005047u64, 20u32, 78usize), (3002023, 40, 83)] {
         let scenario = generate(seed, cell(loss_pct, false));
         let drain = Drain {
             fault: Some(DrainFault::LoseBootResync),
         };
+        let want = vec![Violation::ProbeNotDelivered { from: 1 }, dead(1, count)];
         let with = run_with(&scenario, false, drain);
+        assert_eq!(with.violations, want, "seed {seed}: run_with");
         let faulted = run_faulted(&scenario, false, drain, None);
-        assert_eq!(with.violations, faulted.violations, "seed {seed}");
-        assert!(
-            with.violations.iter().any(|v| matches!(
-                v,
-                Violation::ArrivedUnread {
-                    class: UnreadClass::DeadDirection,
-                    count,
-                    ..
-                } if *count > 0
-            )),
-            "seed {seed}: {:?}",
-            with.violations
-        );
-        assert!(
-            with.violations.iter().all(|v| matches!(
-                v,
-                Violation::ArrivedUnread { .. } | Violation::ProbeNotDelivered { .. }
-            )),
-            "seed {seed}: {:?}",
-            with.violations
-        );
+        assert_eq!(faulted.violations, want, "seed {seed}: run_faulted");
+        assert_eq!(with.stats.arrived_unread_overtaken, 0, "seed {seed}");
+        assert_eq!(run(&scenario, false).violations, vec![], "seed {seed}");
     }
 }
 
@@ -266,8 +260,9 @@ fn unread_line(messages: usize, conversations: usize) -> String {
     )
 }
 
-/// Pins a known case at the runner: exit 3, the case printed as known, the
-/// summary line, and the open-ruling line last.
+/// Pins a known case at the runner: exit 3, each of seed 4011's two cases
+/// (dead direction and overtaken) printed as known, the summary line, and the
+/// open-ruling line last.
 /// Fails today: exit 0 (and the file does not compile).
 #[test]
 fn the_runner_exits_3_on_a_known_case() {
@@ -275,13 +270,16 @@ fn the_runner_exits_3_on_a_known_case() {
     let text = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(3), "{text}");
     let lines: Vec<&str> = text.lines().collect();
-    let case = "UNREAD loss=40% model=bursty seed=4011 from=I class=dead-direction count=65 known";
-    assert_eq!(
-        lines.iter().filter(|l| l.starts_with("UNREAD ")).count(),
-        1,
-        "{text}"
-    );
-    assert!(lines.contains(&case), "{text}");
+    let cases = [
+        "UNREAD loss=40% model=bursty seed=4011 from=I class=dead-direction count=64 known",
+        "UNREAD loss=40% model=bursty seed=4011 from=I class=overtaken-resync count=1 known",
+    ];
+    let printed: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|l| l.starts_with("UNREAD "))
+        .collect();
+    assert_eq!(printed, cases, "{text}");
     assert!(lines.contains(&unread_line(65, 1).as_str()), "{text}");
     assert!(text.contains("1 conversations with violations"), "{text}");
     assert!(!text.contains("KNOWN CASE NOT SEEN"), "{text}");
