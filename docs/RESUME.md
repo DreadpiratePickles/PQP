@@ -56,7 +56,7 @@ The lanes' worktrees, the worker cards and the gate logs live in the second run'
 - **Merge review NIT-1:** the short-window heap unit in `conformance/tests/m2_heap_scan.rs` matches "8 secret bytes then 8 zero bytes" only; scan for the 8-byte window itself or name the unit for its pattern.
 - **Gate gaps, small:** the conformance targets `inb_attack` and `inb_edge` are run by hand; no gate target runs them. `cargo clippy --manifest-path conformance/Cargo.toml` exits 101 on old lints and is not part of the gate. `lossy_smoke_cells_reboot_only_on_power_loss` passes before and after the drain fix: it records an equality for 160 conversations and does not pin the fix (the pinned seeds do).
 - **Worktrees:** 47 removable worktrees were listed for the owner (`docs/sessions/2026-11-29-worktrees-report.md`); the guard refuses the lead's removal; the owner runs his own script. The second run added its lane worktrees in its session scratchpad.
-- **For the owner, small:** `wiki_sync.py` reports this Mac as `machine-f9257a44`, while the standing instructions name it `machine-72f39e3e`; nothing was changed.
+- **For the owner, small:** the wiki's sync script reports this machine under a different label from the one the owner's standing instructions name; nothing was changed. Commit authors in this repository carry a local host name in their address (not new: it is in the history before this run); changing it is the owner's git configuration, and rewriting pushed history is a force push, which is his decision.
 - Owner items unchanged from `docs/sessions/2026-11-29-sync-and-pause.md`, plus the guard notes sent on 2026-11-29.
 
 ### Decisions taken on 2026-11-29 (Bobby via CTO), all in decisions.md

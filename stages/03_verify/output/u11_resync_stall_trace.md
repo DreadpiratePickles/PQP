@@ -147,7 +147,7 @@ I did not measure the run without the gate, because the card allows no behaviour
 ## 5. What a real pair would see (class (b), the committed schedule S0)
 
 The trace's worst cases under S0:
-- **With the application trying once a minute** (sends refused, pacing at the 60 s base interval, `note_gated_send`): one direction dead for 2.4 h (3190) and 43.6 min (4199).
+- **With the application trying once a minute** (sends refused, pacing at the 60 s base interval, `note_gated_send`): one direction dead for 2.4 h (3190) and, in 4199, until 43.6 min into the extension (the power loss is at 183 s, so the direction is dead for 40.6 min).
 - **With no traffic:** 20.96 days (3190) and 54.3 h (4199).
 
 No rule bounds this wait short of the cap. Each healing attempt needs one rule (b) RESYNC from R and one rule (g) RESYNC from I to be delivered. I can make an attempt at most once per I block (every second I block in 3190's phase), and a block is 32 of I's own frames. So the wait scales with the time I takes to send 32 to 64 frames, divided by the chance that both single frames arrive.
@@ -176,7 +176,7 @@ Section 6 and the status page said the state was not measured once the sender's 
 - R sends no RESYNC under rule (b) at its block starts 3 and 4: it hears I's statements, so "nothing heard" is false. I is at entry 36 of its block and sends only statements, so its own block start, where rule (b) would act, is far away.
 - It ends only because the committed drain reboots both nodes on a refused probe: both boot RESYNCs arrive over the lossless channels, I's gate opens, I's probe is delivered. R's probe is already lost. Totals for the conversation: 79 sent, 1 delivered, 4 reboots for 2 injected power losses.
 
-With the drain fix (`c2a1926` on `pqp/u11-drain`, applied as a temporary patch) the same seed has no violation: the lossless channels are in place before R's reboot, the boot RESYNC arrives, and the conversation heals in 2 drain rounds with 5 of 5 messages delivered and 2 reboots for 2 power losses. So the fix removes the harness's own part in this seed. It does not remove the state: a boot RESYNC lost on the air in the scripted part leaves the same thing, and the harness then sees it only in the drain.
+With the drain fix (then `c2a1926` on the lane `pqp/u11-drain`, applied as a temporary patch; the same patch is `790cabd` on the working branch) the same seed has no violation: the lossless channels are in place before R's reboot, the boot RESYNC arrives, and the conversation heals in 2 drain rounds with 5 of 5 messages delivered and 2 reboots for 2 power losses. So the fix removes the harness's own part in this seed. It does not remove the state: a boot RESYNC lost on the air in the scripted part leaves the same thing, and the harness then sees it only in the drain.
 
 What this adds to the finding: in the open-gate case the loss is **silent at the sender**. A direct `Node::send` returns success for every message while the peer can read none of them, on a link that loses nothing, and no rule of §7.6 ends it while the sender still hears the peer's statements. How long that lasts on a real link was not measured here (the old drain's reboot cut it short at 78 messages); the candidates measurement (card U11-RESYNC-CANDIDATES) counts the user frames lost this way per candidate.
 

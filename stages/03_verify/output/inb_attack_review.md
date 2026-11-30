@@ -11,6 +11,8 @@ What this is: the 23 tests of `conformance/tests/inb_attack.rs` were written by 
 | Weak | 4 | `atk_wrapper_structured_fuzz`, `atk_wrapper_truncated_and_extended`, `atk_cut_next_receipt_removal`, `atk_kept_before_receipt` |
 | Passes for a wrong reason | 2 | `atk_budget_exact_and_one_over`, `atk_budget_smallest_and_largest_figure` |
 
+The rows name 22 different tests, not 23: `atk_wrapper_truncated_and_extended` is in two rows (its truncation half in the second, its extension half in "Weak"), and the four counts add up to 23 because of that.
+
 No test hides a known defect, and no behaviour of the real code was found wrong. The six weak and wrong-reason tests were strengthened and re-checked; the three unconfirmed verdicts were settled (section "Open after this review", all four items done). What the review could not reach is listed at the end.
 
 ## qa's verdicts
@@ -52,7 +54,7 @@ Not checked: `atk_cut_next_receipt_removal` (no one-line change was named for it
 2. **C15, settled: equivalent.** The changed `get` in `split` returns a short slice only when the field runs past the buffer; the position still moves to the unclamped end, so the fixed-width fields fail their conversion and a short content is followed by a failing read of the inner record. `split` returns S-02 in every case, as before. By qa's reading of the code; not run, because there is nothing to observe.
 3. **C11, settled: pinned elsewhere.** `atk_max_sessions_all_hold` follows the constant on purpose. The number is pinned by `m1_s13_s_01` of the frozen m1 oracle, which reads "64 sessions per node" from the frozen specification's constants table. Lead's check: with the constant at 63 that unit fails.
    None of the 41 units of the frozen inbox oracle notices C10 or C15 (qa's reading; consistent with both being equivalent).
-4. Done on 2026-11-30 (card INB-EDGE-3, lane `pqp/inb-edge`, commit `f506ce7`): the six tests of the weak and wrong-reason rows are strengthened, strengthen only, and each now fails under a source change run by the lead:
+4. Done on 2026-11-30 (card INB-EDGE-3, lane `pqp/inb-edge`, commit `f506ce7` there; the same patch is `6b00e4b` on the working branch): the six tests of the weak and wrong-reason rows are strengthened, strengthen only, and each now fails under a source change run by the lead:
    - `hot_bound()` plus 1: both budget tests fail (their figure is now the draft's 10,317 bytes, §8.6.4, plus the wrapper's fixed prefix);
    - `split` treating every record as unwrapped: `atk_wrapper_structured_fuzz` fails (each case's outcome is checked, an unplanted fixture fails, a minimum of loaded records is required);
    - the codec's end check accepting trailing bytes: `atk_wrapper_truncated_and_extended` fails (a lengthened record must be lost, draft §8.6.1);
