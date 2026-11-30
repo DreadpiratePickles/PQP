@@ -168,15 +168,7 @@ demo:
 	cargo run --release -p cairn-accept --bin demo --locked
 
 accept-smoke:
-	$(ACCEPT) --conversations 200 --base-seed 1000 --loss 20 --model independent
-	$(ACCEPT) --conversations 200 --base-seed 2000 --loss 20 --model bursty
-	$(ACCEPT) --conversations 200 --base-seed 3000 --loss 40 --model independent
-	$(ACCEPT) --conversations 200 --base-seed 4000 --loss 40 --model bursty
-	$(ACCEPT) --conversations 50 --base-seed 1 --cell internet-basic
+	$(ACCEPT) --suite smoke
 
 accept:
-	$(ACCEPT) --conversations 2000 --base-seed 10000 --loss 20 --model independent
-	$(ACCEPT) --conversations 2000 --base-seed 20000 --loss 20 --model bursty
-	$(ACCEPT) --conversations 2000 --base-seed 30000 --loss 40 --model independent
-	$(ACCEPT) --conversations 2000 --base-seed 40000 --loss 40 --model bursty
-	$(ACCEPT) --conversations 200 --base-seed 1 --cell internet-basic
+	$(ACCEPT) --suite accept
